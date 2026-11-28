@@ -12,6 +12,7 @@ import { putObject } from "@/lib/storage";
 import { addAvatarPhoto, avatarPhotoId, findAvatarPhoto, restoreAvatarPhoto, setAvatarHidden, validAvatarPhotoId } from "@/lib/avatar-photos";
 import { loginIdProblem, PASSWORD_AUDIT, ACCOUNT_LOCK_MESSAGE, PASSWORD_LOCK_MESSAGE, accountEditLocked } from "@/lib/account-rules";
 import { fail, isKeyOf, requireActionUser, safeReturn, str, withMsg } from "./guards";
+import { kanaForSave } from "@/lib/kana";
 
 /**
  * アカウント管理
@@ -79,7 +80,7 @@ export async function createUser(formData: FormData) {
     if (db.users.some((u) => u.email.toLowerCase() === email)) fail(back, "同じログイン ID のユーザーが存在します。");
     const { role, storeId } = pickRoleStore(db, actor, formData, back, { role: "store_staff", storeId: actor.storeId });
     const id = newId("u");
-    db.users.push({ id, name, kana: str(formData, "kana"), email, passwordHash: hashPassword(password), role, storeId, title: str(formData, "title") || "スタッフ", active: true });
+    db.users.push({ id, name, kana: kanaForSave(str(formData, "kana")), email, passwordHash: hashPassword(password), role, storeId, title: str(formData, "title") || "スタッフ", active: true });
     addAudit(db, { userId: actor.id, action: "create", entity: "user", entityId: id, entityLabel: name, summary: `ユーザーを追加 (${name} / ${ROLE_LABEL[role]} / ${storeLabel(db, storeId)})`, storeId });
   });
   revalidatePath("/settings");
@@ -176,7 +177,7 @@ export async function updateUserProfile(id: string, formData: FormData) {
     if (db.users.some((x) => x.id !== id && x.email.toLowerCase() === email)) fail(back, "同じログイン ID のユーザーが存在します。");
     const before = { ...u };
     u.name = name;
-    u.kana = str(formData, "kana");
+    u.kana = kanaForSave(str(formData, "kana"));
     u.email = email;
     u.title = str(formData, "title") || u.title;
     u.phone = str(formData, "phone") || undefined;

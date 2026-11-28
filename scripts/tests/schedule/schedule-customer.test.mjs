@@ -135,6 +135,7 @@ eq(lab.customerOf({ inquiryId: "i1", customerId: "c_old" })?.id, "c1", "予定�
 /* ================================================================== */
 section("2〜3. 問い合わせ ⇄ 既存の顧客のひも付け");
 const store = await imp("lib/db/store.ts");
+const AA = await imp("lib/actions/approvals.ts");
 await store.syncDb();
 const db = () => store.getDb();
 const fmt = await imp("lib/format.ts");
@@ -173,14 +174,23 @@ ok(/付け替え/.test(db().auditLogs.filter((l) => l.entity === "inquiry" && l.
 r = await act(staff, () => A.linkInquiryFromForm(form({ inquiryId: "inq_free", customerId: real.id, returnTo: "/inquiries/inq_free" })));
 ok(/すでに/.test(r.err ?? ""), "同じお客様にもう一度紐づけようとすると断る");
 const second = db().customers.find((c) => c.storeId === "koshi" && c.id !== real.id && c.type === "individual");
+// 問い合わせだけの案件の付け替え: 一般社員は店長の承認、店長・管理者は承認なし (2026-11-28「■1」)
 r = await act(staff, () => A.linkInquiryFromForm(form({ inquiryId: "inq_free", customerId: second.id, returnTo: "/inquiries/inq_free" })));
-eq([r.err, db().inquiries.find((i) => i.id === "inq_free").customerId, db().customers.some((c) => c.id === real.id)], [null, second.id, true], "見積の前なら別のお客様に付け替えられる (本物の顧客は消さない)");
+const apFree = db().approvals.find((a) => a.type === "case_relink" && a.targetId === "inq_free" && a.status === "pending");
+ok(/店長へ申請/.test(r.msg ?? "") && apFree?.requiredRole === "store_manager", `一般社員: 問い合わせだけの付け替えは店長の承認の申請 (${r.msg ?? r.err})`);
+const koshiMgr = db().users.find((u) => u.active && u.role === "store_manager" && u.storeId === "koshi");
+r = await act(koshiMgr ?? admin, () => AA.decideApproval(apFree.id, "approved", form({ returnTo: "/approvals" })));
+eq([r.err, db().inquiries.find((i) => i.id === "inq_free").customerId, db().customers.some((c) => c.id === real.id)], [null, second.id, true], "見積の前なら別のお客様に付け替えられる (店長の承認。本物の顧客は消さない)");
 await store.mutate((x) => {
   x.inquiries.find((i) => i.id === "inq_quoted").customerId = second.id;
   x.quotes.push({ id: "q_cl_quoted", number: "Q-CL-1", version: 1, customerId: second.id, inquiryId: "inq_quoted", storeId: "koshi", title: "見積済み", category: "tatami", items: [{ id: "qi_cl", name: "畳表替え", qty: 6, unit: "枚", unitPrice: 10000, amount: 60000 }], subtotal: 60000, discount: 0, tax: 5454, total: 60000, taxIncluded: true, status: "approved", validUntil: "2099-12-31", createdBy: staff.id, createdAt: nowIso, updatedAt: nowIso });
 });
 // お客様のご要望 2026-11-25「⑤」: 見積のあとの案件も、問い合わせ・見積の内容はそのままにお客様だけを付け替える (以前は断っていた)
+// 見積のある案件の付け替えは管理者の承認 (2026-11-28「■1」): 一般社員は申請、管理者は自分で
 r = await act(staff, () => A.linkInquiryFromForm(form({ inquiryId: "inq_quoted", customerId: real.id, returnTo: "/inquiries/inq_quoted" })));
+ok(/管理者へ申請/.test(r.msg ?? "") && db().quotes.find((q) => q.id === "q_cl_quoted").customerId !== real.id, `一般社員: 見積のある案件の付け替えは管理者の承認の申請 (${r.msg ?? r.err})`);
+await store.mutate((x) => { x.approvals = x.approvals.filter((a) => a.type !== "case_relink"); });
+r = await act(admin, () => A.linkInquiryFromForm(form({ inquiryId: "inq_quoted", customerId: real.id, returnTo: "/inquiries/inq_quoted" })));
 eq([r.err, db().inquiries.find((i) => i.id === "inq_quoted").customerId, db().quotes.find((q) => q.id === "q_cl_quoted").customerId], [null, real.id, real.id], "見積を作った案件も、問い合わせと見積をまとめて付け替える");
 ok(/付け替えました/.test(r.msg ?? "") && db().quotes.find((q) => q.id === "q_cl_quoted").items.length === 1, "見積の内容はそのまま");
 if (other) {

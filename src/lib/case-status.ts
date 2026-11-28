@@ -98,7 +98,10 @@ export function plannedFromSiteInfo(method?: string): string | undefined {
     case "カード":
       return "card";
     case "PayPay":
+    case "PayPay（電子決済）":
       return "epay";
+    case "掛け（業者）":
+      return "trade";
     default:
       return undefined;
   }

@@ -1,7 +1,9 @@
 "use client";
 
+import { useState } from "react";
 import { ExternalLink } from "lucide-react";
 import type { CaseOption } from "@/lib/case-choice";
+import { ADD_KIND, ADD_KINDS, guessAddKind, type AddKind } from "@/lib/add-kind";
 import { fmtDate, yen } from "@/lib/format";
 import { Badge } from "@/components/ui";
 
@@ -24,6 +26,7 @@ export function CaseChoice({
   suggestedId,
   step,
   what = "問い合わせ",
+  kindText = "",
 }: {
   name?: string;
   value: string;
@@ -38,7 +41,12 @@ export function CaseChoice({
   step?: string;
   /** 追加する記録 (問い合わせ・見積)。見積の作成の画面でも使う (src/components/features/QuoteCaseChoice.tsx) */
   what?: string;
+  /** 問い合わせの内容 (進行中の案件に追加するときの「追加の内容」の初期値を推定する。src/lib/case-additions.ts) */
+  kindText?: string;
 }) {
+  // 進行中の案件に問い合わせを追加するときの種類 (お客様のご要望 2026-11-28「■5」)。送る値 addKind
+  const [kind, setKind] = useState<AddKind | "">("");
+  const shownKind: AddKind = kind || guessAddKind(kindText);
   const all = [...open, ...past];
   const ownOpen = open.filter((c) => !c.placeholder);
   const moved = open.length - ownOpen.length;
@@ -116,6 +124,24 @@ export function CaseChoice({
           </summary>
           <ul className="mt-2 grid grid-cols-1 gap-2 @3xl:grid-cols-2">{past.map(card)}</ul>
         </details>
+      )}
+      {what === "問い合わせ" && selected && (
+        <fieldset className="rounded-lg border border-critical/30 bg-critical-soft/30 p-3" data-testid="case-add-kind">
+          <legend className="px-1 text-xs font-semibold text-ink">追加の内容 (案件 {selected.number} へのご連絡)</legend>
+          <input type="hidden" name="addKind" value={shownKind} />
+          <div className="grid grid-cols-1 gap-1.5 @xl:grid-cols-2">
+            {ADD_KINDS.map((k) => (
+              <label key={k} className={`flex cursor-pointer gap-2 rounded-lg border px-2.5 py-2 text-sm ${shownKind === k ? "border-accent bg-panel ring-1 ring-accent/30" : "border-line bg-panel/70 hover:border-accent/40"}`}>
+                <input type="radio" name={`${name}AddKindPick`} checked={shownKind === k} onChange={() => setKind(k)} className="mt-1 h-4 w-4 shrink-0" />
+                <span>
+                  <span className="font-medium text-ink">{ADD_KIND[k].label}</span>
+                  <span className="block text-[11px] text-ink-3">{ADD_KIND[k].hint}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+          <p className="mt-1.5 text-[11px] text-ink-2">{shownKind === "schedule" ? "予定表の予定を押した画面には出しません (日時は予定表で直します)。" : "予定表の予定を押した画面の現場情報の近くに「追加問い合わせ」として赤字で出ます (施工完了まで)。"}{kind ? "" : " (内容から推定。違えば選び直してください)"}</p>
+        </fieldset>
       )}
       <p className={`rounded-lg px-3 py-2 text-xs ${value === "new" ? "bg-subtle text-ink-2" : "bg-accent-soft text-accent-ink"}`} data-testid="case-choice-summary">
         {selected ? `→ 案件 ${selected.number} (${selected.title || "工事内容の記入なし"}) に${what}を追加します${selected.open ? "" : " (完了した案件へのご連絡)"}${selected.placeholder ? ` (予定表から移行した案件を ${customerName} 様の案件にします)` : ""}。${what === "問い合わせ" ? "問い合わせ一覧と案件の画面の両方に出ます。" : "案件の予定 (見積・現調・引取・納品) とつながり、受注にしたときに予定を二重にしません。"}` : "→ 新しい案件として登録します。"}

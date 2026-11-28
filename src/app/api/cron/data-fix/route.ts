@@ -28,6 +28,7 @@ import { monthIncentives } from "@/lib/hr/incentive-month";
 import { kpiSettings } from "@/lib/kpi-settings";
 import { parseSalesCsv } from "@/lib/sales-ledger";
 import { applySlipRelink, planSlipRelink, relinkCsv } from "@/lib/sales-relink";
+import { needsKatakana, toKatakana } from "@/lib/kana";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -97,6 +98,7 @@ export async function POST(req: Request) {
   if (task === "attendance-workbook") return attendanceWorkbookFix(url, req);
   if (task === "site-marks") return siteMarksFix(url);
   if (task === "slip-customers") return slipCustomersFix(url, req);
+  if (task === "kana-katakana") return kanaKatakana(url);
   if (task !== "quote-line-units") return NextResponse.json({ error: "unknown task" }, { status: 400 });
   const from = url.searchParams.get("from") ?? "";
   const to = url.searchParams.get("to") ?? from;
@@ -677,3 +679,33 @@ async function slipCustomersFix(url: URL, req: Request) {
   });
   return NextResponse.json({ ok: true, applied: true, ...summary, result });
 }
+
+/**
+ * フリガナをカタカナにそろえる (お客様のご要望 2026-11-28「■6」。src/lib/kana.ts)。顧客・社員・仕入先・問い合わせの受付のふりがな。
+ * 既定は確認だけ (件数と例)、apply=1 で書く (変更履歴はまとめて 1 件)。何度実行しても同じ
+ */
+async function kanaKatakana(url: URL) {
+  const apply = url.searchParams.get("apply") === "1";
+  const plan = (db: Awaited<ReturnType<typeof syncDb>>) => ({
+    customers: db.customers.filter((c) => needsKatakana(c.kana)),
+    users: db.users.filter((u) => needsKatakana(u.kana)),
+    suppliers: db.suppliers.filter((x) => needsKatakana(x.kana)),
+    inquiries: db.inquiries.filter((i) => needsKatakana(i.intake?.kana)),
+  });
+  const db0 = await syncDb();
+  const p0 = plan(db0);
+  const summary = { customers: p0.customers.length, users: p0.users.length, suppliers: p0.suppliers.length, inquiries: p0.inquiries.length, examples: p0.customers.slice(0, 5).map((c) => ({ code: c.code, before: c.kana, after: toKatakana(c.kana ?? "") })) };
+  if (!apply) return NextResponse.json({ ok: true, applied: false, ...summary });
+  const n = await mutate((db) => {
+    const p = plan(db);
+    for (const c of p.customers) c.kana = toKatakana(c.kana ?? "");
+    for (const u of p.users) u.kana = toKatakana(u.kana ?? "");
+    for (const x of p.suppliers) x.kana = toKatakana(x.kana ?? "");
+    for (const i of p.inquiries) if (i.intake?.kana) i.intake.kana = toKatakana(i.intake.kana);
+    const total = p.customers.length + p.users.length + p.suppliers.length + p.inquiries.length;
+    if (total) addAudit(db, { userId: SYSTEM_USER, action: "import", entity: "customer", entityId: "kana-katakana", entityLabel: "フリガナのカタカナへの統一", summary: `フリガナをカタカナにそろえました: 顧客 ${p.customers.length} 件・社員 ${p.users.length} 件・仕入先 ${p.suppliers.length} 件・問い合わせ ${p.inquiries.length} 件 (ひらがな・半角カタカナ → 全角カタカナ)` });
+    return total;
+  });
+  return NextResponse.json({ ok: true, applied: true, written: n, ...summary, at: nowIso() });
+}
+

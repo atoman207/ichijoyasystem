@@ -222,6 +222,8 @@ export const APPROVAL_TYPE_LABEL: Record<ApprovalType, string> = {
   handover_change: "引取・納品日の変更",
   store_change: "施工店舗の変更",
   inquiry_delete: "問い合わせの削除",
+  case_delete: "案件の削除",
+  case_relink: "案件のお客様の付け替え",
   customer_delete: "顧客の削除 (二重登録・誤登録)",
 };
 
@@ -291,6 +293,7 @@ export const SCHEDULE_KIND: Record<ScheduleKind, { label: string; short: string;
   reform: { label: "リフォーム", short: "リフォーム", tone: "accent", group: "case", minutes: 480 },
   visit: { label: "顧客訪問", short: "顧客訪問", tone: "serious", group: "case", minutes: 60 },
   site: { label: "現場管理", short: "現場管理", tone: "accent", group: "case", minutes: 60 },
+  purchase: { label: "発注", short: "発注", tone: "warn", group: "case", minutes: 30 },
   meeting: { label: "会議・打合せ", short: "会議", tone: "neutral", group: "internal", minutes: 60 },
   gathering: { label: "会合", short: "会合", tone: "neutral", group: "internal", minutes: 120 },
   company: { label: "社内行事", short: "社内行事", tone: "neutral", group: "internal", minutes: 120 },

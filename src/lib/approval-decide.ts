@@ -12,6 +12,8 @@ import { propagateCustomerAddress } from "@/lib/maps/store";
 import { closedReason } from "@/lib/mgmt/close";
 import { applyCaseStoreChange, caseChainOf, storeChangeBlocker } from "@/lib/case-store";
 import { applyInquiryDelete, inquiryDeleteBlocker } from "@/lib/inquiry-delete";
+import { applyCaseDelete, caseDeletePlan } from "@/lib/case-delete";
+import { detachFromOtherCustomerCase, moveInquiryToCustomer, moveWholeCaseToCustomer, wholeCaseOf, wholeCaseRelinkBlocker } from "@/lib/customer-link";
 import { approvalMergeTarget, customerDeleteBlocker } from "@/lib/customer-delete";
 import { runCustomerDelete } from "@/lib/customer-delete-run";
 import { approvalSettings, manYen } from "@/lib/approval-rules";
@@ -310,6 +312,55 @@ export function applyDecision(db: Database, a: Approval, decision: Decision, use
       } else {
         addAudit(db, { userId, action: "reject", entity: "inquiry", entityId: inq.id, entityLabel: inq.number, summary: `問い合わせの削除の申請を${word}${note}`, storeId: inq.storeId });
       }
+      break;
+    }
+    case "case_delete": {
+      // 案件の削除 (src/lib/case-delete.ts。お客様のご要望 2026-11-28「■1」)。承認で削除 (記録は残し、一覧・集計に出さない)
+      const plan = caseDeletePlan(db, a.targetId);
+      if (!plan) return;
+      if (decision === "approved") {
+        if (plan.blocker) fail(back, `${plan.blocker} この申請は却下してください。`);
+        const by = db.users.find((u) => u.id === a.requestedBy)?.name ?? "-";
+        applyCaseDelete(db, plan, { by: a.requestedBy, at: now, reason: a.requestComment, approvedBy: userId, approvalId: a.id, actor: userId }, (x) =>
+          addAudit(db, { userId, action: "delete", entity: x.entity, entityId: x.id, entityLabel: x.label, summary: `${x.summary} (承認。申請 ${by} さん${a.requestComment ? ` · 理由: ${a.requestComment}` : ""})`, storeId: x.storeId, changes: [{ field: "status", before: x.before, after: "削除済み" }] }),
+        );
+      } else {
+        addAudit(db, { userId, action: "reject", entity: plan.orders[0] ? "order" : plan.quotes[0] ? "quote" : "inquiry", entityId: plan.caseId, entityLabel: plan.number, summary: `案件の削除の申請を${word}${note}`, storeId: plan.storeId });
+      }
+      break;
+    }
+    case "case_relink": {
+      // 案件のお客様の付け替え (src/lib/customer-link.ts。お客様のご要望 2026-11-28「■1」)。changes の customerId (前 → 後)・scope (case / inquiry)
+      const ch = (f: string) => a.changes?.find((c) => c.field === f);
+      const fromId = ch("customerId")?.before as string | null | undefined;
+      const toId = ch("customerId")?.after as string | undefined;
+      const scope = ch("scope")?.after === "inquiry" ? "inquiry" : "case";
+      const to = toId ? db.customers.find((c) => c.id === toId) : undefined;
+      if (decision !== "approved") {
+        addAudit(db, { userId, action: "reject", entity: a.targetId.startsWith("o_") ? "order" : a.targetId.startsWith("q_") ? "quote" : "inquiry", entityId: a.targetId, entityLabel: a.title, summary: `お客様の付け替えの申請を${word}${note}`, storeId: a.storeId });
+        break;
+      }
+      if (!to) fail(back, "付け替え先のお客様が見つかりません。この申請は却下してください。");
+      const from = fromId ? db.customers.find((c) => c.id === fromId) : undefined;
+      const fromText = from ? `${from.name} 様 (${from.code})` : "(未登録)";
+      if (scope === "inquiry") {
+        const inq = db.inquiries.find((x) => x.id === a.targetId);
+        if (!inq) return;
+        if ((inq.customerId ?? null) !== (fromId ?? null)) fail(back, "申請のあとにお客様が変わっています。この申請は却下してください。");
+        detachFromOtherCustomerCase(db, inq, to.id);
+        moveInquiryToCustomer(db, inq, to, a.requestedBy);
+        addAudit(db, { userId, action: "update", entity: "inquiry", entityId: inq.id, entityLabel: inq.number, summary: `顧客を付け替え (承認。${fromText} → ${to.name} 様 (${to.code}))`, storeId: inq.storeId, changes: [{ field: "customerId", before: fromId ?? null, after: to.id }] });
+        addChangeNotice(db, userId, caseTarget(db, inq.id), "お客様の付け替え", [{ label: "お客様", before: fromText, after: `${to.name} 様 (${to.code})` }]);
+        break;
+      }
+      const w = wholeCaseOf(db, a.targetId);
+      if (!w) return;
+      if ((w.fromId ?? null) !== (fromId ?? null)) fail(back, "申請のあとにお客様が変わっています。この申請は却下してください。");
+      const blocker = wholeCaseRelinkBlocker(db, w);
+      if (blocker) fail(back, `${blocker} この申請は却下してください。`);
+      moveWholeCaseToCustomer(db, w, to, a.requestedBy);
+      for (const o of w.orders) o.progressNotes.push({ id: `pn_rl_${o.id}_${Date.now()}`, at: now, userId, kind: "change", body: `お客様を付け替え (承認): ${fromText} → ${to.name} 様 (${to.code})` });
+      addChangeNotice(db, userId, caseTarget(db, w.caseId), "お客様の付け替え", [{ label: "お客様", before: fromText, after: `${to.name} 様 (${to.code})` }]);
       break;
     }
     case "customer_delete": {

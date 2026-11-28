@@ -4,8 +4,10 @@ import type { AttachmentView } from "@/lib/attachments";
 import type { HandoverFormRow } from "@/lib/handover";
 import type { FormStore, FormUser } from "./form-parts";
 import type { ReceiptCheck } from "@/lib/receipts";
+import type { CasePanel } from "@/lib/case-panel";
 
 /** 予定表で予定を押したときの小さな画面の中身 (/api/schedule/events/[id] → EventQuickDialog) */
+export type { CasePanel };
 export interface EventQuickData {
   id: string;
   title: string;
@@ -66,6 +68,8 @@ export interface EventQuickData {
   request?: QuickRequest;
   /** この案件で: 見積書の撮影・受注 (日程)・資料・帳票 (お客様のご要望 2026-11-25「②〜⑧」) */
   caseWork?: QuickWork;
+  /** 現場情報・支払方法・追加問い合わせ・受注の状態 (src/lib/case-panel.ts。お客様のご要望 2026-11-28「■3〜■5」「■7」) */
+  site?: CasePanel;
 }
 
 export interface QuickRequest {
@@ -94,7 +98,7 @@ export interface QuickCase {
   orderTotal?: number;
   orderHref?: string;
   /** お客様の付け替え (紐付け間違いの修正) */
-  relink?: { canRelink: boolean; blocked?: string; current?: string };
+  relink?: { canRelink: boolean; blocked?: string; current?: string; approval?: string; caseHref?: string };
   /** 同じお客様の新しい案件 */
   newCase?: { customerId: string; customerName: string; corporate: boolean; media: MediaKey; storeId: StoreId; categories: { id: string; label: string }[]; kinds: { id: ScheduleKind; label: string }[] };
   /** 作業の担当 (実績) の確認 (受注のとき。src/lib/work-staff.ts) */

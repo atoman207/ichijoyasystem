@@ -41,6 +41,8 @@ import { quoteOrderPlan } from "@/lib/quote-order-plan";
 import { QUOTE_STATUS, ORDER_STATUS } from "@/lib/constants";
 import { toDateKey } from "@/lib/format";
 import { VISIT_KINDS } from "@/lib/visit-adopt";
+import { casePanel } from "@/lib/case-panel";
+import { caseChangeRule } from "@/lib/case-delete";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -125,6 +127,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     caseEdit: quickCase(db, user, e, resolver),
     request: quickRequest(db, e, resolver),
     caseWork: quickWork(db, user, e),
+    site: casePanel(db, user, e),
   };
   return NextResponse.json(data, { headers: NO_STORE });
 }
@@ -243,7 +246,9 @@ function quickCase(db: Database, user: User, e: ScheduleEvent, resolver: ReturnT
     // 付け替えは案件のすべての記録をまとめて (src/lib/customer-link.ts の wholeCaseOf。お客様のご連絡 2026-11-27)
     const whole = wholeCaseOf(db, chain.head.id);
     const blocker = whole ? wholeCaseRelinkBlocker(db, whole) : undefined;
-    out.relink = { canRelink: canEdit && !blocker, blocked: canEdit ? blocker : undefined, current: customer ? `${customer.name} 様 (${customer.code})` : undefined };
+    // 付け替えの決まり (お客様のご要望 2026-11-28「■1」): 見積・受注のある案件は管理者の承認、問い合わせだけは店長は承認なし・一般社員は店長の承認
+    const rule = whole && customer && !isPlaceholderCustomer(customer) ? caseChangeRule(user, whole.storeId, whole.quotes.length + whole.orders.length > 0) : undefined;
+    out.relink = { canRelink: canEdit && !blocker, blocked: canEdit ? blocker : undefined, current: customer ? `${customer.name} 様 (${customer.code})` : undefined, approval: rule?.mode === "approval" ? (rule.role === "admin" ? "管理者" : "店長") : undefined, caseHref: whole ? `/cases/${whole.caseId}#delete-case` : undefined };
     if (chain.order) {
       const ws = workStaffOf(db, chain.order);
       const names = (ids: string[]) => ids.map((id) => db.users.find((u) => u.id === id)?.name ?? "-").join("・") || "未登録";
@@ -258,7 +263,7 @@ function quickCase(db: Database, user: User, e: ScheduleEvent, resolver: ReturnT
       media: customer.type === "corporate" ? "business" : "repeat",
       storeId: chain?.head.storeId ?? e.storeId,
       categories: Object.entries(CATEGORY_LABEL).map(([id, label]) => ({ id, label })),
-      kinds: (["survey", "site_survey", "onsite_quote", "measure", "pickup", "delivery", "install", "reform", "visit", "site"] as ScheduleKind[]).map((k) => ({ id: k, label: SCHEDULE_KIND[k].label })),
+      kinds: (["survey", "site_survey", "onsite_quote", "measure", "pickup", "delivery", "install", "reform", "visit", "site", "purchase"] as ScheduleKind[]).map((k) => ({ id: k, label: SCHEDULE_KIND[k].label })),
     };
   }
   return out;

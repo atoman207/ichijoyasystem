@@ -1,6 +1,6 @@
 import type { DocumentKind } from "@/lib/db/types";
 import { MEDIA_OPTIONS, PRIORITY_OPTIONS } from "@/lib/survey";
-import { SITE_FIELDS } from "@/lib/site-info";
+import { PAYMENT_OPTIONS, SITE_FIELDS } from "@/lib/site-info";
 
 /**
  * 書類取込の確認画面に出す項目 (書類の種類ごと)
@@ -111,7 +111,7 @@ export const CAPTURE_LAYOUT: Record<DocumentKind, KindLayout> = {
       { key: "title", label: "件名", type: "text", wide: true, placeholder: "例: 和室6畳 畳表替え・襖張替え" },
       { key: "pickupAt", label: "引取日時", type: "text", heading: "引取・納品・支払い" },
       { key: "deliveryAt", label: "納品日時", type: "text" },
-      { key: "paymentMethod", label: "支払い方法 (納品時)", type: "choice", options: ["現金", "カード", "PayPay", "振込", "訪問集金", "その他"] },
+      { key: "paymentMethods", label: "支払い方法 (3 つまで)", type: "multi", options: [...PAYMENT_OPTIONS], wide: true },
       { key: "paymentNote", label: "支払いの補足 (VISA など)", type: "text" },
     ],
     tables: [HW_ITEM_TABLE],
@@ -123,7 +123,7 @@ export const CAPTURE_LAYOUT: Record<DocumentKind, KindLayout> = {
       { key: "tax", label: "消費税", type: "money" },
       { key: "total", label: "合計", type: "money" },
       { key: "note", label: "備考", type: "textarea", wide: true, heading: "備考欄以下 (現場情報・引継ぎ事項。受注・施工担当者に引き継ぎます)" },
-      ...SITE_FIELDS.filter((f) => !["pickupAt", "deliveryAt", "paymentMethod", "paymentNote", "remarks"].includes(f.key)).map((f) => ({ key: f.key, label: f.label, type: f.type as FieldType, options: f.options, wide: f.wide })),
+      ...SITE_FIELDS.filter((f) => !["pickupAt", "deliveryAt", "paymentMethods", "paymentNote", "remarks"].includes(f.key)).map((f) => ({ key: f.key, label: f.label, type: f.type as FieldType, options: f.options, wide: f.wide })),
     ],
   },
   drawing: {

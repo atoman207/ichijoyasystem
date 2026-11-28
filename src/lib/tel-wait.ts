@@ -43,7 +43,7 @@ export function isTelWaitQuote(q: Quote, orderedQuoteIds: ReadonlySet<string>): 
 export function telWaitRows(db: Pick<Database, "quotes" | "orders" | "inquiries" | "customers" | "commLogs">, map: CaseMap, today: string): TelWaitRow[] {
   const ordered = new Set(db.orders.map((o) => o.quoteId).filter((x): x is string => Boolean(x)));
   const customers = new Map(db.customers.map((c) => [c.id, c]));
-  const candidates = db.quotes.filter((q) => isTelWaitQuote(q, ordered));
+  const candidates = db.quotes.filter((q) => !q.deleted && isTelWaitQuote(q, ordered));
   const byCase = new Map<string, Quote[]>();
   const rows: TelWaitRow[] = [];
   for (const q of candidates) {

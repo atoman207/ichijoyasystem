@@ -4,7 +4,7 @@ import { Globe, Plus, Settings2, TriangleAlert } from "lucide-react";
 import type { ScheduleEvent } from "@/lib/db/types";
 import { SHEET_ITEMS, SHEET_ITEM_LABEL, hasCols, itemTotal, perEventKindsLabel, sheetNum, workloadFormula, type DayLoadSettings, type SheetBand, type SheetCols, type SheetRow, type SheetSide, type StoreSheet } from "@/lib/day-sheet";
 import { KindMark, shortName } from "./parts";
-import { eventHref, titleOf, type CalendarContext } from "./CalendarViews";
+import { eventHref, titleOf, type CalendarContext, CaseMarks } from "./CalendarViews";
 import { timeLabel } from "@/lib/calendar";
 import { setDayCarry } from "@/lib/actions/day-load";
 import { Button, Input } from "@/components/ui";
@@ -163,6 +163,9 @@ function SideTable({ side, rows, totals, ctx, set }: { side: SheetSide; rows: Sh
                         <Link href={eventHref(e)} data-ev={e.id} title={rowLabel(ctx, r)} aria-label={rowLabel(ctx, r)} className={clsx("font-medium text-ink hover:underline", r.hold && "border-b border-dashed border-ink-3")}>
                           {r.site}
                         </Link>
+                        <span className="ml-1 inline-flex gap-0.5 align-middle">
+                          <CaseMarks e={e} ctx={ctx} />
+                        </span>
                       </td>
                       <td className="px-1 py-1">
                         <Link href={eventHref(e)} data-ev={e.id} tabIndex={-1} aria-hidden>
@@ -231,6 +234,7 @@ function SideTable({ side, rows, totals, ctx, set }: { side: SheetSide; rows: Sh
                           {r.town ? `（${r.town}）` : ""}
                           {r.site}
                         </span>
+                        <CaseMarks e={e} ctx={ctx} />
                       </Link>
                       {(work || r.remark || names.length > 0) && (
                         <p className="mt-0.5 pl-12 text-[11px] leading-snug text-ink-2">

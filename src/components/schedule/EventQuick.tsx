@@ -22,6 +22,7 @@ import { KINDS_BY_GROUP, KindMark, kindLabel } from "./parts";
 import type { EventQuickData, QuickMap, QuickStaff } from "./quick-types";
 import { CaseWorkSection } from "./CaseWork";
 import { StaffFace } from "./StaffFace";
+import { CaseSitePanel } from "./CaseSitePanel";
 
 /**
  * 予定表で予定を押したときの小さな画面 (お客様のご要望 2026-11-24「■3」「■4」、追加「②」「⑥」「⑦」「⑧」)
@@ -667,8 +668,10 @@ function QuickBody({ data, returnTo, onOpenEvent, onReload }: { data: EventQuick
         <PairRow data={data} returnTo={returnTo} onOpenEvent={onOpenEvent} />
       </div>
 
+      {/* 追加問い合わせ・現場情報は作業内容のすぐ下 (お客様のご要望 2026-11-28「■4」「■5」) */}
+      {data.site && <CaseSitePanel site={data.site} returnTo={reopenHref(returnTo, data.id)} />}
       <CustomerBlock data={data} />
-      {data.caseWork && <CaseWorkSection work={data.caseWork} eventId={data.id} returnTo={returnTo} onReload={onReload} />}
+      {data.caseWork && <CaseWorkSection work={data.caseWork} order={data.site?.order} eventId={data.id} returnTo={returnTo} onReload={onReload} />}
       <CaseEditSection data={data} returnTo={returnTo} />
 
       {!data.canEdit ? (
@@ -1136,8 +1139,14 @@ function CaseEditSection({ data, returnTo }: { data: EventQuickData; returnTo: s
               <p className="mb-2 text-[11px] leading-relaxed text-ink-2">
                 いまのお客様: {ce.relink.current ?? "(未登録)"}。正しいお客様を検索して「付け替える」を押すと、この案件の問い合わせ・見積・受注・予定・資料をすべてまとめて、内容はそのままで紐付け先だけが変わります。
               </p>
+              {ce.relink.approval && <p className="mb-2 text-[11px] font-medium text-warn-ink">見積・受注のある案件など、付け替えは{ce.relink.approval}の承認のあとに反映します。</p>}
               <CaseCustomerSearch action={relinkCase.bind(null, ce.caseId!)} returnTo={returnTo} />
             </>
+          )}
+          {ce.relink.caseHref && (
+            <Link href={ce.relink.caseHref} className="mt-2 inline-flex text-[11px] text-critical-ink hover:underline">
+              誤って登録した案件は、案件の画面の「この案件を削除」から削除できます
+            </Link>
           )}
         </Disclosure>
       )}

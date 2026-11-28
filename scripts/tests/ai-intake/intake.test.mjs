@@ -140,7 +140,7 @@ eq(I.domesticPhone("123"), undefined, "桁の足りない値は電話番号に�
   });
   eq(input.source, "ai_chat", "本文の type=chat → AI テキスト相談");
   eq(input.name, "統合 太郎", "customer.お名前 (入れ子・日本語)");
-  eq(input.kana, "とうごう たろう", "ふりがな");
+  eq(input.kana, "トウゴウ タロウ", "ふりがな (カタカナにそろえる。2026-11-28「■6」)");
   eq(input.email, "taro@example.jp", "メール");
   eq(input.postalCode, "861-1102", "郵便番号");
   ok(input.transcript?.startsWith("お客様: 網戸の張替え") && input.transcript.includes("AI: 承知しました"), "会話の配列をお客様 / AI の行にする");
@@ -297,7 +297,7 @@ const reg = await act(admin, () => inquiryActions.registerCustomerFromInquiry(r1
 ok(reg.path === `/inquiries/${r14.inquiry.id}` && reg.msg?.includes("新しいお客様"), `顧客として登録 → 問い合わせの画面へ (${reg.msg ?? reg.err})`);
 const newCustId = db().inquiries.find((i) => i.id === r14.inquiry.id).customerId;
 const nc = db().customers.find((c) => c.id === newCustId);
-ok(nc && nc.name === "登録 十四" && nc.kana === "とうろく じゅうし" && nc.email === "j14@example.jp" && nc.postalCode === "861-1102" && nc.address === "熊本県合志市須屋 14" && nc.phone === "090-7777-0014", "名前・ふりがな・電話・メール・郵便番号・住所を AI 受付の項目から入れる");
+ok(nc && nc.name === "登録 十四" && nc.kana === "トウロク ジュウシ" && nc.email === "j14@example.jp" && nc.postalCode === "861-1102" && nc.address === "熊本県合志市須屋 14" && nc.phone === "090-7777-0014", "名前・ふりがな・電話・メール・郵便番号・住所を AI 受付の項目から入れる");
 eq(nc.firstContactChannel, "ai_phone", "最初の接点 = AI 電話受付");
 const l14 = db().commLogs.filter((c) => c.relatedId === r14.inquiry.id);
 ok(l14.length === 1 && l14[0].customerId === newCustId, "会話の記録が新しいお客様の履歴に移る (重ねない)");

@@ -6,6 +6,7 @@ import { policyReader } from "@/lib/access-policy";
 import { addressMatch, areaInAddress, nameMatch } from "@/lib/customer-match";
 import { isPlaceholderCustomer, placeholderMatches } from "@/lib/placeholder-match";
 import { isMediaKey } from "@/lib/media";
+import { kanaForSave } from "@/lib/kana";
 
 /**
  * 受付 (すべての問い合わせの共通の入口)
@@ -216,7 +217,7 @@ export function normalizeReception(raw: Record<string, unknown>): ReceptionField
     callType: isReceptionType(callType) ? callType : "",
     callTypeReason: str(raw.callTypeReason, 300),
     customerName: str(raw.customerName, 60).replace(/\s*(様|さま|殿)$/, ""),
-    kana: str(raw.kana, 60),
+    kana: kanaForSave(str(raw.kana, 60)),
     phone: str(raw.phone, 40),
     otherPhone: str(raw.otherPhone, 40),
     email: str(raw.email, 120),

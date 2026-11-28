@@ -130,7 +130,9 @@ create table if not exists inquiries (
   deleted jsonb,
   schedule_hold jsonb,
   site_address text,
-  case_id text
+  case_id text,
+  add_kind text,
+  site_info jsonb
 );
 comment on table inquiries is '問い合わせ';
 
@@ -183,6 +185,7 @@ create table if not exists quotes (
   tax_included boolean,
   tax_exempt boolean,
   site_info jsonb,
+  deleted jsonb,
   paper_no text,
   handed_over boolean,
   spec_status text,
@@ -227,6 +230,7 @@ create table if not exists orders (
   source_ref text,
   work_details text,
   site_info jsonb,
+  deleted jsonb,
   spec_status text,
   spec_note text,
   schedule_status text,
@@ -1930,6 +1934,8 @@ alter table inquiries add column if not exists deleted jsonb;
 alter table inquiries add column if not exists schedule_hold jsonb;
 alter table inquiries add column if not exists site_address text;
 alter table inquiries add column if not exists case_id text;
+alter table inquiries add column if not exists add_kind text;
+alter table inquiries add column if not exists site_info jsonb;
 alter table products add column if not exists category text not null;
 alter table products add column if not exists name text not null;
 alter table products add column if not exists grade text;
@@ -1970,6 +1976,7 @@ alter table quotes add column if not exists revisions jsonb;
 alter table quotes add column if not exists tax_included boolean;
 alter table quotes add column if not exists tax_exempt boolean;
 alter table quotes add column if not exists site_info jsonb;
+alter table quotes add column if not exists deleted jsonb;
 alter table quotes add column if not exists paper_no text;
 alter table quotes add column if not exists handed_over boolean;
 alter table quotes add column if not exists spec_status text;
@@ -2008,6 +2015,7 @@ alter table orders add column if not exists source text;
 alter table orders add column if not exists source_ref text;
 alter table orders add column if not exists work_details text;
 alter table orders add column if not exists site_info jsonb;
+alter table orders add column if not exists deleted jsonb;
 alter table orders add column if not exists spec_status text;
 alter table orders add column if not exists spec_note text;
 alter table orders add column if not exists schedule_status text;

@@ -166,6 +166,10 @@ export const TABLES: TableDef[] = [
       ["siteAddress", "text"],
       // 2026-11-26: ほかの案件に追加した問い合わせの案件 (その案件の最初の記録の ID。src/lib/case-group.ts)
       ["caseId", "text"],
+      // 2026-11-28: 進行中の案件への追加の問い合わせの種類 (note / change / schedule / extra。src/lib/case-additions.ts)
+      ["addKind", "text"],
+      // 2026-11-28: 見積の前の案件の現場情報 (荷物・支払い方法など。src/lib/case-panel.ts)
+      ["siteInfo", "jsonb"],
     ],
     orderBy: ["received_at"],
     indexes: [["store_id"], ["status"], ["customer_id"]],
@@ -226,6 +230,8 @@ export const TABLES: TableDef[] = [
       ["taxIncluded", "boolean"],
       ["taxExempt", "boolean"],
       ["siteInfo", "jsonb"],
+      // 2026-11-28: 案件の削除 (誤って登録した案件。記録は残し、一覧・集計に出さない。src/lib/case-delete.ts)
+      ["deleted", "jsonb"],
       ["paperNo", "text"],
       ["handedOver", "boolean"],
       ["specStatus", "text"],
@@ -279,6 +285,8 @@ export const TABLES: TableDef[] = [
       // Phase 3: 施工内容 (見積から引き継ぎ、受注・施工の画面で変更できる)
       ["workDetails", "text"],
       ["siteInfo", "jsonb"],
+      // 2026-11-28: 案件の削除 (誤って登録した案件。記録は残し、一覧・集計に出さない。src/lib/case-delete.ts)
+      ["deleted", "jsonb"],
       ["specStatus", "text"],
       ["specNote", "text"],
       ["scheduleStatus", "text"],

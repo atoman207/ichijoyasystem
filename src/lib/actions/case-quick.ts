@@ -13,7 +13,10 @@ import { dueAtFrom } from "@/lib/inquiry-flow";
 import { taskNotices } from "@/lib/notify/events";
 import { sendAndRecord } from "@/lib/notify/send";
 import { caseChainOf } from "@/lib/case-store";
-import { canLinkToCustomer, moveWholeCaseToCustomer, wholeCaseOf, wholeCaseRelinkBlocker } from "@/lib/customer-link";
+import { approverRole } from "@/lib/auth/permissions";
+import { canLinkToCustomer, isPlaceholderCustomer, moveWholeCaseToCustomer, wholeCaseOf, wholeCaseRelinkBlocker } from "@/lib/customer-link";
+import { caseChangeRule } from "@/lib/case-delete";
+import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { completedCaseLock, completedLockMessage } from "@/lib/case-access";
 import { addChangeNotice, caseTarget } from "@/lib/change-notices";
 import { syncOrderEvent } from "@/lib/db/schedule";
@@ -47,6 +50,7 @@ export async function relinkCase(caseId: string, formData: FormData) {
   const customerId = str(formData, "customerId");
   if (!customerId) fail(ret, "付け替える先のお客様を選んでください。");
   let message = "";
+  let approvalId = "";
   await mutate((db) => {
     const w = wholeCaseOf(db, caseId);
     if (!w) fail(ret, "案件が見つかりません。");
@@ -63,13 +67,27 @@ export async function relinkCase(caseId: string, formData: FormData) {
     if (!canLinkToCustomer(db, user, to)) fail(ret, "このお客様は閲覧の範囲の外のため付け替えられません。店舗または本部に依頼してください。");
     if (w.fromId === to.id) fail(ret, `すでに ${to.name} 様の案件です。`);
     const from = w.fromId ? db.customers.find((c) => c.id === w.fromId) : undefined;
-    const r = moveWholeCaseToCustomer(db, w, to, user.id);
     const fromText = from ? `${from.name} 様 (${from.code})` : "(未登録)";
+    // 付け替えの決まり (お客様のご要望 2026-11-28「■1」。src/lib/case-delete.ts の caseChangeRule): 見積・受注のある案件は管理者の承認、
+    // 問い合わせだけの案件は店長は承認なし・一般社員は店長の承認。予定表から仮に登録したお客様からの紐付けは紐付け間違いの修正ではないので承認なし
+    const rule = !from || isPlaceholderCustomer(from) ? ({ mode: "direct" } as const) : caseChangeRule(user, w.storeId, w.quotes.length + w.orders.length > 0);
+    if (rule.mode === "denied") fail(ret, rule.reason);
+    if (rule.mode === "approval") {
+      if (db.approvals.some((a) => a.type === "case_relink" && a.targetId === w.caseId && a.status === "pending")) fail(ret, "この案件はすでにお客様の付け替えを申請しています (承認待ち)。");
+      const role = rule.role === "admin" ? "admin" : approverRole(db.users, w.storeId, false, user.id);
+      approvalId = newId("ap");
+      db.approvals.push({ id: approvalId, type: "case_relink", targetId: w.caseId, title: `案件 ${w.number} のお客様: ${from?.name ?? "-"} 様 → ${to.name} 様`, amount: 0, storeId: w.storeId as StoreId, requestedBy: user.id, requiredRole: role, status: "pending", requestComment: str(formData, "reason") || undefined, createdAt: nowIso(), changes: [{ field: "customerId", before: w.fromId ?? null, after: to.id }, { field: "scope", before: null, after: "case" }] });
+      addAudit(db, { userId: user.id, action: "submit", entity: w.orders[0] ? "order" : w.quotes[0] ? "quote" : "inquiry", entityId: w.caseId, entityLabel: w.number, summary: `案件 ${w.number} のお客様の付け替えを申請 (${fromText} → ${to.name} 様 (${to.code}))`, storeId: w.storeId });
+      message = `案件 ${w.number} のお客様の付け替え (${fromText} → ${to.name} 様) を${role === "admin" ? "管理者" : "店長"}へ申請しました。承認されると付け替わります。`;
+      return;
+    }
+    const r = moveWholeCaseToCustomer(db, w, to, user.id);
     for (const o of w.orders) o.progressNotes.push({ id: newId("pn"), at: nowIso(), userId: user.id, kind: "change", body: `お客様を付け替え: ${fromText} → ${to.name} 様 (${to.code})` });
     addChangeNotice(db, user.id, caseTarget(db, w.caseId), "お客様の付け替え", [{ label: "お客様", before: fromText, after: `${to.name} 様 (${to.code})` }]);
     const parts = [w.inquiries.length && `問い合わせ ${w.inquiries.length} 件`, w.quotes.length && `見積 ${w.quotes.length} 件`, w.orders.length && `受注 ${w.orders.length} 件`, r.events && `予定 ${r.events} 件`].filter(Boolean).join("・");
     message = `案件 ${w.number} を ${to.name} 様に付け替えました (${parts})。問い合わせ・見積・受注・予定の内容はそのままです。${r.removed ? `仮の顧客 (${r.removed.code}) は記録がなくなったため削除しました。` : ""}`;
   });
+  if (approvalId) await notifyNewApprovals([approvalId], user.id);
   revalidatePath("/", "layout");
   redirect(withMsg(ret, message));
 }

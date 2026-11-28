@@ -29,6 +29,9 @@ import { ScheduleFinder } from "@/components/schedule/ScheduleFinder";
 import { DaySheetView } from "@/components/schedule/DaySheet";
 import { buildStoreSheet, carrySeries, carryStart, readDayLoadSettings, storeLoadOf, type CarryIn, type DayLoad, type StoreSheet } from "@/lib/day-sheet";
 import { isClosedDay } from "@/lib/schedule-capacity";
+import { scheduleCaseIndex, unorderedHandovers } from "@/lib/case-panel";
+import { paymentShort } from "@/lib/site-info";
+import { scheduleHref } from "@/lib/schedule-find";
 
 type View = "month" | "week" | "staff" | "day" | "list";
 
@@ -173,7 +176,15 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
   );
   const carryOf = new Map<StoreId, Map<string, CarryIn>>(carryStores.map((id) => [id, carrySeries({ set: loadSet, storeId: id, from, to, loadOf: loadOfStore.get(id)! })]));
   const loadCache = new Map<string, DayLoad | undefined>();
+  // 案件の支払方法 (チップの「現・カ・商」) と受注の有無 (引取・納品の「未受注」。お客様のご要望 2026-11-28「■3」「■7」。src/lib/case-panel.ts)
+  const caseIx = scheduleCaseIndex(db);
+  const unordered = unorderedHandovers(db, { from: today, to: toDateKey(new Date(Date.parse(`${today}T00:00:00Z`) + 60 * 86400000)), storeId: storeFilter, index: caseIx });
   const ctx: CalendarContext = {
+    paymentOf: (e) => {
+      const p = caseIx(e)?.payments;
+      return p?.length ? paymentShort(p) : undefined;
+    },
+    unorderedOf: (e) => (e.kind === "pickup" || e.kind === "delivery") && Boolean(e.orderId || e.quoteId || e.inquiryId || e.customerId) && !caseIx(e)?.ordered,
     today,
     nowMinutes: now.getHours() * 60 + now.getMinutes(),
     stores: new Map(db.stores.map((s) => [s.id, s])),
@@ -311,6 +322,25 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
 
       {/* 予定表の検索と、場所からの候補日 (お客様のご要望 2026-11-25。src/lib/schedule-find.ts) */}
       <ScheduleFinder stores={db.stores.filter((s) => s.kind !== "hq").map((s) => ({ id: s.id, name: s.name }))} initialFind={sp.find} findCase={sp.findCase} />
+
+      {/* 受注の登録漏れ: 引取・納品の予定があるのに受注がない案件 (お客様のご要望 2026-11-28「■7」) */}
+      {unordered.length > 0 && (
+        <details className="mb-3 rounded-lg border border-critical/40 bg-critical-soft/40 px-3 py-2 text-xs text-critical-ink" data-testid="unordered-warning">
+          <summary className="cursor-pointer font-semibold">
+            ⚠ 受注が登録されていない引取・納品の予定が {unordered.length} 件あります (今日から 60 日。押すと一覧)。予定を押して「受注登録する」から登録してください
+          </summary>
+          <ul className="mt-1.5 grid grid-cols-1 gap-1 @xl:grid-cols-2 @4xl:grid-cols-3">
+            {unordered.slice(0, 60).map((e) => (
+              <li key={e.id}>
+                <Link href={scheduleHref(e)} className="hover:underline">
+                  {e.date.slice(5).replace("-", "/")} {SCHEDULE_KIND[e.kind].short} {labeler.label(e).text}
+                </Link>
+              </li>
+            ))}
+          </ul>
+          {unordered.length > 60 && <p className="mt-1 text-ink-2">ほか {unordered.length - 60} 件</p>}
+        </details>
+      )}
 
       {legacyOrders.length > 0 && (
         <p className="mb-3 rounded-lg bg-warn-soft px-3 py-2 text-xs text-warn-ink" data-testid="handover-legacy">

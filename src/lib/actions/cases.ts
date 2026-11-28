@@ -5,11 +5,14 @@ import { revalidatePath } from "next/cache";
 import { addAudit, mutate, newId, nextNumber, nowIso } from "@/lib/db/store";
 import type { Order, PaymentMethod, Quote, SiteInfo } from "@/lib/db/types";
 import { syncHandoverMemo } from "@/lib/db/schedule";
-import { canManageFinance, isManagerOrAbove } from "@/lib/auth/permissions";
+import { approverRole, canManageFinance, isManagerOrAbove } from "@/lib/auth/permissions";
+import { applyCaseDelete, caseChangeRule, caseDeletePlan, pendingCaseDelete } from "@/lib/case-delete";
+import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { PAYMENT_METHOD_LABEL } from "@/lib/constants";
 import { toDateKey } from "@/lib/format";
 import { netAmount } from "@/lib/quote-calc";
-import { siteInfoFromForm, siteInfoLines } from "@/lib/site-info";
+import { SITE_FIELDS, SITE_PANEL_KEYS, siteInfoFromForm, siteInfoLines, toSiteInfo } from "@/lib/site-info";
+import { caseSiteInfo, caseSiteRecords, siteTarget } from "@/lib/case-panel";
 import { PLANNED_PAYMENT_LABEL, caseIndex, orderCase } from "@/lib/case-status";
 import { postCash } from "@/lib/cashbook";
 import { completedCaseLock, completedLockMessage, quoteCompletedLock } from "@/lib/case-access";
@@ -56,6 +59,93 @@ export async function updateSiteInfo(target: "quote" | "order", id: string, form
   revalidatePath(back);
   revalidatePath("/cases");
   redirect(withMsg(back, "現場情報・引継ぎ事項を保存しました。変更は履歴に残り、施工の予定のメモにも反映されます。"));
+}
+
+/**
+ * 予定表の小さな画面の「現場情報」を直す (お客様のご要望 2026-11-28「■4」: 手書き見積書の読み取りを手で修正・追記)。
+ * recordId = 案件のどの記録でも。案件の現場情報 (受注 > 見積 > 問い合わせ。src/lib/case-panel.ts) を初期値に、画面の項目 (SITE_PANEL_KEYS) だけを置き換えて、
+ * 一番進んだ記録 (受注 → 見積 → 問い合わせ) に保存する。サイズ・襖紙・媒体・引取 / 納品日時はそのまま残す
+ */
+export async function saveCaseSiteInfo(recordId: string, formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), "/schedule");
+  let msg = "";
+  await mutate((db) => {
+    const r = caseSiteRecords(db, recordId);
+    const target = siteTarget(r);
+    if (!target) fail(back, "案件が見つかりません。");
+    assertCaseStore(user, target.rec.storeId, back);
+    if (target.type === "order") {
+      const lock = completedCaseLock(db, user, target.rec as Order);
+      if (lock.locked) fail(back, completedLockMessage(lock.reason));
+    }
+    const merged = caseSiteInfo(r);
+    const raw: Record<string, unknown> = { ...(merged ?? {}) };
+    delete raw.paymentMethod;
+    for (const f of SITE_FIELDS) {
+      if (!(SITE_PANEL_KEYS as readonly string[]).includes(f.key)) continue;
+      raw[f.key] = f.type === "multi" ? formData.getAll(`si_${f.key}`).map(String) : String(formData.get(`si_${f.key}`) ?? "");
+    }
+    const next = toSiteInfo(raw);
+    const before = new Map(siteInfoLines(target.rec.siteInfo ?? merged));
+    const after = new Map(siteInfoLines(next));
+    const labels = [...new Set([...before.keys(), ...after.keys()])].filter((k) => before.get(k) !== after.get(k));
+    if (!labels.length) fail(back, "変更はありませんでした。");
+    const now = nowIso();
+    target.rec.siteInfo = next ? ({ ...next, updatedBy: user.id, updatedAt: now } satisfies SiteInfo) : undefined;
+    target.rec.updatedAt = now;
+    if (target.type === "order") {
+      const o = target.rec as Order;
+      o.progressNotes.push({ id: newId("pn"), at: now, userId: user.id, kind: "change", body: `現場情報を変更 (${labels.join("・")})` });
+      syncHandoverMemo(db, o);
+    }
+    addAudit(db, { userId: user.id, action: "update", entity: target.type, entityId: target.rec.id, entityLabel: target.rec.number, summary: `現場情報を変更 (${labels.join("・")})`, storeId: target.rec.storeId, changes: labels.map((k) => ({ field: k, before: before.get(k) ?? "", after: after.get(k) ?? "" })) });
+    msg = `現場情報を保存しました (${labels.join("・")})。`;
+  });
+  revalidatePath("/schedule");
+  revalidatePath("/cases");
+  redirect(withMsg(back, msg));
+}
+
+/**
+ * 案件の削除 (お客様のご要望 2026-11-28「■1」。src/lib/case-delete.ts)。案件の画面の「この案件を削除」から (確認と理由つき)。
+ * 見積・受注のある案件は管理者の承認、問い合わせだけの案件は店長 (本部・管理者) はすぐに・一般社員は店長の承認。記録は残し、一覧・集計に出さない
+ */
+export async function deleteCase(recordId: string, formData: FormData) {
+  const user = await requireActionUser();
+  const ret = safeReturn(str(formData, "returnTo"), `/cases/${recordId}`);
+  const reason = [str(formData, "reasonChoice"), str(formData, "reason")].filter(Boolean).join(" / ").slice(0, 200);
+  if (!reason) fail(ret, "削除の理由を選んでください (例: 誤って登録)。");
+  let msg = "";
+  let approvalId = "";
+  let after = ret;
+  await mutate((db) => {
+    const plan = caseDeletePlan(db, recordId);
+    if (!plan) fail(ret, "案件が見つかりません。");
+    if (plan.blocker) fail(ret, plan.blocker);
+    const sales = plan.quotes.length + plan.orders.length > 0;
+    const rule = caseChangeRule(user, plan.storeId, sales);
+    if (rule.mode === "denied") fail(ret, rule.reason);
+    const now = nowIso();
+    const what = [plan.inquiries.length && `問い合わせ ${plan.inquiries.length} 件`, plan.quotes.length && `見積 ${plan.quotes.length} 件`, plan.orders.length && `受注 ${plan.orders.length} 件`, plan.events && `予定 ${plan.events} 件`].filter(Boolean).join("・");
+    if (rule.mode === "direct") {
+      applyCaseDelete(db, plan, { by: user.id, at: now, reason, actor: user.id }, (x) =>
+        addAudit(db, { userId: user.id, action: "delete", entity: x.entity, entityId: x.id, entityLabel: x.label, summary: `${x.summary} (理由: ${reason})`, storeId: x.storeId, changes: [{ field: "status", before: x.before, after: "削除済み" }] }),
+      );
+      msg = `案件 ${plan.number} を削除しました (${what})。一覧・集計には出ません。変更履歴に残ります。`;
+      after = plan.customerId ? `/customers/${plan.customerId}` : "/cases";
+      return;
+    }
+    if (pendingCaseDelete(db, plan.caseId)) fail(ret, "この案件はすでに削除を申請しています (承認待ち)。");
+    const role = rule.role === "admin" ? "admin" : approverRole(db.users, plan.storeId, false, user.id);
+    approvalId = newId("ap");
+    db.approvals.push({ id: approvalId, type: "case_delete", targetId: plan.caseId, title: `案件 ${plan.number} の削除 (${what})`, amount: 0, storeId: plan.storeId, requestedBy: user.id, requiredRole: role, status: "pending", requestComment: reason, createdAt: now });
+    addAudit(db, { userId: user.id, action: "submit", entity: plan.orders[0] ? "order" : plan.quotes[0] ? "quote" : "inquiry", entityId: plan.caseId, entityLabel: plan.number, summary: `案件 ${plan.number} の削除を申請 (${what} · 理由: ${reason})`, storeId: plan.storeId });
+    msg = `案件 ${plan.number} の削除を${role === "admin" ? "管理者" : "店長"}へ申請しました。承認されると削除されます。`;
+  });
+  if (approvalId) await notifyNewApprovals([approvalId], user.id);
+  revalidatePath("/", "layout");
+  redirect(withMsg(after, msg));
 }
 
 /* ------------------------------------------------------------------ */

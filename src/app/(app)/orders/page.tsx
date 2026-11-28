@@ -15,7 +15,8 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   const user = await requireUser();
   const db = getDb();
   const allStores = canSeeAllStores(user);
-  const scoped = scopeByStore(user, db.orders);
+  // 削除した案件の受注は出さない (src/lib/case-delete.ts)
+  const scoped = scopeByStore(user, db.orders.filter((o) => !o.deleted));
   const status = sp.status ?? "active";
   let rows = scoped;
   if (status === "active") rows = rows.filter((o) => ACTIVE.includes(o.status));

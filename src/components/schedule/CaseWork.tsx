@@ -3,7 +3,7 @@
 import { useRef, useState, useTransition, type ReactNode } from "react";
 import clsx from "clsx";
 import Link from "@/components/ui/Link";
-import { Camera, ClipboardCheck, FileImage, FileText, ImagePlus, Keyboard, LoaderCircle, Printer, Receipt as ReceiptIcon } from "lucide-react";
+import { Camera, CircleAlert, CircleCheck, ClipboardCheck, FileImage, FileText, ImagePlus, Keyboard, LoaderCircle, Printer, Receipt as ReceiptIcon } from "lucide-react";
 import { buttonClass } from "@/components/ui";
 import { captureCaseQuote } from "@/lib/actions/capture";
 import { setReceiptWanted } from "@/lib/actions/receipts";
@@ -14,7 +14,7 @@ import { AttachmentGallery } from "@/components/attachments/AttachmentGallery";
 import { ReceiptForm } from "@/components/finance/ReceiptForm";
 import { QuoteToOrderForm } from "./QuoteToOrderForm";
 import { PdfLink } from "@/components/features/PdfLink";
-import type { QuickWork } from "./quick-types";
+import type { CasePanel, QuickWork } from "./quick-types";
 import { reopenHref } from "@/lib/maps/links";
 
 /**
@@ -27,10 +27,12 @@ import { reopenHref } from "@/lib/maps/links";
 
 const yen = (n: number) => `¥${Math.round(n).toLocaleString("ja-JP")}`;
 
-function Block({ title, icon, children, testId, defaultOpen = false, badge }: { title: string; icon: ReactNode; children: ReactNode; testId?: string; defaultOpen?: boolean; badge?: ReactNode }) {
-  const [open, setOpen] = useState(defaultOpen);
+function Block({ title, icon, children, testId, defaultOpen = false, badge, open: openProp, onToggle, id }: { title: string; icon: ReactNode; children: ReactNode; testId?: string; defaultOpen?: boolean; badge?: ReactNode; open?: boolean; onToggle?: (open: boolean) => void; id?: string }) {
+  const [openState, setOpenState] = useState(defaultOpen);
+  const open = openProp ?? openState;
+  const setOpen = (f: (o: boolean) => boolean) => (onToggle ? onToggle(f(open)) : setOpenState(f));
   return (
-    <div className="border-t border-line first:border-t-0" data-testid={testId}>
+    <div className="border-t border-line first:border-t-0" data-testid={testId} id={id}>
       <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-semibold text-ink hover:bg-subtle/60">
         {icon}
         <span className="min-w-0 flex-1">{title}</span>
@@ -113,14 +115,23 @@ function CaptureQuote({ eventId, returnTo, capture }: { eventId: string; returnT
   );
 }
 
-export function CaseWorkSection({ work, eventId, returnTo: listReturn, onReload }: { work: QuickWork; eventId: string; returnTo: string; onReload: () => void }) {
+export function CaseWorkSection({ work, order, eventId, returnTo: listReturn, onReload }: { work: QuickWork; order?: CasePanel["order"]; eventId: string; returnTo: string; onReload: () => void }) {
   // 保存のあとは同じ予定の小さな画面を開き直す (結果 = 受注・領収書の印刷などをその場で続けられるように)
   const returnTo = reopenHref(listReturn, eventId);
   const t = work.toOrder;
   const docs = work.docs;
   const files = work.files;
+  const [orderOpen, setOrderOpen] = useState(false);
+  const ordered = order?.ordered ?? Boolean(work.order);
+  // 「受注登録する」: 見積があれば下の「受注にする」を開く、なければ手書きの見積書の撮影へ (お客様のご要望 2026-11-28「■7」)
+  const goOrder = () => {
+    if (t) {
+      setOrderOpen(true);
+      setTimeout(() => document.getElementById("case-to-order")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+    } else document.querySelector<HTMLElement>("[data-testid='case-capture']")?.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
   return (
-    <div className="mb-3 overflow-hidden rounded-xl border border-accent/30 bg-panel" data-testid="event-quick-work">
+    <div className="@container mb-3 overflow-hidden rounded-xl border border-accent/30 bg-panel" data-testid="event-quick-work">
       <div className="flex flex-wrap items-center gap-2 border-b border-line bg-accent-soft/40 px-3 py-1.5">
         <span className="text-xs font-semibold text-ink">この案件で</span>
         <span className="text-[11px] text-ink-3">{work.caseLabel}</span>
@@ -138,6 +149,80 @@ export function CaseWorkSection({ work, eventId, returnTo: listReturn, onReload 
         </span>
       </div>
 
+      {/* 受注済みか未受注か (お客様のご要望 2026-11-28「■7 受注登録漏れの防止」) */}
+      {ordered ? (
+        <p className="flex flex-wrap items-center gap-1.5 border-b border-line bg-good-soft/50 px-3 py-1.5 text-xs font-semibold text-good-ink" data-testid="case-ordered">
+          <CircleCheck className="h-4 w-4" aria-hidden />
+          受注済み {order?.number ?? work.order?.number}
+          {work.order?.status ? <span className="font-normal">({work.order.status})</span> : null}
+        </p>
+      ) : (
+        <div className="border-b border-critical/30 bg-critical-soft/40 px-3 py-2" data-testid="case-unordered">
+          <p className="flex flex-wrap items-center gap-1.5 text-sm font-bold text-critical-ink">
+            <CircleAlert className="h-4 w-4" aria-hidden />
+            未受注
+            {order?.warn && <span className="text-xs font-semibold">{order.warn}</span>}
+          </p>
+          {(t || work.capture) && (
+            <button type="button" onClick={goOrder} className={clsx(buttonClass("primary", "md"), "mt-1.5 w-full justify-center")} data-testid="case-order-now">
+              <ClipboardCheck />
+              受注登録する{t ? ` (${yen(t.total)})` : " (手書きの見積書を撮影して)"}
+            </button>
+          )}
+          {!t && work.capture && <p className="mt-1 text-[11px] text-ink-2">受注は見積から登録します。手書きの見積書を撮影すると、読み取った内容で見積を作り、そのまま受注 (引取・納品の日程つき) まで登録できます。</p>}
+          {work.orderBlocked && <p className="mt-1 text-[11px] text-ink-2">{work.orderBlocked}</p>}
+        </div>
+      )}
+
+      {/* 帳票 (見積書・納品書・売上確定・請求書発行) はいつも開いて上に (お客様のご要望 2026-11-28「■8」) */}
+      {docs && (docs.quote?.canPrint || docs.delivery?.canPrint || docs.invoice?.canPrint || docs.sales) && (
+        <div className="border-b border-line bg-accent-soft/20 px-3 py-2.5" data-testid="case-docs-main">
+          <p className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-ink">
+            <Printer className="h-4 w-4 text-accent" aria-hidden />
+            帳票
+          </p>
+          <div className="grid grid-cols-1 gap-2 @md:grid-cols-2">
+            {docs.sales && !docs.sales.confirmed && docs.sales.canUse && (
+              <Link href={`/orders/${docs.sales.orderId}/sales?returnTo=${encodeURIComponent(returnTo)}`} className={clsx(buttonClass("primary", "md"), "justify-center @md:col-span-2")} data-testid="case-sales">
+                <ClipboardCheck />
+                {docs.sales.batch || docs.invoice ? "売上確定" : "売上確定・請求書発行"} ({yen(docs.sales.total)})
+              </Link>
+            )}
+            {docs.invoice && docs.invoice.canPrint && (
+              <PdfLink href={`/api/pdf/invoices/${docs.invoice.id}`} returnTo={returnTo} className={clsx(buttonClass(docs.sales?.confirmed ? "primary" : "secondary", "md"), "justify-center")} testId="case-invoice">
+                <FileText />
+                請求書 {docs.invoice.number} {yen(docs.invoice.total)}
+              </PdfLink>
+            )}
+            {docs.quote && docs.quote.canPrint && (
+              <PdfLink href={`/api/pdf/quotes/${docs.quote.id}`} returnTo={returnTo} className={clsx(buttonClass("secondary", "md"), "justify-center")}>
+                <FileText />
+                見積書 {docs.quote.number}
+                {docs.quote.draft ? " (承認前)" : ""}
+              </PdfLink>
+            )}
+            {docs.delivery && docs.delivery.canPrint && (
+              <PdfLink href={`/api/pdf/delivery/${docs.delivery.orderId}`} returnTo={returnTo} className={clsx(buttonClass("secondary", "md"), "justify-center")} testId="case-delivery-note">
+                <FileText />
+                納品書
+              </PdfLink>
+            )}
+            {docs.sales?.confirmed && docs.sales.canUse && (
+              <Link href={`/orders/${docs.sales.orderId}/sales?returnTo=${encodeURIComponent(returnTo)}`} className={clsx(buttonClass("ghost", "sm"), "justify-center")} data-testid="case-sales-fix">
+                修正 (内容・金額・担当{docs.sales.posting ? "・ポスティング" : ""})
+              </Link>
+            )}
+          </div>
+          {docs.sales && !docs.sales.canUse && docs.sales.reason && <p className="mt-1 text-[11px] text-ink-3">{docs.sales.reason}</p>}
+          {docs.sales?.confirmed && docs.sales.batch && !docs.invoice && <p className="mt-1 text-[11px] text-ink-3">売上確定済み。まとめ請求のお客様のため、請求書は締め日にまとめて発行します。</p>}
+          {(docs.quote?.outputs || docs.invoice?.outputs || docs.delivery?.outputs) ? (
+            <p className="mt-1 text-[10px] text-ink-3">
+              出力の回数: {[docs.quote?.outputs ? `見積書 ${docs.quote.outputs}` : "", docs.delivery?.outputs ? `納品書 ${docs.delivery.outputs}` : "", docs.invoice?.outputs ? `請求書 ${docs.invoice.outputs}` : ""].filter(Boolean).join("・")} 回
+            </p>
+          ) : null}
+        </div>
+      )}
+
       {work.capture &&
         (work.capture.additional ? (
           // 見積・受注のある案件の別の見積 (追加工事・別の案)。いつもは閉じておく
@@ -150,11 +235,11 @@ export function CaseWorkSection({ work, eventId, returnTo: listReturn, onReload 
         ))}
 
       {t && (
-        <Block title={t.onsite ? "現場で受注にする (日程も一緒に登録)" : "受注にする (日程も一緒に登録)"} icon={<ClipboardCheck className="h-3.5 w-3.5 text-accent" aria-hidden />} testId="case-to-order" badge={<span className="text-[11px] font-normal text-ink-2 tnum">{yen(t.total)}</span>}>
+        <Block id="case-to-order" open={orderOpen} onToggle={setOrderOpen} title={t.onsite ? "現場で受注にする (日程も一緒に登録)" : "受注にする (日程も一緒に登録)"} icon={<ClipboardCheck className="h-3.5 w-3.5 text-accent" aria-hidden />} testId="case-to-order" badge={<span className="text-[11px] font-normal text-ink-2 tnum">{yen(t.total)}</span>}>
           <QuoteToOrderForm plan={t} returnTo={returnTo} />
         </Block>
       )}
-      {work.orderBlocked && <p className="border-t border-line px-3 py-2 text-[11px] text-ink-3">{work.orderBlocked}</p>}
+      {work.orderBlocked && ordered && <p className="border-t border-line px-3 py-2 text-[11px] text-ink-3">{work.orderBlocked}</p>}
 
       {files && (
         <Block title={`資料・写真 (図面・採寸図・施工前後)${files.items.length ? ` ${files.items.length + files.more} 件` : ""}`} icon={<ImagePlus className="h-3.5 w-3.5 text-accent" aria-hidden />} testId="case-files" defaultOpen>
@@ -170,47 +255,9 @@ export function CaseWorkSection({ work, eventId, returnTo: listReturn, onReload 
         </Block>
       )}
 
-      {docs && (
-        <Block title="帳票 (見積書・納品書・請求書・領収書)" icon={<Printer className="h-3.5 w-3.5 text-accent" aria-hidden />} testId="case-docs">
+      {docs && (docs.receipt || docs.batchHref) && (
+        <Block title="領収書・まとめて印刷" icon={<ReceiptIcon className="h-3.5 w-3.5 text-accent" aria-hidden />} testId="case-docs">
           <div className="space-y-2.5 text-xs">
-            <div className="flex flex-wrap gap-1.5">
-              {docs.quote && docs.quote.canPrint && (
-                <PdfLink href={`/api/pdf/quotes/${docs.quote.id}`} returnTo={returnTo} className={buttonClass("secondary", "sm")}>
-                  <FileText />
-                  見積書 {docs.quote.number}
-                  {docs.quote.draft ? " (承認前)" : ""}
-                  {docs.quote.outputs ? ` · 出力 ${docs.quote.outputs} 回` : ""}
-                </PdfLink>
-              )}
-              {docs.delivery && docs.delivery.canPrint && (
-                <PdfLink href={`/api/pdf/delivery/${docs.delivery.orderId}`} returnTo={returnTo} className={buttonClass("secondary", "sm")} testId="case-delivery-note">
-                  <FileText />
-                  納品書
-                  {docs.delivery.outputs ? ` · 出力 ${docs.delivery.outputs} 回` : ""}
-                </PdfLink>
-              )}
-              {docs.invoice && docs.invoice.canPrint && (
-                <PdfLink href={`/api/pdf/invoices/${docs.invoice.id}`} returnTo={returnTo} className={buttonClass(docs.sales?.confirmed ? "primary" : "secondary", "sm")} testId="case-invoice">
-                  <FileText />
-                  請求書 {docs.invoice.number} {yen(docs.invoice.total)}
-                  {docs.invoice.outputs ? ` · 出力 ${docs.invoice.outputs} 回` : ""}
-                </PdfLink>
-              )}
-              {/* 売上確定・請求書発行 (お客様のご要望 2026-11-27「■1」): 確定の前はこのボタン、確定のあとは「請求書」と「修正」 */}
-              {docs.sales && !docs.sales.confirmed && docs.sales.canUse && (
-                <Link href={`/orders/${docs.sales.orderId}/sales?returnTo=${encodeURIComponent(returnTo)}`} className={buttonClass("primary", "sm")} data-testid="case-sales">
-                  <ClipboardCheck />
-                  {docs.sales.batch || docs.invoice ? "売上確定" : "売上確定・請求書発行"} ({yen(docs.sales.total)})
-                </Link>
-              )}
-              {docs.sales?.confirmed && docs.sales.canUse && (
-                <Link href={`/orders/${docs.sales.orderId}/sales?returnTo=${encodeURIComponent(returnTo)}`} className={buttonClass("ghost", "sm")} data-testid="case-sales-fix">
-                  修正 (内容・金額・担当{docs.sales.posting ? "・ポスティング" : ""})
-                </Link>
-              )}
-            </div>
-            {docs.sales && !docs.sales.canUse && docs.sales.reason && <p className="text-[11px] text-ink-3">{docs.sales.reason}</p>}
-            {docs.sales?.confirmed && docs.sales.batch && !docs.invoice && <p className="text-[11px] text-ink-3">売上確定済み。まとめ請求のお客様のため、請求書は締め日にまとめて発行します。</p>}
             {docs.receipt && (
               <div className="space-y-1.5 rounded-lg border border-line p-2">
                 <div className="flex flex-wrap items-center gap-2">

@@ -280,8 +280,11 @@ section("6. 既存の案件に追加 (mergeInquiryIntoCase)・付け替えで案
   const ev = db().schedule.find((e) => e.id === "ev_cc_m");
   eq([ev.orderId, ev.quoteId, ev.inquiryId], ["o_cc_a", "q_cc_a", "inq_cc_m"], "予定は案件の受注・見積の予定にもする (問い合わせのつながりは残す)");
   ok(db().commLogs.some((c) => c.relatedType === "order" && c.relatedId === "o_cc_a" && c.subject.includes("INQ-CC-M")), "内容は案件のやりとりに残す");
-  // 付け替え: ほかのお客様にすると案件から外す
+  // 付け替え: ほかのお客様にすると案件から外す (一般社員は店長の承認になるため、管理者で。2026-11-28「■1」)
   r = await act(koshiStaff, () => IA.linkInquiryToCustomer("inq_cc_m", "cust_cc2", undefined, "inquiry"));
+  ok(/店長へ申請/.test(r.msg ?? "") && db().inquiries.find((i) => i.id === "inq_cc_m").customerId !== "cust_cc2", `一般社員の付け替えは店長の承認の申請 (${r.msg ?? r.err})`);
+  await store.mutate((x) => { x.approvals = x.approvals.filter((a) => !(a.type === "case_relink" && a.targetId === "inq_cc_m")); });
+  r = await act(admin, () => IA.linkInquiryToCustomer("inq_cc_m", "cust_cc2", undefined, "inquiry"));
   const moved = db().inquiries.find((i) => i.id === "inq_cc_m");
   ok(!r.err && moved.customerId === "cust_cc2" && !moved.caseId && /案件 INQ-CC-A/.test(r.msg ?? ""), `ほかのお客様に付け替えると、前のお客様の案件から外す (${r.msg ?? r.err})`);
   ok(db().auditLogs.some((l) => l.entity === "inquiry" && l.entityId === "inq_cc_m" && (l.changes ?? []).some((c) => c.field === "caseId" && c.after === null)), "変更履歴に案件から外したことを残す");

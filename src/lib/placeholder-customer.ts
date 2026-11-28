@@ -9,6 +9,7 @@ import { buildCaseMap } from "@/lib/case-group";
 import { addressParts, nameMatch } from "@/lib/customer-match";
 import { phoneDigits } from "@/lib/customer-contacts";
 import { townMatches } from "@/lib/placeholder-match";
+import { kanaForSave } from "@/lib/kana";
 
 /**
  * 予定表 (スプレッドシート) から取り込んだ案件の仮のお客様 (タグ「予定表から登録」。名字と地区だけ) を、見積の登録のときに決める
@@ -48,7 +49,7 @@ export function resolvePlaceholderCustomer(db: Database, user: User, f: Placehol
     if (!name) return { customerId: ph.id, error: "お名前を入れてください。" };
     const before: Pick<Customer, "name" | "kana" | "phone" | "address" | "postalCode" | "tags"> = { name: ph.name, kana: ph.kana, phone: ph.phone, address: ph.address, postalCode: ph.postalCode, tags: [...(ph.tags ?? [])] };
     ph.name = name;
-    const kana = clean(f.kana, 60);
+    const kana = kanaForSave(clean(f.kana, 60));
     if (kana) ph.kana = kana;
     const phone = clean(f.phone, 30);
     if (phone) ph.phone = domesticPhone(phone) ?? phone;
@@ -110,7 +111,7 @@ export function fillPlaceholderFromFields(db: Database, user: User, ph: Customer
   const before: Pick<Customer, "name" | "kana" | "phone" | "address" | "postalCode" | "tags"> = { name: ph.name, kana: ph.kana, phone: ph.phone, address: ph.address, postalCode: ph.postalCode, tags: [...(ph.tags ?? [])] };
   const name = clean(f.name, 60);
   if (name && squash(ph.name) && squash(name) !== squash(ph.name) && squash(name).startsWith(squash(ph.name))) ph.name = name;
-  const kana = clean(f.kana, 60);
+  const kana = kanaForSave(clean(f.kana, 60));
   if (kana && !ph.kana && nameMatch({ name: f.name, kana: f.kana }, ph)) ph.kana = kana;
   const phone = clean(f.phone, 30);
   if (phone && !ph.phone && phoneDigits(phone).length >= 9) ph.phone = domesticPhone(phone) ?? phone;

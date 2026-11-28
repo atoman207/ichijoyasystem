@@ -6,6 +6,7 @@ import { candidateLabel, findDuplicateCustomers, needsConfirmation, normName } f
 import { IMPORT_MAX_ROWS, IMPORT_SPEC, mapHeaders, type ImportTarget } from "@/lib/data-io-spec";
 import { toDateKey } from "@/lib/format";
 import { SheetAccessError, readSheetCsv, serviceAccount } from "@/lib/google/sheets";
+import { kanaForSave } from "@/lib/kana";
 
 /* ================================================================== */
 /* 書き出し (CSV の行)                                                    */
@@ -263,7 +264,7 @@ function importCustomers(db: Database, user: User, body: string[][], idx: Record
 
     if (!name) return add({ row, status: "error", label, message: "氏名・会社名が空欄です。" });
     if (!storeId) return add({ row, status: "error", label, message: "担当店舗が空欄です (新規登録には必要です)。" });
-    const input = { name, kana: get("kana"), phone: get("phone"), email, postalCode: get("postalCode"), address: get("address") };
+    const input = { name, kana: kanaForSave(get("kana")), phone: get("phone"), email, postalCode: get("postalCode"), address: get("address") };
     const dup = findDuplicateCustomers({ customers: [...db.customers, ...pending] }, input);
     if (needsConfirmation(dup) && !opts.allowDuplicates) {
       return add({ row, status: "duplicate", label: name, message: `既存の顧客と重複の可能性: ${candidateLabel(dup)} (${[...dup.high, ...dup.check][0].reasons.join("・")})` });

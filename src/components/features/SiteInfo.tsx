@@ -1,55 +1,11 @@
 import type { SiteInfo } from "@/lib/db/types";
-import { SITE_FIELDS, siteInfoLines } from "@/lib/site-info";
+import { siteInfoLines } from "@/lib/site-info";
+import { SiteInfoFields } from "./SiteInfoFields";
 import { fmtDateTime } from "@/lib/format";
 import { userName } from "@/lib/db/queries";
 import { Button, Card, CardHeader } from "@/components/ui";
 
-const chip = "inline-flex cursor-pointer items-center gap-1 rounded-full border border-line px-2.5 py-1 text-xs has-[:checked]:border-accent has-[:checked]:bg-accent-soft has-[:checked]:text-accent-ink";
-
-/** 現場情報・引継ぎ事項の入力欄 (si_<項目名>)。フォームの中に置く */
-export function SiteInfoFields({ value }: { value?: SiteInfo | Record<string, unknown> }) {
-  const v = (value ?? {}) as Record<string, unknown>;
-  return (
-    <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @4xl:grid-cols-3">
-      {SITE_FIELDS.map((f) => {
-        const name = `si_${f.key}`;
-        const cur = v[f.key];
-        const span = f.wide ? "@xl:col-span-2 @4xl:col-span-3" : "";
-        if (f.type === "multi") {
-          const sel = Array.isArray(cur) ? (cur as string[]) : [];
-          return (
-            <fieldset key={f.key} className={`min-w-0 ${span}`}>
-              <legend className="label">{f.label}</legend>
-              <div className="flex flex-wrap gap-1.5">
-                {(f.options ?? []).map((o) => (
-                  <label key={o} className={chip}>
-                    <input type="checkbox" name={name} value={o} defaultChecked={sel.includes(o)} className="sr-only" />
-                    {o}
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-          );
-        }
-        return (
-          <label key={f.key} className={`block min-w-0 ${span}`}>
-            <span className="label">{f.label}</span>
-            {f.type === "textarea" ? (
-              <textarea name={name} defaultValue={typeof cur === "string" ? cur : ""} rows={2} className="field min-h-[60px]" />
-            ) : f.type === "choice" ? (
-              <select name={name} defaultValue={typeof cur === "string" ? cur : ""} className="field">
-                <option value="">-</option>
-                {(f.options ?? []).map((o) => <option key={o} value={o}>{o}</option>)}
-              </select>
-            ) : (
-              <input name={name} defaultValue={cur === undefined || cur === null ? "" : String(cur)} inputMode={f.type === "number" ? "decimal" : undefined} className="field" />
-            )}
-          </label>
-        );
-      })}
-    </div>
-  );
-}
+export { SiteInfoFields };
 
 /** 現場情報・引継ぎ事項 (表示と編集) */
 export function SiteInfoCard({ info, action, returnTo, canEdit, description }: { info?: SiteInfo; action: (fd: FormData) => Promise<void>; returnTo: string; canEdit: boolean; description?: string }) {

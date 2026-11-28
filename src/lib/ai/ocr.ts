@@ -7,7 +7,8 @@ import { matchProduct } from "@/lib/product-match";
 import { miteKindOf } from "@/lib/line-kind";
 import { calcSheet } from "@/lib/quote-sheet-calc";
 import { COMMENT_TAGS, MEDIA_OPTIONS, PRIORITY_OPTIONS, normPostcardNo, tagComment } from "@/lib/survey";
-import { EQUIPMENT_OPTIONS, PAYMENT_OPTIONS, SITE_MEDIA_OPTIONS } from "@/lib/site-info";
+import { DOKO_OPTIONS, EQUIPMENT_OPTIONS, PAYMENT_OPTIONS, SITE_MEDIA_OPTIONS, paymentOption } from "@/lib/site-info";
+import { toKatakana } from "@/lib/kana";
 import { AiError, aiEnabled, generateJson, type AiPart } from "./provider";
 import { RECEPTION_SCHEMA } from "./reception";
 import { checkRows, hasRowContent, reconcileRows, retryInstruction } from "./ocr-rows";
@@ -106,7 +107,7 @@ const SCHEMAS: Record<DocumentKind, Schema> = {
   handwritten_quote: obj({
     paperNo: s("右上の No. (見積書の番号)"),
     quoteDate: s(`見積の${DATE} (R8 = 令和8年 = 2026年)`),
-    furigana: s("ふりがな"),
+    furigana: s("ふりがな (カタカナで書く)"),
     customerName: s("氏名 (「様」は除く)"),
     siteAddress: s("住所 (書かれたとおり。丸印・記号だけのときもそのまま)"),
     phone: s("Tel (電話番号。住所欄に書かれていてもここに)"),
@@ -115,7 +116,7 @@ const SCHEMAS: Record<DocumentKind, Schema> = {
     pickupAt: s("引取日時 (書かれたとおり。例: 11/21 8:00-8:30)"),
     deliveryAt: s("納品日時 (書かれたとおり。例: 畳翌日 11/26PM 襖・障子)"),
     totalTaxIncluded: n("税込合計金額 (訂正があれば訂正後の金額)"),
-    paymentMethod: ENUM(PAYMENT_OPTIONS, "支払い方法 (納品時) の○: 現金 / カード (マスター・VISA を含む) / PayPay / 振込 / 訪問集金 / その他"),
+    paymentMethods: arr({ type: "string", enum: [...PAYMENT_OPTIONS] }, "支払い方法 (納品時) の○。併用なら最大 3 つ (例: 現金・カード・商品券)。カード = マスター・VISA など、PayPay（電子決済）= PayPay・電子マネー、商品券 = プレミアム商品券など (欄外に書かれていることがある)、掛け（業者）= 業者の掛け払い。○がなければ空の配列"),
     paymentNote: s("支払い方法の補足 (VISA・マスター、その他の括弧内など)"),
     taxMode: ENUM(["税込", "税抜"], "小計欄の左の「税込 / 税抜」の○"),
     // 先に行を数えてから items を書かせる (行の読み落としを防ぐ。足りなければ読み直し・空の行で埋める = ocr-rows.ts)
@@ -142,7 +143,9 @@ const SCHEMAS: Record<DocumentKind, Schema> = {
     sizes: s("サイズの欄 (書かれたとおり)"),
     straw: ENUM(["A", "B"], "わら A/B の○"),
     material: ENUM(["A", "B"], "建材 A/B の○"),
-    equipment: arr({ type: "string", enum: [...EQUIPMENT_OPTIONS] }, "脚立・ローラー・ジャッキ・台車・ジン のうち○が付いたもの"),
+    doko: ENUM(DOKO_OPTIONS, "表替えのときの畳床の状態: わら A/B・建材 A/B のうち○が付いた 1 つ (ワラA / ワラB / 建材A / 建材B)"),
+    equipment: arr({ type: "string", enum: [...EQUIPMENT_OPTIONS] }, "脚立・ローラー・ジャッキ・台車・ジン のうち○が付いたもの・数が書いてあるもの"),
+    equipmentNote: s("道具の欄で数が書かれたもの (例: 脚立 2)・ほかに書かれた道具"),
     paperCurtain: s("紙カーテンの欄の書き込み"),
     carryOut: ENUM(["遠", "近"], "搬出 遠/近 の○"),
     rain: ENUM(["OK", "NG"], "雨天 OK・NG の○"),
@@ -500,9 +503,9 @@ function normalizeRows(raw: unknown, numberKeys: string[], requiredKey: string):
 
 const DATE_FIELDS = ["answeredOn", "quoteDate", "drawingDate", "documentDate", "workDate", "invoiceDate", "dueDate", "date", "contractDate"];
 const NUMBER_FIELDS = ["subtotal", "discount", "tax", "total", "taxAmount", "amount", "totalTaxIncluded", "spareTatami"];
-const HW_ENUMS: Record<string, readonly string[]> = { paymentMethod: PAYMENT_OPTIONS, taxMode: ["税込", "税抜"], oneOk: ["OK", "NG"], straw: ["A", "B"], material: ["A", "B"], carryOut: ["遠", "近"], rain: ["OK", "NG"] };
-const HW_LISTS: Record<string, readonly string[]> = { equipment: EQUIPMENT_OPTIONS, media: SITE_MEDIA_OPTIONS };
-const HW_LABEL: Record<string, string> = { items: "明細", title: "件名", paymentNote: "支払いの補足", discount: "値引き", otherNotes: "欄外の書き込み", mediaOther: "媒体 (その他)", paperCurtain: "紙カーテン", paperNo: "No.", quoteDate: "日付", furigana: "ふりがな", customerName: "氏名", siteAddress: "住所", phone: "Tel", staffName: "担当者", pickupAt: "引取日時", deliveryAt: "納品日時", totalTaxIncluded: "税込合計金額", paymentMethod: "支払い方法", taxMode: "税込/税抜", subtotal: "小計", tax: "消費税", total: "合計", note: "備考", baggage: "荷物", oneOk: "1人 OK/NG", spareTatami: "かえ畳", floor: "戸建て F", sizes: "サイズ", straw: "わら", material: "建材", equipment: "道具", carryOut: "搬出", rain: "雨天", media: "媒体", fusumaPaper: "襖紙" };
+const HW_ENUMS: Record<string, readonly string[]> = { doko: DOKO_OPTIONS, taxMode: ["税込", "税抜"], oneOk: ["OK", "NG"], straw: ["A", "B"], material: ["A", "B"], carryOut: ["遠", "近"], rain: ["OK", "NG"] };
+const HW_LISTS: Record<string, readonly string[]> = { equipment: EQUIPMENT_OPTIONS, media: SITE_MEDIA_OPTIONS, paymentMethods: PAYMENT_OPTIONS };
+const HW_LABEL: Record<string, string> = { items: "明細", title: "件名", paymentNote: "支払いの補足", discount: "値引き", otherNotes: "欄外の書き込み", mediaOther: "媒体 (その他)", paperCurtain: "紙カーテン", paperNo: "No.", quoteDate: "日付", furigana: "フリガナ", paymentMethods: "支払い方法", doko: "畳床の状態", equipmentNote: "道具の数", customerName: "氏名", siteAddress: "住所", phone: "Tel", staffName: "担当者", pickupAt: "引取日時", deliveryAt: "納品日時", totalTaxIncluded: "税込合計金額", paymentMethod: "支払い方法", taxMode: "税込/税抜", subtotal: "小計", tax: "消費税", total: "合計", note: "備考", baggage: "荷物", oneOk: "1人 OK/NG", spareTatami: "かえ畳", floor: "戸建て F", sizes: "サイズ", straw: "わら", material: "建材", equipment: "道具", carryOut: "搬出", rain: "雨天", media: "媒体", fusumaPaper: "襖紙" };
 const SCORE_FIELDS = ["phoneScore", "salesScore", "craftsmanScore", "finishScore"];
 const LIST_OPTIONS: Record<string, readonly string[]> = { priorityList: PRIORITY_OPTIONS, mediaList: MEDIA_OPTIONS, commentTags: COMMENT_TAGS };
 
@@ -547,11 +550,19 @@ export function normalizeExtracted(kind: DocumentKind, raw: Record<string, unkno
       const x = toNum(v);
       // 値引きは正の数 (AI が ▲ をマイナスにして返すことがある)
       if (x !== undefined) ex[k] = k === "discount" ? Math.abs(Math.round(x)) : Math.round(x);
+    } else if (kind === "handwritten_quote" && k === "paymentMethod") {
+      // 以前の読み取り (1 つだけ) → 支払い方法の一覧 (お客様のご要望 2026-11-28「■3」)
+      const p = paymentOption(String(v));
+      if (p && !raw.paymentMethods) ex.paymentMethods = [p];
     } else if (kind === "handwritten_quote" && HW_ENUMS[k]) {
       if (HW_ENUMS[k].includes(String(v))) ex[k] = v;
     } else if (kind === "handwritten_quote" && HW_LISTS[k]) {
-      const list = (Array.isArray(v) ? v : typeof v === "string" ? v.split(/[,、|]/) : []).map((x) => String(x).trim());
-      ex[k] = [...new Set(list.filter((x) => HW_LISTS[k].includes(x)))];
+      const list = (Array.isArray(v) ? v : typeof v === "string" ? v.split(/[,、|・]/) : []).map((x) => (k === "paymentMethods" ? paymentOption(String(x)) ?? "" : String(x).trim()));
+      ex[k] = [...new Set(list.filter((x) => HW_LISTS[k].includes(x)))].slice(0, k === "paymentMethods" ? 3 : 20);
+    } else if (k === "furigana" || k === "kana") {
+      // フリガナはカタカナにそろえる (お客様のご要望 2026-11-28「■6」)
+      const t = toKatakana(String(v)).trim();
+      if (t) ex[k] = t;
     } else if (k === "corrections") {
       ex.corrections = (Array.isArray(v) ? v : []).filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim().slice(0, 200));
     } else if (k === "uncertainFields") {
@@ -726,7 +737,7 @@ export function mockExtract(kind: DocumentKind, fileName: string, products: Prod
           title: `${main.name.replace("畳表替え ", "畳表替え (")}${main.name.startsWith("畳表替え ") ? ")" : ""} ${qty}畳`,
           pickupAt: `${addDays(today, 7).slice(5).replace("-", "/")} 8:30〜9:30`,
           deliveryAt: `${addDays(today, 9).slice(5).replace("-", "/")} PM`,
-          paymentMethod: "現金",
+          paymentMethods: ["現金"],
           taxMode: "税込",
           items,
           subtotal,

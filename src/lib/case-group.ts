@@ -68,8 +68,9 @@ export function buildCaseMap(db: Db): CaseMap {
     return g;
   };
   for (const i of db.inquiries) if (!i.deleted) group(root(i.id)).inquiries.push(i);
-  for (const q of db.quotes) group(root(q.id)).quotes.push(q);
-  for (const o of db.orders) group(root(o.id)).orders.push(o);
+  // 削除した案件の見積・受注 (src/lib/case-delete.ts) は案件に出さない
+  for (const q of db.quotes) if (!q.deleted) group(root(q.id)).quotes.push(q);
+  for (const o of db.orders) if (!o.deleted) group(root(o.id)).orders.push(o);
   for (const g of groups.values()) {
     g.inquiries.sort((a, b) => a.receivedAt.localeCompare(b.receivedAt));
     g.quotes.sort((a, b) => a.createdAt.localeCompare(b.createdAt));

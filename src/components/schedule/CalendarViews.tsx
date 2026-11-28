@@ -91,6 +91,10 @@ export interface CalendarContext {
   labelOf?: (e: ScheduleEvent) => string;
   /** 店舗を選んだときの日ごとの作業量と対応可能枚数 (src/lib/day-sheet.ts。週・月の日の見出しの「作業 18/22」) */
   loadOf?: (d: string) => DayLoad | undefined;
+  /** 案件の支払方法の短い表示 (例: 現・カ・商。src/lib/case-panel.ts。お客様のご要望 2026-11-28「■3」) */
+  paymentOf?: (e: ScheduleEvent) => string | undefined;
+  /** 受注のない案件の引取・納品の予定 (「未受注」の印。お客様のご要望 2026-11-28「■7」) */
+  unorderedOf?: (e: ScheduleEvent) => boolean;
 }
 
 /** 予定表に出す件名 (「引き取り」「納品」などの言葉は出さない。種類はアイコンと色で表す) */
@@ -198,6 +202,27 @@ function describe(ctx: CalendarContext, e: ScheduleEvent, day: string | undefine
     .join(" / ");
 }
 
+/** 案件の支払方法 (現・カ・商) と「未受注」の印 (お客様のご要望 2026-11-28「■3」「■7」) */
+export function CaseMarks({ e, ctx }: { e: ScheduleEvent; ctx: Pick<CalendarContext, "paymentOf" | "unorderedOf"> }) {
+  const pay = ctx.paymentOf?.(e);
+  const un = ctx.unorderedOf?.(e);
+  if (!pay && !un) return null;
+  return (
+    <>
+      {un && (
+        <span className="shrink-0 rounded bg-critical px-1 text-[9px] font-bold leading-tight text-white" title="受注が登録されていません">
+          未受注
+        </span>
+      )}
+      {pay && (
+        <span className="shrink-0 rounded border border-accent/40 bg-panel px-1 text-[10px] font-semibold leading-tight text-accent-ink" title={`支払方法: ${pay}`}>
+          {pay}
+        </span>
+      )}
+    </>
+  );
+}
+
 export function EventChip({ e, ctx, day, variant, personId }: { e: ScheduleEvent; ctx: CalendarContext; day?: string; variant: "month" | "week" | "staff"; personId?: string }) {
   const s = kindStyle(e.kind);
   const conflict = conflictOn(ctx, e, day, personId);
@@ -225,6 +250,7 @@ export function EventChip({ e, ctx, day, variant, personId }: { e: ScheduleEvent
         <TimeText e={e} text={shortTime(e)} className="px-0.5 font-medium" />
         <span className="min-w-0 truncate">{titleOf(ctx, e)}</span>
         <WorkTokens tokens={tokens} />
+        <CaseMarks e={e} ctx={ctx} />
         {variant === "month" && <StaffMarks ids={e.assigneeIds} ctx={ctx} max={3} size={15} className="ml-auto hidden @5xl:inline-flex" />}
         {conflict && <TriangleAlert className="ml-auto h-3 w-3 shrink-0 text-critical" aria-hidden />}
       </Link>
@@ -260,6 +286,11 @@ export function EventChip({ e, ctx, day, variant, personId }: { e: ScheduleEvent
       <span className="mt-0.5 block font-medium">
         <span className="line-clamp-2">{titleOf(ctx, e)}</span>
         {tokens?.length ? <WorkTokens tokens={tokens} className="mt-0.5 flex-wrap text-[12px]" multiline /> : null}
+        {ctx.paymentOf?.(e) || ctx.unorderedOf?.(e) ? (
+          <span className="mt-0.5 flex flex-wrap items-center gap-1">
+            <CaseMarks e={e} ctx={ctx} />
+          </span>
+        ) : null}
       </span>
       <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] text-ink-2">
         {e.companyWide && (
@@ -749,6 +780,7 @@ function DayBar({ e, ctx, day, userId, style }: { e: ScheduleEvent; ctx: Calenda
       <span className="shrink-0 font-medium text-ink-2 tnum">{dayTimeLabel(e, day)}</span>
       <span className="truncate">{titleOf(ctx, e)}</span>
       <WorkTokens tokens={ctx.workOf?.(e)} />
+      <CaseMarks e={e} ctx={ctx} />
       {conflict && <TriangleAlert className="h-3 w-3 shrink-0 text-critical" aria-hidden />}
     </Link>
   );

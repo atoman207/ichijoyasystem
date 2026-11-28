@@ -29,6 +29,9 @@ import { buildCaseMap } from "@/lib/case-group";
 import { withPostal } from "@/lib/postal/lookup";
 import type { MediaKey } from "@/lib/db/types";
 import { placeTextOrEmpty } from "@/lib/maps/address";
+import { kanaForSave } from "@/lib/kana";
+import { ADD_KIND, guessAddKind, parseAddKind } from "@/lib/case-additions";
+import { caseChangeRule } from "@/lib/case-delete";
 
 /** 媒体 (当社を知ったきっかけ) は必須。選択肢に「不明」がある */
 const MEDIA_REQUIRED = "媒体 (当社を知ったきっかけ) を選んでください。お客様に聞けなかったときは「不明」を選びます。";
@@ -176,8 +179,9 @@ export async function createInquiry(formData: FormData) {
       // 新規のお客様の住所 (問い合わせ一覧の住所・「顧客として登録する」に使う)
       intake: address && !customer ? { address } : undefined,
       siteAddress: siteAddress && siteAddress !== (customer?.address ?? address) ? siteAddress : undefined,
-      // 既存の案件に追加した問い合わせ (src/lib/case-group.ts)。問い合わせ一覧・案件の画面のどちらにも出る
-      ...(add ? { caseId: add.caseId } : {}),
+      // 既存の案件に追加した問い合わせ (src/lib/case-group.ts)。問い合わせ一覧・案件の画面のどちらにも出る。
+      // 追加の内容 (連絡・注意事項 / 施工内容の変更 / 日程の変更 / 別の日の追加工事。src/lib/case-additions.ts。お客様のご要望 2026-11-28「■5」)
+      ...(add ? { caseId: add.caseId, addKind: parseAddKind(str(formData, "addKind")) ?? guessAddKind(`${summary}\n${str(formData, "detail")}`) } : {}),
     };
     if (promotionId) {
       const promo = (db.promotions ?? []).find((p) => p.id === promotionId);
@@ -307,7 +311,7 @@ export async function registerCustomerFromInquiry(id: string, formData?: FormDat
       id: customerId,
       code: nextCustomerCode(db),
       name: inq.contactName,
-      kana: ik?.kana ?? "",
+      kana: kanaForSave(ik?.kana ?? ""),
       type: "individual",
       phone: inq.contactPhone ?? ik?.callbackPhone ?? ik?.phone ?? "",
       ...(ik?.email ? { email: ik.email } : {}),
@@ -347,6 +351,7 @@ export async function linkInquiryToCustomer(id: string, customerId: string, retu
   const back = safeReturn(returnTo ?? "", `/inquiries/${id}`);
   if (!customerId) fail(back, "お客様を選んでください。");
   let message = "";
+  let approvalId = "";
   await mutate((db) => {
     const inq = db.inquiries.find((x) => x.id === id);
     if (!inq) fail(back, "問い合わせが見つかりません。");
@@ -358,6 +363,26 @@ export async function linkInquiryToCustomer(id: string, customerId: string, retu
     if (inq.customerId) {
       const blocker = relinkBlocker(db, inq);
       if (blocker) fail(back, blocker);
+    }
+    // 付け替えの決まり (お客様のご要望 2026-11-28「■1」。src/lib/case-delete.ts の caseChangeRule): 見積・受注のある案件をまとめて付け替えるときは管理者の承認、
+    // 問い合わせだけのときは店長は承認なし・一般社員は店長の承認。はじめての紐付け・予定表から仮に登録したお客様からの紐付けは承認なし
+    const fromC0 = inq.customerId ? db.customers.find((x) => x.id === inq.customerId) : undefined;
+    if (fromC0 && !isPlaceholderCustomer(fromC0)) {
+      const w0 = scope === "case" ? wholeCaseOf(db, inq.id) : undefined;
+      const wide = Boolean(w0 && w0.inquiries.length + w0.quotes.length + w0.orders.length > 1);
+      const rule = caseChangeRule(user, inq.storeId, wide && w0!.quotes.length + w0!.orders.length > 0);
+      if (rule.mode === "denied") fail(back, rule.reason);
+      if (rule.mode === "approval") {
+        const targetId = wide ? w0!.caseId : inq.id;
+        if (db.approvals.some((a) => a.type === "case_relink" && a.targetId === targetId && a.status === "pending")) fail(back, "すでにお客様の付け替えを申請しています (承認待ち)。");
+        const role = rule.role === "admin" ? "admin" : approverRole(db.users, inq.storeId, false, user.id);
+        approvalId = newId("ap");
+        const label = wide ? `案件 ${w0!.number}` : `問い合わせ ${inq.number}`;
+        db.approvals.push({ id: approvalId, type: "case_relink", targetId, title: `${label} のお客様: ${fromC0.name} 様 → ${c.name} 様`, amount: 0, storeId: inq.storeId, requestedBy: user.id, requiredRole: role, status: "pending", createdAt: nowIso(), changes: [{ field: "customerId", before: fromC0.id, after: c.id }, { field: "scope", before: null, after: wide ? "case" : "inquiry" }] });
+        addAudit(db, { userId: user.id, action: "submit", entity: "inquiry", entityId: inq.id, entityLabel: inq.number, summary: `${label} のお客様の付け替えを申請 (${fromC0.code} ${fromC0.name} → ${c.code} ${c.name})`, storeId: inq.storeId });
+        message = `${label} のお客様の付け替え (${fromC0.name} 様 → ${c.name} 様) を${role === "admin" ? "管理者" : "店長"}へ申請しました。承認されると付け替わります。`;
+        return;
+      }
     }
     // ほかのお客様の案件に追加してあった問い合わせは、その案件から外す (付け替え先のお客様の案件ではないため。src/lib/customer-link.ts)
     const caseBefore = inq.caseId ?? null;
@@ -398,6 +423,7 @@ export async function linkInquiryToCustomer(id: string, customerId: string, retu
     const added = [inq.contactPhone, inq.intake?.phone, inq.intake?.callbackPhone].map((p) => addInquiryPhone(db, user, c, p, `問い合わせ ${inq.number} で聞いた番号`)).filter(Boolean);
     message = `問い合わせ ${inq.number} を ${c.name} 様に紐づけました。${added.length ? `電話番号 ${added.join("・")} をお客様の「ほかの電話番号」に追加しました。` : ""}${r.events ? `予定 ${r.events} 件もこのお客様の予定にしました。` : ""}${r.removed ? `予定表の取込で仮に作った顧客 (${r.removed.code}) は記録がなくなったため削除しました。` : ""}これまでの履歴とあわせて表示されます。${detachNote}`;
   });
+  if (approvalId) await notifyNewApprovals([approvalId], user.id);
   revalidatePath(`/inquiries/${id}`);
   revalidatePath(`/customers/${customerId}`);
   revalidatePath("/schedule");
@@ -698,3 +724,26 @@ export async function restoreDeletedInquiry(id: string) {
   revalidatePath("/inquiries");
   redirect(withMsg(back, "問い合わせを元に戻しました (あわせて削除した予定は戻りません)。"));
 }
+
+/** 進行中の案件に追加した問い合わせの種類を直す (予定表の小さな画面の「追加問い合わせ」。お客様のご要望 2026-11-28「■5」) */
+export async function setInquiryAddKind(inquiryId: string, formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), `/inquiries/${inquiryId}`);
+  const kind = parseAddKind(str(formData, "addKind"));
+  if (!kind) fail(back, "種類を選んでください。");
+  let number = "";
+  await mutate((db) => {
+    const inq = db.inquiries.find((x) => x.id === inquiryId);
+    if (!inq) fail(back, "問い合わせが見つかりません。");
+    assertCaseStore(user, inq.storeId, back);
+    const before = inq.addKind ?? null;
+    if (before === kind) fail(back, "変更はありませんでした。");
+    inq.addKind = kind;
+    inq.updatedAt = nowIso();
+    number = inq.number;
+    addAudit(db, { userId: user.id, action: "update", entity: "inquiry", entityId: inq.id, entityLabel: inq.number, summary: `追加の問い合わせの種類を「${ADD_KIND[kind].label}」に変更`, storeId: inq.storeId, changes: [{ field: "addKind", before, after: kind }] });
+  });
+  revalidatePath("/schedule");
+  redirect(withMsg(back, `問い合わせ ${number} を「${ADD_KIND[kind].label}」にしました。${kind === "schedule" ? "予定表の画面の「追加問い合わせ」には出しません。" : ""}`));
+}
+

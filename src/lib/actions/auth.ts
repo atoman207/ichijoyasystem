@@ -14,6 +14,7 @@ import { ROLE_LABEL } from "@/lib/constants";
 import type { Role, StoreId, User } from "@/lib/db/types";
 import crypto from "node:crypto";
 import { fail, isKeyOf, requireActionUser, str, withMsg } from "./guards";
+import { kanaForSave } from "@/lib/kana";
 
 export interface LoginState {
   error?: string;
@@ -205,7 +206,7 @@ export async function signup(_prev: SignupState, formData: FormData): Promise<Si
   if (recent.length >= SIGNUP_PER_IP) return { error: "短時間に申請が続いたため、受け付けを止めています。1 時間ほどしてから再度お試しください。" };
 
   const name = str(formData, "name").slice(0, 60);
-  const kana = str(formData, "kana").slice(0, 60);
+  const kana = kanaForSave(str(formData, "kana").slice(0, 60));
   const email = str(formData, "email").toLowerCase();
   const password = String(formData.get("password") ?? "");
   const role = str(formData, "role");

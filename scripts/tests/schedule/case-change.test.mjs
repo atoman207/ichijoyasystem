@@ -255,14 +255,20 @@ if (last) {
 
 /* ================================================================== */
 section("⑤ 紐付け間違いの修正 (見積・受注のあとも、内容はそのままにお客様だけ)");
+// 見積・受注のある案件の付け替えは管理者の承認 (お客様のご要望 2026-11-28「■1」)
 r = await act(staffUser, () => CQ.relinkCase("o_cc_a", form({ customerId: "c_cc_b", returnTo: ret })));
-eq([r.err, db().orders.find((x) => x.id === "o_cc_a").customerId, q().customerId, db().inquiries.find((x) => x.id === "inq_cc_a").customerId], [null, "c_cc_b", "c_cc_b", "c_cc_b"], `受注・見積・問い合わせをまとめて付け替える (${r.msg ?? r.err})`);
+const relinkAp = db().approvals.find((a) => a.type === "case_relink" && a.status === "pending" && a.targetId === "inq_cc_a");
+ok(/管理者へ申請/.test(r.msg ?? "") && relinkAp?.requiredRole === "admin" && db().orders.find((x) => x.id === "o_cc_a").customerId === "c_cc_a", `一般社員: 見積・受注のある案件は管理者の承認の申請になる (${r.msg ?? r.err})`);
+r = await act(manager, () => CQ.relinkCase("o_cc_a", form({ customerId: "c_cc_b", returnTo: ret })));
+ok(/すでに/.test(r.err ?? "") || /管理者へ申請/.test(r.msg ?? ""), `店長も見積・受注のある案件は管理者の承認 (${r.msg ?? r.err})`);
+r = await act(admin, () => AA.decideApproval(relinkAp.id, "approved", form({ returnTo: "/approvals" })));
+eq([r.err, db().orders.find((x) => x.id === "o_cc_a").customerId, q().customerId, db().inquiries.find((x) => x.id === "inq_cc_a").customerId], [null, "c_cc_b", "c_cc_b", "c_cc_b"], `管理者の承認で受注・見積・問い合わせをまとめて付け替える (${r.msg ?? r.err})`);
 ok(q().items.length === 1 && db().orders.find((x) => x.id === "o_cc_a").total === 72000, "明細・金額はそのまま");
 ok((db().changeNotices ?? []).some((n) => n.topic === "お客様の付け替え" && n.lines[0].before.includes("変更 太郎") && n.lines[0].after.includes("正しい 花子")), "お知らせ: お客様の変更前 → 変更後");
-r = await act(staffUser, () => CQ.relinkCase("o_cc_a", form({ customerId: "c_cc_b", returnTo: ret })));
+r = await act(admin, () => CQ.relinkCase("o_cc_a", form({ customerId: "c_cc_b", returnTo: ret })));
 ok(/すでに/.test(r.err ?? ""), "同じお客様には付け替えない");
 await store.mutate((x) => { x.invoices.push({ id: "inv_cc", number: "INV-CC-1", orderId: "o_cc_a", customerId: "c_cc_b", storeId: M, status: "issued", issueDate: now.slice(0, 10), dueDate: "2099-12-31", items: [], subtotal: 72000, tax: 0, total: 72000, paidAmount: 0, createdBy: admin.id, createdAt: now, updatedAt: now }); });
-r = await act(staffUser, () => CQ.relinkCase("o_cc_a", form({ customerId: "c_cc_a", returnTo: ret })));
+r = await act(admin, () => CQ.relinkCase("o_cc_a", form({ customerId: "c_cc_a", returnTo: ret })));
 ok(/請求書を発行済み/.test(r.err ?? ""), "請求書を発行した案件は付け替えない");
 await store.mutate((x) => { x.invoices = x.invoices.filter((i) => i.id !== "inv_cc"); });
 
@@ -288,20 +294,20 @@ const LINK = await imp("lib/customer-link.ts");
 const w = LINK.wholeCaseOf(db(), "o_cc_w");
 eq([w?.caseId, w?.inquiries.length, w?.quotes.length, w?.orders.length], ["inq_cc_w", 2, 2, 1], "受注の ID から案件のすべての記録 (追加の問い合わせ・受注にならなかった見積も。ほかのお客様の記録は除く)");
 await store.mutate((x) => { x.invoices.push({ id: "inv_cc_w", number: "INV-CC-W", orderId: "o_cc_w", customerId: "c_cc_w1", storeId: M, status: "issued", issueDate: now.slice(0, 10), dueDate: "2099-12-31", items: [], subtotal: 40000, tax: 0, total: 40000, paidAmount: 0, createdBy: admin.id, createdAt: now, updatedAt: now }); });
-r = await act(staffUser, () => CQ.relinkCase("q_cc_w2", form({ customerId: "c_cc_w2", returnTo: ret })));
+r = await act(admin, () => CQ.relinkCase("q_cc_w2", form({ customerId: "c_cc_w2", returnTo: ret })));
 ok(/請求書を発行済みの受注 \(O-CC-W\)/.test(r.err ?? "") && cust("q_cc_w2") === "c_cc_w1", `同じ案件のほかの受注に請求書があれば、どの記録からでも付け替えない (${r.err})`);
 await store.mutate((x) => { x.invoices = x.invoices.filter((i) => i.id !== "inv_cc_w"); });
-r = await act(staffUser, () => CQ.relinkCase("o_cc_w", form({ customerId: "c_cc_w2", returnTo: ret })));
+r = await act(admin, () => CQ.relinkCase("o_cc_w", form({ customerId: "c_cc_w2", returnTo: ret })));
 eq([r.err, ...["inq_cc_w", "inq_cc_w2", "q_cc_w1", "q_cc_w2", "o_cc_w"].map(cust)], [null, "c_cc_w2", "c_cc_w2", "c_cc_w2", "c_cc_w2", "c_cc_w2"], `受注の画面から: 案件のすべての問い合わせ・見積・受注を付け替える (${r.msg ?? r.err})`);
 eq(["ev_cc_w1", "ev_cc_w2", "ev_cc_w3"].map((id) => db().schedule.find((e) => e.id === id)?.customerId), ["c_cc_w2", "c_cc_w2", "c_cc_w2"], "受注にならなかった見積・追加の問い合わせ・受注の予定もすべて移す");
 eq(cust("o_cc_w9"), "c_cc_b", "案件にあるほかのお客様の記録は変えない");
 ok(/問い合わせ 2 件・見積 2 件・受注 1 件・予定 3 件/.test(r.msg ?? ""), `何を付け替えたかを知らせる (${r.msg})`);
 ok(db().quotes.some((x) => x.id === "q_cc_w2") && db().orders.find((x) => x.id === "o_cc_w")?.total === 40000, "案件は削除せず、見積・受注の内容はそのまま");
 // 案件の画面 (案件の ID) からも戻せる
-r = await act(staffUser, () => CQ.relinkCase("inq_cc_w", form({ customerId: "c_cc_w1", returnTo: "/cases/inq_cc_w" })));
+r = await act(admin, () => CQ.relinkCase("inq_cc_w", form({ customerId: "c_cc_w1", returnTo: "/cases/inq_cc_w" })));
 eq([r.err, ...["inq_cc_w", "inq_cc_w2", "q_cc_w1", "q_cc_w2", "o_cc_w"].map(cust)], [null, "c_cc_w1", "c_cc_w1", "c_cc_w1", "c_cc_w1", "c_cc_w1"], `案件の画面 (案件の ID) から付け替え直す (${r.msg ?? r.err})`);
 // 問い合わせの画面の「案件ごと」も同じ
-r = await act(manager, () => IA.linkInquiryFromForm(form({ inquiryId: "inq_cc_w", customerId: "c_cc_w2", scope: "case", returnTo: "/inquiries/inq_cc_w" })));
+r = await act(admin, () => IA.linkInquiryFromForm(form({ inquiryId: "inq_cc_w", customerId: "c_cc_w2", scope: "case", returnTo: "/inquiries/inq_cc_w" })));
 eq([r.err, ...["inq_cc_w", "inq_cc_w2", "q_cc_w2", "o_cc_w"].map(cust)], [null, "c_cc_w2", "c_cc_w2", "c_cc_w2", "c_cc_w2"], `問い合わせの画面 (案件ごと) も案件のすべての記録 (${r.msg ?? r.err})`);
 
 /* ================================================================== */

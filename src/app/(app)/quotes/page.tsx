@@ -13,7 +13,8 @@ export default async function QuotesPage({ searchParams }: { searchParams: Promi
   const user = await requireUser();
   const db = getDb();
   const allStores = canSeeAllStores(user);
-  const scoped = scopeByStore(user, db.quotes);
+  // 削除した案件の見積は出さない (src/lib/case-delete.ts)
+  const scoped = scopeByStore(user, db.quotes.filter((q) => !q.deleted));
   const status = sp.status as QuoteStatus | "open" | undefined;
   let rows = scoped;
   if (status === "open") rows = rows.filter((q) => ["draft", "pending_approval", "approved", "sent"].includes(q.status));

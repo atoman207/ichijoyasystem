@@ -217,7 +217,7 @@ export function ReceptionReview({
       )}
       <MatchPanel customers={customers} canCreateCustomer={canCreateCustomer} fields={fields} chosen={chosen} />
       {chosen && act === "inquiry" && caseOptions && (
-        <CaseChoice value={caseChoice} onChange={setCaseChoice} open={caseOptions.open} past={caseOptions.past} pastTotal={caseOptions.pastTotal} customerName={chosen.name} suggestedId={suggestedCaseId} step="②" />
+        <CaseChoice value={caseChoice} onChange={setCaseChoice} open={caseOptions.open} past={caseOptions.past} pastTotal={caseOptions.pastTotal} customerName={chosen.name} suggestedId={suggestedCaseId} step="②" kindText={`${fields.summary ?? ""}\n${fields.detail ?? ""}`} />
       )}
 
       {/* 受付の情報: 入口・媒体・担当店舗・担当者は、この画面で 1 回だけ選ぶ (お客様のご要望 2026-11-26「■2」)。問い合わせ・引き継ぎ・見積に引き継ぐ */}

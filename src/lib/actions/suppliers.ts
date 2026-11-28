@@ -8,6 +8,7 @@ import { canEditSuppliers } from "@/lib/auth/permissions";
 import { PURCHASE_PAY_METHOD_LABEL, SUPPLIER_KIND_LABEL } from "@/lib/constants";
 import { fieldLabel } from "@/lib/field-labels";
 import { choice, fail, numField, requireActionUser, str, withMsg } from "./guards";
+import { kanaForSave } from "@/lib/kana";
 
 const FIELDS: (keyof Supplier)[] = ["name", "kana", "kind", "category", "contactName", "phone", "fax", "email", "postalCode", "address", "paymentTerms", "closingDay", "payMonthOffset", "payDay", "bankInfo", "registrationNumber", "lineId", "chatworkRoomId", "notes", "active", "payMethod"];
 
@@ -35,7 +36,7 @@ function readSupplier(formData: FormData, back: string): Omit<Supplier, "id" | "
   if (room && !/^\d+$/.test(room)) fail(back, "Chatwork のルーム ID は数字です (ルームの URL の rid の後ろの数字)。");
   return {
     name: name.slice(0, 100),
-    kana: str(formData, "kana") || undefined,
+    kana: kanaForSave(str(formData, "kana")) || undefined,
     kind: choice(formData, "kind", SUPPLIER_KIND_LABEL, "supplier"),
     category: str(formData, "category") || "未分類",
     contactName: str(formData, "contactName") || undefined,

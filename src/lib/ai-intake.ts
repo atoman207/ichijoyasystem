@@ -7,6 +7,7 @@ import { SYSTEM_USER, buildInquiry } from "@/lib/notify/inbound";
 import { contactLabel, contactOfPhone, customerHasPhone } from "@/lib/customer-contacts";
 import { mapMediaText, readMediaRules } from "@/lib/media";
 import { areaStoreOf } from "@/lib/store-area";
+import { kanaForSave } from "@/lib/kana";
 
 /**
  * 既存の AI システム (AI テキスト相談・AI 音声相談・AI 電話受付) からの受付情報の取込
@@ -202,7 +203,7 @@ export function normalizeIntake(payload: Obj, sourceHint?: string): { input?: In
     externalId: text(pick(payload, ["externalId", "external_id", "id", "callId", "call_id", "callSid", "sessionId", "session_id", "conversationId", "conversation_id", "ticketId", "ticket_id", "uuid", "受付ID", "受付番号"]), 120),
     receivedAt: toIso(pick(payload, ["receivedAt", "received_at", "startedAt", "started_at", "startTime", "start_time", "timestamp", "createdAt", "created_at", "datetime", "time", "受付日時"])),
     name: text(pick(payload, ["name", "customerName", "customer_name", "callerName", "caller_name", "fullName", "full_name", "contactName", "氏名", "お名前", "名前"]), 60),
-    kana: text(pick(payload, ["kana", "furigana", "nameKana", "name_kana", "ふりがな", "フリガナ"]), 60),
+    kana: kanaForSave(text(pick(payload, ["kana", "furigana", "nameKana", "name_kana", "ふりがな", "フリガナ"]), 60)),
     phone: domesticPhone(phoneRaw),
     email: text(pick(payload, ["email", "mail", "emailAddress", "email_address", "メール", "メールアドレス"]), 120),
     postalCode: text(pick(payload, ["postalCode", "postal_code", "zip", "zipCode", "zip_code", "郵便番号"]), 10),

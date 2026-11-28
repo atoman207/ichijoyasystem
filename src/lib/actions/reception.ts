@@ -54,6 +54,7 @@ import {
 import { newReceptionDoc, providerLabel, pushReceptionDoc, receptionExtracted } from "@/lib/reception-docs";
 import { assertStore, choice, fail, requireActionUser, resolveStoreId, str, withErr, withMsg } from "./guards";
 import { placeTextOrEmpty } from "@/lib/maps/address";
+import { guessAddKind, parseAddKind } from "@/lib/case-additions";
 
 /**
  * 受付 (すべての問い合わせの共通の入口。src/lib/reception.ts)
@@ -640,8 +641,9 @@ export async function registerReception(formData: FormData) {
         sourceRef: `reception:${doc.id}`,
         // 施工現場の住所 (依頼主の住所と違うとき。お客様のご要望 2026-11-25「⑨」)
         siteAddress,
-        // 既存の案件に追加した問い合わせ (src/lib/case-group.ts)。問い合わせ一覧・案件の画面のどちらにも出る
-        ...(add ? { caseId: add.caseId } : {}),
+        // 既存の案件に追加した問い合わせ (src/lib/case-group.ts)。問い合わせ一覧・案件の画面のどちらにも出る。
+        // 追加の内容 (src/lib/case-additions.ts。お客様のご要望 2026-11-28「■5」): 日程の変更は予定表の画面の「追加問い合わせ」に出さない
+        ...(add ? { caseId: add.caseId, addKind: parseAddKind(str(formData, "addKind")) ?? guessAddKind(`${summary}\n${detail}`) } : {}),
       };
       const cleanIntake = Object.fromEntries(Object.entries(intake).filter(([, v]) => v !== undefined && v !== "")) as InquiryIntake;
       if (Object.keys(cleanIntake).length) inq.intake = cleanIntake;

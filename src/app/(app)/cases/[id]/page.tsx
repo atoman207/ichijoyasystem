@@ -29,6 +29,8 @@ import { formStores, formUsers } from "@/components/schedule/form-data";
 import { CaseCustomerSearch } from "@/components/features/LinkSearch";
 import { relinkCase } from "@/lib/actions/case-quick";
 import { wholeCaseOf, wholeCaseRelinkBlocker } from "@/lib/customer-link";
+import { caseChangeRule, caseDeletePlan } from "@/lib/case-delete";
+import { DeleteCaseCard } from "@/components/features/DeleteCaseCard";
 
 /**
  * 案件の画面 (お客様のご要望 2026-11-26「■4 顧客と案件の定義・管理イメージ」「■6 一つの案件に対する複数見積」)
@@ -42,7 +44,7 @@ export const dynamic = "force-dynamic";
 // 材料の発注の「手書きの発注一覧を撮影して読み取る」(AI) のため
 export const maxDuration = 60;
 
-const QUICK_KINDS: ScheduleKind[] = ["pickup", "delivery", "install", "reform", "site", "visit", "measure", "survey", "onsite_quote", "site_survey"];
+const QUICK_KINDS: ScheduleKind[] = ["pickup", "delivery", "install", "reform", "site", "visit", "measure", "survey", "onsite_quote", "site_survey", "purchase"];
 
 export default async function CasePage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string | undefined>> }) {
   const { id } = await params;
@@ -72,6 +74,10 @@ export default async function CasePage({ params, searchParams }: { params: Promi
   const whole = wholeCaseOf(db, caseId);
   const relinkLock = whole?.orders.map((o) => ({ o, l: completedCaseLock(db, user, o) })).find((x) => x.l.locked);
   const relinkBlocked = whole ? (relinkLock ? `${relinkLock.o.number}: ${completedLockMessage(relinkLock.l.reason)}` : wholeCaseRelinkBlocker(db, whole)) : "案件が見つかりません。";
+  // 案件の削除 (お客様のご要望 2026-11-28「■1」): 見積・受注のある案件は管理者の承認、問い合わせだけは店長はすぐに・一般社員は店長の承認
+  const delPlan = caseDeletePlan(db, caseId);
+  const delRule = delPlan ? caseChangeRule(user, delPlan.storeId, delPlan.quotes.length + delPlan.orders.length > 0) : undefined;
+  const relinkRule = whole ? caseChangeRule(user, whole.storeId, whole.quotes.length + whole.orders.length > 0) : undefined;
   const canRelink = Boolean(whole) && [...(whole?.inquiries ?? []), ...(whole?.quotes ?? []), ...(whole?.orders ?? [])].every((r) => canEditCaseStore(user, r.storeId));
   const returnTo = caseHref(caseId);
   const users = new Map(db.users.map((u) => [u.id, u]));
@@ -340,6 +346,17 @@ export default async function CasePage({ params, searchParams }: { params: Promi
           </Card>
           <CaseRequestsCard db={db} user={user} ids={[...memberIds]} caseId={anchor?.rec.id ?? caseId} storeId={s.storeId} returnTo={returnTo} />
           <CaseChangeHistory db={db} ids={[...memberIds]} />
+          {delPlan && delRule && delRule.mode !== "denied" && (
+            <DeleteCaseCard
+              caseId={caseId}
+              number={delPlan.number}
+              counts={{ inquiries: delPlan.inquiries.length, quotes: delPlan.quotes.length, orders: delPlan.orders.length, events: delPlan.events }}
+              mode={delRule.mode}
+              approver={delRule.mode === "approval" ? delRule.role : undefined}
+              blocker={delPlan.blocker}
+              returnTo={returnTo}
+            />
+          )}
         </div>
 
         <aside className="min-w-0 space-y-4">
@@ -376,6 +393,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
                   <div className="mt-2">
                     <p className="mb-2 text-[11px] text-ink-3">
                       別のお客様に紐付いているときは、正しいお客様を検索して「付け替える」を押してください。この案件の問い合わせ {whole?.inquiries.length ?? 0} 件・見積 {whole?.quotes.length ?? 0} 件・受注 {whole?.orders.length ?? 0} 件と予定・資料をまとめて、内容はそのままで紐付け先だけが変わります (案件は削除しません)。
+                      {relinkRule?.mode === "approval" ? ` 付け替えは${relinkRule.role === "admin" ? "管理者" : "店長"}の承認のあとに反映します。` : ""}
                     </p>
                     <CaseCustomerSearch action={relinkCase.bind(null, caseId)} returnTo={returnTo} />
                   </div>

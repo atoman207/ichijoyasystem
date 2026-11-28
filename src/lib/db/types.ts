@@ -252,6 +252,13 @@ export interface Inquiry {
   quoteId?: string;
   /** 案件 (お客様のご要望 2026-11-26「■4」)。ほかの案件に追加した記録だけ、その案件の最初の記録 (問い合わせ・見積・受注) の ID。空 = つながり (問い合わせ ← 見積 ← 受注) で決める。src/lib/case-group.ts */
   caseId?: string;
+  /**
+   * 進行中の案件に追加した問い合わせの種類 (お客様のご要望 2026-11-28「■5」。src/lib/case-additions.ts の ADD_KIND):
+   * note = 連絡・要望・注意事項 / change = 施工内容の追加・変更・一部キャンセル / schedule = 時間・日程の変更 (予定表の日時で対応。現場情報の「追加問い合わせ」に出さない) / extra = 別の日の追加工事
+   */
+  addKind?: "note" | "change" | "schedule" | "extra";
+  /** 現場情報 (見積の前の案件。予定表の小さな画面で入れた荷物・支払い方法など。見積・受注があればそちらを先に使う。src/lib/case-panel.ts) */
+  siteInfo?: SiteInfo;
   createdBy: string;
   updatedAt: string;
   area?: string;
@@ -413,8 +420,14 @@ export interface SiteInfo {
   pickupAt?: string;
   /** 納品日時 (例: 畳翌日 11/26PM 襖・障子) */
   deliveryAt?: string;
-  /** 支払い方法 (納品時) */
+  /** 支払い方法 (納品時)。以前の 1 つだけの登録。paymentMethods があれば その 1 つ目 */
   paymentMethod?: string;
+  /** 支払い方法 (併用は最大 3 つ。src/lib/site-info.ts の PAYMENT_OPTIONS。お客様のご要望 2026-11-28「■3」) */
+  paymentMethods?: string[];
+  /** 表替えのときの畳床の状態 (ワラA / ワラB / 建材A / 建材B。以前の straw・material から) */
+  doko?: string;
+  /** 道具の数・そのほかの道具 (例: 脚立 2) */
+  equipmentNote?: string;
   /** 支払い方法の補足 (VISA など) */
   paymentNote?: string;
   /** 備考 */
@@ -453,6 +466,8 @@ export interface SiteInfo {
 }
 
 export interface Quote {
+  /** 案件の削除 (誤って登録した案件。記録は残し、一覧・集計・案件の画面に出さない。受注は取消にする。src/lib/case-delete.ts) */
+  deleted?: CaseRecordDeleted;
   id: string;
   number: string;
   version: number;
@@ -551,6 +566,8 @@ export interface OrderAmounts {
 }
 
 export interface Order {
+  /** 案件の削除 (誤って登録した案件。記録は残し、一覧・集計・案件の画面に出さない。受注は取消にする。src/lib/case-delete.ts) */
+  deleted?: CaseRecordDeleted;
   id: string;
   number: string;
   /** 見積から受注した場合の見積 ID (売上台帳から移行した過去の受注にはない) */
@@ -908,6 +925,19 @@ export interface PurchaseInvoice {
   paidBy?: string;
 }
 
+/** 見積・受注の削除 (案件の削除。src/lib/case-delete.ts) */
+export interface CaseRecordDeleted {
+  at: string;
+  by: string;
+  approvedBy?: string;
+  approvalId?: string;
+  reason?: string;
+  /** 削除の前の状態 */
+  prevStatus: string;
+  /** 削除した案件 (最初の記録の ID) */
+  caseId: string;
+}
+
 export type ApprovalType =
   | "quote"
   | "quote_amend"
@@ -927,7 +957,11 @@ export type ApprovalType =
   /** 問い合わせの削除 (店舗スタッフの申請。所属店舗の店長が承認。店長以上は承認なしで削除。src/lib/inquiry-delete.ts) */
   | "inquiry_delete"
   /** 顧客の削除 (二重登録・誤って登録したお客様。店舗スタッフの申請。所属店舗の店長が承認。changes の mergeInto = 記録を移す統合先。src/lib/customer-delete.ts) */
-  | "customer_delete";
+  | "customer_delete"
+  /** 案件の削除 (お客様のご要望 2026-11-28「■1」: 見積・受注のある案件は管理者の承認、問い合わせだけの案件は店長は承認なし・一般社員は店長の承認。src/lib/case-delete.ts) */
+  | "case_delete"
+  /** 案件のお客様の付け替え (同じ決まり。changes の customerId = 付け替え先・scope = case / inquiry。src/lib/customer-link.ts) */
+  | "case_relink";
 
 /** returned = 差戻し (修正して再申請) / rejected = 却下 / cancelled = 取下げ */
 export type ApprovalStatus = "pending" | "approved" | "returned" | "rejected" | "cancelled";
@@ -1232,6 +1266,8 @@ export type ScheduleKind =
   | "visit"
   /** 現場管理 (工事・施工の現場の確認・立ち会い。お客様のご要望 2026-11-23「予定表のアイコン: 見積り・現場管理」) */
   | "site"
+  /** 発注 (材料・外注の発注の予定。お客様のご要望 2026-11-28「■2 予定表のアイコンに『発注』」) */
+  | "purchase"
   | "meeting"
   | "gathering"
   | "company"

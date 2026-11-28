@@ -18,6 +18,7 @@ import { contactLine, parseContacts } from "@/lib/customer-contacts";
 import { assertCaseStore, assertStore, choice, fail, requireActionUser, resolveStoreId, safeReturn, str, withMsg } from "./guards";
 import { propagateCustomerAddress } from "@/lib/maps/store";
 import { postalForSave } from "@/lib/postal/lookup";
+import { kanaForSave } from "@/lib/kana";
 
 function parseTags(s: string): string[] {
   return s.split(/[,、\s]+/).map((t) => t.trim()).filter(Boolean);
@@ -95,7 +96,7 @@ export async function createCustomer(formData: FormData) {
       id,
       code,
       name,
-      kana: str(formData, "kana"),
+      kana: kanaForSave(str(formData, "kana")),
       type: choice(formData, "type", ["individual", "corporate"] as const, "individual"),
       phone: str(formData, "phone"),
       email: str(formData, "email") || undefined,
@@ -147,7 +148,7 @@ export async function updateCustomer(id: string, formData: FormData) {
     const next: Customer = {
       ...c,
       name: str(formData, "name") || c.name,
-      kana: str(formData, "kana"),
+      kana: kanaForSave(str(formData, "kana")),
       type: choice(formData, "type", ["individual", "corporate"] as const, c.type),
       phone: str(formData, "phone"),
       email: str(formData, "email") || undefined,

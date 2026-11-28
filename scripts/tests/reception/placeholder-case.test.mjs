@@ -253,7 +253,7 @@ section("6. 仮のお客様に足す内容 (fillPlaceholderFromFields)");
     note = PC.fillPlaceholderFromFields(d, koshiStaff, ph, { name: "仮野 花子", kana: "かりの はなこ", address: "熊本県テスト郡テスト町みほん台4-5-6" });
   });
   const ph5 = db().customers.find((c) => c.id === "cust_ph5");
-  eq([ph5.name, ph5.kana, ph5.address, PM.isPlaceholderCustomer(ph5)], ["仮野 花子", "かりの はなこ", "熊本県テスト郡テスト町みほん台4-5-6", false], "仮の名字で始まる氏名・ふりがな・番地までの住所を足して正式なお客様に");
+  eq([ph5.name, ph5.kana, ph5.address, PM.isPlaceholderCustomer(ph5)], ["仮野 花子", "カリノ ハナコ", "熊本県テスト郡テスト町みほん台4-5-6", false], "仮の名字で始まる氏名・ふりがな (カタカナにそろえる。2026-11-28「■6」)・番地までの住所を足して正式なお客様に");
   ok(/正式なお客様/.test(note ?? ""), "知らせの文");
   await store.mutate((d) => {
     const ph = d.customers.find((c) => c.id === "cust_ph6");
