@@ -1,4 +1,5 @@
 import Link from "@/components/ui/Link";
+import { CashExtras } from "@/components/finance/CashExtras";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canEditCashEntry, canExportAccounting, canSeeAllStores } from "@/lib/auth/permissions";
@@ -36,7 +37,7 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
       <Flash msg={sp.msg} err={sp.err} />
       <PageHeader
         title="現金出納帳"
-        description="店舗の手元現金の入出金。現金の入金 (請求・集金)、現金の経費の精算、仕入の現金払いは自動で記帳されます。銀行への預け入れ・小口現金の補充などはここで記帳します"
+        description="店舗の手元現金の入出金。現金の入金 (請求・集金。現場で受け取った現金は店舗で確認したとき)、現金の経費の精算、仕入の現金払いは自動で記帳されます。銀行への預け入れ・小口現金の補充などはここで記帳します"
         actions={canExportAccounting(user) ? <LinkButton href={`/api/accounting?kind=cashbook&store=${storeId}&from=${month}-01&to=${month}-31`} variant="secondary" size="sm" download>この月の出納帳 (CSV)</LinkButton> : undefined}
       />
       <form method="get" className="mb-4 flex flex-wrap items-end gap-2">
@@ -62,6 +63,8 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
         <Stat label="月末の残高" value={yen(book.closing)} tone={book.closing < 0 ? "critical" : undefined} />
         <Stat label="今日の残高" value={yen(cashBalance(db.cashEntries, storeId, today))} />
       </div>
+      {/* 店舗での確認待ちの現金 (現場で受け取った現金)・金種表 (お客様のご要望 2026-11-29「■1」) */}
+      <CashExtras db={db} user={user} storeId={storeId} today={today} returnTo={returnTo} />
       <div className="grid grid-cols-1 gap-4 @4xl:grid-cols-3">
         <div className="@4xl:col-span-2">
           <Table minWidth="min-w-[720px]">

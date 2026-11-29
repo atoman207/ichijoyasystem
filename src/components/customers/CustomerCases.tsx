@@ -163,6 +163,11 @@ function CaseGroupItem({ g }: { g: CaseGroupRow }) {
           <span className="text-xs text-ink-3 tnum">{g.dateLabel}</span>
           <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink">{g.title || "(件名なし)"}</span>
           <Badge tone={g.open ? STAGE_TONE[g.stage] : "neutral"}>{g.stageLabel}</Badge>
+          {g.payment && g.payment.tone !== "good" && (
+            <Badge tone={g.payment.tone === "critical" ? "critical" : g.payment.tone === "warn" ? "warn" : "info"} dot={false}>
+              {g.payment.label}
+            </Badge>
+          )}
           {g.amount !== undefined && (
             <span className="text-sm font-semibold text-ink tnum" title={g.amountLabel}>
               {yen(g.amount)}

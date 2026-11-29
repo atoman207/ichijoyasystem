@@ -774,7 +774,21 @@ export interface InvoiceOrderLine {
   noTax?: boolean;
 }
 
-export type PaymentMethod = "cash" | "transfer" | "card" | "paypay" | "other";
+/** voucher = 商品券 (自社で販売したプレミアム商品券・自治体などの商品券。お客様のご要望 2026-11-29「■1」「■3」) */
+export type PaymentMethod = "cash" | "transfer" | "card" | "paypay" | "voucher" | "other";
+
+/**
+ * 商品券で受け取った入金の内容 (src/lib/payment-status.ts・accounting.ts)
+ * - own = 自社で事前に販売した商品券 (プレミアム付き)。会計上の金額 bookAmount = 販売した額 (例: 額面 12 万円を 10 万円で販売)。換金はない
+ * - external = 自治体・他社の商品券。発行元に換金する (換金した日 = Payment.settledOn)
+ */
+export interface PaymentVoucher {
+  kind: "own" | "external";
+  /** 会計上の金額 (自社の商品券を販売した額。額面との差 = プレミアム分) */
+  bookAmount?: number;
+  /** 商品券の名前・発行元 (例: 〇〇市プレミアム商品券) */
+  issuer?: string;
+}
 
 export interface Payment {
   id: string;
@@ -783,8 +797,17 @@ export interface Payment {
   amount: number;
   method: PaymentMethod;
   memo?: string;
-  /** カード・電子決済の入金 (決済会社からの振込) を確認した日。未設定のカード・電子決済は「決済入金待ち」 */
+  /** カード・電子決済の入金 (決済会社からの振込) を確認した日・自治体などの商品券を換金した日。未設定は「決済入金待ち」「換金待ち」 */
   settledOn?: string;
+  /** 決済会社からの入金の消込のメモ (まとめて消し込んだ入金の日・金額。手数料は通帳でまとめて仕訳するので案件には付けない) */
+  settleNote?: string;
+  /** 商品券の内容 (method = voucher) */
+  voucher?: PaymentVoucher;
+  /** 現場で受け取った現金を持っている社員 (店舗に持ち帰って確認するまで現金出納帳に入れない。お客様のご要望 2026-11-29「■1 現金の入金処理」) */
+  heldBy?: string;
+  /** 店舗で現金を確認した日時・確認した人 (この時点で現金出納帳に記帳する) */
+  depositedAt?: string;
+  depositedBy?: string;
   recordedBy: string;
   createdAt: string;
 }
@@ -1154,7 +1177,8 @@ export interface Message {
 }
 
 /** 現金出納 (店舗の手元現金の入出金) */
-export type CashSource = "manual" | "opening" | "payment" | "expense" | "purchase";
+/** payment_void = 入金の取消し (記帳した現金の入金を逆の行で打ち消す) */
+export type CashSource = "manual" | "opening" | "payment" | "payment_void" | "expense" | "purchase";
 
 export interface CashEntry {
   id: string;

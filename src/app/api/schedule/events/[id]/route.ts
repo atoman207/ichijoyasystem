@@ -355,7 +355,7 @@ function quickWork(db: Database, user: User, e: ScheduleEvent): QuickWork | unde
         canSetWanted,
         orderId: o.id,
         issued: (db.receipts ?? []).filter((r) => r.invoiceId === inv.id).map((r) => ({ id: r.id, number: r.number, amount: r.amount, parts: r.parts.map((p) => `${partLabel(p)} ¥${p.amount.toLocaleString("ja-JP")}`).join("・"), outputs: outputsOf(db, "receipt", r.id).length, status: r.status })),
-        form: canIssueReceipt(user, access) && d.remaining > 0 && inv.status !== "void" ? { invoiceId: inv.id, invoiceNumber: inv.number, total: inv.total, paidAmount: inv.paidAmount, remaining: d.remaining, amount: d.amount, parts: d.parts, beforePayment: d.beforePayment, addressee: head.addressee, honorific: head.honorific, purpose: head.purpose } : undefined,
+        form: canIssueReceipt(user, access) && d.remaining > 0 && inv.status !== "void" ? { invoiceId: inv.id, invoiceNumber: inv.number, total: inv.total, paidAmount: inv.paidAmount, remaining: d.remaining, amount: d.amount, parts: d.parts, beforePayment: d.beforePayment, addressee: head.addressee, honorific: head.honorific, purpose: head.purpose, canRecord: canAccessStore(user, inv.storeId) } : undefined,
         checks: receiptChecks(db, inv, o),
       };
     } else {

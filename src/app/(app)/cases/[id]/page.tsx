@@ -25,6 +25,7 @@ import { CaseChangeHistory } from "@/components/features/CaseChangeHistory";
 import { AttachmentsCard } from "@/components/attachments/AttachmentsCard";
 import { CaseScheduleCard } from "@/components/schedule/CaseSchedule";
 import { MaterialOrdersCard } from "@/components/material-orders/MaterialOrdersCard";
+import { CasePaymentCard } from "@/components/finance/CasePaymentCard";
 import { formStores, formUsers } from "@/components/schedule/form-data";
 import { CaseCustomerSearch } from "@/components/features/LinkSearch";
 import { relinkCase } from "@/lib/actions/case-quick";
@@ -244,6 +245,8 @@ export default async function CasePage({ params, searchParams }: { params: Promi
               </ul>
             )}
           </Card>
+          {/* 支払予定方法・実際の支払方法・入金の状況 (受注ごと。お客様のご要望 2026-11-29「■1」) */}
+          {liveOrders.map((o) => <CasePaymentCard key={`pay-${o.id}`} db={db} order={o} editHref={`/orders/${o.id}#site-info`} />)}
 
           {/* 材料の発注 (お客様のご要望 2026-11-27「■5」「■6」。材料発注の一覧と同じデータ・同じ操作) */}
           <MaterialOrdersCard db={db} user={user} orderIds={liveOrders.map((o) => o.id)} returnTo={returnTo} />

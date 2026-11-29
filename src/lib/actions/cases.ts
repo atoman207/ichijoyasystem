@@ -311,6 +311,7 @@ export async function recordCollection(orderId: string, formData: FormData) {
 export async function settlePayment(paymentId: string, formData: FormData) {
   const user = await requireActionUser();
   const back = safeReturn(str(formData, "returnTo"), "/invoices");
+  let voucher = false;
   await mutate((db) => {
     const p = db.payments.find((x) => x.id === paymentId);
     if (!p) fail(back, "入金の記録が見つかりません。");
@@ -319,11 +320,12 @@ export async function settlePayment(paymentId: string, formData: FormData) {
     assertStore(user, inv.storeId, back);
     if (p.settledOn) fail(back, "すでに入金を確認しています。");
     p.settledOn = str(formData, "settledOn") || toDateKey(new Date());
-    addAudit(db, { userId: user.id, action: "update", entity: "payment", entityId: inv.id, entityLabel: inv.number, summary: `${PAYMENT_METHOD_LABEL[p.method]} の入金を確認 (¥${p.amount.toLocaleString("ja-JP")} / ${p.settledOn})`, storeId: inv.storeId });
+    voucher = p.method === "voucher";
+    addAudit(db, { userId: user.id, action: "update", entity: "payment", entityId: inv.id, entityLabel: inv.number, summary: `${voucher ? "商品券の換金" : `${PAYMENT_METHOD_LABEL[p.method]} の入金`}を確認 (¥${p.amount.toLocaleString("ja-JP")} / ${p.settledOn})`, storeId: inv.storeId });
   });
   revalidatePath(back);
   revalidatePath("/cases");
-  redirect(withMsg(back, "決済会社からの入金を確認しました。"));
+  redirect(withMsg(back, voucher ? "商品券の換金を確認しました。" : "決済会社からの入金を確認しました。"));
 }
 
 /** 見積: お客様と打合せ中 (仕様・金額を調整中) の切り替え */

@@ -1,4 +1,5 @@
 import type { Customer, Database, Inquiry, Invoice, Order, Payment, Quote, StoreId } from "@/lib/db/types";
+import { awaitsDeposit, awaitsSettlement } from "@/lib/payment-status";
 import { siteInfoText } from "@/lib/site-info";
 import { customerPhonesText } from "@/lib/customer-contacts";
 import { allocatePaid, invoiceOrderIds, usesBatchBilling } from "@/lib/billing";
@@ -75,8 +76,7 @@ export interface CaseRow {
   text: string;
 }
 
-const PAYMENT_METHOD_NAME: Record<Payment["method"], string> = { cash: "現金", transfer: "振込", card: "クレジットカード", paypay: "PayPay", other: "その他" };
-const isDeferredMethod = (m: Payment["method"]) => m === "card" || m === "paypay";
+const PAYMENT_METHOD_NAME: Record<Payment["method"], string> = { cash: "現金", transfer: "振込", card: "クレジットカード", paypay: "PayPay", voucher: "商品券", other: "その他" };
 
 /** 請求書 (書類) の発行が必要か。未設定なら 法人のお客様・後日の振込・業者取引・訪問集金 は必要 */
 export function billingRequired(o: Order, customer?: Customer): boolean {
@@ -136,7 +136,8 @@ export function orderCase(o: Order, ix: CaseIndex, today: string): CaseRow {
   // まとめ請求の入金は、案件に売上計上日の古い順に割り当てた額 (1 件の請求書は全額)
   const paid = invoices.reduce((a, i) => a + (allocatePaid(i, (ix.paymentsByInvoice.get(i.id) ?? []).reduce((x, p) => x + p.amount, 0)).get(o.id) ?? 0), 0);
   const batch = usesBatchBilling(customer);
-  const pendingSettle = payments.some((p) => isDeferredMethod(p.method) && !p.settledOn);
+  // 決済会社からの入金・自治体などの商品券の換金・店舗での現金の確認を待っている入金 (src/lib/payment-status.ts)
+  const pendingSettle = payments.some((p) => awaitsSettlement(p) || awaitsDeposit(p));
   const required = billingRequired(o, customer);
   const imported = o.source === "import";
   const stage: Stage = o.status === "cancelled" ? "cancelled" : o.status === "in_progress" ? "in_progress" : ["completed", "invoiced", "paid"].includes(o.status) ? "completed" : "ordered";

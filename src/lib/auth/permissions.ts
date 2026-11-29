@@ -322,6 +322,28 @@ export function canIssueReceipt(user: User, access: "edit" | "view" | "none"): b
   return canOutputDocument(user, access);
 }
 
+/**
+ * 入金の取消し・訂正 (お客様のご要望 2026-11-29「■3 入金登録の訂正」): 管理者・本部と、その店舗の店長。
+ * 店舗スタッフは取り消せない (店長・本部に依頼する。現金出納帳と請求の残高が動くため)
+ */
+export function canCorrectPayment(user: User, storeId: StoreId): boolean {
+  if (!user.active) return false;
+  if (user.role === "admin" || user.role === "hq_staff") return true;
+  return user.role === "store_manager" && user.storeId === storeId;
+}
+
+/** 現場で受け取った現金の店舗での確認 (現金出納帳に記帳): その店舗の社員・本部・管理者 */
+export function canConfirmCashDeposit(user: User, storeId: StoreId): boolean {
+  return user.active && canAccessStore(user, storeId);
+}
+
+/** 決済会社からの入金・商品券の換金のまとめての消込: 本部・管理者と店長 (店長は自店舗の入金) */
+export function canSettlePayments(user: User, storeId?: StoreId): boolean {
+  if (!user.active) return false;
+  if (user.role === "admin" || user.role === "hq_staff") return true;
+  return user.role === "store_manager" && (storeId === undefined || user.storeId === storeId);
+}
+
 /** 領収書の取り消し (書き損じ・作り直し): 請求書の店舗の社員・本部・管理者と、発行した本人 */
 export function canVoidReceipt(user: User, r: { storeId: StoreId; createdBy: string }): boolean {
   return user.active && (canAccessStore(user, r.storeId) || r.createdBy === user.id);

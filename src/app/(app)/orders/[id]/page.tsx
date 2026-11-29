@@ -46,6 +46,7 @@ import { createQualityIssue } from "@/lib/actions/kpi";
 import { updateSiteInfo } from "@/lib/actions/cases";
 import { CaseStatusCard } from "@/components/features/CaseStatusCard";
 import { SiteInfoCard } from "@/components/features/SiteInfo";
+import { CasePaymentCard } from "@/components/finance/CasePaymentCard";
 import { QUALITY_CATEGORIES, QUALITY_KIND_HELP, QUALITY_KIND_LABEL, kpiSettings } from "@/lib/kpi-settings";
 import { QualityGuide } from "@/components/kpi/QualityGuide";
 import { SCORE_QUESTIONS, SCORE_LABEL } from "@/lib/survey";
@@ -348,6 +349,9 @@ export default async function OrderDetailPage({ params, searchParams }: { params
           <MapInfoCard db={db} user={user} target={{ type: "order", id: o.id }} returnTo={returnTo} title="施工場所の地図・住宅地図" />
 
           <CaseStatusCard db={db} order={o} user={user} locked={lock.locked} />
+
+          {/* 支払予定方法・実際の支払方法・方法ごとの金額・入金の状況 (お客様のご要望 2026-11-29「■1」) */}
+          <CasePaymentCard db={db} order={o} editHref={!viewOnly && !lock.locked && o.status !== "cancelled" ? "#site-info" : undefined} />
 
           <SiteInfoCard info={o.siteInfo} action={updateSiteInfo.bind(null, "order", o.id)} returnTo={returnTo} canEdit={o.status !== "cancelled" && !lock.locked && !viewOnly} description={chain.quote?.siteInfo ? `見積 ${chain.quote.number} (手書き見積書の備考欄以下など) から引き継ぎ。施工担当者と共有し、予定表の施工のメモにも載ります` : undefined} />
 

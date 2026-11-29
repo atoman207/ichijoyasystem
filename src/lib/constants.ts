@@ -259,6 +259,7 @@ export const PAYMENT_METHOD_LABEL: Record<PaymentMethod, string> = {
   transfer: "銀行振込",
   card: "クレジットカード",
   paypay: "PayPay",
+  voucher: "商品券",
   other: "その他",
 };
 
@@ -332,6 +333,7 @@ export const CASH_SOURCE_LABEL: Record<CashSource, string> = {
   manual: "手入力",
   opening: "繰越",
   payment: "入金から自動",
+  payment_void: "入金の取消し (自動)",
   expense: "経費精算から自動",
   purchase: "仕入の支払から自動",
 };

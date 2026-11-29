@@ -289,6 +289,11 @@ create table if not exists payments (
   method text not null,
   memo text,
   settled_on date,
+  settle_note text,
+  voucher jsonb,
+  held_by text,
+  deposited_at timestamptz,
+  deposited_by text,
   recorded_by text not null,
   created_at timestamptz not null
 );
@@ -2062,6 +2067,11 @@ alter table payments add column if not exists amount numeric not null;
 alter table payments add column if not exists method text not null;
 alter table payments add column if not exists memo text;
 alter table payments add column if not exists settled_on date;
+alter table payments add column if not exists settle_note text;
+alter table payments add column if not exists voucher jsonb;
+alter table payments add column if not exists held_by text;
+alter table payments add column if not exists deposited_at timestamptz;
+alter table payments add column if not exists deposited_by text;
 alter table payments add column if not exists recorded_by text not null;
 alter table payments add column if not exists created_at timestamptz not null;
 alter table receipts add column if not exists number text not null unique;

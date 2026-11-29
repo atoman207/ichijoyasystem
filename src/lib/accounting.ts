@@ -1,4 +1,5 @@
-import type { CashEntry, Database, PurchasePayMethod, StoreId } from "@/lib/db/types";
+import type { CashEntry, Database, Invoice, PurchasePayMethod, StoreId } from "@/lib/db/types";
+import { bookAmountOf } from "@/lib/payment-status";
 import { CASH_IN_ACCOUNTS, CASH_OUT_ACCOUNTS, EXPENSE_ACCOUNTS, EXPENSE_METHOD_LABEL, PAYMENT_METHOD_LABEL, PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
 import { encodeShiftJis } from "@/lib/sjis";
 import { awaitsCompletion, invoiceOrderIds, isRecognizedSale, liveInvoicesOfOrder, orderTaxIndex } from "@/lib/billing";
@@ -29,6 +30,14 @@ export interface AccountingSettings {
   bank: string;
   receivable: string;
   cardReceivable: string;
+  /** 前受金 (売上計上日 = 施工完了日より前の入金。売上計上日に売掛金へ充当) */
+  advance: string;
+  /** 自社で販売した商品券 (販売したときに前受金などで受けた科目。使われたときに売掛金と相殺) */
+  voucherOwn: string;
+  /** 自社の商品券のプレミアム分 (額面と販売した額の差) */
+  voucherPremium: string;
+  /** 自治体などの商品券 (換金するまでの未収) */
+  voucherReceivable: string;
   sales: string;
   payable: string;
   accrued: string;
@@ -50,6 +59,10 @@ export const DEFAULT_ACCOUNTING: AccountingSettings = {
   bank: "普通預金",
   receivable: "売掛金",
   cardReceivable: "未収入金",
+  advance: "前受金",
+  voucherOwn: "前受金",
+  voucherPremium: "売上値引高",
+  voucherReceivable: "未収入金",
   sales: "売上高",
   payable: "買掛金",
   accrued: "未払金",
@@ -68,6 +81,10 @@ export const ACCOUNTING_LABEL: Record<Exclude<keyof AccountingSettings, "storeAs
   bank: "預金 (振込の入出金)",
   receivable: "売掛金",
   cardReceivable: "カード・電子決済の未入金",
+  advance: "前受金 (施工完了 = 売上計上の前の入金)",
+  voucherOwn: "自社の商品券 (販売したときの科目)",
+  voucherPremium: "自社の商品券のプレミアム分 (額面と販売額の差)",
+  voucherReceivable: "自治体などの商品券の未換金",
   sales: "売上",
   payable: "買掛金",
   accrued: "未払金 (経費の立替・カード)",
@@ -132,12 +149,13 @@ export function excludedPayments(db: Database, q: JournalQuery): { count: number
   return { count: byMethod.reduce((a, r) => a + r.count, 0), amount: byMethod.reduce((a, r) => a + r.amount, 0), byMethod };
 }
 
-export type JournalKind = "sales" | "receipt" | "settle" | "expense" | "reimburse" | "purchase" | "payment" | "cash";
+export type JournalKind = "sales" | "receipt" | "settle" | "transfer" | "expense" | "reimburse" | "purchase" | "payment" | "cash";
 
 export const JOURNAL_KIND_LABEL: Record<JournalKind, string> = {
   sales: "売上",
   receipt: "入金",
-  settle: "決済会社からの入金",
+  settle: "決済会社からの入金・商品券の換金",
+  transfer: "振替 (前受金の売上への充当)",
   expense: "経費",
   reimburse: "経費の精算",
   purchase: "仕入",
@@ -205,17 +223,43 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
     }
   }
   const invById = new Map(db.invoices.map((i) => [i.id, i]));
+  // 請求書の売上計上日 (受注の売上計上日 = 施工完了日。まとめ請求は最後の案件の日。受注のない請求書は発行日)。まだ計上していなければ undefined
+  const saleDateOf = (inv: Invoice): string | undefined => {
+    const ids = invoiceOrderIds(inv);
+    if (!ids.length || ids.every((id) => !orderOf(id))) return inv.issueDate;
+    const dates = ids.map((id) => orderOf(id)).map((o) => (o && recognized.has(o.id) ? o.salesDate : undefined));
+    return dates.every(Boolean) ? (dates as string[]).sort().at(-1) : undefined;
+  };
   for (const p of db.payments) {
     const inv = invById.get(p.invoiceId);
     if (!inv || !storeOk(inv.storeId)) continue;
     const name = customer(inv.customerId);
     const card = p.method === "card" || p.method === "paypay";
+    const ownVoucher = p.method === "voucher" && p.voucher?.kind === "own";
+    const extVoucher = p.method === "voucher" && !ownVoucher;
+    // 前受金: 売上計上日より前の入金は 売掛金 ではなく 前受金 で受け、売上計上日に 前受金 → 売掛金 へ振り替える (お客様のご要望 2026-11-29「■1」)
+    const saleDate = saleDateOf(inv);
+    const advance = !saleDate || p.date < saleDate;
+    const cr = advance ? s.advance : s.receivable;
     if (want("receipt") && inRange(p.date, q)) {
-      const dr = p.method === "cash" ? s.cash : card ? s.cardReceivable : p.method === "transfer" ? s.bank : s.suspenseIn;
-      rows.push({ date: p.date, kind: "receipt", ref: inv.number, partner: name, memo: `${inv.number} ${name} 様 入金 (${PAYMENT_METHOD_LABEL[p.method]})${p.memo ? ` ${p.memo}` : ""}`, debit: side(dr, s.taxNone, p.amount, inv.storeId), credit: side(s.receivable, s.taxNone, p.amount, inv.storeId) });
+      const how = p.method === "voucher" ? `商品券${ownVoucher ? " (自社)" : p.voucher?.issuer ? ` (${p.voucher.issuer})` : ""}` : PAYMENT_METHOD_LABEL[p.method];
+      const memo = `${inv.number} ${name} 様 入金 (${how})${advance ? " 前受" : ""}${p.memo ? ` ${p.memo}` : ""}`;
+      if (ownVoucher) {
+        // 自社の商品券: 販売した額 (会計上の金額) は販売したときの科目と相殺し、額面との差 (プレミアム分) は別の科目
+        const book = bookAmountOf(p);
+        if (book > 0) rows.push({ date: p.date, kind: "receipt", ref: inv.number, partner: name, memo, debit: side(s.voucherOwn, s.taxNone, book, inv.storeId), credit: side(cr, s.taxNone, book, inv.storeId) });
+        if (p.amount - book > 0) rows.push({ date: p.date, kind: "receipt", ref: inv.number, partner: name, memo: `${memo} プレミアム分`, debit: side(s.voucherPremium, s.taxNone, p.amount - book, inv.storeId), credit: side(cr, s.taxNone, p.amount - book, inv.storeId) });
+      } else {
+        const dr = p.method === "cash" ? s.cash : card ? s.cardReceivable : extVoucher ? s.voucherReceivable : p.method === "transfer" ? s.bank : s.suspenseIn;
+        rows.push({ date: p.date, kind: "receipt", ref: inv.number, partner: name, memo, debit: side(dr, s.taxNone, p.amount, inv.storeId), credit: side(cr, s.taxNone, p.amount, inv.storeId) });
+      }
     }
-    if (want("settle") && card && inRange(p.settledOn, q)) {
-      rows.push({ date: p.settledOn!, kind: "settle", ref: inv.number, partner: name, memo: `${inv.number} ${PAYMENT_METHOD_LABEL[p.method]} の入金 (決済会社から)`, debit: side(s.bank, s.taxNone, p.amount, inv.storeId), credit: side(s.cardReceivable, s.taxNone, p.amount, inv.storeId) });
+    if (want("settle") && (card || extVoucher) && inRange(p.settledOn, q)) {
+      rows.push({ date: p.settledOn!, kind: "settle", ref: inv.number, partner: name, memo: extVoucher ? `${inv.number} 商品券の換金${p.voucher?.issuer ? ` (${p.voucher.issuer})` : ""}` : `${inv.number} ${PAYMENT_METHOD_LABEL[p.method]} の入金 (決済会社から)`, debit: side(s.bank, s.taxNone, p.amount, inv.storeId), credit: side(extVoucher ? s.voucherReceivable : s.cardReceivable, s.taxNone, p.amount, inv.storeId) });
+    }
+    // 前受金の充当 (振替): 売上計上日に 前受金 → 売掛金
+    if (want("transfer") && advance && saleDate && inRange(saleDate, q)) {
+      rows.push({ date: saleDate, kind: "transfer", ref: inv.number, partner: name, memo: `${inv.number} ${name} 様 前受金 (${p.date} 入金) を売上に充当`, debit: side(s.advance, s.taxNone, p.amount, inv.storeId), credit: side(s.receivable, s.taxNone, p.amount, inv.storeId) });
     }
   }
   for (const e of db.expenses) {
@@ -252,7 +296,7 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
       rows.push({ date: c.date, kind: "cash", ref: c.number, partner: c.counterparty, memo: `${c.number} ${c.account}${c.description ? ` ${c.description}` : ""}`, debit: side(dr, c.direction === "out" ? tax : s.taxNone, c.amount, c.storeId), credit: side(cr, c.direction === "in" ? tax : s.taxNone, c.amount, c.storeId) });
     }
   }
-  const order: Record<JournalKind, number> = { sales: 0, receipt: 1, settle: 2, expense: 3, reimburse: 4, purchase: 5, payment: 6, cash: 7 };
+  const order: Record<JournalKind, number> = { sales: 0, receipt: 1, settle: 2, transfer: 3, expense: 4, reimburse: 5, purchase: 6, payment: 7, cash: 8 };
   return rows.sort((a, b) => a.date.localeCompare(b.date) || order[a.kind] - order[b.kind] || a.ref.localeCompare(b.ref));
 }
 

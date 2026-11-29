@@ -1,7 +1,8 @@
 import type { Database, Inquiry, Order, Quote } from "@/lib/db/types";
 import { CATEGORY_LABEL } from "@/lib/constants";
 import { fmtDate } from "@/lib/format";
-import { invoiceOfOrder } from "@/lib/billing";
+import { invoiceOfOrder, liveInvoicesOfOrder } from "@/lib/billing";
+import { casePayments } from "@/lib/payment-status";
 import { parseLedgerItems } from "@/lib/assistant/facts";
 import { TAX_MODE_LABEL, taxModeOf } from "@/lib/quote-calc";
 import { buildCaseMap, summarizeCase } from "@/lib/case-group";
@@ -168,6 +169,8 @@ export interface CaseGroupRow {
   amount?: number;
   amountLabel: string;
   counts: { inquiries: number; quotes: number; orders: number };
+  /** 入金の状況 (新システムの受注のある案件。src/lib/payment-status.ts。お客様のご要望 2026-11-29「■1」) */
+  payment?: { label: string; tone: "neutral" | "info" | "accent" | "warn" | "good" | "critical" };
   /** 案件の記録 (受注・見積 (受注にならなかった見積も履歴として)・見積のない問い合わせ)。新しい順 */
   records: CaseRow[];
 }
@@ -209,8 +212,24 @@ export function customerCaseGroups(db: Database, t: { inquiries: Inquiry[]; quot
       amount: s.amount,
       amountLabel: s.amountLabel,
       counts: s.counts,
+      payment: groupPayment(db, m.orders),
       records,
     });
   }
   return out.sort((a, b) => b.date.localeCompare(a.date) || b.number.localeCompare(a.number));
+}
+
+/** 案件の入金の状況 (移行した受注・キャンセルは除く。いちばん手前の段階の受注の状況) */
+function groupPayment(db: Database, orders: Order[]): CaseGroupRow["payment"] {
+  const rank = { critical: 0, warn: 1, info: 2, accent: 3, neutral: 4, good: 5 } as const;
+  let best: CaseGroupRow["payment"];
+  for (const o of orders) {
+    if (o.source === "import" || o.status === "cancelled") continue;
+    const invoices = liveInvoicesOfOrder(db.invoices, o);
+    if (!invoices.length && !["completed", "invoiced", "paid"].includes(o.status)) continue;
+    const ids = new Set(invoices.map((i) => i.id));
+    const r = casePayments(o, invoices, db.payments.filter((p) => ids.has(p.invoiceId)), []).overall;
+    if (!best || rank[r.tone] < rank[best.tone]) best = r;
+  }
+  return best;
 }

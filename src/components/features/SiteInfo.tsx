@@ -11,7 +11,7 @@ export { SiteInfoFields };
 export function SiteInfoCard({ info, action, returnTo, canEdit, description }: { info?: SiteInfo; action: (fd: FormData) => Promise<void>; returnTo: string; canEdit: boolean; description?: string }) {
   const lines = siteInfoLines(info);
   return (
-    <Card>
+    <Card id="site-info">
       <CardHeader
         title="現場情報・引継ぎ事項"
         description={description ?? "手書き見積書の 引取・納品日時、支払い方法、備考欄以下の内容です。施工担当者と共有し、予定表の施工のメモにも載ります"}

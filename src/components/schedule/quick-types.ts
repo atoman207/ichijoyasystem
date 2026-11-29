@@ -255,7 +255,7 @@ export interface QuickDocs {
     canSetWanted: boolean;
     orderId: string;
     issued: { id: string; number: string; amount: number; parts: string; outputs: number; status: "issued" | "void" }[];
-    form?: { invoiceId: string; invoiceNumber: string; total: number; paidAmount: number; remaining: number; amount: number; parts: ReceiptPart[]; beforePayment: boolean; addressee: string; honorific: "様" | "御中"; purpose: string };
+    form?: { invoiceId: string; invoiceNumber: string; total: number; paidAmount: number; remaining: number; amount: number; parts: ReceiptPart[]; beforePayment: boolean; addressee: string; honorific: "様" | "御中"; purpose: string; canRecord?: boolean };
     checks: ReceiptCheck[];
   };
   /** まとめて印刷の画面 (その日・その店舗) */

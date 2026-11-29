@@ -29,6 +29,8 @@ export interface ReceiptFormProps {
   purpose: string;
   today: string;
   compact?: boolean;
+  /** 「この内訳で入金も記録する」を出す (請求書の店舗の社員・本部・管理者)。お客様のご要望 2026-11-29「■1 現金の入金処理」 */
+  canRecord?: boolean;
 }
 
 type Row = { key: number; method: ReceiptMethod; amount: string; note: string };
@@ -43,6 +45,9 @@ export function ReceiptForm(p: ReceiptFormProps) {
   const [amount, setAmount] = useState(String(p.amount || ""));
   const [rows, setRows] = useState<Row[]>(() => (p.parts.length ? p.parts : [{ method: "cash" as ReceiptMethod, amount: p.amount }]).map((x, i) => ({ key: i, method: x.method, amount: String(x.amount || ""), note: x.note ?? "" })));
   const [more, setMore] = useState(false);
+  // 入金も記録する (まだ入金の記録が請求額に届いていないときの初期値はオン)。現場で受け取った現金は店舗での確認待ちにする
+  const [record, setRecord] = useState(Boolean(p.canRecord) && p.paidAmount < p.total);
+  const [voucherKind, setVoucherKind] = useState<"own" | "external">("own");
   const total = toNum(amount);
   const sum = rows.reduce((a, r) => a + (toNum(r.amount) || 0), 0);
   const bad = rows.some((r) => r.amount.trim() !== "" && Number.isNaN(toNum(r.amount)));
@@ -136,6 +141,46 @@ export function ReceiptForm(p: ReceiptFormProps) {
       )}
       {otherNoName && <p className="text-[11px] text-critical-ink">「その他」は支払方法の名前を入れてください。</p>}
 
+      {p.canRecord && p.paidAmount < p.total && (
+        <div className="rounded-lg border border-line bg-subtle/40 p-2 text-sm" data-testid="receipt-record">
+          <label className="flex items-start gap-2">
+            <input type="checkbox" name="alsoRecord" value="1" checked={record} onChange={(e) => setRecord(e.target.checked)} className="mt-1" />
+            <span>
+              この内訳で入金も記録する
+              <span className="block text-[11px] text-ink-3">領収書の取り消し・宛名の書き直しの再発行では入金を記録し直さないので、二重に計上しません。</span>
+            </span>
+          </label>
+          {record && parts.some((x) => x.method === "cash") && (
+            <label className="mt-1.5 flex items-start gap-2 pl-6">
+              <input type="checkbox" name="fieldCash" value="1" defaultChecked className="mt-1" />
+              <span>
+                現金は現場で受け取り、店舗に持ち帰るまで自分が預かる
+                <span className="block text-[11px] text-ink-3">店舗に戻ったら、現金出納帳の画面の「店舗での確認待ちの現金」で確認すると記帳します。</span>
+              </span>
+            </label>
+          )}
+          {record && parts.some((x) => x.method === "voucher") && (
+            <div className="mt-1.5 space-y-1 pl-6 text-[13px]">
+              <div className="flex flex-wrap gap-x-4 gap-y-1">
+                <label className="flex items-center gap-1.5">
+                  <input type="radio" name="voucherKind" value="own" checked={voucherKind === "own"} onChange={() => setVoucherKind("own")} />
+                  自社で販売した商品券
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input type="radio" name="voucherKind" value="external" checked={voucherKind === "external"} onChange={() => setVoucherKind("external")} />
+                  自治体などの商品券 (換金する)
+                </label>
+              </div>
+              {voucherKind === "own" ? (
+                <input name="voucherBook" inputMode="numeric" placeholder="会計上の金額 (販売した額。例: 100000。空欄 = 額面)" className="field" aria-label="商品券の会計上の金額" />
+              ) : (
+                <input name="voucherIssuer" maxLength={60} placeholder="商品券の名前・発行元 (例: 〇〇市プレミアム商品券)" className="field" aria-label="商品券の発行元" />
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       <button type="button" onClick={() => setMore((m) => !m)} className="text-[11px] text-accent hover:underline" aria-expanded={more}>
         {more ? "宛名・但し書きを閉じる" : `宛名・但し書きを変える (いま: ${p.addressee} ${p.honorific} / 但し ${p.purpose})`}
       </button>
@@ -160,7 +205,7 @@ export function ReceiptForm(p: ReceiptFormProps) {
       )}
       <Button type="submit" size="sm" disabled={mismatch || bad || over || otherNoName || !(total > 0)} data-testid="receipt-submit">
         <Receipt />
-        領収書を発行 ({p.invoiceNumber})
+        {record ? `領収書を発行して入金を記録 (${p.invoiceNumber})` : `領収書を発行 (${p.invoiceNumber})`}
       </Button>
     </form>
   );

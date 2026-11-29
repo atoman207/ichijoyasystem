@@ -1,8 +1,10 @@
 import Link from "@/components/ui/Link";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canPay, canRegisterPurchase, canViewExpense, canViewPayables, canViewPurchase, canViewReceivables, scopeByStore } from "@/lib/auth/permissions";
+import { canSettlePayments, canPay, canRegisterPurchase, canViewExpense, canViewPayables, canViewPurchase, canViewReceivables, scopeByStore } from "@/lib/auth/permissions";
 import { ReceivablesTab } from "./tab-ar";
+import { SettleBulk } from "@/components/finance/SettleBulk";
+import { awaitsSettlement } from "@/lib/payment-status";
 import { PayablesTab } from "./tab-ap";
 import { customerName, supplierName, userName } from "@/lib/db/queries";
 import { addDays, fmtDate, toDateKey, yen } from "@/lib/format";
@@ -31,9 +33,9 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
     .filter((r) => r.remaining > 0)
     .sort((a, b) => a.next.localeCompare(b.next));
   const expectedWeek = unpaid.filter((r) => r.i.expectedDate && r.i.expectedDate <= week);
-  // 決済会社からの入金待ち (カード・PayPay)
+  // 決済会社からの入金待ち (カード・PayPay) と、自治体などの商品券の換金待ち (src/lib/payment-status.ts)
   const settlements = db.payments
-    .filter((p) => (p.method === "card" || p.method === "paypay") && !p.settledOn)
+    .filter((p) => awaitsSettlement(p))
     .map((p) => ({ p, inv: db.invoices.find((i) => i.id === p.invoiceId) }))
     .filter((r): r is { p: typeof r.p; inv: NonNullable<typeof r.inv> } => Boolean(r.inv) && scopeByStore(user, [r.inv!]).length > 0)
     .sort((a, b) => a.p.date.localeCompare(b.p.date));
@@ -61,7 +63,7 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
         current={`${base}?tab=${tab}`}
         items={[
           { href: `${base}?tab=receivables`, label: "未入金", count: unpaid.length },
-          { href: `${base}?tab=settlement`, label: "決済会社からの入金待ち", count: settlements.length },
+          { href: `${base}?tab=settlement`, label: "決済会社・商品券の入金待ち (消込)", count: settlements.length },
           ...(showPayables ? [{ href: `${base}?tab=payables`, label: "支払待ち・支払依頼中", count: purchases.length + expenses.length }] : []),
           ...(showAr ? [{ href: `${base}?tab=ar`, label: "売掛一覧 (基準日)" }] : []),
           ...(showAp ? [{ href: `${base}?tab=ap`, label: "買掛一覧 (基準日)" }] : []),
@@ -107,21 +109,25 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
       )}
 
       {tab === "settlement" && (
-        <Table minWidth="min-w-[640px]">
-          <thead><tr><Th>受領日</Th><Th>請求番号</Th><Th>お客様</Th><Th>方法</Th><Th align="right">金額</Th></tr></thead>
-          <tbody>
-            {settlements.length === 0 && <EmptyRow colSpan={5}>決済会社からの入金待ちはありません</EmptyRow>}
-            {settlements.map(({ p, inv }) => (
-              <Tr key={p.id}>
-                <Td className="text-xs tnum">{fmtDate(p.date)}</Td>
-                <Td className="font-mono text-xs"><Link href={`/invoices/${inv.id}`} className="text-accent hover:underline">{inv.number}</Link></Td>
-                <Td>{customerName(inv.customerId)}</Td>
-                <Td className="text-xs">{PAYMENT_METHOD_LABEL[p.method]}</Td>
-                <Td align="right">{yen(p.amount)}</Td>
-              </Tr>
-            ))}
-          </tbody>
-        </Table>
+        <>
+          <p className="mb-3 text-xs text-ink-2">決済会社 (カード・電子決済) からの入金と、自治体などの商品券の換金を、通帳の 1 回の入金ごとにまとめて消し込みます。手数料は案件ごとに登録しません (選んだ合計と通帳の入金の差は手数料などとして表示し、通帳でまとめて仕訳します)。</p>
+          <SettleBulk
+            today={today}
+            returnTo={`${base}?tab=settlement`}
+            rows={settlements.map(({ p, inv }) => ({
+              id: p.id,
+              date: p.date,
+              invoiceId: inv.id,
+              invoiceNumber: inv.number,
+              customer: customerName(inv.customerId),
+              store: storeMap.get(inv.storeId)?.shortName ?? inv.storeId,
+              method: p.method === "voucher" ? "voucher" : p.method === "paypay" ? "paypay" : "card",
+              methodLabel: p.method === "voucher" ? `商品券${p.voucher?.issuer ? ` (${p.voucher.issuer})` : ""}` : PAYMENT_METHOD_LABEL[p.method],
+              amount: p.amount,
+              canSettle: canSettlePayments(user, inv.storeId),
+            }))}
+          />
+        </>
       )}
 
       {tab === "payables" && showPayables && (

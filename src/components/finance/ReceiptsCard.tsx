@@ -5,7 +5,7 @@ import { canAccessStore, canIssueReceipt, canVoidReceipt } from "@/lib/auth/perm
 import { invoiceAccessInfo } from "@/lib/case-access";
 import { partLabel, receiptChecks, receiptDraft, receiptHeading, receiptWanted } from "@/lib/receipts";
 import { DOC_OUTPUT_VIA_LABEL, outputLabel, outputSummary } from "@/lib/doc-outputs";
-import { recordReceiptPayments, voidReceipt } from "@/lib/actions/receipts";
+import { recordReceiptPayments, reissueReceipt, voidReceipt } from "@/lib/actions/receipts";
 import { fmtDate, fmtDateTime, toDateKey, yen } from "@/lib/format";
 import { ReceiptForm } from "./ReceiptForm";
 import { Printer, Receipt } from "lucide-react";
@@ -75,6 +75,26 @@ export function ReceiptsCard({ db, user, inv, returnTo }: { db: Database; user: 
                       </form>
                     )}
                     {canVoidReceipt(user, r) && (
+                      <details className="text-[11px]" data-testid="receipt-reissue">
+                        <summary className="cursor-pointer text-accent">宛名・但し書きを直して再発行</summary>
+                        <form action={reissueReceipt.bind(null, r.id)} className="mt-1 grid grid-cols-1 gap-1.5 rounded-lg bg-subtle/60 p-2 @xl:grid-cols-[minmax(0,1fr)_5rem]">
+                          <input type="hidden" name="returnTo" value={returnTo} />
+                          <input name="addressee" defaultValue={r.addressee} maxLength={80} className="field" aria-label="宛名" />
+                          <select name="honorific" defaultValue={r.honorific} className="field" aria-label="敬称">
+                            <option value="様">様</option>
+                            <option value="御中">御中</option>
+                          </select>
+                          <input name="purpose" defaultValue={r.purpose} maxLength={80} className="field @xl:col-span-2" aria-label="但し書き" />
+                          <div className="flex flex-wrap items-center gap-2 @xl:col-span-2">
+                            <button type="submit" className="rounded-lg border border-accent/40 px-2 py-1 font-medium text-accent hover:bg-accent-soft">
+                              直した内容で再発行する
+                            </button>
+                            <span className="text-ink-3">金額・内訳は同じ。前の領収書は取り消しになり、入金の記録はそのまま (二重に計上しません)。</span>
+                          </div>
+                        </form>
+                      </details>
+                    )}
+                    {canVoidReceipt(user, r) && (
                       <details className="text-[11px]">
                         <summary className="cursor-pointer text-critical-ink">取り消す (書き損じ・作り直し)</summary>
                         <form action={voidReceipt.bind(null, r.id)} className="mt-1 flex flex-wrap items-center gap-1.5">
@@ -108,6 +128,7 @@ export function ReceiptsCard({ db, user, inv, returnTo }: { db: Database; user: 
           honorific={head.honorific}
           purpose={head.purpose}
           today={toDateKey(new Date())}
+          canRecord={canAccessStore(user, inv.storeId)}
         />
       ) : (
         inv.status !== "void" && <p className="text-xs text-ink-3">この請求書の領収書は発行できません。</p>

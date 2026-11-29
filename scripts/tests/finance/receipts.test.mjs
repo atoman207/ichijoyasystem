@@ -243,7 +243,7 @@ const DD = await imp("lib/day-docs.ts");
   await act(u("u_rc_staff"), () => RA.recordReceiptPayments(live[0].id, form({ date: today })));
   const inv2 = db().invoices.find((i) => i.id === inv.id);
   const ps = db().payments.filter((p) => p.invoiceId === inv.id);
-  eq([inv2.paidAmount, inv2.status, ps.map((p) => p.method).sort()], [80000, "paid", ["card", "cash", "other"]], "領収書の内訳で入金を記録 (現金・商品券 = その他・カード)");
+  eq([inv2.paidAmount, inv2.status, ps.map((p) => p.method).sort()], [80000, "paid", ["card", "cash", "voucher"]], "領収書の内訳で入金を記録 (現金・商品券・カード。商品券は入金の方法も商品券)");
   ok(db().cashEntries?.some((c) => c.sourceId === ps.find((p) => p.method === "cash")?.id), "現金は現金出納帳にも記帳");
   eq(R.receiptChecks(db(), inv2, db().orders.find((o) => o.id === "o_rc1")).filter((c) => c.tone === "warn"), [], "入金の記録と領収書が合っている (知らせなし)");
   // 施工完了 → 請求済

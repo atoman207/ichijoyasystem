@@ -9,6 +9,8 @@ import { CASH_IN_ACCOUNTS, CASH_OUT_ACCOUNTS, EXPENSE_ACCOUNTS } from "@/lib/con
 import { canEditCashEntry, canViewCashbook } from "@/lib/auth/permissions";
 import { fieldLabel } from "@/lib/field-labels";
 import { fail, numField, requireActionUser, resolveStoreId, safeReturn, str, withMsg } from "./guards";
+import { cashBalance } from "@/lib/cashbook";
+import { CASH_COUNT_ID, cashCountsOf, countTotal, parseCounts, withCount } from "@/lib/cash-count";
 
 /** 科目の選択肢 (入金 / 出金)。出金は経費の勘定科目も使える */
 function validAccount(direction: "in" | "out", account: string, opening: boolean): boolean {
@@ -96,4 +98,33 @@ export async function deleteCashEntry(id: string, formData: FormData) {
   });
   revalidatePath("/cashbook");
   redirect(withMsg(back, "記帳を削除しました。"));
+}
+
+/**
+ * 金種表の保存 (お客様のご要望 2026-11-29「■1 金種管理」)。店舗の手元の現金を金種ごとに数えた記録を、その日の帳簿の残高と並べて残す。
+ * 帳簿 (現金出納帳) は変えない。差があれば理由を確かめて出納帳を直す (settings の id = cash_counts。src/lib/cash-count.ts)
+ */
+export async function saveCashCount(formData: FormData) {
+  const user = await requireActionUser();
+  const storeId = str(formData, "storeId") as StoreId;
+  const back = safeReturn(str(formData, "returnTo"), `/cashbook?store=${storeId}`);
+  if (!canViewCashbook(user, storeId)) fail(back, "この店舗の現金出納帳は扱えません。");
+  const date = str(formData, "date") || toDateKey(new Date());
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) fail(back, "数えた日を正しく入力してください。");
+  const counts = parseCounts((k) => str(formData, k));
+  const total = countTotal(counts);
+  let diff = 0;
+  await mutate((db) => {
+    if (!db.stores.some((s) => s.id === storeId)) fail(back, "店舗が見つかりません。");
+    const book = cashBalance(db.cashEntries, storeId, date);
+    diff = total - book;
+    const now = nowIso();
+    const value = withCount(cashCountsOf(db.settings), storeId, { date, counts, total, book, note: str(formData, "note").slice(0, 200) || undefined, by: user.id, at: now }, toDateKey(new Date()));
+    const row = db.settings.find((s) => s.id === CASH_COUNT_ID);
+    if (row) Object.assign(row, { value, updatedBy: user.id, updatedAt: now });
+    else db.settings.push({ id: CASH_COUNT_ID, value: value as Record<string, unknown>, updatedBy: user.id, updatedAt: now });
+    addAudit(db, { userId: user.id, action: "update", entity: "cashbook", entityId: `${storeId}:${date}`, entityLabel: `金種表 ${date}`, summary: `金種表を記録 (数えた現金 ¥${total.toLocaleString("ja-JP")} / 帳簿 ¥${book.toLocaleString("ja-JP")} / 差 ${diff >= 0 ? "+" : "−"}¥${Math.abs(diff).toLocaleString("ja-JP")})`, storeId });
+  });
+  revalidatePath("/cashbook");
+  redirect(withMsg(back, diff === 0 ? `金種表を記録しました。数えた現金 ¥${total.toLocaleString("ja-JP")} は帳簿の残高と一致しています。` : `金種表を記録しました。数えた現金 ¥${total.toLocaleString("ja-JP")} と帳簿の残高に ${diff > 0 ? "+" : "−"}¥${Math.abs(diff).toLocaleString("ja-JP")} の差があります (記帳漏れ・店舗での確認待ちの現金がないか確かめてください)。`));
 }

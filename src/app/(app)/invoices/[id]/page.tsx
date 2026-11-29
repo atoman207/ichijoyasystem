@@ -6,10 +6,13 @@ import { logRecordView } from "@/lib/record-views";
 import { notFound, redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canManageFinance, isManagerOrAbove } from "@/lib/auth/permissions";
+import { canCorrectPayment, canManageFinance, isManagerOrAbove } from "@/lib/auth/permissions";
 import { customerName, userName } from "@/lib/db/queries";
 import { ReceiptsCard } from "@/components/finance/ReceiptsCard";
 import { logInvoiceContact, recordPayment, updateExpectedPayment, updateInvoiceInfo, voidInvoice } from "@/lib/actions/invoices";
+import { cancelPayment } from "@/lib/actions/payments";
+import { PAYMENT_STATE, awaitsSettlement, paymentState } from "@/lib/payment-status";
+import { PaymentMethodFields } from "@/components/invoices/PaymentFields";
 import { settlePayment } from "@/lib/actions/cases";
 import { fmtDate, toDateKey, yen } from "@/lib/format";
 import { CHANNEL_LABEL, INVOICE_STATUS, PAYMENT_METHOD_LABEL } from "@/lib/constants";
@@ -95,15 +98,11 @@ export default async function InvoiceDetailPage({ params, searchParams }: { para
 
           {remaining > 0 && inv.status !== "void" && (
             <Card id="payment">
-              <CardHeader title="入金を登録" description="現金・振込・カード・PayPay など。登録すると売掛残高と案件の状態に反映され、現金は店舗の現金出納帳にも記帳します" />
+              <CardHeader title="入金を登録" description="現金・振込・カード・PayPay・商品券など。支払方法を併用したときは方法ごとに登録します。登録すると売掛残高と案件の状態に反映され、現金は店舗の現金出納帳にも記帳します (現場で受け取った現金は、店舗で確認したときに記帳)" />
               <form action={recordPayment.bind(null, inv.id)} className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @5xl:grid-cols-4">
                 <Field label="入金日"><Input type="date" name="date" defaultValue={today} /></Field>
                 <Field label="金額"><Input type="number" name="amount" defaultValue={inv.expectedAmount ?? remaining} min={1} max={remaining} /></Field>
-                <Field label="方法">
-                  <Select name="method" defaultValue={customer?.type === "corporate" ? "transfer" : "cash"}>
-                    {(Object.keys(PAYMENT_METHOD_LABEL) as (keyof typeof PAYMENT_METHOD_LABEL)[]).map((m) => <option key={m} value={m}>{PAYMENT_METHOD_LABEL[m]}</option>)}
-                  </Select>
-                </Field>
+                <PaymentMethodFields defaultMethod={customer?.type === "corporate" ? "transfer" : "cash"} />
                 <Field label="メモ"><Input name="memo" placeholder="例: 内金 / 振込名義" /></Field>
                 <div className="@xl:col-span-2 @5xl:col-span-4"><Button type="submit">入金を登録する</Button></div>
               </form>
@@ -129,12 +128,19 @@ export default async function InvoiceDetailPage({ params, searchParams }: { para
             <CardHeader title="入金履歴" />
             <ul className="divide-y divide-line text-sm">
               {payments.map((p) => (
-                <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                  <span><span className="tnum text-ink-2">{fmtDate(p.date)}</span> · {PAYMENT_METHOD_LABEL[p.method]}{p.memo ? ` · ${p.memo}` : ""} <span className="text-xs text-ink-3">({userName(p.recordedBy)})</span>
-                    {(p.method === "card" || p.method === "paypay") && (p.settledOn ? <span className="ml-1 text-xs text-good-ink">決済会社から入金済 {fmtDate(p.settledOn)}</span> : <span className="ml-1 text-xs text-warn-ink">決済会社からの入金待ち</span>)}
+                <li key={p.id} className="py-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span><span className="tnum text-ink-2">{fmtDate(p.date)}</span> · {PAYMENT_METHOD_LABEL[p.method]}{p.method === "voucher" ? (p.voucher?.kind === "own" ? ` (自社${p.voucher.bookAmount !== undefined ? `・会計上 ${yen(p.voucher.bookAmount)}` : ""})` : p.voucher?.issuer ? ` (${p.voucher.issuer})` : " (自治体など)") : ""}{p.memo ? ` · ${p.memo}` : ""} <span className="text-xs text-ink-3">({userName(p.recordedBy)})</span>
+                    {/* 入金の状況 (src/lib/payment-status.ts) */}
+                    <span className={`ml-1 text-xs ${PAYMENT_STATE[paymentState(p)].done ? "text-good-ink" : "text-warn-ink"}`}>
+                      {PAYMENT_STATE[paymentState(p)].label}
+                      {p.settledOn ? ` ${fmtDate(p.settledOn)}` : ""}
+                      {p.heldBy ? ` · 受領 ${userName(p.heldBy)}${p.depositedAt ? ` → 店舗で確認 ${fmtDate(p.depositedAt.slice(0, 10))} (${userName(p.depositedBy)})` : ""}` : ""}
+                    </span>
+                    {p.settleNote && <span className="block text-[11px] text-ink-3">{p.settleNote}</span>}
                   </span>
                   <span className="flex items-center gap-2">
-                    {(p.method === "card" || p.method === "paypay") && !p.settledOn && (
+                    {awaitsSettlement(p) && (
                       <form action={settlePayment.bind(null, p.id)} className="flex items-center gap-1">
                         <input type="hidden" name="returnTo" value={returnTo} />
                         <input type="date" name="settledOn" defaultValue={today} className="field h-7 w-36 py-0.5 text-xs" aria-label="入金を確認した日" />
@@ -143,6 +149,22 @@ export default async function InvoiceDetailPage({ params, searchParams }: { para
                     )}
                     <span className="font-medium tnum">{yen(p.amount)}</span>
                   </span>
+                  </div>
+                  {/* 入金の取消し・訂正 (管理者・本部・その店舗の店長。お客様のご要望 2026-11-29「■3」) */}
+                  {canCorrectPayment(user, inv.storeId) && (
+                    <details className="mt-1">
+                      <summary className="cursor-pointer text-[11px] text-critical-ink">この入金を取り消す (訂正)</summary>
+                      <form action={cancelPayment.bind(null, p.id)} className="mt-1 flex flex-wrap items-end gap-2 rounded-lg bg-critical-soft/40 p-2">
+                        <input type="hidden" name="returnTo" value={returnTo} />
+                        <label className="block min-w-[14rem] flex-1">
+                          <span className="text-[11px] text-ink-3">取り消す理由 (必須)</span>
+                          <input name="reason" required maxLength={200} placeholder="例: 内訳の誤り (商品券 12 万・現金 18 万が正しい)" className="field h-8 py-1 text-sm" />
+                        </label>
+                        <Button type="submit" size="sm" variant="secondary">取り消す</Button>
+                        <p className="basis-full text-[11px] text-ink-2">取り消すと請求の残高と案件の状態が戻り、現金は現金出納帳に打ち消しの行 (出金「入金の取消し」) が入ります。正しい内容は上の「入金を登録」で登録し直してください。</p>
+                      </form>
+                    </details>
+                  )}
                 </li>
               ))}
               {payments.length === 0 && <li className="py-3 text-ink-3">入金はまだありません</li>}

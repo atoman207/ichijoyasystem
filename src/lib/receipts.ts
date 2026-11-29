@@ -16,9 +16,9 @@ export const RECEIPT_METHODS = Object.keys(RECEIPT_METHOD_LABEL) as ReceiptMetho
 export const isReceiptMethod = (v: unknown): v is ReceiptMethod => typeof v === "string" && v in RECEIPT_METHOD_LABEL;
 
 /** 入金の記録の支払方法 → 領収書の支払方法 */
-export const PAYMENT_TO_RECEIPT: Record<PaymentMethod, ReceiptMethod> = { cash: "cash", transfer: "transfer", card: "card", paypay: "epay", other: "other" };
-/** 領収書の支払方法 → 入金の記録の支払方法 (商品券は「その他」) */
-export const RECEIPT_TO_PAYMENT: Record<ReceiptMethod, PaymentMethod> = { cash: "cash", voucher: "other", card: "card", epay: "paypay", transfer: "transfer", other: "other" };
+export const PAYMENT_TO_RECEIPT: Record<PaymentMethod, ReceiptMethod> = { cash: "cash", transfer: "transfer", card: "card", paypay: "epay", voucher: "voucher", other: "other" };
+/** 領収書の支払方法 → 入金の記録の支払方法 */
+export const RECEIPT_TO_PAYMENT: Record<ReceiptMethod, PaymentMethod> = { cash: "cash", voucher: "voucher", card: "card", epay: "paypay", transfer: "transfer", other: "other" };
 
 /** 受注の入金の予定方法 (Order.plannedPayment) → 領収書の支払方法 */
 const PLANNED_TO_RECEIPT: Record<string, ReceiptMethod> = { cash: "cash", visit: "cash", card: "card", epay: "epay", transfer: "transfer", trade: "transfer" };

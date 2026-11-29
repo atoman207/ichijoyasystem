@@ -9,25 +9,34 @@ import { canManageFinance, isManagerOrAbove } from "@/lib/auth/permissions";
 import { invoiceOrderIds } from "@/lib/billing";
 import { assertStore, choice, fail, numField, requireActionUser, str, withMsg } from "./guards";
 import { applyPayment } from "@/lib/payments";
+import { paymentExtrasOf } from "@/lib/payment-form";
+import type { PaymentMethod } from "@/lib/db/types";
 
 export async function recordPayment(invoiceId: string, formData: FormData) {
   const user = await requireActionUser();
   const back = `/invoices/${invoiceId}`;
   const amount = numField(formData, "amount");
   if (amount <= 0) fail(back, "入金額を入力してください。");
+  let method = "transfer" as PaymentMethod;
+  let held = false;
   await mutate((db) => {
     const inv = db.invoices.find((x) => x.id === invoiceId);
     if (!inv) fail("/invoices", "請求書が見つかりません。");
     assertStore(user, inv.storeId, back);
     const date = str(formData, "date") || toDateKey(new Date());
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) fail(back, "入金日を正しく入力してください。");
-    const err = applyPayment(db, user.id, inv, { date, amount, method: choice(formData, "method", PAYMENT_METHOD_LABEL, "transfer"), memo: str(formData, "memo") || undefined });
+    method = choice(formData, "method", PAYMENT_METHOD_LABEL, "transfer");
+    // 商品券 (自社・自治体など) と、現場で受け取った現金 (店舗で確認するまで現金出納帳に入れない)。src/lib/payment-form.ts
+    const extra = paymentExtrasOf(formData, user);
+    held = method === "cash" && Boolean(extra.heldBy);
+    const err = applyPayment(db, user.id, inv, { date, amount, method, memo: str(formData, "memo") || undefined, voucher: method === "voucher" ? extra.voucher : undefined, heldBy: method === "cash" ? extra.heldBy : undefined });
     if (err) fail(back, err);
   });
   revalidatePath("/invoices");
   revalidatePath("/cashbook");
   revalidatePath("/");
-  redirect(withMsg(back, "入金を登録しました。売掛残高と案件の状態に反映されています (現金は現金出納帳にも記帳しました)。"));
+  const cashNote = method !== "cash" ? "" : held ? " 現金は現場で受け取った分として「店舗での確認待ち」にしました (現金出納帳の画面で確認すると記帳します)。" : " 現金は現金出納帳にも記帳しました。";
+  redirect(withMsg(back, `入金を登録しました。売掛残高と案件の状態に反映されています。${cashNote}`));
 }
 
 /** 送付・督促の記録 */
