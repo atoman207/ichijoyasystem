@@ -200,6 +200,20 @@ section("内部受注などの店舗間の配分 (お客様のご要望 2026-11-
   ok(csvRows[0].includes("内部受注などの配分") && csvRows[0].includes("配分後の売上"), "CSV にも配分と配分後の売上");
 }
 
+section("期間「今日」「今週」(お客様のご要望 2026-11-29「■2」)");
+{
+  // 2031-06-15 は日曜日 → 今週 = 月曜 6/9 〜 日曜 6/15
+  const t = M.resolvePeriod({ period: "today" }, NOW);
+  eq([t.preset, t.from, t.to], ["today", "2031-06-15", "2031-06-15"], "今日 = 今日 1 日");
+  const w = M.resolvePeriod({ period: "this_week" }, NOW);
+  eq([w.preset, w.from, w.to], ["this_week", "2031-06-09", "2031-06-15"], "今週 = 月曜から日曜 (日曜は週の最後の日)");
+  const w2 = M.resolvePeriod({ period: "this_week" }, new Date("2031-06-16T09:00:00+09:00"));
+  eq([w2.from, w2.to], ["2031-06-16", "2031-06-22"], "月曜は新しい週の始まり");
+  ok(Object.keys(M.PERIOD_LABEL).slice(0, 2).join(",") === "today,this_week", "期間の選択肢の先頭に「今日」「今週」");
+  const r1 = M.managementReport(db, admin, { from: t.from, to: t.to }, NOW);
+  ok(Array.isArray(r1.months) && r1.months.length === 1, "1 日の期間でも月の表は 1 か月で集計できる");
+}
+
 console.log(`\n${pass} passed, ${fails.length} failed`);
 if (fails.length) {
   console.log("FAILED:\n - " + fails.join("\n - "));

@@ -31,9 +31,12 @@ import { SCORE_QUESTIONS, type ScoreKey } from "@/lib/survey";
  * 店舗のロールは自店舗だけ。担当者で絞ると、その人が担当・施工担当の受注と、その人の問い合わせ・見積・経費・仕入だけを数える
  */
 
-export type PeriodPreset = "this_month" | "last_month" | "last_3m" | "last_6m" | "last_12m" | "this_year" | "last_year" | "custom";
+export type PeriodPreset = "today" | "this_week" | "this_month" | "last_month" | "last_3m" | "last_6m" | "last_12m" | "this_year" | "last_year" | "custom";
 
 export const PERIOD_LABEL: Record<PeriodPreset, string> = {
+  // 今日・今週 (お客様のご要望 2026-11-29「■2」: 日々の売上・週単位の実績)。週は月曜から日曜 (予定表の週と同じ)
+  today: "今日",
+  this_week: "今週 (月〜日)",
   this_month: "今月",
   last_month: "先月",
   last_3m: "直近3か月",
@@ -68,6 +71,15 @@ export function resolvePeriod(sp: { period?: string; from?: string; to?: string;
   let from: string;
   let to: string;
   switch (preset) {
+    case "today":
+      from = today;
+      to = today;
+      break;
+    case "this_week": {
+      from = addDays(today, -((now.getDay() + 6) % 7));
+      to = addDays(from, 6);
+      break;
+    }
     case "this_month":
       from = monthStart(y, m);
       to = monthEnd(y, m);

@@ -93,6 +93,20 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
     <div>
       <PageHeader title="経営ダッシュボード" description={`${period.label} · ${scopeText} · 今日 ${toDateKey(now).replaceAll("-", "/")}`} actions={<a href={csv("summary")} download className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-panel px-3 text-xs font-medium text-ink hover:bg-subtle"><Download className="h-3.5 w-3.5" aria-hidden /> 概要を CSV で書き出す</a>} />
 
+      {/* よく使う期間はワンクリック (お客様のご要望 2026-11-29「■2」: 今日・今週の実績をすぐに確認) */}
+      <nav aria-label="期間をすぐに切り替える" className="mb-2 flex flex-wrap gap-1.5">
+        {(["today", "this_week", "this_month", "last_month", "this_year"] as PeriodPreset[]).map((p) => (
+          <Link
+            key={p}
+            href={`/reports?${new URLSearchParams(Object.entries({ period: p, store: storeFilter, staff: staffFilter }).filter(([, v]) => v) as [string, string][]).toString()}`}
+            aria-current={period.preset === p ? "page" : undefined}
+            className={`inline-flex h-8 items-center rounded-full border px-3 text-xs font-medium ${period.preset === p ? "border-accent bg-accent text-white" : "border-line bg-panel text-ink hover:bg-subtle"}`}
+          >
+            {PERIOD_LABEL[p].replace(/ \(.*\)$/, "")}
+          </Link>
+        ))}
+      </nav>
+
       <form method="get" className="mb-4 flex flex-wrap items-end gap-2 rounded-xl border border-line bg-panel p-3">
         <label className="block">
           <span className="label">期間</span>

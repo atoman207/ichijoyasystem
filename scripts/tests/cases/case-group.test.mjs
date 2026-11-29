@@ -146,8 +146,9 @@ section("結果の知らせのボタン (msg-link.ts・予定表で確認)");
   eq(L.splitMsgLink("ただの文 [[リンク]](//evil)"), { text: "ただの文 [[リンク]](//evil)" }, "// で始まる印はボタンにしない");
   eq(L.splitMsgLink("保存しました。"), { text: "保存しました。" }, "印がなければそのまま");
   eq(L.scheduleWeekHref("2026-11-27", "chuo"), "/schedule?view=week&date=2026-11-27&store=chuo", "週の表示・その日を含む週・施工店舗だけ");
-  eq(L.scheduleCheckLink([{ date: "2026-12-03" }, { date: "2026-11-30", pickup: true }, { date: "2026-11-28" }], "koshi")?.href, "/schedule?view=week&date=2026-11-30&store=koshi", "引き取りと納品があれば引き取りの日を基準");
-  eq(L.scheduleCheckLink([{ date: "2026-12-03" }, { date: "2026-12-01" }], "koshi")?.href, "/schedule?view=week&date=2026-12-01&store=koshi", "引き取りがなければいちばん早い日");
+  eq(L.scheduleCheckLink([{ date: "2026-12-03" }, { date: "2026-11-30", pickup: true }, { date: "2026-11-28" }], "koshi")?.href, "/schedule?view=day&date=2026-11-30&store=koshi", "引き取りと納品があれば引き取りの日を基準");
+  eq(L.scheduleCheckLink([{ date: "2026-12-03" }, { date: "2026-12-01" }], "koshi")?.href, "/schedule?view=day&date=2026-12-01&store=koshi", "引き取りがなければいちばん早い日");
+  eq(L.scheduleCheckLink([{ date: "2026-12-01" }])?.href, "/schedule?view=day&date=2026-12-01&store=all", "店舗のない予定 (全社) は全店舗の日の表示");
   eq(L.scheduleCheckLink([{ date: "" }, { date: undefined }], "koshi"), undefined, "日付がなければボタンなし");
 }
 

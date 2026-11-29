@@ -236,7 +236,7 @@ section("4. 案件の予定の二重登録・「予定表で確認」");
   const r = await act(koshiStaff, () => RA.registerReception(form({ id, intent: "inquiry", caseId: "inq_cc_a", summary: "引取の前に下見", media: "flyer", storeId: "koshi", storeAuto: "1", appointments: JSON.stringify(appts), confirmedUncertain: "on" })));
   ok(!r.err && db().schedule.length === events + 1, `案件の受注の予定 (同じ日の引取) は登録せず、下見だけ登録 (${r.msg ?? r.err})`);
   ok(/同じ案件の予定/.test(r.msg ?? ""), "登録しなかった理由を知らせる");
-  const link = `[[予定表で確認]](/schedule?view=week&date=${future(5)}&store=koshi)`;
+  const link = `[[予定表で確認]](/schedule?view=day&date=${future(5)}&store=koshi)`;
   ok(r.msg?.endsWith(link), `知らせの最後に「予定表で確認」のリンク (${r.msg?.slice(-80)})`);
 }
 
