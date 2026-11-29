@@ -370,6 +370,20 @@ aiOn();
   ok(db().commLogs.some((c) => c.relatedId === inq.id && c.body.includes("メモの文字") && c.body.includes("網戸4枚")), "やりとりの記録にメモの文字を残す");
 }
 {
+  // 電話番号しか分からない受付も「新規顧客として登録」できる (お名前は「お名前未確認」。お客様のご確認 2026-11-29)
+  chatHandler = () => ({ callType: "new_inquiry", phone: "090-8199-0777", summary: "畳の表替えの相談" });
+  const r = await act(koshiStaff, () => actions.createReception(form({ source: "text", text: "電話番号だけ聞いた: 090-8199-0777 畳の表替えの相談" })));
+  const id = r.path.split("/").pop();
+  const nc = await act(koshiStaff, () => actions.registerReception(form({ id, quick: "new", channel: "phone", customerName: "", phone: "090-8199-0777", address: "", summary: "畳の表替えの相談", category: "畳", confirmedUncertain: "on" })));
+  const cid = R.receptionMetaOf(db().documents.find((d) => d.id === id)).customerId;
+  const c = db().customers.find((x) => x.id === cid);
+  eq([nc.err, c?.name, c?.phone], [null, "お名前未確認", "090-8199-0777"], `電話番号だけで新規顧客として登録 (${nc.msg ?? nc.err})`);
+  const none = await act(koshiStaff, () => actions.createReception(form({ source: "text", text: "内容だけ" })));
+  const id2 = none.path.split("/").pop();
+  const ng = await act(koshiStaff, () => actions.registerReception(form({ id: id2, quick: "new", channel: "phone", customerName: "", phone: "", address: "", summary: "内容だけ", category: "畳", confirmedUncertain: "on" })));
+  ok(ng.err?.includes("1 つ以上"), "お名前・住所・電話番号のどれもなければ新規顧客にしない");
+}
+{
   // 文章も AI で読み取る (AI が失敗したら言葉の規則で下書き)
   chatHandler = () => ({ callType: "existing_case", customerName: "受付 一郎", phone: "090-8101-0001", summary: "納品時間の確認", caseHint: "来月の引取" });
   const r = await act(koshiStaff, () => actions.createReception(form({ source: "text", text: "受付さんから納品時間の確認の電話" })));

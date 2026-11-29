@@ -1197,7 +1197,7 @@ type EditLine = QuoteItem & { removed?: boolean; added?: boolean };
 /** 送る明細 (画面だけの印を外す。追加した行の仮の ID はサーバーで付け直す) */
 const plainLine = (l: EditLine): QuoteItem => ({ id: l.id, productId: l.productId, name: l.name, spec: l.spec, qty: l.qty, unit: l.unit, unitPrice: l.unitPrice, amount: l.amount, itemCategory: l.itemCategory, dokoMaterialId: l.dokoMaterialId });
 
-/** 明細 (仕様・枚数・単価) の修正・追加・部分キャンセル (お客様のご要望 2026-11-25「③」) */
+/** 明細 (品名・仕様・枚数・単価) の修正・追加・部分キャンセル (お客様のご要望 2026-11-25「③」) */
 function LinesBlock({ data, returnTo }: { data: EventQuickData; returnTo: string }) {
   const q = data.caseEdit!.quote!;
   const [editing, setEditing] = useState(false);
@@ -1256,7 +1256,7 @@ function LinesBlock({ data, returnTo }: { data: EventQuickData; returnTo: string
           {q.editable ? (
             <button type="button" onClick={() => setEditing(true)} className={clsx(buttonClass("soft", "sm"), "mt-1.5")} data-testid="lines-edit">
               <Pencil />
-              仕様・枚数・単価を変更 / 追加 / 部分キャンセル
+              品名・仕様・枚数・単価を変更 / 追加 / 部分キャンセル
             </button>
           ) : (
             q.blocked && <p className="mt-1 text-[11px] text-ink-3">{q.blocked}</p>
@@ -1270,10 +1270,13 @@ function LinesBlock({ data, returnTo }: { data: EventQuickData; returnTo: string
             {lines.map((l, k) => (
               <li key={l.id} className={clsx("rounded-lg border px-2 py-1.5", l.removed ? "border-critical/30 bg-critical-soft/40" : l.added ? "border-good/40 bg-good-soft/40" : "border-line bg-panel")}>
                 <div className="flex items-center gap-2">
-                  <span className={clsx("min-w-0 flex-1 truncate text-xs font-medium", l.removed ? "text-ink-3 line-through" : "text-ink")}>
-                    {l.name}
-                    {l.added && <span className="ml-1 rounded bg-good-soft px-1 text-[10px] text-good-ink">追加</span>}
-                  </span>
+                  {/* 品名も直せる (お客様のご要望 2026-11-29: 予定表から開いた見積の編集で品名を変更) */}
+                  {l.removed ? (
+                    <span className="min-w-0 flex-1 truncate text-xs font-medium text-ink-3 line-through">{l.name}</span>
+                  ) : (
+                    <input value={l.name} onChange={(e) => set(k, { name: e.target.value })} maxLength={120} required placeholder="品名" className="field min-w-0 flex-1 font-medium" aria-label="品名" data-testid="line-name" />
+                  )}
+                  {l.added && <span className="shrink-0 rounded bg-good-soft px-1 text-[10px] text-good-ink">追加</span>}
                   <button type="button" onClick={() => set(k, { removed: !l.removed })} className={clsx("shrink-0 rounded px-1.5 py-0.5 text-[11px]", l.removed ? "text-accent hover:underline" : "text-critical-ink hover:bg-critical-soft")}>
                     {l.removed ? "元に戻す" : "取り消す (部分キャンセル)"}
                   </button>
@@ -1319,7 +1322,7 @@ function LinesBlock({ data, returnTo }: { data: EventQuickData; returnTo: string
           )}
           {live.length === 0 && <p className="text-[11px] text-critical-ink">明細をすべて取り消すことはできません (案件をやめるときは見積・受注の画面で失注・キャンセルにしてください)。</p>}
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="submit" size="sm" disabled={!touched || live.length === 0 || totals.total <= 0} data-testid="lines-submit">
+            <Button type="submit" size="sm" disabled={!touched || live.length === 0 || totals.total <= 0 || live.some((l) => !l.name.trim())} data-testid="lines-submit">
               {q.draft ? "明細を保存" : q.ownApproval || (small && !q.confirmedSales) ? "変更を反映する" : "変更を申請する"}
             </Button>
             <button

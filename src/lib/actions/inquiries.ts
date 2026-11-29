@@ -1,5 +1,7 @@
 "use server";
 
+import { BASIC_LABEL, basicsMissingError, missingBasics, nameOrUnknown } from "@/lib/customer-basics";
+import { NO_ACTION_NOTE, NO_ACTION_STATUS, inquiryNeedsNotice } from "@/lib/inquiry-notice";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { addAudit, diffChanges, getDb, mutate, newId, nextNumber, nowIso, nextCustomerCode } from "@/lib/db/store";
@@ -66,10 +68,12 @@ export async function loadCustomerCases(customerId: string): Promise<{ open: Cas
 }
 
 /** 店舗の LINE グループ (店舗別・問い合わせを知らせる) に新しい問い合わせを送る。送れなくても問い合わせの登録は取り消さない */
-async function notifyStoreGroup(id: string, userId: string) {
+async function notifyStoreGroup(id: string, userId: string, opts: { always?: boolean } = {}) {
   const db = getDb();
   const inq = db.inquiries.find((x) => x.id === id);
-  if (!inq) return;
+  // 担当者の対応が必要な問い合わせだけ (日程の決まったもの・次の対応が不要なものは知らせない。src/lib/inquiry-notice.ts)
+  // 担当店舗を回したとき (always) は、日程が決まっていても新しい店舗に知らせる
+  if (!inq || (!opts.always && !inquiryNeedsNotice(db, inq))) return;
   await sendAndRecord(storeInquiryNotices(db, inq), userId).catch((err) => console.warn("[inquiry] store LINE notice failed:", (err as Error).message));
 }
 
@@ -90,6 +94,7 @@ export async function createInquiry(formData: FormData) {
   if (add0 && "error" in add0) fail(back, add0.error);
   const media = readMedia(formData, back, add0?.media);
   const promotionId = str(formData, "promotionId") || undefined;
+  const noAction = str(formData, "noAction") === "1";
   const id = newId("inq");
   let areaNote = "";
   let createdCode = "";
@@ -113,11 +118,14 @@ export async function createInquiry(formData: FormData) {
     if (customer && !canLinkToCustomer(db, user, customer)) fail(back, "このお客様は閲覧の範囲の外のため選べません。店舗または本部に依頼してください。");
     // 既存のお客様を選ばなかったときは、新規顧客として登録する (問い合わせは必ずお客様に紐付けて保存する。お客様のご要望 2026-11-25「問い合わせ登録時の顧客登録・紐付け」③)
     if (!customer) {
-      const name = str(formData, "contactName").slice(0, 60);
-      if (!name) fail(back, "お客様名を入力するか、既存顧客を選択してください。");
+      // お名前・住所・電話番号のどれか 1 つで登録できる (お名前が分からなければ「お名前未確認」。あとで顧客の画面で追記。src/lib/customer-basics.ts)
+      const typed = str(formData, "contactName").slice(0, 60);
       const phone = str(formData, "contactPhone").slice(0, 40);
       const addr = str(formData, "address").slice(0, 200);
-      const dup = findDuplicateCustomers(db, { name, phone, address: addr });
+      const missing = basicsMissingError({ name: typed, phone, address: addr });
+      if (missing) fail(back, `${missing} 既存のお客様なら「既存顧客を選択」で選んでください。`);
+      const name = nameOrUnknown(typed);
+      const dup = findDuplicateCustomers(db, { name: typed, phone, address: addr });
       if (needsConfirmation(dup) && str(formData, "confirmDuplicate") !== "1") fail(back, `同じお客様の可能性がある顧客があります (${candidateLabel(dup)})。同じお客様なら「既存顧客を選択」で選び、別のお客様なら「確認したうえで新規に登録する」にチェックして登録してください。`);
       const now0 = nowIso();
       const cStore = newCaseStore(db, user, { requested: str(formData, "storeId"), auto: str(formData, "storeAuto") === "1", address: addr, customer: undefined }).storeId;
@@ -135,7 +143,7 @@ export async function createInquiry(formData: FormData) {
         preferredChannel: "phone" as const,
         firstContactChannel: choice(formData, "channel", CHANNEL_LABEL, "phone"),
         tags: [],
-        notes: "問い合わせの登録から登録",
+        notes: `問い合わせの登録から登録${missingBasics({ name, phone, address: addr }).length ? ` (未入力: ${missingBasics({ name, phone, address: addr }).map((f) => BASIC_LABEL[f]).join("・")})` : ""}`,
         createdAt: now0,
         updatedAt: now0,
       };
@@ -154,8 +162,7 @@ export async function createInquiry(formData: FormData) {
     const pick = add ? undefined : newCaseStore(db, user, { requested, auto, address: siteAddress || address, customer });
     const storeId: Inquiry["storeId"] = add ? (!auto && requested && db.stores.some((s) => s.id === requested) && canEditCaseStore(user, requested) ? requested : add.storeId) : pick!.storeId;
     if (pick?.byArea && pick.area && storeId !== user.storeId) areaNote = ` 住所の担当エリアのため${pick.area.storeName}の担当にしました (${pick.area.storeName}に知らせます)。`;
-    const contactName = customer?.name ?? str(formData, "contactName");
-    if (!contactName) fail(back, "お客様名を入力するか、既存顧客を選択してください。");
+    const contactName = customer?.name || nameOrUnknown(str(formData, "contactName"));
     const now = nowIso();
     const inq: Inquiry = {
       id,
@@ -167,12 +174,13 @@ export async function createInquiry(formData: FormData) {
       storeId,
       category: choice(formData, "category", CATEGORY_LABEL, "tatami"),
       summary,
-      detail: str(formData, "detail"),
-      status: "new",
+      // 次の対応は不要 (完了として登録し、担当者・店舗に知らせない。お客様のご要望 2026-11-29。src/lib/inquiry-notice.ts)
+      detail: noAction ? [str(formData, "detail"), NO_ACTION_NOTE].filter(Boolean).join("\n") : str(formData, "detail"),
+      status: noAction ? NO_ACTION_STATUS : "new",
       assignedUserId: pickedAssignee(formData, user.id),
       receivedAt: receivedAt.toISOString(),
-      nextAction: str(formData, "nextAction") || undefined,
-      nextActionDue: str(formData, "nextActionDue") || undefined,
+      nextAction: noAction ? undefined : str(formData, "nextAction") || undefined,
+      nextActionDue: noAction ? undefined : str(formData, "nextActionDue") || undefined,
       createdBy: user.id,
       updatedAt: now,
       media,
@@ -263,7 +271,7 @@ export async function updateInquiry(id: string, formData: FormData) {
     addAudit(db, { userId: user.id, action: changes.some((c) => c.field === "status") ? "status" : "update", entity: "inquiry", entityId: id, entityLabel: inq.number, summary: storeMoved ? `問い合わせを${storeName}へ回しました` : `問い合わせを更新 (${changes.map((c) => c.field).join(", ") || "変更なし"})`, storeId: inq.storeId, changes });
   });
   // 回した先の店舗の LINE グループに知らせる (店舗別グループ・問い合わせを知らせる)
-  if (storeMovedTo) await notifyStoreGroup(id, user.id);
+  if (storeMovedTo) await notifyStoreGroup(id, user.id, { always: true });
   revalidatePath(back);
   revalidatePath("/inquiries");
   // 自分の閲覧範囲の外へ回したときは一覧へ戻る

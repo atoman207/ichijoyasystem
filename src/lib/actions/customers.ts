@@ -1,5 +1,6 @@
 "use server";
 
+import { isFillingBlank } from "@/lib/customer-basics";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { addAudit, diffChanges, getDb, mutate, newId, nowIso, nextCustomerCode } from "@/lib/db/store";
@@ -169,13 +170,14 @@ export async function updateCustomer(id: string, formData: FormData) {
       representative: formData.has("representative") ? str(formData, "representative").slice(0, 100) || undefined : c.representative,
     };
     if (!next.contacts?.length) next.contacts = undefined;
-    const important = diffChanges(before, next, [...CUSTOMER_IMPORTANT_FIELDS]);
+    // 空だった基本情報に入れる (お名前未確認 → お名前を含む) のは追記なので承認を通さない (お客様のご確認 2026-11-29。src/lib/customer-basics.ts)
+    const important = diffChanges(before, next, [...CUSTOMER_IMPORTANT_FIELDS]).filter((x) => !isFillingBlank(x.field, x.before));
     const needsApproval = important.length > 0 && approvalSettings(db).customerChange && !canApplyCustomerChange(user, c.storeId);
     if (needsApproval && db.approvals.some((a) => a.type === "customer_change" && a.targetId === c.id && a.status === "pending")) {
       fail(back, "このお客様には承認待ちの変更があります。承認・差戻しの後にもう一度変更してください。");
     }
     // 承認が必要な項目は元の値のまま残し、ほかの項目だけをすぐに反映する
-    const applied: Customer = needsApproval ? { ...next, ...Object.fromEntries(CUSTOMER_IMPORTANT_FIELDS.map((f) => [f, before[f]])) } : next;
+    const applied: Customer = needsApproval ? { ...next, ...Object.fromEntries(important.map((x) => [x.field, before[x.field as keyof Customer]])) } : next;
     Object.assign(c, applied);
     // 住所が変わったら、施工場所がお客様の住所と同じ進行中の受注と、お客様の場所に合わせている今後の予定にも反映する
     if (before.address !== c.address) propagated = propagateCustomerAddress(db, user, c, before.address);

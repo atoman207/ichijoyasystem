@@ -1,5 +1,7 @@
 "use server";
 
+import { NO_ACTION_NOTE, NO_ACTION_STATUS, inquiryNeedsNotice } from "@/lib/inquiry-notice";
+import { basicsMissingError, nameOrUnknown } from "@/lib/customer-basics";
 import { sameCaseSameDay } from "@/lib/case-duplicates";
 import { buildCaseMap, caseSummary } from "@/lib/case-group";
 import { caseForAdd, caseRecordIds, noteInquiryOnCase, type CaseAdd } from "@/lib/case-choice";
@@ -400,9 +402,12 @@ async function chooseReceptionCustomer(user: User, id: string, formData: FormDat
       return;
     }
     // 新規顧客として登録 (この時点で顧客を保存する)
-    const name = f.customerName || f.companyName;
-    if (!name) fail(back, "お名前 (会社のときは会社名) を入れてから「新規顧客として登録」を押してください。入力した内容は保存しました。");
-    const dup = findDuplicateCustomers(d, { name, phone: f.phone, otherPhones: [f.otherPhone].filter(Boolean), email: f.email, postalCode: f.postalCode, address: f.address });
+    // お名前・住所・電話番号のどれか 1 つで登録できる (お名前が分からなければ「お名前未確認」。あとで顧客の画面で追記。src/lib/customer-basics.ts)
+    const typedName = f.customerName || f.companyName;
+    const missing = basicsMissingError({ name: typedName, phone: f.phone || f.otherPhone, address: f.address || f.siteAddress });
+    if (missing) fail(back, `${missing} 入力した内容は保存しました。`);
+    const name = nameOrUnknown(typedName);
+    const dup = findDuplicateCustomers(d, { name: typedName, phone: f.phone, otherPhones: [f.otherPhone].filter(Boolean), email: f.email, postalCode: f.postalCode, address: f.address });
     if (needsConfirmation(dup) && formData.get("confirmDuplicate") !== "on") {
       fail(back, `同じお客様の可能性がある顧客があります (${candidateLabel(dup)})。同じお客様なら候補の「このお客様に紐付ける」を、別のお客様なら「上の候補とは別のお客様です」にチェックしてから「新規顧客として登録」を押してください。`);
     }
@@ -549,11 +554,14 @@ export async function registerReception(formData: FormData) {
     if (add0?.customerId && add0.customerId !== customerId && !isPlaceholderCustomer(db0.customers.find((c) => c.id === add0.customerId))) return saveAndFail(user, id, f, channel, formData, back, `案件 ${add0.number} は、紐付けたお客様の案件ではありません。案件を選び直すか、お客様を確かめてください。入力した内容は保存しました。`);
     const createdCustomer = meta0.customerId && (doc0.extracted as Record<string, unknown>)?._customerCreated === meta0.customerId ? db0.customers.find((c) => c.id === meta0.customerId)?.code ?? "" : "";
     let appointmentNote = "";
+    let quietNote = "";
     let adoptNote = "";
     const addedPhones: string[] = [];
     // 担当者: 選んだ人 → (案件番号で追加するとき) 知らせる担当者 → 案件の担当 → 自分
     const pickedAssignee = str(formData, "assignedUserId") || (intent === "case" ? str(formData, "notifyUserId") : "");
     const handoff = formData.get("handoff") === "on" || (intent === "case" && formData.get("notifyOwner") === "on");
+    // 次の対応は不要 (完了として登録し、担当者・店舗に知らせない。お客様のご要望 2026-11-29。src/lib/inquiry-notice.ts)
+    const noAction = formData.get("noAction") === "on" || formData.get("noAction") === "1";
     const inqId = newId("inq");
     newInquiryId = inqId;
     await mutate((d) => {
@@ -664,6 +672,12 @@ export async function registerReception(formData: FormData) {
       // メモで決まっている日程を予定表に登録する (お客様のご要望 2026-11-25「⑦」: 読み取った日程を初期値に、確認の画面で直してから)
       const planned = registerAppointments(d, user, inq, f.appointments, { assigneeId: assignee.id, customerId: customer.id, noticeId: add?.target?.id });
       appointmentNote = planned.lines.length ? ` 予定表に ${planned.lines.join("・")} を登録しました。` : "";
+      if (noAction) {
+        inq.status = NO_ACTION_STATUS;
+        inq.detail = [inq.detail, NO_ACTION_NOTE].filter(Boolean).join("\n");
+        inq.nextAction = undefined;
+        inq.nextActionDue = undefined;
+      }
       scheduleLink = scheduleCheckLink(planned.dates, storeId);
       doc.status = "confirmed";
       doc.linkedType = "inquiry";
@@ -671,7 +685,9 @@ export async function registerReception(formData: FormData) {
       decision(doc, { action: add ? "case" : "inquiry", at: now, by: user.id, targetType: "inquiry", targetId: inqId, label: `問い合わせ ${inq.number}${add ? ` (案件 ${add.number})` : ""}`, href: `/inquiries/${inqId}` });
       addAudit(d, { userId: user.id, action: "update", entity: "document", entityId: id, entityLabel: doc.fileName, summary: `受付を問い合わせ ${inq.number} に登録${add ? ` (既存の案件 ${add.number} に追加)` : ""}`, storeId: doc.storeId });
       // 担当者がほかの人なら業務依頼で引き継ぐ (依頼 → 確認 → 報告で進める)
-      if (handoff && assignee.id !== user.id) {
+      // 日程が決まっている (メモの日程を予定表に登録した)・次の対応が不要な問い合わせは引き継ぎの通知を送らない (担当者は予定表の予定で分かる)
+      quietNote = handoff && assignee.id !== user.id && !inquiryNeedsNotice(d, inq) ? (noAction ? " 次の対応は不要として登録しました (担当者・店舗への通知はしていません)。" : " 日程が決まっているため、担当者への引き継ぎの通知 (メンション) は送っていません。") : noAction ? " 次の対応は不要として登録しました (通知はしていません)。" : "";
+      if (handoff && assignee.id !== user.id && inquiryNeedsNotice(d, inq)) {
         const callback = inq.nextAction?.includes("折返し");
         notifyNote = `${urgent ? "【至急】" : ""}${add ? `案件 ${add.number} (${add.title}) について、お客様から連絡がありました (問い合わせ ${inq.number})。` : "受付から問い合わせを登録しました。"}内容を確認して、お客様へ${callback ? "折返し" : "連絡"}してください。対応したら「報告」で結果を書いてください。\n\n${detail}\n\n問い合わせ: /inquiries/${inqId}${add ? `\n案件: ${add.href}` : ""}`;
         // 期限: 至急は本日 12 時まで (過ぎていれば本日中)、ほかは本日中。期限を過ぎて返答がなければ自動で再通知 (src/lib/inquiry-followup.ts)
@@ -684,10 +700,10 @@ export async function registerReception(formData: FormData) {
       if (add) {
         // 既存の案件に追加したときは案件の画面へ (案件の問い合わせ・見積・受注・予定がまとめて見える)
         href = add.href;
-        message = `問い合わせ ${inq.number} を ${customer.name} 様の案件 ${add.number}${add.open ? "" : " (完了した案件)"} に追加しました${phonesNote}${handoffNote}。${adoptNote}${appointmentNote}`;
+        message = `問い合わせ ${inq.number} を ${customer.name} 様の案件 ${add.number}${add.open ? "" : " (完了した案件)"} に追加しました${phonesNote}${handoffNote}。${adoptNote}${appointmentNote}${quietNote}`;
       } else {
         href = `/inquiries/${inqId}`;
-        message = `問い合わせ ${inq.number} を${customer.name} 様${createdCustomer ? ` (新規顧客 ${createdCustomer})` : ""}の新しい案件として登録しました${phonesNote}${handoffNote}。${appointmentNote}`;
+        message = `問い合わせ ${inq.number} を${customer.name} 様${createdCustomer ? ` (新規顧客 ${createdCustomer})` : ""}の新しい案件として登録しました${phonesNote}${handoffNote}。${appointmentNote}${quietNote}`;
       }
     });
   } else {
@@ -734,7 +750,8 @@ export async function registerReception(formData: FormData) {
   }
   if (newInquiryId) {
     const inq = db.inquiries.find((x) => x.id === newInquiryId);
-    if (inq) await sendAndRecord(storeInquiryNotices(db, inq), user.id).catch((err) => console.warn("[reception] store LINE notice failed:", (err as Error).message));
+    // 店舗の LINE グループへの知らせも、担当者の対応が必要な問い合わせだけ (src/lib/inquiry-notice.ts)
+    if (inq && inquiryNeedsNotice(db, inq)) await sendAndRecord(storeInquiryNotices(db, inq), user.id).catch((err) => console.warn("[reception] store LINE notice failed:", (err as Error).message));
   }
   revalidatePath(LIST);
   revalidatePath("/inquiries");

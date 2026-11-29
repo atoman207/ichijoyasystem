@@ -13,6 +13,9 @@ import { filterInquiries, inquiryMediaMap } from "@/lib/ops-reports/promo-analys
 import { MediaTag } from "@/components/ops-reports/MediaFields";
 import { pendingReceptionCount } from "@/lib/reception";
 import { inquiryContact } from "@/lib/link-search";
+import { inquiryMapMark } from "@/lib/maps/list-marks";
+import { mapIndex } from "@/lib/maps/resolve";
+import { MapMarkIcon } from "@/components/maps/MapMarkIcon";
 import { isPlaceholderCustomer } from "@/lib/customer-link";
 import { FLOW_STATE, FLOW_TABS, dueLabel, flowIndex, inquiryFlow, type FlowState } from "@/lib/inquiry-flow";
 import { Badge } from "@/components/ui";
@@ -67,6 +70,10 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
   rows = [...rows].sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
   const paged = paginate(rows, sp.page);
   const mediaOf = inquiryMediaMap(db, paged.items);
+  // 住宅地図の印 (この画面に出す行だけ。お客様のご要望 2026-11-29)
+  const mapIdx = mapIndex(db);
+  const mapMarks = new Map(paged.items.map((i) => [i.id, inquiryMapMark(db, i, mapIdx)]));
+  const listHref = `/inquiries${(() => { const q = new URLSearchParams(Object.entries(sp).filter(([k, v]) => v && k !== "msg" && k !== "err") as [string, string][]).toString(); return q ? `?${q}` : ""; })()}`;
   // 案件 (新規案件 / 進行中の案件に追加 / 完了済みの案件に追加。お客様のご要望 2026-11-26「■5」。src/lib/case-group.ts)
   const caseMap = buildCaseMap(db);
   const caseOfRow = (i: (typeof rows)[number]) => {
@@ -217,7 +224,10 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
                     </span>
                   )}
                 </Td>
-                <Td className="max-w-[14rem] text-xs text-ink-2">{ct.address ? <span className="line-clamp-2">{ct.address}</span> : <span className="text-ink-3">-</span>}</Td>
+                <Td className="max-w-[14rem] text-xs text-ink-2">
+                  {ct.address ? <span className="line-clamp-2">{ct.address}</span> : <span className="text-ink-3">-</span>}
+                  {mapMarks.get(i.id) && <div className="mt-0.5"><MapMarkIcon mark={mapMarks.get(i.id)} returnTo={listHref} /></div>}
+                </Td>
                 <Td className="text-xs whitespace-nowrap text-ink-2 tnum">{ct.phone ? <a href={`tel:${ct.phone.replace(/[^0-9+]/g, "")}`} className="hover:text-accent">{ct.phone}</a> : <span className="text-ink-3">-</span>}</Td>
                 <Td className="min-w-[10rem]">
                   <Link href={`/inquiries/${i.id}`} className="font-medium text-ink hover:text-accent">{i.summary}</Link>

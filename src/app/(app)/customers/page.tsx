@@ -8,6 +8,9 @@ import { userName } from "@/lib/db/queries";
 import { fmtDate, yen } from "@/lib/format";
 import { CHANNEL_LABEL } from "@/lib/constants";
 import { customerPhoneIncludes, customerPhonesText } from "@/lib/customer-contacts";
+import { customerMapMark } from "@/lib/maps/list-marks";
+import { mapIndex } from "@/lib/maps/resolve";
+import { MapMarkIcon } from "@/components/maps/MapMarkIcon";
 import { Badge, Button, EmptyRow, Flash, Input, LinkButton, PageHeader, Select, StoreTag, Table, Td, Th, Tr, Pager, paginate } from "@/components/ui";
 
 export default async function CustomersPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
@@ -31,6 +34,10 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
   rows = [...rows].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const paged = paginate(rows, sp.page);
   const storeMap = new Map(db.stores.map((s) => [s.id, s]));
+  // 住宅地図の印 (この画面に出す行だけ。お客様のご要望 2026-11-29)
+  const mapIdx = mapIndex(db);
+  const mapMarks = new Map(paged.items.map((c) => [c.id, customerMapMark(db, c, mapIdx)]));
+  const listHref = `/customers${(() => { const q = new URLSearchParams(Object.entries(sp).filter(([k, v]) => v && k !== "msg" && k !== "err") as [string, string][]).toString(); return q ? `?${q}` : ""; })()}`;
   const stats = new Map<string, { orders: number; lifetime: number; last?: string }>();
   for (const o of db.orders) {
     const s = stats.get(o.customerId) ?? { orders: 0, lifetime: 0 };
@@ -106,6 +113,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
                 <Td className="max-w-[16rem] text-xs leading-snug text-ink-2">
                   {c.postalCode && <span className="mr-1 text-[11px] text-ink-3 tnum">〒{c.postalCode}</span>}
                   {c.address || <span className="text-ink-3">-</span>}
+                  {mapMarks.get(c.id) && <div className="mt-0.5"><MapMarkIcon mark={mapMarks.get(c.id)} returnTo={listHref} /></div>}
                 </Td>
                 <Td>
                   <div className="text-sm tnum">{c.phone}</div>

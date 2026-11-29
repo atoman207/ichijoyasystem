@@ -1,4 +1,5 @@
 import "server-only";
+import { inquiriesWithSchedule, inquiryNeedsNotice } from "@/lib/inquiry-notice";
 import { getDb } from "./store";
 import type {
   Approval,
@@ -130,7 +131,9 @@ export function notificationsFor(user: User): NotificationSummary {
     .map((m) => ({ threadId: m.threadId, threadTitle: threads.get(m.threadId)?.title ?? "", from: userName(m.userId), at: m.at, body: m.body }));
   const invoices = scopeByStore(user, db.invoices);
   const overdueInvoiceIds = invoices.filter((i) => i.status === "overdue" || (i.status === "issued" && i.dueDate < today)).map((i) => i.id);
-  const newInquiryIds = scopeByStore(user, db.inquiries).filter((i) => i.status === "new").map((i) => i.id);
+  // 担当者の対応が必要な新しい問い合わせだけ (日程の決まったもの・次の対応が不要なものは知らせない。src/lib/inquiry-notice.ts)
+  const scheduledInquiries = inquiriesWithSchedule(db);
+  const newInquiryIds = scopeByStore(user, db.inquiries).filter((i) => inquiryNeedsNotice(db, i, scheduledInquiries)).map((i) => i.id);
   const overdueInvoices = overdueInvoiceIds.length;
   const newInquiries = newInquiryIds.length;
   const allStores = canSeeAllStores(user);

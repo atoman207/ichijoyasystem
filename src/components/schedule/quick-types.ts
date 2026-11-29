@@ -92,7 +92,7 @@ export interface QuickCase {
   lock?: string;
   /** 施工現場の住所 (依頼主の住所と違うとき)。依頼主 = お客様の住所 */
   site?: { address: string; requester: string; corporate: boolean; canEdit: boolean };
-  /** 見積の明細 (仕様・枚数・単価) */
+  /** 見積の明細 (品名・仕様・枚数・単価) */
   quote?: QuickQuote;
   /** 見積のない受注 (移行した受注など): 金額だけ */
   orderTotal?: number;

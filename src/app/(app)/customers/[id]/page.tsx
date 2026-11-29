@@ -1,4 +1,5 @@
 import Link from "@/components/ui/Link";
+import { MissingBasicsNote } from "@/components/features/MissingBasicsNote";
 import { CaseViewBanner, ReadOnlyArea } from "@/components/features/CaseAccess";
 import { customerAccessInfo, openCaseTimeline } from "@/lib/case-access";
 import { accessPolicy, policyReader } from "@/lib/access-policy";
@@ -116,6 +117,7 @@ export default async function CustomerDetailPage({ params, searchParams }: { par
         }
       />
       {viewOnly && <CaseViewBanner storeName={store?.name ?? "ほかの店舗"} what={info.basis === "open" ? "お客様の案件" : "お客様"} basis={info.basis} grantUntil={info.grantUntil} />}
+      <MissingBasicsNote customer={c} editHref={viewOnly ? undefined : `/customers/${c.id}/edit`} />
       <ReadOnlyArea readOnly={viewOnly}>
 
       {c.tradeStopped && (

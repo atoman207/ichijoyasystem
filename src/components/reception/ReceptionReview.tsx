@@ -283,7 +283,13 @@ export function ReceptionReview({
             <label className="flex items-start gap-2 text-sm @xl:col-span-2">
               <input type="hidden" name="handoffSent" value="1" />
               <input type="checkbox" name="handoff" defaultChecked={handoffDefault} className="mt-1" />
-              <span>担当者に引き継ぐ (業務依頼を作って知らせる。確認・報告の状況が問い合わせに出ます)</span>
+              <span>担当者に引き継ぐ (業務依頼を作って知らせる。確認・報告の状況が問い合わせに出ます。メモの日程を予定表に登録するときは、日程が決まっているので知らせません)</span>
+            </label>
+          )}
+          {registering && (
+            <label className="flex items-start gap-2 text-sm @xl:col-span-2" data-testid="reception-no-action">
+              <input type="checkbox" name="noAction" value="1" className="mt-1" />
+              <span>次の対応は不要 (お客様への連絡・訪問などがいらない問い合わせ。「完了」として登録し、担当者・店舗に通知しません)</span>
             </label>
           )}
           {fields.uncertainFields.length > 0 && (

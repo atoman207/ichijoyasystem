@@ -119,7 +119,7 @@ export function InquiryForm({
             <p className="mt-1 text-[11px] text-ink-3">お客様の情報 (お名前・電話・住所) はそのまま使います。違うときは顧客の画面で直してください。</p>
           </div>
         ) : (
-          <Field label="お客様名 (新規の場合は顧客としても登録します)">
+          <Field label="お客様名 (新規の場合は顧客としても登録します)" hint="お名前・電話番号・住所のうち分かるものだけで登録できます (お名前が分からなければ「お名前未確認」で登録し、あとで顧客の画面で追記)">
             <Input name="contactName" placeholder="例: 坂本 幸子" />
           </Field>
         )}
@@ -213,6 +213,11 @@ export function InquiryForm({
         <Field label="期限">
           <Input name="nextActionDue" type="date" />
         </Field>
+        {/* 次の対応は不要 (お客様のご要望 2026-11-29: ネクストアクションが不要な問い合わせはメンション・通知をしない) */}
+        <label className="flex items-start gap-2 text-sm @xl:col-span-2" data-testid="inquiry-no-action">
+          <input type="checkbox" name="noAction" value="1" className="mt-1" />
+          <span>次の対応は不要 (お客様への連絡・訪問などがいらない問い合わせ。「完了」として登録し、担当者・店舗に通知しません)</span>
+        </label>
       </div>
       <FormActions>
         <LinkButton href="/inquiries" variant="secondary">

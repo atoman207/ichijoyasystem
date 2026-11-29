@@ -1,4 +1,5 @@
 import { CaseChangeHistory } from "@/components/features/CaseChangeHistory";
+import { MissingBasicsNote } from "@/components/features/MissingBasicsNote";
 import { CaseRequestsCard } from "@/components/features/CaseRequestsCard";
 import type { ReactNode } from "react";
 import { CaseViewBanner, ReadOnlyArea } from "@/components/features/CaseAccess";
@@ -176,6 +177,7 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
       {viewOnly && <CaseViewBanner storeName={store?.name ?? "ほかの店舗"} what="問い合わせ" basis={info.basis} grantUntil={info.grantUntil} />}
       <ReadOnlyArea readOnly={viewOnly}>
 
+      {customer && !deleted && <MissingBasicsNote customer={customer} editHref={viewOnly ? undefined : `/customers/${customer.id}/edit`} />}
       <CaseFlowBar flow={flow} />
 
       {fromAi && (
