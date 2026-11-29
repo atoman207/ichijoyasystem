@@ -26,7 +26,7 @@ export const RECEPTION_SCHEMA = {
     callType: { type: "string", enum: RECEPTION_TYPES, description: "内容の種類: new_inquiry = お客様からの新しい依頼・相談・見積の依頼 / existing_case = すでに進んでいる工事・見積・引取・納品・支払いについての連絡 (日程の変更・確認・キャンセル・手直しの依頼など) / supplier = 仕入先・協力業者・問屋・メーカーからの連絡 / sales = 当社への営業・勧誘・広告の電話 / internal = 社員どうしの連絡 / other = 判断できない" },
     callTypeReason: s("その種類にした理由 (40 文字以内)"),
     customerName: s("お客様のお名前 (「様」は除く。会社・業者の電話なら空文字)"),
-    kana: s("ふりがな (書かれている・名乗ったときだけ)"),
+    kana: s("フリガナ (カタカナで書く。書かれている・名乗ったときだけ)"),
     phone: s("お客様の電話番号 (折返し先。書かれた・話したとおり)"),
     otherPhone: s("ほかの電話番号 (自宅と携帯の両方など)"),
     email: s("メールアドレス"),

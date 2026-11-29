@@ -580,7 +580,7 @@ function MatchPanel({ customers, fields, chosen }: { customers: ReviewCustomer[]
         <button type="submit" name="quick" value="new" formNoValidate className={`${btn} w-full ${strong.length || fromSheet.length ? "border border-line bg-panel text-ink hover:bg-subtle" : "bg-accent text-white hover:bg-accent-hover"}`} data-testid="reception-new-customer">
           新規顧客として登録 (顧客情報を保存)
         </button>
-        <p className="mt-1 text-[11px] text-ink-3">下の欄のお名前・ふりがな・電話・住所で、この時点で顧客を登録します。登録したあとは、続けて問い合わせを登録します (お客様を選び直す必要はありません)。</p>
+        <p className="mt-1 text-[11px] text-ink-3">下の欄のお名前・フリガナ・電話・住所で、この時点で顧客を登録します。登録したあとは、続けて問い合わせを登録します (お客様を選び直す必要はありません)。</p>
       </div>
     </section>
   );

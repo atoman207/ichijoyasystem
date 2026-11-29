@@ -102,7 +102,7 @@ export const CAPTURE_LAYOUT: Record<DocumentKind, KindLayout> = {
   handwritten_quote: {
     top: [
       { key: "customerName", label: "氏名", type: "text", heading: "お客様・見積" },
-      { key: "furigana", label: "ふりがな", type: "text" },
+      { key: "furigana", label: "フリガナ", type: "text" },
       { key: "phone", label: "Tel", type: "text" },
       { key: "siteAddress", label: "住所", type: "text" },
       { key: "quoteDate", label: "見積日", type: "date" },

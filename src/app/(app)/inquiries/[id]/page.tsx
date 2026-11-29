@@ -100,7 +100,7 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
   const intakeRows: [string, ReactNode][] = ik
     ? ([
         ["名乗ったお名前", ik.name],
-        ["ふりがな", ik.kana],
+        ["フリガナ", ik.kana],
         ["電話", ik.phone],
         ["折返し先", ik.callbackPhone && ik.callbackPhone !== ik.phone ? ik.callbackPhone : undefined],
         ["メール", ik.email],
@@ -340,7 +340,7 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
             <Card>
               <CardHeader
                 title={receptionId ? "受付の記録" : `${CHANNEL_LABEL[inq.channel]}の記録`}
-                description={`${receptionId ? "受付 (メモの写真・話して入力・通話) から読み取った項目と元の内容" : "AI システムから受け取った項目と会話・要約 (受け取ったまま保存しています)"}${customer ? "" : "。「顧客として登録する」で、お名前・ふりがな・電話・メール・住所を顧客の情報に入れます"}`}
+                description={`${receptionId ? "受付 (メモの写真・話して入力・通話) から読み取った項目と元の内容" : "AI システムから受け取った項目と会話・要約 (受け取ったまま保存しています)"}${customer ? "" : "。「顧客として登録する」で、お名前・フリガナ・電話・メール・住所を顧客の情報に入れます"}`}
                 action={receptionId && db.documents.some((d) => d.id === receptionId) ? <LinkButton href={`/inquiries/reception/${receptionId}`} size="sm" variant="secondary">元の受付</LinkButton> : undefined}
               />
               {intakeRows.length > 0 && <div className="mb-3"><Dl columns={3} items={intakeRows} /></div>}

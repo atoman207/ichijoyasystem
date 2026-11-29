@@ -355,7 +355,7 @@ export function recordAiIntake(db: Database, input: IntakeInput, settings = aiIn
     input.callbackPhone || input.phone ? `折返し先: ${input.callbackPhone || input.phone}` : "",
     input.email ? `メール: ${input.email}` : "",
     input.postalCode || input.address ? `住所: ${input.postalCode ? `〒${input.postalCode} ` : ""}${input.address ?? ""}` : "",
-    input.kana ? `ふりがな: ${input.kana}` : "",
+    input.kana ? `フリガナ: ${input.kana}` : "",
     otherName ? `名乗ったお名前: ${otherName} (登録のお客様 ${customer!.name} 様にひも付けました)` : "",
     viaContact ? `※ 電話番号はお客様の連絡先「${contactLabel(viaContact) || viaContact.phone}」と一致しました。` : "",
     input.mediaText ? `当社を知ったきっかけ: ${input.mediaText}${media ? "" : " (媒体の分類に読み替えられませんでした。確かめて選んでください)"}` : "",

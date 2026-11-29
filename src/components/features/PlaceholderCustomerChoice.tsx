@@ -135,7 +135,7 @@ export function PlaceholderCustomerChoice({
               <input name="promoteName" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} maxLength={60} required className="field" placeholder={placeholder.name} />
             </label>
             <label className="block">
-              <span className="label">ふりがな</span>
+              <span className="label">フリガナ</span>
               <input name="promoteKana" value={form.kana} onChange={(e) => setForm({ ...form, kana: e.target.value })} maxLength={60} className="field" />
             </label>
             <label className="block">

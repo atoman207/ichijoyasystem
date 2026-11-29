@@ -179,7 +179,7 @@ export const RECEPTION_FIELD_LABEL: Record<keyof ReceptionFields, string> = {
   callType: "内容の種類",
   callTypeReason: "判定の理由",
   customerName: "お名前",
-  kana: "ふりがな",
+  kana: "フリガナ",
   phone: "電話番号",
   otherPhone: "ほかの電話番号",
   email: "メール",
