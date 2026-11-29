@@ -1,4 +1,5 @@
 import type { Customer, Database, StoreId } from "@/lib/db/types";
+import { notesPhones } from "@/lib/customer-contacts";
 
 /**
  * 既存顧客との重複確認
@@ -117,6 +118,10 @@ export function findDuplicateCustomers(db: Pick<Database, "customers">, input: D
         if (hit) {
           phoneHit = true;
           phoneReason = `電話番号が一致 (${hit.relation}${hit.name ? ` ${hit.name}` : ""} の番号)`;
+        } else if (notesPhones(c.notes).some((p) => phones.has(normPhone(p)))) {
+          // 備考に書いた電話番号 (コンパスから移行した携帯など。お客様のご要望 2026-11-29「■1」)
+          phoneHit = true;
+          phoneReason = "電話番号が一致 (備考に書かれた番号)";
         }
       }
     }
