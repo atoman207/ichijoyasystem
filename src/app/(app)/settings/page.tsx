@@ -283,11 +283,11 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
                 <tr className="border-t border-line"><td className="px-3 py-2">予定の変更・削除 (受注の引取・納品の日程を含む)</td><td className="px-3 py-2">{rules.scheduleChange ? "店舗スタッフの変更" : "-"}</td><td className="px-3 py-2">{rules.scheduleChange ? "店長" : "不要 (即時反映・担当店舗にお知らせ)"}</td></tr>
                 <tr className="border-t border-line"><td className="px-3 py-2">確定した見積・契約金額の変更 (仕様の変更・明細の追加・部分キャンセル)</td><td className="px-3 py-2">{rules.smallChangeLimit > 0 ? `差額 ${yen(rules.smallChangeLimit)} 以下 (仕様だけの変更を含む)` : "-"}</td><td className="px-3 py-2">{rules.smallChangeLimit > 0 ? "不要 (即時反映・担当店舗にお知らせ。施工完了・売上確定の案件は管理者)" : "下の基準のとおり"}</td></tr>
                 <tr className="border-t border-line"><td className="px-3 py-2">顧客の重要情報 (氏名・フリガナ・区分・電話・メール・住所) の変更</td><td className="px-3 py-2">{rules.customerChange ? "店舗スタッフ・本部スタッフの変更" : "承認なし (設定で変更可)"}</td><td className="px-3 py-2">{rules.customerChange ? "店長 (店長・管理者の変更は即時反映)" : "不要"}</td></tr>
-                <tr className="border-t border-line"><td className="px-3 py-2">見積の確定</td><td className="px-3 py-2">{yen(rules.quoteAdminThreshold)} 未満</td><td className="px-3 py-2">店長</td></tr>
-                <tr className="border-t border-line"><td className="px-3 py-2">見積の確定</td><td className="px-3 py-2">{yen(rules.quoteAdminThreshold)} 以上 / 本部案件</td><td className="px-3 py-2">管理者</td></tr>
-                <tr className="border-t border-line"><td className="px-3 py-2">確定後の金額変更</td><td className="px-3 py-2">変更前後の高い方で判定</td><td className="px-3 py-2">店長 / 管理者</td></tr>
-                <tr className="border-t border-line"><td className="px-3 py-2">受注 (契約) の確定</td><td className="px-3 py-2">見積と同じ基準額</td><td className="px-3 py-2">店長 / 管理者</td></tr>
-                <tr className="border-t border-line"><td className="px-3 py-2">契約内容 (契約日・契約金額) の変更</td><td className="px-3 py-2">変更前後の高い方で判定</td><td className="px-3 py-2">店長 / 管理者</td></tr>
+                <tr className="border-t border-line"><td className="px-3 py-2">見積の確定</td><td className="px-3 py-2">{rules.quoteAdminThreshold > 0 ? `${yen(rules.quoteAdminThreshold)} 未満` : "金額にかかわらず"}</td><td className="px-3 py-2">担当店舗の店長</td></tr>
+                <tr className="border-t border-line"><td className="px-3 py-2">見積の確定</td><td className="px-3 py-2">{rules.quoteAdminThreshold > 0 ? `${yen(rules.quoteAdminThreshold)} 以上 / 本部案件` : "本部案件"}</td><td className="px-3 py-2">管理者</td></tr>
+                <tr className="border-t border-line"><td className="px-3 py-2">確定後の金額変更</td><td className="px-3 py-2">{rules.quoteAdminThreshold > 0 ? "変更前後の高い方で判定" : "金額にかかわらず"}</td><td className="px-3 py-2">{rules.quoteAdminThreshold > 0 ? "店長 / 管理者" : "担当店舗の店長"}</td></tr>
+                <tr className="border-t border-line"><td className="px-3 py-2">受注 (契約) の確定</td><td className="px-3 py-2">{rules.quoteAdminThreshold > 0 ? "見積と同じ基準額" : "金額にかかわらず"}</td><td className="px-3 py-2">{rules.quoteAdminThreshold > 0 ? "店長 / 管理者" : "担当店舗の店長"}</td></tr>
+                <tr className="border-t border-line"><td className="px-3 py-2">契約内容 (契約日・契約金額) の変更</td><td className="px-3 py-2">{rules.quoteAdminThreshold > 0 ? "変更前後の高い方で判定" : "金額にかかわらず (売上計上日・施工完了日の変更は管理者)"}</td><td className="px-3 py-2">{rules.quoteAdminThreshold > 0 ? "店長 / 管理者" : "担当店舗の店長"}</td></tr>
                 <tr className="border-t border-line"><td className="px-3 py-2">経費精算</td><td className="px-3 py-2">{yen(rules.expenseAdminThreshold)} 未満</td><td className="px-3 py-2">店長</td></tr>
                 <tr className="border-t border-line"><td className="px-3 py-2">経費精算</td><td className="px-3 py-2">{yen(rules.expenseAdminThreshold)} 以上 / 本部分</td><td className="px-3 py-2">管理者</td></tr>
                 <tr className="border-t border-line"><td className="px-3 py-2">仕入の支払依頼</td><td className="px-3 py-2">全件</td><td className="px-3 py-2">管理者</td></tr>
@@ -302,7 +302,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
               <form action={updateApprovalSettings} className="mt-4 space-y-3 border-t border-line pt-4">
                 <div className="text-sm font-medium text-ink">承認ルールを変更する</div>
                 <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
-                  <Field label="見積・契約: 管理者の承認になる金額 (以上)"><Input name="quoteAdminThreshold" type="number" min={10000} step={1000} defaultValue={rules.quoteAdminThreshold} required /></Field>
+                  <Field label="見積・契約: 管理者の承認になる金額 (以上。0 = 上限なし)" hint="0 (既定) = 金額にかかわらず担当店舗の店長が承認します (お客様の決定 2026-11-29)"><Input name="quoteAdminThreshold" type="number" min={0} step={1000} defaultValue={rules.quoteAdminThreshold} required /></Field>
                   <Field label="経費: 管理者の承認になる金額 (以上)"><Input name="expenseAdminThreshold" type="number" min={1000} step={1000} defaultValue={rules.expenseAdminThreshold} required /></Field>
                 </div>
                 <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="customerChange" defaultChecked={rules.customerChange} className="h-4 w-4" /> 顧客の重要情報 (氏名・フリガナ・区分・電話・メール・住所) の変更に承認を必要とする</label>

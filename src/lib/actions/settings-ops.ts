@@ -36,7 +36,7 @@ export async function updateApprovalSettings(formData: FormData) {
   await assertSettingsTable(back);
   const quote = Math.round(numField(formData, "quoteAdminThreshold"));
   const expense = Math.round(numField(formData, "expenseAdminThreshold"));
-  if (quote < 10_000 || quote > 100_000_000) fail(back, "見積・契約の基準額は 1 万円〜1 億円で入力してください。");
+  if (!(quote === 0 || (quote >= 10_000 && quote <= 100_000_000))) fail(back, "見積・契約の基準額は 0 (上限なし) か 1 万円〜1 億円で入力してください。");
   if (expense < 1_000 || expense > 10_000_000) fail(back, "経費の基準額は 1,000 円〜1,000 万円で入力してください。");
   const customerChange = formData.get("customerChange") === "on";
   const scheduleChange = formData.get("scheduleChange") === "on";

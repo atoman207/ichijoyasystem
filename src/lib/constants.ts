@@ -453,8 +453,11 @@ export const EXPENSE_ACCOUNTS = [
 
 /** 承認ルール (閾値) */
 export const APPROVAL_RULES = {
-  /** 見積・受注: この金額以上は管理者承認 */
-  quoteAdminThreshold: 500_000,
+  /**
+   * 見積・受注 (契約)・契約内容の変更: この金額以上は管理者承認。0 = 上限なし (金額にかかわらず担当店舗の店長が承認。
+   * お客様の決定 2026-11-29「見積・受注・契約の承認は、金額にかかわらず担当店舗の店長の権限で。承認金額の上限は設けず、管理者の承認も不要」)
+   */
+  quoteAdminThreshold: 0,
   /** 経費: この金額以上は管理者承認 */
   expenseAdminThreshold: 50_000,
 } as const;

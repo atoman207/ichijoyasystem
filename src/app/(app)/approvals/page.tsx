@@ -5,7 +5,7 @@ import { canApprove, canExportAudit, canSeeAllStores } from "@/lib/auth/permissi
 import { userName } from "@/lib/db/queries";
 import { fmtDateTime, yen } from "@/lib/format";
 import { APPROVAL_STATUS, APPROVAL_TYPE_LABEL } from "@/lib/constants";
-import { approvalSettings } from "@/lib/approval-rules";
+import { approvalSettings, quoteApprovalText } from "@/lib/approval-rules";
 import { approvalHref } from "@/lib/approval-href";
 import type { Approval, ApprovalStatus, ApprovalType, User } from "@/lib/db/types";
 import { Badge, Button, Card, Flash, Input, LinkButton, LinkTabs, Note, PageHeader, Pager, Select, StatusBadge, StoreTag, paginate } from "@/components/ui";
@@ -50,7 +50,7 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
       <Flash msg={sp.msg} err={sp.err} />
       <PageHeader title="承認" actions={canExportAudit(user) ? <LinkButton href={`/api/export?${exportQs}`} variant="secondary" size="sm" download>承認履歴 (CSV)</LinkButton> : undefined} />
       <Note>
-        承認ルール: 見積・契約・契約内容の変更は {rules.quoteAdminThreshold.toLocaleString("ja-JP")} 円未満 → 店長、以上 → 管理者。経費は {rules.expenseAdminThreshold.toLocaleString("ja-JP")} 円未満 → 店長、以上と本部分 → 管理者。仕入の支払依頼 → 管理者。顧客の重要情報の変更 → {rules.customerChange ? "店長 (店長・管理者が変更したときは承認なし)" : "承認なし"}。申請者本人は判断できません。判断は「承認」「差戻し (修正して再申請)」「却下」の 3 つで、すべて履歴に残ります。
+        承認ルール: 見積・契約・契約内容の変更は {quoteApprovalText(db)} (本部の案件・店長のいない店舗は管理者。店長の自分の申請は承認なし)。経費は {rules.expenseAdminThreshold.toLocaleString("ja-JP")} 円未満 → 店長、以上と本部分 → 管理者。仕入の支払依頼 → 管理者。顧客の重要情報の変更 → {rules.customerChange ? "店長 (店長・管理者が変更したときは承認なし)" : "承認なし"}。申請者本人は判断できません。判断は「承認」「差戻し (修正して再申請)」「却下」の 3 つで、すべて履歴に残ります。
       </Note>
       <div className="mt-4">
         <LinkTabs

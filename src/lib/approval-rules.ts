@@ -5,7 +5,8 @@ import { APPROVAL_RULES } from "@/lib/constants";
  * 承認ルール (settings テーブルの id = "approval")
  * ------------------------------------------------------------
  * 設定 → 承認ルール で管理者が変える。未設定の項目は既定値 (src/lib/constants.ts の APPROVAL_RULES)。
- * - quoteAdminThreshold: 見積・受注 (契約)・契約内容の変更 で、この金額以上は管理者の承認
+ * - quoteAdminThreshold: 見積・受注 (契約)・契約内容の変更 で、この金額以上は管理者の承認。0 = 上限なし (既定。金額にかかわらず担当店舗の店長。
+ *   お客様の決定 2026-11-29)。判定は quoteNeedsAdmin
  * - expenseAdminThreshold: 経費で、この金額以上は管理者の承認
  * - customerChange: 顧客の重要情報 (氏名・フリガナ・電話・住所など) の変更に承認を必要とする
  *   (承認できる人 = その店舗の店長・管理者 が変更したときは、承認なしで反映して履歴に残す)
@@ -47,7 +48,8 @@ export function approvalSettings(db: Pick<Database, "settings">): ApprovalSettin
   const v = (db.settings ?? []).find((s) => s.id === APPROVAL_SETTINGS_ID)?.value ?? {};
   const money = (x: unknown, fallback: number) => (typeof x === "number" && Number.isFinite(x) && x > 0 ? Math.round(x) : fallback);
   return {
-    quoteAdminThreshold: money(v.quoteAdminThreshold, APPROVAL_RULES.quoteAdminThreshold),
+    // 0 = 上限なし (金額で管理者の承認にしない)
+    quoteAdminThreshold: typeof v.quoteAdminThreshold === "number" && Number.isFinite(v.quoteAdminThreshold) && v.quoteAdminThreshold >= 0 ? Math.round(v.quoteAdminThreshold) : APPROVAL_RULES.quoteAdminThreshold,
     expenseAdminThreshold: money(v.expenseAdminThreshold, APPROVAL_RULES.expenseAdminThreshold),
     customerChange: v.customerChange === undefined ? true : v.customerChange === true,
     scheduleChange: v.scheduleChange === true,
@@ -56,6 +58,21 @@ export function approvalSettings(db: Pick<Database, "settings">): ApprovalSettin
     changeBell: v.changeBell === true,
     autoReminders: v.autoReminders === true,
   };
+}
+
+/**
+ * 見積・受注 (契約)・契約内容の変更が、金額で管理者の承認になるか (基準額が 0 = 上限なし のときはならない)。
+ * 既定は上限なし = 金額にかかわらず担当店舗の店長が承認 (お客様の決定 2026-11-29)。本部の案件・承認できる店長のいない店舗は permissions.ts の approverRole
+ */
+export function quoteNeedsAdmin(db: Pick<Database, "settings">, amount: number): boolean {
+  const t = approvalSettings(db).quoteAdminThreshold;
+  return t > 0 && amount >= t;
+}
+
+/** 見積・契約の承認者の説明 (画面の案内用): 上限なし → 「金額にかかわらず担当店舗の店長」 */
+export function quoteApprovalText(db: Pick<Database, "settings">): string {
+  const t = approvalSettings(db).quoteAdminThreshold;
+  return t > 0 ? `${t.toLocaleString("ja-JP")} 円未満は担当店舗の店長、以上は管理者` : "金額にかかわらず担当店舗の店長";
 }
 
 /** 「¥50万」のような短い金額の表示 (監査ログ・案内文用) */

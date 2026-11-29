@@ -8,7 +8,7 @@ import { CustomerSearch } from "@/components/features/CustomerSearch";
 import { customerOptionLabel } from "@/lib/duplicates";
 import { addDays, toDateKey } from "@/lib/format";
 import { CATEGORY_LABEL, DOCUMENT_KIND_LABEL } from "@/lib/constants";
-import { approvalSettings } from "@/lib/approval-rules";
+import { quoteApprovalText } from "@/lib/approval-rules";
 import { matchProduct } from "@/lib/product-match";
 import { documentSettings } from "@/lib/doc-settings";
 import { toSiteInfo } from "@/lib/site-info";
@@ -318,7 +318,7 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
         </div>
       )}
       <Note tone="accent">
-        合計 {approvalSettings(db).quoteAdminThreshold.toLocaleString("ja-JP")} 円未満は店長承認、以上は管理者承認が必要です (本部の案件・店長の申請・承認できる店長がいない店舗は管理者)。「承認を申請」すると承認者に通知され、承認後にお客様へ送付できます。
+        見積の確定は{quoteApprovalText(db)}が承認します (本部の案件・承認できる店長がいない店舗は管理者。店長・管理者が作った見積は承認なしで確定)。「承認を申請」すると承認者に通知され、承認後にお客様へ送付できます。
         {doc && <> この見積は取込書類「{doc.fileName}」の読取結果を初期値にしています (品名は商品マスタに対応づけ、単価が読み取れない行はマスタの単価)。内容を確認・修正してください。</>}
       </Note>
       {customer?.tradeStopped && (

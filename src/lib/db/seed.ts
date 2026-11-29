@@ -380,7 +380,8 @@ function managerOf(storeId: StoreId): string {
 }
 function requiredRoleFor(storeId: StoreId, amount: number, threshold: number): "store_manager" | "admin" {
   if (storeId === "hq") return "admin";
-  return amount >= threshold ? "admin" : "store_manager";
+  // 基準額 0 = 上限なし (金額にかかわらず担当店舗の店長。お客様の決定 2026-11-29)
+  return threshold > 0 && amount >= threshold ? "admin" : "store_manager";
 }
 
 /* ------------------------------------------------------------------ */

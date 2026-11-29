@@ -10,7 +10,7 @@ import { CATEGORY_LABEL, CHANNEL_LABEL, PROGRESS_KIND_LABEL } from "@/lib/consta
 import { approverRole, canEditCaseStore, canIssueInvoice, canSeeAllStores, isManagerOrAbove } from "@/lib/auth/permissions";
 import { buildOrderInvoice } from "@/lib/invoice-issue";
 import { liveInvoicesOfOrder } from "@/lib/billing";
-import { approvalSettings } from "@/lib/approval-rules";
+import { quoteNeedsAdmin } from "@/lib/approval-rules";
 import { fieldLabel, fieldValue } from "@/lib/field-labels";
 import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { findConflicts, isDateKey, normTime, shortDate, timeLabel, toMinutes } from "@/lib/calendar";
@@ -242,7 +242,7 @@ export async function resubmitOrder(id: string, formData: FormData) {
     if (o.status !== "returned") fail(back, "差し戻された受注のみ再申請できます。");
     if (db.approvals.some((a) => a.targetId === o.id && a.type === "order" && a.status === "pending")) fail(back, "すでに承認待ちの申請があります。");
     const now = nowIso();
-    const r = approverRole(db.users, o.storeId, o.total >= approvalSettings(db).quoteAdminThreshold, user.id);
+    const r = approverRole(db.users, o.storeId, quoteNeedsAdmin(db, o.total), user.id);
     role = r;
     approvalId = newId("ap");
     const comment = str(formData, "comment");
@@ -319,7 +319,7 @@ export async function requestOrderChange(id: string, formData: FormData) {
     const newTotal = (changes.find((c) => c.field === "total")?.after as number | undefined) ?? o.total;
     // 売上確定のあとの金額だけの修正は店長の承認 (金額の基準で管理者に回さない。お客様のご要望 2026-11-27「■1」)
     const salesFix = ["completed", "invoiced", "paid"].includes(o.status) && changes.every((c) => c.field === "total");
-    const r = approverRole(db.users, o.storeId, !salesFix && Math.max(o.total, newTotal) >= approvalSettings(db).quoteAdminThreshold, user.id);
+    const r = approverRole(db.users, o.storeId, !salesFix && quoteNeedsAdmin(db, Math.max(o.total, newTotal)), user.id);
     role = r;
     approvalId = newId("ap");
     const now = nowIso();

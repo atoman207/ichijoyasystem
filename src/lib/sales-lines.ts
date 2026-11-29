@@ -2,7 +2,7 @@ import "server-only";
 import type { Approval, Database, Order, Quote, QuoteItem, User } from "@/lib/db/types";
 import { addAudit, newId, nowIso } from "@/lib/db/store";
 import { approverRole } from "@/lib/auth/permissions";
-import { approvalSettings } from "@/lib/approval-rules";
+import { quoteNeedsAdmin } from "@/lib/approval-rules";
 import { settleOwnApproval } from "@/lib/approval-decide";
 import { quoteTotals, taxModeOf } from "@/lib/quote-calc";
 import { autoUnit } from "@/lib/line-kind";
@@ -99,7 +99,7 @@ export function amendOrderQuote(db: Database, user: User, o: Order, q: Quote, ne
   };
   q.updatedAt = now;
   // 売上確定のあとは差額にかかわらず店長の承認 (金額の基準で管理者に回さない)。確定の前はこれまでの決まり
-  const role = confirmed ? approverRole(db.users, q.storeId, false, user.id) : approverRole(db.users, q.storeId, Math.max(t.total, q.total) >= approvalSettings(db).quoteAdminThreshold, user.id);
+  const role = confirmed ? approverRole(db.users, q.storeId, false, user.id) : approverRole(db.users, q.storeId, quoteNeedsAdmin(db, Math.max(t.total, q.total)), user.id);
   const amend: Approval = {
     id: newId("ap"),
     type: "quote_amend",

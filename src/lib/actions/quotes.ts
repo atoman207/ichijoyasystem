@@ -9,7 +9,7 @@ import type { Approval, Database, OrderHandover, Quote, QuoteItem, StoreId, User
 import { AUTO_APPROVAL_NOTE, settleOwnApproval } from "@/lib/approval-decide";
 import { addDays, toDateKey } from "@/lib/format";
 import { CATEGORY_LABEL, CHANNEL_LABEL } from "@/lib/constants";
-import { approvalSettings, manYen } from "@/lib/approval-rules";
+import { approvalSettings, manYen, quoteNeedsAdmin } from "@/lib/approval-rules";
 import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { syncOrderEvent } from "@/lib/db/schedule";
 import { cleanHandovers, handoverSpan, hasHandoverItems, suggestHandovers } from "@/lib/handover";
@@ -131,9 +131,9 @@ function calc(items: QuoteItem[], discount: number, mode: TaxMode = "excluded") 
 /** フォームの税の書き方 (内税・外税・非課税。src/lib/quote-calc.ts) */
 const taxModeIn = (fd: FormData): TaxMode => parseTaxMode({ taxMode: str(fd, "taxMode"), taxIncluded: str(fd, "taxIncluded") });
 
-/** 見積・受注の承認者 (金額が基準以上、本部の案件、店長の申請、承認できる店長がいない店舗は管理者) */
+/** 見積・受注の承認者: 担当店舗の店長 (金額にかかわらず。お客様の決定 2026-11-29)。本部の案件・承認できる店長がいない店舗・基準額を決めたときの基準額以上は管理者 */
 function requiredRole(db: Database, storeId: StoreId, amount: number, requesterId: string): "store_manager" | "admin" {
-  return approverRole(db.users, storeId, amount >= approvalSettings(db).quoteAdminThreshold, requesterId);
+  return approverRole(db.users, storeId, quoteNeedsAdmin(db, amount), requesterId);
 }
 
 /** 見積の承認の申請。管理者の申請は承認を省略して、その場で承認済みにする (auto = true) */
@@ -154,7 +154,7 @@ function requestApproval(db: Database, q: Quote, user: User, comment?: string): 
   };
   db.approvals.push(approval);
   q.status = "pending_approval";
-  addAudit(db, { userId: user.id, action: "submit", entity: "quote", entityId: q.id, entityLabel: q.number, summary: `見積の承認を申請 (${approverLabel(role, q.total >= approvalSettings(db).quoteAdminThreshold, manYen(approvalSettings(db).quoteAdminThreshold))})`, storeId: q.storeId });
+  addAudit(db, { userId: user.id, action: "submit", entity: "quote", entityId: q.id, entityLabel: q.number, summary: `見積の承認を申請 (${approverLabel(role, quoteNeedsAdmin(db, q.total), manYen(approvalSettings(db).quoteAdminThreshold))})`, storeId: q.storeId });
   return { role, auto: settleOwnApproval(db, approval, user, `/quotes/${q.id}`) };
 }
 
