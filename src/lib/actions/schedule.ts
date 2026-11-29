@@ -497,7 +497,17 @@ export async function updateScheduleEvent(id: string, formData: FormData) {
     if (po && pendingHandoverChange(db, po.id)) fail(back, "関連する予定の案件に承認待ちの引取・納品日の変更があります。承認・差戻しのあとに変更してください。");
   }
   // 受注の引取・納品の日程と連動する予定: 日時の変更は受注の日程の変更 (既定は承認なしで反映。設定で承認を必要にしたときは申請)。担当・メモなどはそのまま保存
-  const hvRef = synced ? parseHandoverRef(current.sourceRef) : undefined;
+  const hvRef0 = synced ? parseHandoverRef(current.sourceRef) : undefined;
+  // 1 つの予定にまとめた品目 (同じ日・同じ時間の畳と障子など) のうち、日程を変える品目だけを動かす
+  // (お客様のご要望 2026-11-29「■4 品目ごとの引取日変更」: 片方を変えるともう片方も動いていた)。チェックを外した品目は今の日時のまま = 予定が分かれる
+  const moveRowIds = formData.has("moveRowsSent") ? new Set(formData.getAll("moveRowIds").map(String)) : undefined;
+  if (hvRef0 && moveRowIds && !hvRef0.rowIds.some((r) => moveRowIds.has(r))) fail(back, "日程を変える品目を 1 つ以上選んでください。");
+  const hvRef = hvRef0 && moveRowIds ? { ...hvRef0, rowIds: hvRef0.rowIds.filter((r) => moveRowIds.has(r)) } : hvRef0;
+  // 関連する予定 (同じ受注の納品など) も、選んだ品目だけを動かす (品目の行は引取・納品で同じ)
+  if (pair?.hv && moveRowIds && pair.ev.orderId === current.orderId) {
+    const kept = pair.hv.rowIds.filter((r) => moveRowIds.has(r));
+    if (kept.length) pair.hv = { ...pair.hv, rowIds: kept };
+  }
   if (hvRef) {
     if (hvRef.role !== "install") p.fields.endDate = undefined;
     const moved = p.fields.date !== current.date || (p.fields.endDate ?? "") !== (current.endDate ?? "") || (p.fields.startTime ?? "") !== (current.startTime ?? "") || (p.fields.endTime ?? "") !== (current.endTime ?? "") || (p.fields.slot ?? "") !== (current.slot ?? "");
@@ -695,6 +705,11 @@ export async function quickUpdateScheduleEvent(id: string, formData: FormData) {
   fd.set("memo", pick("memo", e.memo));
   if (str(formData, "allowOverlap") === "1") fd.set("allowOverlap", "1");
   // 関連する予定 (引取 ⇄ 納品) もあわせて変える (お客様のご要望 2026-11-25「②」)
+  // 日程を変える品目 (1 つの予定にまとめた品目のうち)
+  if (formData.has("moveRowsSent")) {
+    fd.set("moveRowsSent", "1");
+    for (const r of formData.getAll("moveRowIds")) fd.append("moveRowIds", String(r));
+  }
   if (str(formData, "pairId")) {
     for (const k of ["pairId", "pairDate", "pairTimeMode", "pairStartTime", "pairEndTime", "pairAssigneesSent"]) if (formData.has(k)) fd.set(k, str(formData, k));
     for (const a of formData.getAll("pairAssigneeIds")) fd.append("pairAssigneeIds", String(a));

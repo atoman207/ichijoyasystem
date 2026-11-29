@@ -742,6 +742,14 @@ function QuickBody({ data, returnTo, onOpenEvent, onReload }: { data: EventQuick
             <textarea name="memo" defaultValue={data.memo} rows={3} maxLength={2000} className="field" />
           </label>
 
+          {data.handover && moved && (data.handoverItems?.length ?? 0) > 1 && <MoveItemsField items={data.handoverItems!} />}
+          {data.orderHandoverHref && moved && (
+            <p className="rounded-lg bg-warn-soft px-3 py-2 text-xs text-warn-ink" data-testid="order-handover-hint">
+              この予定は受注の施工予定 (品目をまとめた 1 件) のため、日時を変えると受注のすべての品目が動きます。畳と障子などを別々の日に引き取る・納品するときは、
+              <a href={data.orderHandoverHref} className="font-semibold underline">受注の画面の「引取・納品の日程 (品目ごと)」</a>
+              で品目ごとに日程を入れてください (保存すると予定表も品目ごとの予定になります)。
+            </p>
+          )}
           {data.handover && moved && (
             <p className="rounded-lg bg-warn-soft px-3 py-2 text-xs text-warn-ink">
               {data.scheduleApproval
@@ -1529,5 +1537,35 @@ function RequestRow({ data, returnTo }: { data: EventQuickData; returnTo: string
         </form>
       )}
     </TopRow>
+  );
+}
+
+/**
+ * 1 つの予定にまとめた品目 (同じ日・同じ時間の畳と障子など) のうち、日程を変える品目 (お客様のご要望 2026-11-29「■4」)。
+ * 初めはすべて。チェックを外した品目は今の日時のまま残り、予定表の予定が品目ごとに分かれる
+ */
+function MoveItemsField({ items }: { items: { id: string; label: string }[] }) {
+  const [picked, setPicked] = useState<string[]>(items.map((i) => i.id));
+  const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  return (
+    <fieldset className="rounded-lg border border-accent/40 bg-accent-soft/40 px-3 py-2" data-testid="move-items">
+      <legend className="px-1 text-xs font-semibold text-ink">日程を変える品目</legend>
+      <input type="hidden" name="moveRowsSent" value="1" />
+      <div className="flex flex-wrap gap-x-4 gap-y-1">
+        {items.map((i) => (
+          <label key={i.id} className="flex items-center gap-1.5 text-sm">
+            <input type="checkbox" name="moveRowIds" value={i.id} checked={picked.includes(i.id)} onChange={() => toggle(i.id)} />
+            {i.label}
+          </label>
+        ))}
+      </div>
+      <p className="mt-1 text-[11px] text-ink-2">
+        {picked.length === 0
+          ? "日程を変える品目を 1 つ以上選んでください。"
+          : picked.length < items.length
+            ? `チェックを外した品目 (${items.filter((i) => !picked.includes(i.id)).map((i) => i.label).join("・")}) は今の日時のまま残り、予定表の予定が品目ごとに分かれます。`
+            : "この予定のすべての品目の日程を変えます。1 つの品目だけ別の日にするときは、ほかの品目のチェックを外してください。"}
+      </p>
+    </fieldset>
   );
 }

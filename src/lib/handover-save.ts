@@ -53,7 +53,11 @@ export function savePlan(
 ): PlanSaveResult {
   const pending = pendingHandoverChange(db, o.id);
   const before = cleanHandovers(o.handovers ?? []).rows;
-  const requested = cleanHandovers(requestedRaw).rows;
+  // 日程の誤り (納品日が引取日より前など) は保存しない。以前は誤りのときに空の日程として保存し、受注の品目の日程がすべて消えていた
+  // (予定表で引取の予定を納品の日より後に動かしたとき。2026-11-29 に見つけて修正)
+  const checked = cleanHandovers(requestedRaw);
+  if (checked.error) fail(opts.back, `${checked.error}${opts.via === "schedule" ? " (予定表で動かした日時が、その品目のもう一方の日程と合いません。関連する予定もあわせて変えるか、受注の画面の「引取・納品の日程」で直してください)" : ""}`);
+  const requested = checked.rows;
   const diff = handoverDiff(before, requested);
   if (pending && (diff.needsApproval || diff.registered.length)) {
     fail(opts.back, `承認待ちの引取・納品日の変更があります (${pending.createdAt.slice(5, 10).replace("-", "/")} 申請)。承認・差戻しのあとに保存してください。急ぐときは申請を取り下げてから、まとめて保存し直してください。`);

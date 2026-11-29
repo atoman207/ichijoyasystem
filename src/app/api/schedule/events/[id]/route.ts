@@ -117,6 +117,10 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     inquiryHref: inq && !customer ? `/inquiries/${inq.id}#link-customer` : isPlaceholderCustomer(customer) && inq ? `/inquiries/${inq.id}#link-customer` : undefined,
     synced,
     handover,
+    // この予定にまとめた品目 (2 つ以上なら、日時の変更で品目を選べる。お客様のご要望 2026-11-29「■4」)
+    handoverItems: handover ? handoverItemsOf(order, e) : undefined,
+    // 受注の施工予定 (品目ごとの日程になっていない受注) は、受注の画面で品目ごとの引取・納品の日程に分けられる
+    orderHandoverHref: synced && !handover && order ? `/orders/${order.id}#handover` : undefined,
     scheduleApproval: approvalSettings(db).scheduleChange && !skipsApproval(user, "handover_change"),
     lockKind: synced,
     canEdit,
@@ -369,4 +373,12 @@ function quickWork(db: Database, user: User, e: ScheduleEvent): QuickWork | unde
   }
   if (docs.quote || docs.invoice || docs.sales || docs.delivery) out.docs = docs;
   return out;
+}
+
+/** 予定にまとめた品目の行 (受注の引取・納品の日程。sourceRef = handover:<役割>:<行>+<行>) */
+function handoverItemsOf(order: Order | undefined, e: ScheduleEvent): { id: string; label: string }[] | undefined {
+  const ref = parseHandoverRef(e.sourceRef);
+  if (!ref || !order) return undefined;
+  const rows = ref.rowIds.map((rid) => (order.handovers ?? []).find((r) => r.id === rid)).filter((r): r is NonNullable<typeof r> => Boolean(r));
+  return rows.length ? rows.map((r) => ({ id: r.id, label: handoverLabel(r) })) : undefined;
 }

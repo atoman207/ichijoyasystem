@@ -164,6 +164,37 @@ eq([db().schedule.find((x) => x.id === plainPick.id).date, plainDel().date, plai
 r = await act(staffUser, () => SA.quickUpdateScheduleEvent(plainPick.id, form({ returnTo: ret, date: future(31), timeMode: "allday", pairId: "ev_nai", pairDate: future(34), pairTimeMode: "allday" })));
 ok(/関連する予定が見つかりません/.test(r.err ?? ""), "関連する予定でない ID は断る");
 
+// 品目ごとの引取日 (お客様のご要望 2026-11-29「■4」): 同じ日・同じ時間の畳と障子は 1 件の予定 → 障子だけを別の日に
+{
+  r = await act(manager, () => HA.saveOrderHandovers("o_cc_a", form({ handovers: JSON.stringify([
+    { id: "hv_cc1", item: "tatami_omote", pickupDate: future(40), pickupStart: "10:00", deliveryDate: future(41) },
+    { id: "hv_cc2", item: "shoji", pickupDate: future(40), pickupStart: "10:00", deliveryDate: future(45) },
+  ]), workerIds: [staffUser.id], allowOverlap: "1" })));
+  const picks = () => db().schedule.filter((x) => x.orderId === "o_cc_a" && (x.sourceRef ?? "").startsWith("handover:pickup:"));
+  ok(picks().length === 1 && picks()[0].sourceRef.includes("hv_cc1") && picks()[0].sourceRef.includes("hv_cc2"), `同じ日・同じ時間の畳と障子は 1 件の引取 (${r.msg ?? r.err})`);
+  const both = picks()[0];
+  r = await act(staffUser, () => SA.quickUpdateScheduleEvent(both.id, form({ returnTo: ret, date: future(42), timeMode: "am", moveRowsSent: "1", moveRowIds: ["hv_cc2"], allowOverlap: "1" })));
+  o = db().orders.find((x) => x.id === "o_cc_a");
+  const t = o.handovers.find((x) => x.id === "hv_cc1");
+  const sh = o.handovers.find((x) => x.id === "hv_cc2");
+  eq([r.err, t.pickupDate, t.pickupStart, sh.pickupDate, sh.pickupSlot ?? "", sh.pickupStart ?? ""], [null, future(40), "10:00", future(42), "am", ""], `障子だけを動かし、畳はそのまま (${r.msg ?? r.err})`);
+  eq(picks().map((x) => x.date).sort(), [future(40), future(42)], "予定表の引取が品目ごとの 2 件に分かれる");
+  r = await act(staffUser, () => SA.quickUpdateScheduleEvent(picks().find((x) => x.date === future(40)).id, form({ returnTo: ret, date: future(43), timeMode: "allday", moveRowsSent: "1", allowOverlap: "1" })));
+  ok(/1 つ以上選んで/.test(r.err ?? ""), "品目を 1 つも選ばなければ断る");
+  // 品目を選ぶ欄がない (今までの画面) ときは、これまでどおり予定の品目をすべて動かす
+  r = await act(manager, () => HA.saveOrderHandovers("o_cc_a", form({ handovers: JSON.stringify([
+    { id: "hv_cc1", item: "tatami_omote", pickupDate: future(40), pickupStart: "10:00", deliveryDate: future(41) },
+    { id: "hv_cc2", item: "shoji", pickupDate: future(40), pickupStart: "10:00", deliveryDate: future(45) },
+  ]), workerIds: [staffUser.id], allowOverlap: "1" })));
+  r = await act(staffUser, () => SA.quickUpdateScheduleEvent(picks()[0].id, form({ returnTo: ret, date: future(41), timeMode: "time", startTime: "10:00", allowOverlap: "1" })));
+  o = db().orders.find((x) => x.id === "o_cc_a");
+  eq(o.handovers.map((x) => x.pickupDate), [future(41), future(41)], `品目を選ばなければ両方動く (${r.msg ?? r.err})`);
+  // 引取を納品の日より後に動かすと誤り: 日程を消さずに断る (以前は受注の品目の日程がすべて消えていた)
+  r = await act(staffUser, () => SA.quickUpdateScheduleEvent(picks()[0].id, form({ returnTo: ret, date: future(44), timeMode: "time", startTime: "10:00", allowOverlap: "1" })));
+  o = db().orders.find((x) => x.id === "o_cc_a");
+  ok(/納品日は引取日以降/.test(r.err ?? "") && o.handovers.length === 2 && o.handovers.every((x) => x.pickupDate === future(41)) && picks().length === 1, `納品日より後への引取の移動は断り、日程は消さない (${r.err})`);
+}
+
 /* ================================================================== */
 section("① 引取の予定を削除するときに、関連する納品予定もあわせて削除");
 const route = await imp("app/api/schedule/events/[id]/route.ts");

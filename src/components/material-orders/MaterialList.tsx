@@ -1,15 +1,16 @@
 import Link from "@/components/ui/Link";
 import clsx from "clsx";
-import { CheckCircle2, FileImage, TriangleAlert } from "lucide-react";
-import type { Database, User } from "@/lib/db/types";
+import { CheckCircle2, TriangleAlert } from "lucide-react";
+import type { Attachment, Database, User } from "@/lib/db/types";
 import { canEditMaterialOrder } from "@/lib/auth/permissions";
 import { deleteMaterialRow, saveMaterialRow, setMaterialStatus } from "@/lib/actions/material-orders";
 import { MATERIAL_CATEGORY, MATERIAL_STATUS, MATERIAL_STATUSES, groupByCase, needDate, type MaterialRow } from "@/lib/material-orders/plan";
 import { ATTACHMENT_CATEGORY } from "@/lib/attachment-category";
 import { shortDate } from "@/lib/calendar";
 import { fmtDateTime } from "@/lib/format";
-import { caseDatesText, caseFiles, printSheetOf } from "@/lib/material-orders/print-sheet";
+import { caseDatesText, caseFiles, fileKind, printSheetOf } from "@/lib/material-orders/print-sheet";
 import { MaterialPrintButton } from "./MaterialPrint";
+import { FilePreviewButtons, type PreviewFile } from "./FilePreview";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { StatusBadge, StoreTag, buttonClass } from "@/components/ui";
 
@@ -34,8 +35,16 @@ export function MaterialList({ db, user, rows, returnTo, showCase }: { db: Datab
               <CaseHead db={db} row={r0} rows={g.rows} />
             ) : (
               r0.orderId && (
-                <div className="flex justify-end border-b border-line px-3 py-1.5">
-                  <MaterialPrintButton sheet={printSheetOf(db, r0, g.rows)} />
+                <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-1.5">
+                  {(() => {
+                    const quote = r0.quoteId ? db.quotes.find((q) => q.id === r0.quoteId) : undefined;
+                    const order = db.orders.find((o) => o.id === r0.orderId);
+                    const { originals, drawings } = caseFiles(db, quote, order);
+                    return <FilePreviewButtons files={previewFiles(originals, drawings)} />;
+                  })()}
+                  <span className="ml-auto">
+                    <MaterialPrintButton sheet={printSheetOf(db, r0, g.rows)} />
+                  </span>
                 </div>
               )
             )}
@@ -61,6 +70,19 @@ export function MaterialList({ db, user, rows, returnTo, showCase }: { db: Datab
       })}
     </div>
   );
+}
+
+/** 原本・図面のボタン (同じ種類が 2 つ以上なら番号を付ける) */
+function previewFiles(originals: Attachment[], drawings: Attachment[]): PreviewFile[] {
+  const list = [...originals.map((a) => ({ a, label: "手書き見積書の原本" })), ...drawings.map((a) => ({ a, label: a.category ? ATTACHMENT_CATEGORY[a.category].short : "資料" }))];
+  const total = new Map<string, number>();
+  for (const x of list) total.set(x.label, (total.get(x.label) ?? 0) + 1);
+  const seen = new Map<string, number>();
+  return list.map(({ a, label }) => {
+    const n = (seen.get(label) ?? 0) + 1;
+    seen.set(label, n);
+    return { id: a.id, name: a.fileName, kind: fileKind(a), label: (total.get(label) ?? 0) > 1 ? `${label} ${n}` : label };
+  });
 }
 
 /** 案件の見出し: 店舗・お客様・案件・日程と、発注に必要な情報 (見積の明細・手書き見積書の原本・現場図面・採寸図) をその場で */
@@ -89,9 +111,11 @@ function CaseHead({ db, row, rows }: { db: Database; row: MaterialRow; rows: Mat
           </span>
         )}
       </div>
-      {(quote || originals.length > 0 || drawings.length > 0) && (
+      {/* 手書き見積書の原本・現場図面はワンクリックでその場に表示 (お客様のご要望 2026-11-29) */}
+      <FilePreviewButtons files={previewFiles(originals, drawings)} className="mt-1.5" />
+      {quote && (
         <details className="mt-1">
-          <summary className="cursor-pointer text-xs text-accent">見積の内容・手書き見積書の原本・現場図面を見る</summary>
+          <summary className="cursor-pointer text-xs text-accent">見積の内容 (明細) を見る</summary>
           <div className="mt-2 space-y-2">
             {quote && (
               <div className="overflow-x-auto">
@@ -122,23 +146,6 @@ function CaseHead({ db, row, rows }: { db: Database; row: MaterialRow; rows: Mat
                 {quote.siteInfo && (quote.siteInfo.remarks || quote.siteInfo.sizes || quote.siteInfo.pickupAt || quote.siteInfo.deliveryAt) && <p className="mt-1 text-[11px] text-ink-2">現場の情報: {[quote.siteInfo.pickupAt && `引取 ${quote.siteInfo.pickupAt}`, quote.siteInfo.deliveryAt && `納品 ${quote.siteInfo.deliveryAt}`, quote.siteInfo.sizes && `サイズ ${quote.siteInfo.sizes}`, quote.siteInfo.remarks].filter(Boolean).join(" / ")}</p>}
               </div>
             )}
-            {(originals.length > 0 || drawings.length > 0) && (
-              <div className="flex flex-wrap gap-2">
-                {[...originals.map((a) => ({ a, label: "手書き見積書の原本" })), ...drawings.map((a) => ({ a, label: a.category ? ATTACHMENT_CATEGORY[a.category].short : "資料" }))].map(({ a, label }) => (
-                  <a key={a.id} href={`/api/attachments/${a.id}`} target="_blank" rel="noreferrer" className="group block w-28 rounded-lg border border-line p-1 text-[10px] text-ink-2 hover:border-accent">
-                    {a.kind === "photo" ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={`/api/attachments/${a.id}?size=thumb`} alt={label} loading="lazy" className="aspect-[4/3] w-full rounded object-cover" />
-                    ) : (
-                      <span className="flex aspect-[4/3] w-full items-center justify-center rounded bg-subtle">
-                        <FileImage className="h-6 w-6 text-ink-3" />
-                      </span>
-                    )}
-                    <span className="mt-0.5 block truncate">{label}</span>
-                  </a>
-                ))}
-              </div>
-            )}
           </div>
         </details>
       )}
@@ -156,9 +163,13 @@ function MaterialRowView({ r, canEdit, returnTo, orderedByName }: { r: MaterialR
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <StatusBadge value={r.status} map={MATERIAL_STATUS} />
             {r.urgent && <span className="rounded bg-critical px-1.5 text-[10px] font-bold text-white">急ぎ</span>}
-            <span className="font-medium text-ink">{r.name}</span>
-            {r.code && <span className="rounded bg-subtle px-1.5 font-mono text-xs text-ink">{r.code}</span>}
             <span className="text-[11px] text-ink-3">{MATERIAL_CATEGORY[r.category]}{r.source === "ai" ? " · 写真から読み取り" : r.source === "manual" ? " · 手入力" : " · 見積から自動"}</span>
+          </div>
+          {/* 発注に一番大事な「種類・品番と数量」を大きく 1 行に (お客様のご要望 2026-11-29。例: のぞみ172　6枚) */}
+          <div className={clsx("mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 leading-tight", unordered ? "text-critical-ink" : "text-ink")} data-testid="material-headline">
+            <span className="text-xl font-bold tracking-wide">{headlineName(r)}</span>
+            <span className="text-xl font-bold tnum">{headlineQty(r)}</span>
+            {r.code && r.name && !headlineName(r).includes(r.name.replace(/^襖紙\s*/, "")) && <span className="text-xs font-medium text-ink-2">{r.name}</span>}
           </div>
           <div className="mt-0.5 text-xs text-ink-2">
             必要数量 {r.qtyAuto !== undefined ? `${r.qtyAuto}${r.unit ?? ""}` : "-"}
@@ -273,4 +284,13 @@ function MaterialRowView({ r, canEdit, returnTo, orderedByName }: { r: MaterialR
       )}
     </li>
   );
+}
+
+/** 見出しの材料: 品番があれば品番 (「のぞみ172」)、なければ材料名 */
+const headlineName = (r: MaterialRow): string => (r.code?.trim() ? r.code.trim() : r.name);
+
+/** 見出しの数量: 発注する数量 (直した数量) → 必要数量。分からなければ「数量未定」 */
+function headlineQty(r: MaterialRow): string {
+  const q = r.qty ?? r.qtyAuto;
+  return q === undefined ? "数量未定" : `${Number.isInteger(q) ? q : Math.round(q * 100) / 100}${r.unit ?? ""}`;
 }

@@ -51,6 +51,10 @@ export interface EventQuickData {
   synced: boolean;
   /** 受注の引取・納品の日程と連動 */
   handover: boolean;
+  /** この予定にまとめた品目 (受注の引取・納品の日程の行。2 つ以上なら日時の変更で品目を選べる) */
+  handoverItems?: { id: string; label: string }[];
+  /** 品目ごとの日程になっていない受注の施工予定: 受注の画面の「引取・納品の日程 (品目ごと)」 */
+  orderHandoverHref?: string;
   /** 予定の変更・削除に承認が要る (設定 → 承認ルール。既定 = 不要) */
   scheduleApproval: boolean;
   lockKind: boolean;
