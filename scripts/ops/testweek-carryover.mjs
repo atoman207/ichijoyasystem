@@ -294,7 +294,9 @@ export async function runApply(opts) {
   if (plan.kind !== "ichijoya-testweek-carryover") throw new Error("引き継ぎの計画のファイルではありません");
   if (sha256(stable({ rows: plan.rows, users: plan.users, files: plan.files })) !== plan.hash) throw new Error("計画のファイルが作ったあとに書き換えられています (plan から作り直してください)");
   const write = opts.mode === "apply" && opts.yes === true;
-  const target = opts.target?.startsWith("json:") ? jsonTarget(opts.target.slice(5)) : await pgTarget();
+  // sharedTarget: ほかの処理と同じトランザクションで使う (scripts/ops/golive-rehearse.mjs。閉じるのは呼んだ側・ファイルは写さない)
+  const shared = opts.sharedTarget;
+  const target = shared ?? (opts.target?.startsWith("json:") ? jsonTarget(opts.target.slice(5)) : await pgTarget());
   const filesDest = opts["files-dest"] ?? (opts.target?.startsWith("json:") ? null : process.env.FILE_STORAGE_DIR?.trim() || "/srv/ichijoya/data/uploads");
   const filesFrom = opts.files ?? plan.test.files;
   const conflicts = [];
@@ -434,7 +436,7 @@ export async function runApply(opts) {
       }
     }
     try {
-      await target.finish(write);
+      if (!shared) await target.finish(write);
       committed = write;
     } catch (e) {
       for (const p of placed) fs.rmSync(p, { force: true });
@@ -443,7 +445,7 @@ export async function runApply(opts) {
     result.ok = true;
     return report(result, plan, planFile, opts, todo, userTodo, fileTodo);
   } finally {
-    if (!committed) await target.finish(false).catch(() => {});
+    if (!committed && !shared) await target.finish(false).catch(() => {});
   }
 }
 

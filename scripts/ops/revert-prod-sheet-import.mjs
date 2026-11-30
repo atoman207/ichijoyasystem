@@ -73,7 +73,9 @@ export async function runRevert(opts) {
   log(`控え: ${baseFile} (リビジョン ${head.revision}・${head.savedAt})`);
 
   // 2. 本番を読んで比べる
-  const target = opts.target?.startsWith("json:") ? jsonTarget(opts.target.slice(5)) : await pgTarget();
+  // sharedTarget: ほかの処理と同じトランザクションで使う (scripts/ops/golive-rehearse.mjs。閉じるのは呼んだ側)
+  const shared = opts.sharedTarget;
+  const target = shared ?? (opts.target?.startsWith("json:") ? jsonTarget(opts.target.slice(5)) : await pgTarget());
   let committed = false;
   try {
     const diffs = [];
@@ -160,7 +162,7 @@ export async function runRevert(opts) {
         result.error = `書いた内容が控えと一致しません: ${mismatch.slice(0, 10).join(", ")}`;
       } else {
         result.revisionAfter = await target.record(changes);
-        await target.finish(write);
+        if (!shared) await target.finish(write);
         committed = write;
         result.ok = true;
         result.written = todo.length;
@@ -174,7 +176,7 @@ export async function runRevert(opts) {
     log(`結果: ${outFile}`);
     return result;
   } finally {
-    if (!committed) await target.finish(false).catch(() => {});
+    if (!committed && !shared) await target.finish(false).catch(() => {});
   }
 }
 
