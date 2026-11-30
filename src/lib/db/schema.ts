@@ -907,7 +907,8 @@ export const TABLES: TableDef[] = [
       ["category", "text"],
       ["derivedFrom", "text"],
       ["takenAt", `${ts}`],
-      ["uploadedBy", "text not null references users(id)"],
+      // 社員の ID か "system" (LINE で届いた写真など)。外部キーは付けない (DROPPED_FOREIGN_KEYS)
+      ["uploadedBy", "text not null"],
       ["uploadedAt", `${ts} not null`],
     ],
     orderBy: ["uploaded_at", "id"],
@@ -2245,6 +2246,13 @@ export const RELAXED_NOT_NULL: [table: string, column: string][] = [
   // クレーム・手直し: スプレッドシートから取り込んだ記録・LINE の報告は案件が決まるまで空
   ["quality_issues", "order_id"],
 ];
+
+/**
+ * 後から外した外部キー (何度実行しても安全。名前は Postgres の既定の <表>_<列>_fkey)。
+ * attachments.uploaded_by: LINE で届いた写真・資料はシステム (SYSTEM_USER = "system") が保存するため、社員の ID とは限らない
+ * (2026-11-30: 試験期間の JSON のデータベースでは保存できていたが、本番では外部キーで保存に失敗する。documents・map_documents の uploaded_by と同じく名前の記録だけにする)
+ */
+export const DROPPED_FOREIGN_KEYS: [table: string, column: string][] = [["attachments", "uploaded_by"]];
 
 /** アプリ全体のメタ情報 (データ形式のバージョンと、インスタンス間の更新検知用のリビジョン) */
 export const META_TABLE = "app_meta";

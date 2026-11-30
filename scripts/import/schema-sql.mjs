@@ -8,7 +8,7 @@
  *   アプリはサーバー側で secret キーを使って読み書きする
  * - SUPABASE_ONLY_TABLES (アプリがメモリに読み込まない表) も同じ書き方で作る。buildTablesSql はその表だけの SQL (同期のスクリプトが使う)
  */
-import { CHANGES_TABLE, META_TABLE, RELAXED_NOT_NULL, SUPABASE_ONLY_TABLES, TABLES, loadOrder, snake } from "../../src/lib/db/schema.ts";
+import { CHANGES_TABLE, DROPPED_FOREIGN_KEYS, META_TABLE, RELAXED_NOT_NULL, SUPABASE_ONLY_TABLES, TABLES, loadOrder, snake } from "../../src/lib/db/schema.ts";
 
 /** 作る表 (アプリが読み込む表 → Supabase にだけ置く表。参照される側が先) */
 const ALL_TABLES = [...TABLES, ...SUPABASE_ONLY_TABLES];
@@ -100,6 +100,8 @@ export function buildSchemaSql({ header = true } = {}) {
   tableLines(ALL_TABLES, lines);
   lines.push("-- 後から not null を外した列 (データは変えない。外した後に実行しても変化なし)");
   for (const [table, column] of RELAXED_NOT_NULL) lines.push(`alter table ${table} alter column ${column} drop not null;`);
+  lines.push("-- 後から外した外部キー (データは変えない。外した後に実行しても変化なし)");
+  for (const [table, column] of DROPPED_FOREIGN_KEYS) lines.push(`alter table ${table} drop constraint if exists ${table}_${column}_fkey;`);
   lines.push("");
   lines.push("-- 行レベルセキュリティ: 有効化のみ (ポリシーなし)。publishable / anon キーからはアクセスできない");
   lines.push("-- アプリが使う secret キー (service_role) には読み書きの権限を明示的に付ける (プロジェクトの既定の権限に頼らない)");

@@ -743,7 +743,7 @@ create table if not exists attachments (
   category text,
   derived_from text,
   taken_at timestamptz,
-  uploaded_by text not null references users(id),
+  uploaded_by text not null,
   uploaded_at timestamptz not null
 );
 comment on table attachments is '添付ファイル (資料・写真。本体は VPS のディスク。ここにはパスだけ)';
@@ -2396,7 +2396,7 @@ alter table attachments add column if not exists caption text;
 alter table attachments add column if not exists category text;
 alter table attachments add column if not exists derived_from text;
 alter table attachments add column if not exists taken_at timestamptz;
-alter table attachments add column if not exists uploaded_by text not null references users(id);
+alter table attachments add column if not exists uploaded_by text not null;
 alter table attachments add column if not exists uploaded_at timestamptz not null;
 alter table cash_entries add column if not exists number text not null unique;
 alter table cash_entries add column if not exists store_id text not null references stores(id);
@@ -3398,6 +3398,8 @@ create index if not exists source_texts_load_order_idx on source_texts (item_id,
 -- 後から not null を外した列 (データは変えない。外した後に実行しても変化なし)
 alter table comm_logs alter column customer_id drop not null;
 alter table quality_issues alter column order_id drop not null;
+-- 後から外した外部キー (データは変えない。外した後に実行しても変化なし)
+alter table attachments drop constraint if exists attachments_uploaded_by_fkey;
 
 -- 行レベルセキュリティ: 有効化のみ (ポリシーなし)。publishable / anon キーからはアクセスできない
 -- アプリが使う secret キー (service_role) には読み書きの権限を明示的に付ける (プロジェクトの既定の権限に頼らない)
