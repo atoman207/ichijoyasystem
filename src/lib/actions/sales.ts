@@ -8,7 +8,8 @@ import { CHANNEL_LABEL } from "@/lib/constants";
 import { isDateKey } from "@/lib/calendar";
 import { toDateKey } from "@/lib/format";
 import { closedReason } from "@/lib/mgmt/close";
-import { liveInvoicesOfOrder, usesBatchBilling } from "@/lib/billing";
+import { isBatchInvoice, liveInvoicesOfOrder, usesBatchBilling } from "@/lib/billing";
+import { titleFromItems } from "@/lib/doc-title";
 import { completedCaseLock, completedLockMessage } from "@/lib/case-access";
 import { buildOrderInvoice } from "@/lib/invoice-issue";
 import { documentSettings } from "@/lib/doc-settings";
@@ -62,6 +63,27 @@ export async function saveSales(orderId: string, formData: FormData) {
         addAudit(db, { userId: user.id, action: "update", entity: "order", entityId: o.id, entityLabel: o.number, summary: `施工内容を${wasConfirmed ? "修正 (売上確定のあと)" : "変更"} (売上確定・請求書発行の画面)`, storeId: o.storeId, changes: [{ field: "workDetails", before: before || null, after: next || null }] });
         done.push("施工内容");
       }
+    }
+
+    // 件名 (受注と請求書に印字する件名。空欄なら見積の明細から。お客様のご要望 2026-11-30「件名を任意に変更できるように」)
+    if (formData.has("title")) {
+      const quote = o.quoteId ? db.quotes.find((x) => x.id === o.quoteId) : undefined;
+      const next = (str(formData, "title") || titleFromItems(quote?.items) || o.title).slice(0, 120);
+      let changed = false;
+      if (next !== o.title) {
+        addAudit(db, { userId: user.id, action: "update", entity: "order", entityId: o.id, entityLabel: o.number, summary: `件名を変更: ${o.title} → ${next} (売上確定・請求書発行の画面)`, storeId: o.storeId, changes: [{ field: "title", before: o.title, after: next }] });
+        o.title = next;
+        o.updatedAt = now;
+        changed = true;
+      }
+      for (const inv of liveInvoicesOfOrder(db.invoices, o)) {
+        if (inv.status === "paid" || isBatchInvoice(inv) || (inv.title ?? "") === next) continue;
+        addAudit(db, { userId: user.id, action: "update", entity: "invoice", entityId: inv.id, entityLabel: inv.number, summary: `件名を変更: ${inv.title ?? "-"} → ${next} (売上確定・請求書発行の画面)`, storeId: inv.storeId, changes: [{ field: "title", before: inv.title ?? null, after: next }] });
+        inv.title = next;
+        inv.updatedAt = now;
+        changed = true;
+      }
+      if (changed) done.push("件名");
     }
 
     // 明細・金額 (見積から作った受注。見積の新しい版として残す)

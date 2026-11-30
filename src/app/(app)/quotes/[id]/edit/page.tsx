@@ -8,6 +8,9 @@ import { customerName } from "@/lib/db/queries";
 import { CATEGORY_LABEL } from "@/lib/constants";
 import type { ServiceCategory } from "@/lib/db/types";
 import { QuoteEditor } from "@/components/features/QuoteEditor";
+import { DocTitleInput } from "@/components/features/DocTitleInput";
+import { titleFromItems } from "@/lib/doc-title";
+import { quoteHasInquiryTitle } from "@/lib/doc-title-sync";
 import { taxModeOf } from "@/lib/quote-calc";
 import { itemCategoryProps } from "@/lib/mgmt/categories";
 import { dokoChoiceInfo } from "@/lib/mgmt/costing";
@@ -36,6 +39,8 @@ export default async function EditQuotePage({ params, searchParams }: { params: 
   if (lock.locked) redirect(`/quotes/${id}?err=` + encodeURIComponent(completedLockMessage(lock.reason)));
   const customer = db.customers.find((c) => c.id === q.customerId);
   const amend = q.status !== "draft";
+  const inquiryTitle = quoteHasInquiryTitle(db, q);
+  const titleFollows = inquiryTitle || (Boolean(q.title) && q.title === titleFromItems(q.items));
   if (!["draft", "approved", "sent", "accepted"].includes(q.status) || q.pendingChange) {
     redirect(`/quotes/${id}?err=` + encodeURIComponent(q.pendingChange ? "承認待ちの変更があるため編集できません。" : "この状態の見積は編集できません。"));
   }
@@ -53,7 +58,10 @@ export default async function EditQuotePage({ params, searchParams }: { params: 
           {/* Enter キーでは保存・確定しない (ボタンを押したときだけ。お客様のご要望 2026-11-30) */}
           <NoEnterSubmit />
           <div className="grid grid-cols-1 gap-4 @xl:grid-cols-2 @4xl:grid-cols-4">
-            <Field label="件名" required className="@4xl:col-span-2"><Input name="title" required defaultValue={q.title} /></Field>
+            {/* 件名は自由に直せる。問い合わせの言葉のまま (以前の初期値)・明細から作った件名のままなら、明細に合わせて作り直す (お客様のご要望 2026-11-30) */}
+            <Field label="件名" className="@4xl:col-span-2">
+              <DocTitleInput defaultValue={q.title} follow={titleFollows} note={inquiryTitle ? "問い合わせの内容が件名になっていたため、明細から作った件名を入れています。書き換えると、その件名のまま保存します" : undefined} />
+            </Field>
             {!amend && (
               <>
                 <Field label="種別">
@@ -83,7 +91,7 @@ export default async function EditQuotePage({ params, searchParams }: { params: 
           </div>
 
           {amend && (
-            <Field label="変更理由" hint={`差額が${manYen(small)}を超える変更のときは必須です (承認者と変更履歴に記録されます)。差額が${manYen(small)}以下の変更・仕様だけの変更、施工場所・領収書の宛名・明細の品目だけの変更は省略できます`}>
+            <Field label="変更理由" hint={`差額が${manYen(small)}を超える変更のときは必須です (承認者と変更履歴に記録されます)。差額が${manYen(small)}以下の変更・仕様だけの変更、件名・施工場所・領収書の宛名・明細の品目だけの変更は省略できます (版も増えません)`}>
               <Textarea name="reason" placeholder="例: お客様より網戸2枚の追加依頼" />
             </Field>
           )}

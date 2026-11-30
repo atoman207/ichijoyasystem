@@ -22,6 +22,8 @@ import { PdfLink } from "@/components/features/PdfLink";
 import { WorkStaffFields } from "@/components/features/WorkStaffFields";
 import { PostingFields } from "@/components/features/PostingFields";
 import { SalesLinesEditor } from "@/components/orders/SalesLinesEditor";
+import { DocTitleInput } from "@/components/features/DocTitleInput";
+import { invoiceTitleOf } from "@/lib/doc-title-sync";
 
 export const metadata: Metadata = { title: "売上確定・請求書発行" };
 
@@ -110,8 +112,12 @@ export default async function SalesClosePage({ params, searchParams }: { params:
         {returnTo && <input type="hidden" name="returnTo" value={returnTo} />}
         <fieldset disabled={!canUse} className="space-y-4">
           <Card>
-            <CardHeader title="① 施工内容" description="お客様に行った工事の内容 (請求書・受注に残ります)" />
-            <Textarea name="workDetails" rows={3} maxLength={2000} defaultValue={o.workDetails ?? q?.workDetails ?? ""} placeholder="例: 和室6畳 表替え (さくら)・襖 2 枚 張替え" />
+            <CardHeader title="① 件名・施工内容" description="件名は請求書・納品書に印字します (初期値は受注の内容)。施工内容はお客様に行った工事の内容 (請求書・受注に残ります)" />
+            {/* 件名 (お客様のご要望 2026-11-30「件名を任意に変更できるように。初期値は見積・受注の内容」) */}
+            <Field label="件名" className="mb-3">
+              <DocTitleInput defaultValue={invoice?.title && invoice.title !== o.title ? invoice.title : invoiceTitleOf(db, o)} items={q?.items} />
+            </Field>
+            <Textarea name="workDetails" aria-label="施工内容" rows={3} maxLength={2000} defaultValue={o.workDetails ?? q?.workDetails ?? ""} placeholder="例: 和室6畳 表替え (さくら)・襖 2 枚 張替え" />
           </Card>
 
           <Card>

@@ -18,6 +18,7 @@ import { postCash } from "@/lib/cashbook";
 import { completedCaseLock, completedLockMessage, quoteCompletedLock } from "@/lib/case-access";
 import { assertCaseStore, assertStore, choice, fail, numField, requireActionUser, safeReturn, str, withMsg } from "./guards";
 import { isBatchInvoice } from "@/lib/billing";
+import { invoiceTitleOf } from "@/lib/doc-title-sync";
 
 /* ------------------------------------------------------------------ */
 /* 現場情報・引継ぎ事項 (見積・受注)                                     */
@@ -271,8 +272,8 @@ export async function recordCollection(orderId: string, formData: FormData) {
         paidAmount: 0,
         status: "issued",
         sentVia: "visit",
-        title: o.title,
-        items: q && q.total === o.total ? q.items.map((i) => ({ ...i })) : [{ id: newId("qi"), name: o.title, qty: 1, unit: "式", unitPrice: net, amount: net }],
+        title: invoiceTitleOf(db, o),
+        items: q && q.total === o.total ? q.items.map((i) => ({ ...i })) : [{ id: newId("qi"), name: invoiceTitleOf(db, o), qty: 1, unit: "式", unitPrice: net, amount: net }],
         taxIncluded: q && q.total === o.total ? q.taxIncluded : undefined,
         taxExempt: q && q.total === o.total ? q.taxExempt : undefined,
         notes: "納品時に集金 (請求書の送付なし)",

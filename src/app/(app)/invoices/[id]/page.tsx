@@ -22,6 +22,7 @@ import { ContactList } from "@/components/features/Contacts";
 import { SendDocumentCard } from "@/components/features/SendDocument";
 import { RecordDocDrafts } from "@/components/features/DocDrafts";
 import { allocatePaid, isBatchInvoice } from "@/lib/billing";
+import { DocTitleInput } from "@/components/features/DocTitleInput";
 
 /** PDF を作ってメールで送る (送信の応答を待つ) ため */
 export const maxDuration = 60;
@@ -215,7 +216,7 @@ export default async function InvoiceDetailPage({ params, searchParams }: { para
               <CardHeader title="請求書の記載を修正" description="件名・備考・支払期限を直せます (修正は変更履歴に残り、PDF に反映されます)" />
               <form action={updateInvoiceInfo.bind(null, inv.id)} className="space-y-2">
                 <div className="grid grid-cols-1 gap-2 @xl:grid-cols-3">
-                  <Field label="件名" className="@xl:col-span-2"><Input name="title" defaultValue={inv.title ?? order?.title} /></Field>
+                  <Field label="件名" className="@xl:col-span-2"><DocTitleInput defaultValue={inv.title ?? order?.title} items={inv.orderLines?.length ? undefined : inv.items} /></Field>
                   <Field label="支払期限"><Input type="date" name="dueDate" defaultValue={inv.dueDate} required /></Field>
                 </div>
                 <Field label="備考 (請求書に印字)"><Textarea name="notes" defaultValue={inv.notes} rows={2} /></Field>

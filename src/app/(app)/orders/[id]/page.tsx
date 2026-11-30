@@ -65,6 +65,8 @@ import { completedCaseLock, completedCaseReason, orderAccessInfo, deniedHref } f
 import { logRecordView } from "@/lib/record-views";
 import { OrderCasePostsCard } from "@/components/case-posts/CasePostParts";
 import { batchTerms, closingDateCovering, isBatchInvoice, termsText } from "@/lib/billing";
+import { DocTitleInput } from "@/components/features/DocTitleInput";
+import { invoiceTitleOf } from "@/lib/doc-title-sync";
 
 const STEPS = ["pending_approval", "confirmed", "scheduled", "in_progress", "completed", "invoiced", "paid"] as const;
 
@@ -173,6 +175,8 @@ export default async function OrderDetailPage({ params, searchParams }: { params
         <p className="mb-2 text-[11px] text-ink-3">未入力のままでは請求書を発行できません。作業ごとに担当者 (いなければ「なし」){withPosting ? "、ポスティングの枚数 (配っていなければ「配れてない」)" : ""}。作業日報にも出ます。</p>
         {staffPostingFields(true)}
       </div>
+      {/* 請求書の件名 (お客様のご要望 2026-11-30。初期値は受注の件名、問い合わせの言葉のままなら明細から) */}
+      <Field label="件名 (請求書に印字)" className="w-full"><DocTitleInput defaultValue={invoiceTitleOf(db, o)} items={chain.quote?.items} /></Field>
       <Field label="支払期限 (日後)"><Input type="number" name="dueDays" defaultValue={customer?.type === "corporate" ? 30 : 14} className="w-28" /></Field>
       <Field label="送付方法">
         <Select name="sentVia" defaultValue={customer?.type === "corporate" ? "email" : customer?.preferredChannel === "line" ? "line" : "mail"}>
@@ -708,7 +712,7 @@ export default async function OrderDetailPage({ params, searchParams }: { params
             <CardHeader title="案件情報" description={lock.locked ? "入金完了・全処理完了の案件のため変更できません (管理者が変更できます)" : "件名・種別・現場住所を変更できます。担当店舗の変更は本部スタッフ・管理者"} />
             <ReadOnlyArea readOnly={lock.locked}>
             <form action={updateOrderInfo.bind(null, o.id)} className="space-y-2">
-              <Field label="件名" required><Input name="title" defaultValue={o.title} required /></Field>
+              <Field label="件名" hint="受注・請求書の件名 (同じ件名のままの入金前の請求書も変わります)"><DocTitleInput defaultValue={o.title} items={chain.quote?.items} /></Field>
               <div className="grid grid-cols-2 gap-2">
                 <Field label="種別">
                   <Select name="category" defaultValue={o.category}>

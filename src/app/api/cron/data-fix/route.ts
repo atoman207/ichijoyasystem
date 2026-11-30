@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { timingSafeEqual } from "node:crypto";
 import { addAudit, mutate, newId, nowIso, syncDb } from "@/lib/db/store";
 import { SYSTEM_USER } from "@/lib/notify/inbound";
+import { titleFromItems } from "@/lib/doc-title";
+import { followTitle, quoteHasInquiryTitle } from "@/lib/doc-title-sync";
 import { categoryName } from "@/lib/mgmt/categories";
 import { applyLineFixes, planLineFixes } from "@/lib/quote-line-normalize";
 import { isDateKey } from "@/lib/calendar";
@@ -99,6 +101,7 @@ export async function POST(req: Request) {
   if (task === "site-marks") return siteMarksFix(url);
   if (task === "slip-customers") return slipCustomersFix(url, req);
   if (task === "kana-katakana") return kanaKatakana(url);
+  if (task === "doc-titles") return docTitles(url);
   if (task !== "quote-line-units") return NextResponse.json({ error: "unknown task" }, { status: 400 });
   const from = url.searchParams.get("from") ?? "";
   const to = url.searchParams.get("to") ?? from;
@@ -709,3 +712,34 @@ async function kanaKatakana(url: URL) {
   return NextResponse.json({ ok: true, applied: true, written: n, ...summary, at: nowIso() });
 }
 
+/**
+ * 件名が問い合わせの言葉のまま (以前の見積の作成の画面の初期値) の見積を、明細から作った件名にする (お客様のご要望 2026-11-30)。
+ * 同じ件名のままの受注と、その受注 1 件の入金前の請求書もそろえる (doc-title-sync.ts の followTitle)。既定は確認だけ、apply=1 で書く
+ */
+async function docTitles(url: URL) {
+  const apply = url.searchParams.get("apply") === "1";
+  const plan = (db: Awaited<ReturnType<typeof syncDb>>) =>
+    db.quotes
+      .filter((q) => !q.deleted && quoteHasInquiryTitle(db, q))
+      .map((q) => ({ q, after: titleFromItems(q.items) }))
+      .filter((x) => x.after && x.after !== x.q.title);
+  const db0 = await syncDb();
+  const p0 = plan(db0);
+  const list = p0.map(({ q, after }) => ({ number: q.number, status: q.status, before: q.title, after }));
+  if (!apply || !p0.length) return NextResponse.json({ ok: true, applied: false, count: list.length, quotes: list });
+  const written = await mutate((db) => {
+    const now = nowIso();
+    const out: { number: string; before: string; after: string; followed: string[] }[] = [];
+    for (const { q, after } of plan(db)) {
+      const before = q.title;
+      q.title = after;
+      if (q.pendingChange?.title === before) q.pendingChange.title = after;
+      q.updatedAt = now;
+      const followed = followTitle(db, { quoteId: q.id }, before, after, now);
+      addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "quote", entityId: q.id, entityLabel: q.number, summary: `件名を明細から作り直しました (問い合わせの内容が件名になっていたため): ${before} → ${after}${followed.length ? ` (${followed.join("・")}も)` : ""}`, storeId: q.storeId, changes: [{ field: "title", before, after }] });
+      out.push({ number: q.number, before, after, followed });
+    }
+    return out;
+  });
+  return NextResponse.json({ ok: true, applied: true, count: written.length, quotes: written, at: nowIso() });
+}

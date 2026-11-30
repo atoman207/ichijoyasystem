@@ -19,6 +19,7 @@ import { runCustomerDelete } from "@/lib/customer-delete-run";
 import { approvalSettings, manYen } from "@/lib/approval-rules";
 import { addChangeNotice, caseTarget, noticeLines, quoteItemLines } from "@/lib/change-notices";
 import { amendBlockedByInvoice, syncInvoiceToOrder } from "@/lib/invoice-sync";
+import { followTitle } from "@/lib/doc-title-sync";
 
 /**
  * 承認の反映 (承認・差戻し・却下で申請の対象を変える処理)
@@ -116,7 +117,8 @@ export function applyDecision(db: Database, a: Approval, decision: Decision, use
           o.total = q.total;
           if (q.title !== beforeTitle && o.title === beforeTitle) {
             o.title = q.title;
-            notes.push(`件名を「${q.title}」に変更`);
+            const followed = followTitle(db, { orderId: o.id }, beforeTitle, q.title, now);
+            notes.push(`件名を「${q.title}」に変更${followed.length ? ` (${followed.join("・")}も)` : ""}`);
           }
           if ((q.workDetails ?? "") !== beforeWork && (o.workDetails ?? "") === beforeWork) {
             o.workDetails = q.workDetails;

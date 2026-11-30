@@ -27,6 +27,8 @@ import { postingFromForm, postingNeeded, roleLabels, salesReadinessOf, undecided
 import { applyPosting, applyStaffAndPosting, applyWorkStaff } from "@/lib/order-staff-save";
 import { amendBlockedByInvoice } from "@/lib/invoice-sync";
 import { placeTextOrEmpty } from "@/lib/maps/address";
+import { followTitle } from "@/lib/doc-title-sync";
+import { titleFromItems } from "@/lib/doc-title";
 
 /** 作業の担当 (現地見積・引取・納品・施工。複数可) を変える (受注の画面の「作業の担当」。お客様のご要望 2026-11-25「④」) */
 export async function saveWorkStaff(id: string, formData: FormData) {
@@ -201,7 +203,7 @@ export async function createInvoiceFromOrder(id: string, formData: FormData) {
     const today = toDateKey(new Date());
     const dueDays = Number(str(formData, "dueDays")) || (customer?.type === "corporate" ? 30 : 14);
     const sentVia = choice(formData, "sentVia", CHANNEL_LABEL, "mail");
-    invoiceId = buildOrderInvoice(db, user, o, { issueDate: today, dueDays, sentVia, notes: str(formData, "notes") || undefined });
+    invoiceId = buildOrderInvoice(db, user, o, { issueDate: today, dueDays, sentVia, notes: str(formData, "notes") || undefined, title: str(formData, "title") || undefined });
   });
   revalidatePath("/invoices");
   redirect(withMsg(`/invoices/${invoiceId}`, "請求書を発行しました。"));
@@ -343,8 +345,6 @@ export async function requestOrderChange(id: string, formData: FormData) {
 export async function updateOrderInfo(id: string, formData: FormData) {
   const user = await requireActionUser();
   const back = `/orders/${id}`;
-  const title = str(formData, "title");
-  if (!title) fail(back, "件名は必須です。");
   let moved = false;
   await mutate((db) => {
     const o = db.orders.find((x) => x.id === id);
@@ -353,7 +353,8 @@ export async function updateOrderInfo(id: string, formData: FormData) {
     const lock = completedCaseLock(db, user, o);
     if (lock.locked) fail(back, completedLockMessage(lock.reason));
     const before = { ...o };
-    o.title = title;
+    // 件名: 空欄なら見積の明細から (お客様のご要望 2026-11-30)
+    o.title = (str(formData, "title") || titleFromItems(db.quotes.find((q) => q.id === o.quoteId)?.items) || o.title).slice(0, 120);
     o.category = choice(formData, "category", CATEGORY_LABEL, o.category);
     o.siteAddress = placeTextOrEmpty(str(formData, "siteAddress")) || o.siteAddress;
     if (formData.has("receiptName")) o.receiptName = str(formData, "receiptName").slice(0, 100) || undefined;
@@ -377,6 +378,8 @@ export async function updateOrderInfo(id: string, formData: FormData) {
     if (before.siteAddress !== o.siteAddress) propagateOrderSite(db, user, o, before.siteAddress);
     const storeName = db.stores.find((s) => s.id === o.storeId)?.name ?? o.storeId;
     const LABEL: Record<string, string> = { title: "件名", category: "種別", siteAddress: "施工場所", receiptName: "領収書の宛名", storeId: `担当店舗 (${storeName})`, workDetails: "施工内容" };
+    // 件名: 同じ件名のままの請求書 (受注 1 件・入金前) もそろえる (お客様のご要望 2026-11-30)
+    if (before.title !== o.title) followTitle(db, { orderId: o.id }, before.title, o.title, o.updatedAt);
     if (changes.some((c) => c.field === "workDetails")) syncHandoverMemo(db, o);
     if (changes.some((c) => c.field === "workDetails")) o.progressNotes.push({ id: newId("pn"), at: nowIso(), userId: user.id, kind: "change", body: `施工内容を変更: ${o.workDetails ?? "(なし)"}` });
     addAudit(db, { userId: user.id, action: "update", entity: "order", entityId: id, entityLabel: o.number, summary: `案件情報を変更 (${changes.map((c) => LABEL[c.field] ?? c.field).join("・")})`, storeId: o.storeId, changes });

@@ -3,6 +3,7 @@ import type { Channel, Database, Order, User } from "@/lib/db/types";
 import { addAudit, newId, nextNumber, nowIso } from "@/lib/db/store";
 import { addDays } from "@/lib/format";
 import { CHANNEL_LABEL } from "@/lib/constants";
+import { invoiceTitleOf } from "@/lib/doc-title-sync";
 export { PRE_ISSUE_STATUSES, canIssueFor } from "@/lib/invoice-rules";
 
 /**
@@ -12,7 +13,7 @@ export { PRE_ISSUE_STATUSES, canIssueFor } from "@/lib/invoice-rules";
  * 施工完了の登録で「請求済」になる。売上・売掛は施工完了 (売上計上日) から数える (billing.ts の awaitsCompletion)
  */
 
-export function buildOrderInvoice(db: Database, user: User, o: Order, opts: { issueDate: string; dueDays: number; sentVia: Channel; notes?: string; note?: string }): string {
+export function buildOrderInvoice(db: Database, user: User, o: Order, opts: { issueDate: string; dueDays: number; sentVia: Channel; notes?: string; note?: string; title?: string }): string {
   const q = db.quotes.find((x) => x.id === o.quoteId);
   const pre = o.status !== "completed";
   const now = nowIso();
@@ -21,8 +22,10 @@ export function buildOrderInvoice(db: Database, user: User, o: Order, opts: { is
   const sameQuote = Boolean(q && q.total === o.total);
   const subtotal = q && sameQuote ? q.total - q.tax : Math.round(o.total / 1.1);
   const tax = o.total - subtotal;
+  // 件名: 画面で入れた件名 → 受注の件名 (問い合わせの言葉のままなら明細から。お客様のご要望 2026-11-30)
+  const title = opts.title?.trim().slice(0, 120) || invoiceTitleOf(db, o);
   // 発行時の明細を請求書に残す (見積があれば見積の明細。ない案件は「件名 一式」)
-  const items = q && sameQuote ? q.items.map((i) => ({ ...i })) : [{ id: newId("qi"), name: o.title, qty: 1, unit: "式", unitPrice: subtotal, amount: subtotal }];
+  const items = q && sameQuote ? q.items.map((i) => ({ ...i })) : [{ id: newId("qi"), name: title, qty: 1, unit: "式", unitPrice: subtotal, amount: subtotal }];
   const number = nextNumber(db, "INV", db.invoices, opts.issueDate);
   db.invoices.push({
     id: invoiceId,
@@ -38,7 +41,7 @@ export function buildOrderInvoice(db: Database, user: User, o: Order, opts: { is
     paidAmount: 0,
     status: "issued",
     sentVia: opts.sentVia,
-    title: o.title,
+    title,
     items,
     taxIncluded: sameQuote ? q!.taxIncluded : undefined,
     taxExempt: sameQuote ? q!.taxExempt : undefined,

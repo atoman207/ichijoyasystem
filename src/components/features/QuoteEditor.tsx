@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { announceQuoteItems } from "@/components/features/DocTitleInput";
 import { Trash, Plus } from "lucide-react";
 import type { Product, QuoteItem, ServiceCategory } from "@/lib/db/types";
 import { CATEGORY_LABEL } from "@/lib/constants";
@@ -208,6 +209,13 @@ export function QuoteEditor({
   }
 
   const payload = JSON.stringify(rows.map((r) => ({ productId: r.productId, name: r.name, spec: r.spec, qty: r.qty, unit: r.unit, unitPrice: r.unitPrice, itemCategory: r.itemCategory || undefined, dokoMaterialId: r.dokoMaterialId || undefined })));
+  // 件名の欄 (DocTitleInput) に明細を知らせる: 手で書き換えるまで明細から件名を作る (お客様のご要望 2026-11-30)
+  const rootRef = useRef<HTMLDivElement>(null);
+  const titleKey = JSON.stringify(rows.map((r) => [r.name, r.spec, r.productId ?? ""]));
+  useEffect(() => {
+    announceQuoteItems(rootRef.current, rows.map((r) => ({ name: r.name, spec: r.spec, productCategory: r.productId ? productKind.get(r.productId) : undefined })));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [titleKey]);
   const catName = (id: string | undefined) => categories.find((c) => c.id === id)?.name;
   // 「自動」のときに使う品目 (商品の品目 → 見積の種別)
   const autoName = (r: Row) => catName(r.productId ? productCategory[r.productId] : serviceItemCategory) ?? "見積の種別から";
@@ -223,7 +231,7 @@ export function QuoteEditor({
   };
 
   return (
-    <div>
+    <div ref={rootRef}>
       <input type="hidden" name="items" value={payload} />
       <input type="hidden" name="discount" value={d} />
       <input type="hidden" name="taxMode" value={taxMode} />

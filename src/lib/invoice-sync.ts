@@ -46,7 +46,8 @@ export function syncInvoiceToOrder(db: Database, o: Order, userId: string, reaso
   inv.subtotal = subtotal;
   inv.tax = tax;
   inv.total = o.total;
-  inv.title = o.title;
+  // 件名は請求書の画面・売上確定の画面で直したものを残す (件名をそろえるのは doc-title-sync.ts の followTitle)
+  if (!inv.title) inv.title = o.title;
   if (q && sameQuote) {
     inv.taxIncluded = q.taxIncluded;
     inv.taxExempt = q.taxExempt;

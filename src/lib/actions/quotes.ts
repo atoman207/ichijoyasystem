@@ -32,6 +32,8 @@ import { adoptPlaceholderCase, resolvePlaceholderCustomer } from "@/lib/placehol
 import { isPlaceholderCustomer } from "@/lib/placeholder-match";
 import { amendBlockedByInvoice } from "@/lib/invoice-sync";
 import { placeTextOrEmpty } from "@/lib/maps/address";
+import { titleFromItems } from "@/lib/doc-title";
+import { followTitle, quoteHasInquiryTitle } from "@/lib/doc-title-sync";
 
 /**
  * 案件に見積を足すときのつながり (お客様のご要望 2026-11-26「■4」「■6」: 1 つの案件に見積を複数)。
@@ -183,10 +185,10 @@ export async function createQuote(formData: FormData) {
   const user = await requireActionUser();
   const back = newQuoteBack(formData);
   let customerId = str(formData, "customerId");
-  const title = str(formData, "title");
   if (!customerId) fail(back, "お客様を選択してください。");
-  if (!title) fail(back, "件名を入力してください。");
   const items = parseItems(formData, back);
+  // 件名: 空欄なら明細から作る (問い合わせの言葉は使わない。お客様のご要望 2026-11-30。src/lib/doc-title.ts)
+  const title = (str(formData, "title") || titleFromItems(items) || "工事一式").slice(0, 120);
   const intent = str(formData, "intent");
   const id = newId("q");
   let submitted = "";
@@ -335,7 +337,9 @@ export async function updateQuote(id: string, formData: FormData) {
       const est = str(formData, "estimatorId");
       if (est === "none") delete q.estimatorId;
       else if (est && db.users.some((u) => u.id === est)) q.estimatorId = est;
-      q.title = str(formData, "title") || q.title;
+      const titleBefore = q.title;
+      q.title = (str(formData, "title") || titleFromItems(items) || q.title).slice(0, 120);
+      if (q.title !== titleBefore) followTitle(db, { quoteId: q.id }, titleBefore, q.title, now);
       q.category = choice(formData, "category", CATEGORY_LABEL, q.category);
       q.validUntil = str(formData, "validUntil") || q.validUntil;
       q.notes = str(formData, "notes") || undefined;
@@ -351,16 +355,26 @@ export async function updateQuote(id: string, formData: FormData) {
       }
     } else if (q.status === "approved" || q.status === "sent" || q.status === "accepted") {
       if (q.pendingChange) fail(`/quotes/${id}`, "すでに承認待ちの変更があります。");
-      const title = str(formData, "title") || q.title;
+      const title = (str(formData, "title") || titleFromItems(items) || q.title).slice(0, 120);
       const workDetails = str(formData, "workDetails");
       const notes = str(formData, "notes");
       const sameItems = JSON.stringify(items.map((i) => [i.name, i.spec ?? "", i.qty, i.unit, i.unitPrice])) === JSON.stringify(q.items.map((i) => [i.name, i.spec ?? "", i.qty, i.unit, i.unitPrice]));
-      const sameContent = sameItems && t.discount === q.discount && taxMode === taxModeOf(q) && title === q.title && workDetails === (q.workDetails ?? "") && notes === (q.notes ?? "");
+      const sameExceptTitle = sameItems && t.discount === q.discount && taxMode === taxModeOf(q) && workDetails === (q.workDetails ?? "") && notes === (q.notes ?? "");
+      const titleChanged = title !== q.title;
+      const sameContent = sameExceptTitle && !titleChanged;
       const siteChanged = Boolean(site) && ((site!.siteAddress ?? "") !== (q.siteAddress ?? "") || (site!.receiptName ?? "") !== (q.receiptName ?? ""));
       const cats = sameItems ? categoryChanges(q.items, items) : [];
-      // 施工場所・領収書の宛名・明細の品目 (管理会計の分類) だけの変更は、承認・変更理由なしで反映する (金額・契約内容に関わらない)
-      if (sameContent && (siteChanged || cats.length)) {
+      // 件名・施工場所・領収書の宛名・明細の品目 (管理会計の分類) だけの変更は、承認・変更理由なしで反映する (金額・契約内容に関わらない。
+      // 件名はお客様のご要望 2026-11-30「件名を任意に変更できるように」。版は増やさない)
+      if (sameExceptTitle && (titleChanged || siteChanged || cats.length)) {
         const done: string[] = [];
+        if (titleChanged) {
+          const before = q.title;
+          q.title = title;
+          const followed = followTitle(db, { quoteId: q.id }, before, title, now);
+          addAudit(db, { userId: user.id, action: "update", entity: "quote", entityId: id, entityLabel: q.number, summary: `件名を変更: ${before} → ${title}${followed.length ? ` (${followed.join("・")}にも反映)` : ""}`, storeId: q.storeId, changes: [{ field: "title", before, after: title }] });
+          done.push(followed.length ? `件名 (${followed.join("・")}にも反映)` : "件名");
+        }
         if (siteChanged) done.push(...applySiteFields(db, q, site!, user).map((f) => (f === "siteAddress" ? "施工場所" : "領収書の宛名")));
         if (cats.length) {
           const ord = q.orderId ? db.orders.find((o) => o.id === q.orderId) : undefined;
@@ -525,7 +539,8 @@ export async function convertQuoteToOrder(id: string, formData: FormData) {
       quoteId: q.id,
       customerId: q.customerId,
       storeId: q.storeId,
-      title: q.title,
+      // 件名が問い合わせの言葉のまま (以前の見積の初期値) なら、受注の件名は明細から (お客様のご要望 2026-11-30)
+      title: quoteHasInquiryTitle(db, q) ? titleFromItems(q.items) || q.title : q.title,
       category: q.category,
       contractDate: today,
       total: q.total,

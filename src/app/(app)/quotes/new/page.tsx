@@ -20,6 +20,8 @@ import { aiEnabled } from "@/lib/ai/ocr";
 import { SiteInfoFields } from "@/components/features/SiteInfo";
 import type { ServiceCategory } from "@/lib/db/types";
 import { QuoteEditor, type EditorItem } from "@/components/features/QuoteEditor";
+import { DocTitleInput } from "@/components/features/DocTitleInput";
+import { titleFromItems } from "@/lib/doc-title";
 import { QuoteStartChoice } from "@/components/features/QuoteStartChoice";
 import { QuoteCaseChoice } from "@/components/features/QuoteCaseChoice";
 import { PlaceholderCustomerChoice, type PlaceholderCandidate } from "@/components/features/PlaceholderCustomerChoice";
@@ -89,7 +91,10 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
     return k === "siteAddress" ? placeTextOrEmpty(v) : v;
   };
   const docTitle = exText("title") || (doc ? `${exText("customerName") || exText("siteName") || "お客様"} ${DOCUMENT_KIND_LABEL[doc.kind].replace(/ \(.*\)$/, "")}より` : "");
-  const defaultTitle = inquiry ? inquiry.summary.replace(/^[^:：]+[:：]\s*/, "") : docTitle;
+  // 件名の初期値は問い合わせの言葉ではなく見積の内容 (お客様のご要望 2026-11-30): 見積書に書かれた件名 → 読み取った明細から (src/lib/doc-title.ts)。
+  // 手入力の見積は明細を入れるたびに件名を作る (DocTitleInput の follow。書き換えたらそのまま)
+  const ocrTitle = exText("title");
+  const defaultTitle = ocrTitle || titleFromItems(initialItems) || (doc && !initialItems?.length ? docTitle : "");
   const roomsText = Array.isArray(ex.rooms) ? (ex.rooms as { name?: string; size?: string; tatamiCount?: number }[]).map((r) => [r.name, r.size ?? (r.tatamiCount ? `${r.tatamiCount}畳` : "")].filter(Boolean).join(" ")).filter(Boolean).join("、") : "";
   const defaultWork = [exText("instructions"), roomsText ? `部屋: ${roomsText}` : "", exText("siteAddress") ? `現場: ${exText("siteAddress")}` : ""].filter(Boolean).join("\n");
   const settings = documentSettings(db);
@@ -199,8 +204,8 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
               {(Object.keys(CATEGORY_LABEL) as ServiceCategory[]).map((c) => <option key={c} value={c}>{CATEGORY_LABEL[c]}</option>)}
             </Select>
           </Field>
-          <Field label="件名" required className="@4xl:col-span-3">
-            <Input name="title" required defaultValue={defaultTitle} placeholder="例: 和室6畳 畳表替え (さくら)" />
+          <Field label="件名" className="@4xl:col-span-3">
+            <DocTitleInput defaultValue={defaultTitle} follow={!ocrTitle} />
           </Field>
           <Field label="有効期限">
             <Input name="validUntil" type="date" defaultValue={addDays(toDateKey(new Date()), settings.quoteValidDays)} />
