@@ -224,6 +224,12 @@ section("5. 協力業者様の見積の読み取り結果をそろえる");
   ok(bad.source.warnings[0]?.includes("合いません") && bad.lines[1].check, "AI の読み違い (61.2 万 → 62.1 万): 合計が合わない・数量 × 単価と違う行を要確認");
   const incl = RD.normalizeContractorQuote({ vendor: "B", taxBasis: "included", lines: [{ name: "解体", spec: "", maker: "", partNo: "", qty: 1, unit: "式", unitPrice: 1155000, amount: 1155000 }], subtotalExTax: null, tax: 105000, totalInclTax: 1155000, warnings: [] }, { source: "s3", line: () => `n${++k}` }, meta);
   eq([incl.lines[0].amount, incl.source.statedExTax], [1050000, 1050000], "税込の見積: 行を税抜 (÷1.1) に直し、合計 (税込 − 消費税) と照らし合わせる");
+  eq([out.lines[0].unit, out.lines[1].unit], ["㎥", "㎡"], "単位をそろえる (m3 → ㎥・m2 → ㎡)");
+  const area = RD.normalizeContractorQuote({ vendor: "D", taxBasis: "excluded", lines: [{ name: "木造納屋解体工事", spec: "", maker: "", partNo: "", qty: 115.29, unit: "㎡", unitPrice: null, amount: 300000 }], subtotalExTax: 300000, tax: null, totalInclTax: null, warnings: [] }, { source: "s5", line: () => `p${++k}` }, meta);
+  const it = C.itemFromLines("it1", area.lines, cfg);
+  eq([it.qty, it.unit, it.spec, it.category, it.weight], [1, "式", "115.29㎡", "demolition", "thin"], "単価のない一式の金額 (115.29㎡ 30 万円) は 1 式の項目 (面積は仕様に)・解体 = 薄め");
+  const it2 = C.itemFromLines("it2", [out.lines[1]], cfg);
+  eq([it2.qty, it2.unit, it2.category, it2.weight], [40.8, "㎡", "earth", "thick"], "数量 × 単価の行は数量・単位を引き継ぐ (土間 40.8㎡)・土工 = 厚め");
   const cover = RD.normalizeContractorQuote({ vendor: "C", title: "外構工事", taxBasis: "excluded", lines: [], subtotalExTax: 1800000, tax: 180000, totalInclTax: 1980000, warnings: [] }, { source: "s4", line: () => `o${++k}` }, meta);
   eq([cover.lines.length, cover.lines[0].amount, cover.lines[0].check], [1, 1800000, true], "表紙だけ (明細なし): 工事代金を 1 行 (要確認) にする");
 }

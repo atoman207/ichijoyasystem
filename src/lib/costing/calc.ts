@@ -363,13 +363,16 @@ export function itemFromLines(id: string, ls: CostLine[], cfg: CostingConfig): C
   const first = ls[0];
   const cat = categoryOf(`${first?.name ?? ""} ${first?.spec ?? ""}`, cfg.categories);
   const single = ls.length === 1 && first;
+  // 数量 × 単価の行だけ数量・単位を引き継ぐ。単価のない行 (「木造納屋解体工事 115.29㎡ 300,000」のような一式の金額) は 1 式にして、数量は仕様に残す
+  const priced = Boolean(single && first.qty && first.qty > 0 && first.unitCost !== undefined);
+  const areaNote = single && !priced && first.qty && first.qty > 0 && first.unit && first.unit !== "式" ? `${first.qty}${first.unit}` : "";
   return {
     id,
     category: cat.key,
     name: first?.name || "工事",
-    spec: single ? [first.spec, first.maker, first.partNo].filter(Boolean).join(" ") || undefined : undefined,
-    qty: single && first.qty && first.qty > 0 ? first.qty : 1,
-    unit: single && first.qty && first.qty > 0 && first.unit ? first.unit : "式",
+    spec: single ? [first.spec, areaNote, first.maker, first.partNo].filter(Boolean).join(" ") || undefined : undefined,
+    qty: priced ? first.qty! : 1,
+    unit: priced && first.unit ? first.unit : "式",
     lineIds: ls.map((l) => l.id),
     weight: cat.weight,
   };

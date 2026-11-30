@@ -24,6 +24,11 @@ export interface RawContractorQuote {
 const n = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const s = (v: unknown, max = 100) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
 const yen = (v: number) => `¥${Math.round(v).toLocaleString("ja-JP")}`;
+/** 単位の書き方をそろえる (m2 → ㎡・m3 → ㎥) */
+const unitOf = (v: unknown) => {
+  const u = s(v, 10);
+  return /^(m2|ｍ2|m²|平米)$/i.test(u) ? "㎡" : /^(m3|ｍ3|m³|立米)$/i.test(u) ? "㎥" : u;
+};
 
 export function normalizeContractorQuote(raw: RawContractorQuote, ids: { source: string; line: (i: number) => string }, meta: { files: CostSource["files"]; readAt: string; readBy: string; ai?: string }): { source: CostSource; lines: CostLine[] } {
   const warnings = (raw.warnings ?? []).map((w) => s(w, 300)).filter(Boolean).slice(0, 10);
@@ -47,7 +52,7 @@ export function normalizeContractorQuote(raw: RawContractorQuote, ids: { source:
       warnings.push(`「${name}」: 数量 × 単価 (${yen(calc)}) と金額 (${yen(written)}) が違います。`);
     }
     if (included) amount = Math.round(amount / 1.1);
-    lines.push({ id: ids.line(i), sourceId: ids.source, vendor, name: name || "(品名なし)", spec: s(l.spec, 200) || undefined, maker: s(l.maker, 60) || undefined, partNo: s(l.partNo, 60) || undefined, qty: qty !== undefined && qty > 0 ? qty : undefined, unit: s(l.unit, 10) || undefined, unitCost: unitPrice !== undefined ? (included ? Math.round(unitPrice / 1.1) : unitPrice) : undefined, amount, ...(check ? { check: true } : {}) });
+    lines.push({ id: ids.line(i), sourceId: ids.source, vendor, name: name || "(品名なし)", spec: s(l.spec, 200) || undefined, maker: s(l.maker, 60) || undefined, partNo: s(l.partNo, 60) || undefined, qty: qty !== undefined && qty > 0 ? qty : undefined, unit: unitOf(l.unit) || undefined, unitCost: unitPrice !== undefined ? (included ? Math.round(unitPrice / 1.1) : unitPrice) : undefined, amount, ...(check ? { check: true } : {}) });
   });
   const sub = n(raw.subtotalExTax);
   const tax = n(raw.tax);
