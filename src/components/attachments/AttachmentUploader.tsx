@@ -1,9 +1,11 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Camera, CircleAlert, CircleCheck, LoaderCircle, Paperclip } from "lucide-react";
+import { Camera, CircleAlert, CircleCheck, LoaderCircle, Paperclip, Upload } from "lucide-react";
 import { prepareFile } from "./image-prep";
+import { matchesAccept } from "@/lib/attachment-name";
+import { toast } from "@/components/ui/toast";
 import type { AttachmentCategory } from "@/lib/db/types";
 import { ATTACHMENT_CATEGORIES, ATTACHMENT_CATEGORY } from "@/lib/attachment-category";
 import clsx from "clsx";
@@ -18,8 +20,14 @@ interface Row {
   error?: string;
 }
 
+/** ドラッグしているのがファイルか (文字・リンクのドラッグは扱わない) */
+function hasFiles(dt: DataTransfer | null): boolean {
+  return Boolean(dt && Array.from(dt.types ?? []).includes("Files"));
+}
+
 /**
  * 写真・資料の登録 (スマートフォン・タブレットのカメラ / アルバム / ファイル。パソコンはブラウザーのカメラ = CameraDialog で続けて撮影)。
+ * パソコンのファイル (エクスプローラー・Finder・デスクトップ) は枠にドラッグ＆ドロップでも登録できる (お客様のご要望 2026-11-30)。
  * 写真は縮小してから 1 枚ずつ送り、すべて終わったら画面を更新する
  */
 export function AttachmentUploader({
@@ -50,16 +58,57 @@ export function AttachmentUploader({
   const [busy, setBusy] = useState(false);
   const pc = useTouchDevice() === false;
   const [camera, setCamera] = useState(false);
+  /** ファイルを枠の上に持ってきている / 画面のどこかでファイルをドラッグしている (枠を目立たせる) */
+  const [over, setOver] = useState(false);
+  const [dragging, setDragging] = useState(false);
+
+  // 枠の外にファイルを落としても、ブラウザーがそのファイルを開いて画面が切り替わらないようにする
+  // (ほかの欄 (住宅地図・書類取込など) が受け取ったドロップには触れない = defaultPrevented)
+  useEffect(() => {
+    let timer: number | undefined;
+    const onOver = (e: DragEvent) => {
+      if (!hasFiles(e.dataTransfer)) return;
+      setDragging(true);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setDragging(false), 300);
+      if (e.defaultPrevented) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
+    };
+    const onDrop = (e: DragEvent) => {
+      if (!hasFiles(e.dataTransfer)) return;
+      setDragging(false);
+      if (!e.defaultPrevented) e.preventDefault();
+    };
+    window.addEventListener("dragover", onOver);
+    window.addEventListener("drop", onDrop);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("dragover", onOver);
+      window.removeEventListener("drop", onDrop);
+    };
+  }, []);
 
   async function upload(list: FileList | File[] | null) {
-    const files = Array.from(list ?? []);
-    if (!files.length || busy) return;
-    if (files.length > MAX_FILES) {
-      setRows([{ name: `${files.length} 件`, state: "error", error: `1 回に登録できるのは ${MAX_FILES} 件までです。分けて登録してください。` }]);
+    const all = Array.from(list ?? []);
+    if (!all.length) return;
+    if (busy) {
+      toast.warn("登録中です。終わってからもう一度お試しください。");
+      return;
+    }
+    if (all.length > MAX_FILES) {
+      setRows([{ name: `${all.length} 件`, state: "error", error: `1 回に登録できるのは ${MAX_FILES} 件までです。分けて登録してください。` }]);
+      return;
+    }
+    // この欄で受け付けない種類 (ドラッグ＆ドロップのフォルダー・ほかの種類のファイル) は送らずに知らせる
+    const files = all.filter((f) => matchesAccept(f, accept));
+    const rejected: Row[] = all.filter((f) => !matchesAccept(f, accept)).map((f) => ({ name: f.name || "(名前なし)", state: "error", error: f.type || /\.[A-Za-z0-9]{1,8}$/.test(f.name) ? "この欄には登録できない種類のファイルです。" : "フォルダーは登録できません。中のファイルを選んでドロップしてください。" }));
+    if (!files.length) {
+      setRows(rejected);
       return;
     }
     setBusy(true);
-    const next: Row[] = files.map((f) => ({ name: f.name, state: "wait" }));
+    const next: Row[] = [...files.map((f): Row => ({ name: f.name, state: "wait" })), ...rejected];
     setRows([...next]);
     let ok = 0;
     for (let i = 0; i < files.length; i++) {
@@ -86,8 +135,10 @@ export function AttachmentUploader({
       } catch (err) {
         next[i] = { ...next[i], state: "error", error: err instanceof Error && err.message !== "Failed to fetch" ? err.message : "通信できませんでした。電波の良い場所で再度お試しください。" };
       }
-      setRows([...next]);
+      if (i < files.length - 1) setRows([...next]);
     }
+    const final = [...next];
+    setRows(final);
     setBusy(false);
     if (cameraRef.current) cameraRef.current.value = "";
     if (pickRef.current) pickRef.current.value = "";
@@ -96,13 +147,44 @@ export function AttachmentUploader({
       if (onDone) onDone(ok);
       else router.refresh();
     }
-    // 全件成功したら一覧を数秒後に閉じる
-    if (ok === files.length) setTimeout(() => setRows((r) => (r === next ? [] : r)), 4000);
+    // 全件成功したら一覧を数秒後に閉じる (その間に次の登録を始めたら閉じない)
+    if (ok === files.length && !rejected.length) setTimeout(() => setRows((r) => (r === final ? [] : r)), 4000);
   }
 
   const done = rows.filter((r) => r.state === "done").length;
   return (
-    <div className="rounded-xl border border-dashed border-line-strong bg-subtle/40 p-3">
+    <div
+      data-attach-drop=""
+      className={clsx("relative rounded-xl border border-dashed p-3 transition-colors", over ? "border-accent bg-accent-soft" : dragging ? "border-accent bg-accent-soft/40 ring-2 ring-accent/30" : "border-line-strong bg-subtle/40")}
+      onDragEnter={(e) => {
+        if (!hasFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        setOver(true);
+      }}
+      onDragOver={(e) => {
+        if (!hasFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = busy ? "none" : "copy";
+        if (!over) setOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false);
+      }}
+      onDrop={(e) => {
+        if (!hasFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        setOver(false);
+        setDragging(false);
+        void upload(e.dataTransfer.files);
+      }}
+      data-testid="attachment-drop"
+    >
+      {over && (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-xl bg-accent-soft/90 text-sm font-semibold text-accent-ink">
+          <Upload className="mr-1.5 h-5 w-5" aria-hidden />
+          ここに離すと登録します
+        </div>
+      )}
       {categories && (
         <div className="mb-2" role="radiogroup" aria-label="資料の種類">
           <div className="mb-1 text-[11px] font-semibold text-ink-2">何の資料ですか (選んでから撮影・選択)</div>
@@ -163,6 +245,12 @@ export function AttachmentUploader({
             void upload(files);
           }}
         />
+      )}
+      {pc && (
+        <p className="mt-2 flex items-center gap-1 text-xs text-ink-2">
+          <Upload className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden />
+          パソコンのファイルは、この枠にドラッグ＆ドロップしても登録できます (複数可)
+        </p>
       )}
       <p className="mt-2 text-[11px] leading-relaxed text-ink-3">{note ?? `写真は自動で縮小して送ります (撮影日時・登録者を記録)。PDF・Excel・Word などは 1 ファイル 4 MB まで。1 回に ${MAX_FILES} 件まで選べます。`}</p>
       {rows.length > 0 && (

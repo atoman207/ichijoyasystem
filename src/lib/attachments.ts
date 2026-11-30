@@ -152,6 +152,22 @@ export function canAddToParent(user: User, db: Database, p: ParentInfo): boolean
   return canEditCaseStore(user, p.storeId);
 }
 
+/**
+ * 添付ファイルを削除できるか: 登録した本人・管理者・その店舗の店長 (permissions.ts の canDeleteAttachment)。
+ * 店長はほかの店舗でも、変更できる記録 (顧客・問い合わせ・見積・受注 = canEditCaseStore) の写真・資料を削除できる
+ */
+export function canRemoveAttachment(user: User, db: Database, a: Attachment, p = resolveParent(db, a.parentType, a.parentId)): boolean {
+  if (!canViewAttachment(user, db, a)) return false;
+  if (canDeleteAttachment(user, { uploadedBy: a.uploadedBy, storeId: p?.storeId ?? a.storeId })) return true;
+  return user.role === "store_manager" && Boolean(p && p.type !== "expense" && p.type !== "purchase" && canAddToParent(user, db, p));
+}
+
+/** 添付ファイルのファイル名・メモを変更できるか: 削除できる人と、登録先に写真・資料を足せる人 (お客様のご要望 2026-11-30) */
+export function canEditAttachmentInfo(user: User, db: Database, a: Attachment, p = resolveParent(db, a.parentType, a.parentId)): boolean {
+  if (!canViewAttachment(user, db, a)) return false;
+  return canRemoveAttachment(user, db, a, p) || Boolean(p && canAddToParent(user, db, p));
+}
+
 /** 添付ファイルを表示できるか。登録先が消えている場合は店舗で判定する */
 export function canViewAttachment(user: User, db: Database, a: Attachment): boolean {
   const p = resolveParent(db, a.parentType, a.parentId);
@@ -177,6 +193,8 @@ export interface AttachmentView {
   parentLabel: string;
   parentHref: string;
   canDelete: boolean;
+  /** ファイル名・メモを変更できる */
+  canEdit: boolean;
   /** 資料の種類 (現場図面・採寸図など) */
   category?: AttachmentCategory;
   categoryLabel?: string;
@@ -203,7 +221,8 @@ export function toView(db: Database, user: User, a: Attachment): AttachmentView 
     parentLabel: p?.label ?? PARENT_LABEL[a.parentType],
     parentHref: p?.href ?? "#",
     // 店舗は登録先の現在の店舗で判定する (問い合わせ・案件を他店舗へ回した場合も正しく判定するため)
-    canDelete: canDeleteAttachment(user, { uploadedBy: a.uploadedBy, storeId: p?.storeId ?? a.storeId }),
+    canDelete: canRemoveAttachment(user, db, a, p),
+    canEdit: canEditAttachmentInfo(user, db, a, p),
     ...(a.category ? { category: a.category, categoryLabel: ATTACHMENT_CATEGORY[a.category]?.short } : {}),
     ...(a.derivedFrom ? { derived: true } : {}),
     parentType: a.parentType,

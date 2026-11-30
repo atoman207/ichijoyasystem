@@ -30,6 +30,9 @@ const COMMON: Record<string, string> = {
   dueDate: "期限",
   category: "種別",
   memo: "メモ",
+  attachment: "写真・資料",
+  fileName: "写真・資料のファイル名",
+  caption: "写真・資料のメモ",
 };
 
 const BY_ENTITY: Record<string, Record<string, string>> = {

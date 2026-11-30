@@ -1,12 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import clsx from "clsx";
 import Link from "@/components/ui/Link";
-import { ChevronLeft, ChevronRight, Download, FileText, PenLine, Trash2, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, FileText, PenLine, Pencil, Trash2, X } from "lucide-react";
 import type { AttachmentView } from "@/lib/attachments";
+import { ATTACHMENT_CAPTION_MAX, ATTACHMENT_NAME_MAX, extOf, stemOf } from "@/lib/attachment-name";
+import { updateAttachmentInfo } from "@/lib/actions/attachments";
+import { toast } from "@/components/ui/toast";
 import { AnnotateDialog } from "./AnnotateDialog";
 
 type DeleteAction = (id: string, formData: FormData) => Promise<void>;
@@ -15,21 +18,144 @@ function size(n: number): string {
   return n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
 }
 
-function DeleteButton({ item, action, returnTo, compact = false }: { item: AttachmentView; action: DeleteAction; returnTo: string; compact?: boolean }) {
+function DeleteButton({ item, action, returnTo, look = "dark" }: { item: AttachmentView; action: DeleteAction; returnTo: string; look?: "dark" | "compact" | "tile" }) {
   if (!item.canDelete) return null;
   return (
     <form
       action={action.bind(null, item.id)}
       onSubmit={(e) => {
-        if (!window.confirm(`「${item.fileName}」を削除します。よろしいですか？ (変更履歴に残ります)`)) e.preventDefault();
+        if (!window.confirm(`「${item.fileName}」を削除します。よろしいですか？\n削除したファイルは元に戻せません (削除したことは変更履歴に残ります)。`)) e.preventDefault();
       }}
     >
       <input type="hidden" name="returnTo" value={returnTo} />
-      <button type="submit" className={compact ? "rounded-md p-1 text-critical hover:bg-critical-soft hover:text-critical-ink" : "group inline-flex h-9 items-center gap-1 rounded-lg bg-white/10 px-3 text-xs text-white hover:bg-critical"} aria-label={`${item.fileName} を削除`}>
-        <Trash2 className={compact ? "h-4 w-4" : "h-4 w-4 text-critical group-hover:text-white"} aria-hidden />
-        {!compact && "削除"}
+      <button
+        type="submit"
+        title="削除"
+        className={
+          look === "compact"
+            ? "rounded-md p-1.5 text-critical hover:bg-critical-soft hover:text-critical-ink"
+            : look === "tile"
+              ? "inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/95 text-critical shadow-sm ring-1 ring-black/10 hover:bg-critical hover:text-white"
+              : "group inline-flex h-9 items-center gap-1 rounded-lg bg-white/10 px-3 text-xs text-white hover:bg-critical"
+        }
+        aria-label={`${item.fileName} を削除`}
+        data-testid="attachment-delete"
+      >
+        <Trash2 className={look === "dark" ? "h-4 w-4 text-critical group-hover:text-white" : "h-4 w-4"} aria-hidden />
+        {look === "dark" && "削除"}
       </button>
     </form>
+  );
+}
+
+/** ファイル名・メモの変更 (お客様のご要望 2026-11-30「取り込み後にファイル名の変更」)。拡張子は元のまま */
+function EditInfoDialog({ item, onClose, onSaved }: { item: AttachmentView; onClose: () => void; onSaved: () => void }) {
+  const ext = extOf(item.fileName);
+  const [name, setName] = useState(stemOf(item.fileName));
+  const [caption, setCaption] = useState(item.caption ?? "");
+  const [error, setError] = useState("");
+  const [pending, start] = useTransition();
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
+
+  const save = () => {
+    if (!name.trim()) {
+      setError("ファイル名を入力してください。");
+      return;
+    }
+    setError("");
+    start(async () => {
+      try {
+        const r = await updateAttachmentInfo(item.id, { fileName: ext ? `${name}.${ext}` : name, caption });
+        if (!r.ok) {
+          setError(r.error ?? "変更できませんでした。");
+          return;
+        }
+        toast.success(`「${r.fileName}」に変更しました。`);
+        onSaved();
+      } catch {
+        setError("通信できませんでした。もう一度お試しください。");
+      }
+    });
+  };
+
+  return createPortal(
+    <div role="dialog" aria-modal="true" aria-label="ファイル名・メモの変更" className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4" onClick={onClose}>
+      <form
+        className="w-full max-w-md rounded-2xl bg-panel p-4 text-ink shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={(e) => {
+          e.preventDefault();
+          save();
+        }}
+      >
+        <div className="mb-3 flex items-start gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-semibold">ファイル名・メモを変更</div>
+            <div className="truncate text-[11px] text-ink-3">今の名前: {item.fileName}</div>
+          </div>
+          <button type="button" onClick={onClose} className="rounded-md p-1 text-ink-3 hover:bg-subtle hover:text-ink" aria-label="閉じる"><X className="h-4 w-4" aria-hidden /></button>
+        </div>
+        <label className="block text-xs font-medium text-ink-2">
+          ファイル名
+          <span className="mt-1 flex items-center gap-1">
+            <input ref={inputRef} value={name} onChange={(e) => setName(e.target.value)} maxLength={ATTACHMENT_NAME_MAX} className="field h-10 min-w-0 flex-1" data-testid="attachment-name-input" disabled={pending} />
+            {ext && <span className="shrink-0 text-sm text-ink-3">.{ext}</span>}
+          </span>
+        </label>
+        <label className="mt-3 block text-xs font-medium text-ink-2">
+          メモ (任意)
+          <input value={caption} onChange={(e) => setCaption(e.target.value)} maxLength={ATTACHMENT_CAPTION_MAX} placeholder="例: 施工前・和室6畳" className="field mt-1 h-10 w-full" disabled={pending} />
+        </label>
+        <p className="mt-2 text-[11px] leading-relaxed text-ink-3">{ext ? `拡張子 (.${ext}) は変えられません。` : ""}使えない文字 ({"/ \\ : * ? \" < > |"}) は外して保存します。変更は変更履歴に残ります。</p>
+        {error && <p className="mt-2 text-xs text-critical-ink" role="alert">{error}</p>}
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" onClick={onClose} className="h-10 rounded-xl border border-line px-4 text-sm hover:bg-subtle" disabled={pending}>やめる</button>
+          <button type="submit" className="h-10 rounded-xl bg-accent px-4 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-60" disabled={pending} data-testid="attachment-name-save">{pending ? "保存中…" : "保存する"}</button>
+        </div>
+      </form>
+    </div>,
+    document.body,
+  );
+}
+
+function RenameButton({ item, onOpen, look }: { item: AttachmentView; onOpen: (item: AttachmentView) => void; look: "dark" | "compact" | "tile" }) {
+  if (!item.canEdit) return null;
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpen(item);
+      }}
+      title="名前を変更"
+      className={
+        look === "compact"
+          ? "rounded-md p-1.5 text-ink-3 hover:bg-subtle hover:text-ink"
+          : look === "tile"
+            ? "inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/95 text-ink-2 shadow-sm ring-1 ring-black/10 hover:bg-accent hover:text-white"
+            : "inline-flex h-9 items-center gap-1 rounded-lg bg-white/10 px-3 hover:bg-white/20"
+      }
+      aria-label={`${item.fileName} の名前を変更`}
+      data-testid="attachment-rename"
+    >
+      <Pencil className="h-4 w-4" aria-hidden />
+      {look === "dark" && "名前を変更"}
+    </button>
   );
 }
 
@@ -46,14 +172,21 @@ export function AttachmentGallery({ items, deleteAction, returnTo, showParent = 
   const files = shown.filter((i) => i.kind === "file");
   const [open, setOpen] = useState<number | null>(null);
   const [annotate, setAnnotate] = useState<AttachmentView | null>(null);
+  const [editing, setEditing] = useState<AttachmentView | null>(null);
   const count = photos.length;
   const close = () => setOpen(null);
   const move = (d: number) => setOpen((i) => (i === null ? i : (i + d + count) % count));
+
+  const editingRef = useRef(false);
+  useEffect(() => {
+    editingRef.current = Boolean(editing);
+  }, [editing]);
 
   useEffect(() => {
     if (open === null) return;
     const step = (d: number) => setOpen((i) => (i === null ? i : (i + d + count) % count));
     const onKey = (e: KeyboardEvent) => {
+      if (editingRef.current) return;
       if (e.key === "Escape") setOpen(null);
       if (e.key === "ArrowRight") step(1);
       if (e.key === "ArrowLeft") step(-1);
@@ -90,11 +223,19 @@ export function AttachmentGallery({ items, deleteAction, returnTo, showParent = 
                 <img src={`/api/attachments/${p.id}?size=thumb`} alt={p.caption || p.fileName} loading="lazy" className="aspect-[4/3] w-full object-cover transition group-hover:scale-[1.02]" />
                 {p.categoryLabel && <span className="absolute top-1.5 left-1.5 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{p.categoryLabel}{p.derived ? "・書き込み" : ""}</span>}
                 <span className="block px-2 py-1.5 text-[11px] leading-snug">
-                  <span className="block truncate font-medium text-ink">{p.caption || p.fileName}</span>
+                  <span className="block truncate font-medium text-ink" data-testid="attachment-name">{p.fileName}</span>
+                  {p.caption && <span className="block truncate text-ink-2">{p.caption}</span>}
                   <span className="block truncate text-ink-3">撮影 {p.takenLabel ?? "-"} · {p.uploaderName}</span>
                   {showParent && <span className="block truncate text-ink-3">{p.parentLabel}</span>}
                 </span>
               </button>
+              {/* 名前の変更・削除はタッチの端末でも押せるように、写真の右上にいつも出す (お客様のご要望 2026-11-30) */}
+              {(p.canEdit || (deleteAction && p.canDelete)) && (
+                <div className="absolute top-1.5 right-1.5 flex gap-1">
+                  <RenameButton item={p} onOpen={setEditing} look="tile" />
+                  {deleteAction && <DeleteButton item={p} action={deleteAction} returnTo={returnTo} look="tile" />}
+                </div>
+              )}
             </li>
           ))}
         </ul>
@@ -112,8 +253,9 @@ export function AttachmentGallery({ items, deleteAction, returnTo, showParent = 
                   {showParent && <> · <Link href={f.parentHref} className="hover:underline">{f.parentLabel}</Link></>}
                 </span>
               </div>
-              <a href={`/api/attachments/${f.id}?download=1`} className="rounded-md p-1 text-ink-3 hover:bg-subtle hover:text-ink" aria-label={`${f.fileName} を保存`}><Download className="h-4 w-4" aria-hidden /></a>
-              {deleteAction && <DeleteButton item={f} action={deleteAction} returnTo={returnTo} compact />}
+              <RenameButton item={f} onOpen={setEditing} look="compact" />
+              <a href={`/api/attachments/${f.id}?download=1`} className="rounded-md p-1.5 text-ink-3 hover:bg-subtle hover:text-ink" aria-label={`${f.fileName} を保存`} title="保存"><Download className="h-4 w-4" aria-hidden /></a>
+              {deleteAction && <DeleteButton item={f} action={deleteAction} returnTo={returnTo} look="compact" />}
             </li>
           ))}
         </ul>
@@ -125,7 +267,7 @@ export function AttachmentGallery({ items, deleteAction, returnTo, showParent = 
         <div role="dialog" aria-modal="true" aria-label={`写真 ${open! + 1} / ${photos.length}`} className="fixed inset-0 z-50 flex flex-col bg-black/90 text-white" onClick={close}>
           <div className="flex flex-wrap items-center gap-2 px-4 py-3 text-xs" onClick={(e) => e.stopPropagation()}>
             <div className="min-w-0 flex-1">
-              <div className="truncate text-sm font-medium">{current.caption || current.fileName}</div>
+              <div className="truncate text-sm font-medium">{current.fileName}{current.caption ? ` · ${current.caption}` : ""}</div>
               <div className="truncate text-white/70">
                 {open! + 1} / {photos.length} · 撮影 {current.takenLabel ?? "-"} · 登録 {current.uploadedLabel} {current.uploaderName}
                 {showParent && <> · <Link href={current.parentHref} className="underline">{current.parentLabel}</Link></>}
@@ -137,6 +279,7 @@ export function AttachmentGallery({ items, deleteAction, returnTo, showParent = 
                 書き込む (番号・線)
               </button>
             )}
+            <RenameButton item={current} onOpen={setEditing} look="dark" />
             <a href={`/api/attachments/${current.id}?download=1`} className="inline-flex h-9 items-center gap-1 rounded-lg bg-white/10 px-3 hover:bg-white/20"><Download className="h-4 w-4" aria-hidden />保存</a>
             {deleteAction && <DeleteButton item={current} action={deleteAction} returnTo={returnTo} />}
             <button type="button" onClick={close} className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-white/10 hover:bg-white/20" aria-label="閉じる"><X className="h-5 w-5" aria-hidden /></button>
@@ -154,6 +297,17 @@ export function AttachmentGallery({ items, deleteAction, returnTo, showParent = 
         </div>,
           document.body,
         )}
+      {editing && (
+        <EditInfoDialog
+          item={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
+            if (onChanged) onChanged();
+            else router.refresh();
+          }}
+        />
+      )}
       {annotate && (
         <AnnotateDialog
           attachmentId={annotate.id}
