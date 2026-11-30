@@ -144,7 +144,7 @@ export function routingStatus(s: RoutingSettings): RoutingStatus {
   const base = { usedThisMonth: used, limit: s.monthlyElementLimit, cached: state.mem.size, lastError: state.lastError };
   if (s.provider !== "google") return { provider: "local", ready: false, reason: "社内の計算を使う設定です (お客様の住所を社外に送りません)。", ...base };
   if (!s.policy.approved) return { provider: "local", ready: false, reason: "お客様の位置を社外の経路サービスに送ることの社内の承認が記録されていません。", ...base };
-  if (!googleKey()) return { provider: "local", ready: false, reason: "GOOGLE_MAPS_API_KEY が設定されていません (.env.local → npm run env:apply)。", ...base };
+  if (!googleKey()) return { provider: "local", ready: false, reason: "GOOGLE_MAPS_API_KEY が設定されていません (システムの管理担当に連絡してください)。", ...base };
   if (used >= s.monthlyElementLimit) return { provider: "local", ready: false, reason: `今月の上限 (${s.monthlyElementLimit} 件) に達しました。来月まで社内の計算を使います。`, ...base };
   if (Date.now() < state.breakerUntil) return { provider: "local", ready: false, reason: `Google の経路の取得に失敗したため、しばらく社内の計算を使います (${state.lastError ?? ""})。`, ...base };
   return { provider: "google", ready: true, ...base };

@@ -34,7 +34,7 @@ export default async function RegistryPage({ searchParams }: { searchParams: Pro
     return (
       <div>
         <PageHeader title="データ台帳" icon={<Database />} />
-        <Note>データ台帳 (全データの一覧・クライアント資料・社内の活動) は本部スタッフ・管理者が見られます。クライアント資料の中身は「質問する」(AI アシスタント) で、見られる範囲の資料を探せます。</Note>
+        <Note>データ台帳 (全データの一覧・会社の資料・社内の活動) は本部スタッフ・管理者が見られます。会社の資料の中身は「質問する」(AI アシスタント) で、見られる範囲の資料を探せます。</Note>
       </div>
     );
   }
@@ -58,7 +58,7 @@ export default async function RegistryPage({ searchParams }: { searchParams: Pro
       <PageHeader
         title="データ台帳"
         icon={<Database />}
-        description="システムのすべてのデータ・クライアントから受け取った資料・社内の活動を 1 か所で管理します。データは「入力 → 解読 → 記憶 → 実行 → 出力」の順にここを通り、AI アシスタントも同じデータで答えます"
+        description="システムのすべてのデータ・会社の資料・社内の活動を 1 か所で管理します。データは「入力 → 解読 → 記憶 → 実行 → 出力」の順にここを通り、AI アシスタントも同じデータで答えます"
       />
       <LinkTabs items={tabs} current={current} />
       {body}
@@ -90,10 +90,10 @@ export default async function RegistryPage({ searchParams }: { searchParams: Pro
       {
         title: "入力",
         icon: <FileInput />,
-        desc: "画面の入力・CSV/スプレッドシートの取込・LINE/FAX/メールの受信・クライアント資料",
+        desc: "画面の入力・CSV/スプレッドシートの取込・LINE/FAX/メールの受信・会社の資料",
         figures: [
           ["直近 7 日の操作", `${num(recentAudit)} 件`],
-          ["クライアント資料", stats ? `${num(stats.docs)} ファイル` : "未読み取り"],
+          ["会社の資料", stats ? `${num(stats.docs)} ファイル` : "未読み取り"],
         ],
         href: "/registry?tab=activity",
       },
@@ -256,7 +256,7 @@ export default async function RegistryPage({ searchParams }: { searchParams: Pro
   /* ================================================================ */
   function renderMaterials() {
     if (!mdb || !stats) {
-      return <Note tone="warn">資料庫がまだありません。サーバーで node scripts/registry/scan-materials.mjs を実行すると、クライアント資料を読み取って作ります。</Note>;
+      return <Note tone="warn">資料庫がまだありません。システムの管理担当に連絡してください。</Note>;
     }
     const page = Math.max(1, Math.floor(Number(sp.page)) || 1);
     const pick = <T extends string>(v: string | undefined, list: readonly T[]) => (v && list.includes(v as T) ? (v as T) : undefined);
@@ -667,7 +667,7 @@ export default async function RegistryPage({ searchParams }: { searchParams: Pro
       return <Note tone="warn">資料庫を開けません。ICHIJOYA_MATERIALS_DB_PATH の設定を確かめてください。</Note>;
     }
     const runs = recentRuns(mdb, 15);
-    const RUN_LABEL: Record<string, string> = { scan: "クライアント資料の読み取り", promote: "社内資料をそろえる", upload: "資料の追加" };
+    const RUN_LABEL: Record<string, string> = { scan: "会社の資料の読み取り", promote: "社内資料をそろえる", upload: "資料の追加" };
     const runSummary = (s: Record<string, unknown>) =>
       Object.entries(s)
         .filter(([, v]) => typeof v === "number" || typeof v === "string" || typeof v === "boolean")
@@ -678,7 +678,7 @@ export default async function RegistryPage({ searchParams }: { searchParams: Pro
       <div className="grid grid-cols-1 gap-4 @4xl:grid-cols-3">
         <div className="space-y-4 @4xl:col-span-2">
           <Card>
-            <CardHeader title="資料を追加する" icon={<Upload />} description="クライアントから新しく届いた資料を読み取り、資料庫に入れます。AI アシスタントがすぐに探せるようになります" />
+            <CardHeader title="資料を追加する" icon={<Upload />} description="新しい資料を読み取り、資料庫に入れます。AI アシスタントがすぐに探せるようになります" />
             <form action={uploadMaterials} className="space-y-3">
               <input type="hidden" name="back" value="/registry?tab=intake" />
               <Field label="ファイル (複数可・合計 4 MB まで)" hint={`読み取れる形式: ${UPLOAD_EXTS.join("・")}。.xls・.doc は新しい形式 (.xlsx・.docx) で保存し直してください`} required>
@@ -742,7 +742,7 @@ export default async function RegistryPage({ searchParams }: { searchParams: Pro
                       <tr key={r.id} className="border-t border-line align-top">
                         <td className="px-5 py-1.5 text-xs whitespace-nowrap text-ink-2 tnum">{fmtDateTime(r.at)}</td>
                         <td className="px-3 py-1.5 text-xs whitespace-nowrap">{RUN_LABEL[r.kind] ?? r.kind}</td>
-                        <td className="px-3 py-1.5 text-xs whitespace-nowrap">{r.by === "script" ? "スクリプト" : (db.users.find((u) => u.id === r.by)?.name ?? r.by ?? "-")}</td>
+                        <td className="px-3 py-1.5 text-xs whitespace-nowrap">{r.by === "script" ? "自動の処理" : (db.users.find((u) => u.id === r.by)?.name ?? r.by ?? "-")}</td>
                         <td className="px-5 py-1.5 text-[11px] break-all text-ink-2">{runSummary(r.summary)}</td>
                       </tr>
                     ))}
@@ -767,10 +767,7 @@ export default async function RegistryPage({ searchParams }: { searchParams: Pro
             </form>
           </Card>
           <Note>
-            クライアント資料は、サーバーのフォルダー source/ に分野ごと (01_社内ルール・マニュアル 〜 99_その他。決まりは source/README.md) に置いています。新しい資料は合う分野のフォルダーに置き、まとめて読むときはサーバーで次の順に実行します。
-            <br />1. node scripts/registry/scan-materials.mjs (読み取り・分類。変わったファイルだけ)
-            <br />2. node scripts/registry/sync-supabase.mjs --apply (Supabase に登録: source/ の全ファイル・全フォルダーと文書の中身。画像・動画・フォルダーは場所だけ)
-            <br />3. node scripts/registry/promote-knowledge.mjs --apply (社内資料に登録)
+            会社の資料は、サーバーのフォルダー source/ に分野ごと (01_社内ルール・マニュアル 〜 99_その他。決まりは source/README.md) に置いています。新しい資料は合う分野のフォルダーに置き、まとめて読み直すときはシステムの管理担当に依頼してください (画面からの追加は「資料を追加する」)。
             <br />
             個人の情報 (健康・ご家族・給与・就労証明など) のファイルは内容を取り込みません (15_人事・労務 の「個人の情報（取り込まない）」に置きます)。
           </Note>

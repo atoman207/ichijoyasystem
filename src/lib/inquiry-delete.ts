@@ -16,7 +16,7 @@ export const isDeletedInquiry = (i: Pick<Inquiry, "deleted"> | undefined): boole
 export const isLiveInquiry = (i: Pick<Inquiry, "deleted">): boolean => !i.deleted;
 
 /** 削除の理由の候補 (画面の選択肢) */
-export const INQUIRY_DELETE_REASONS = ["誤って登録", "二重に登録", "練習・テストの登録", "お客様の取り消し (案件にならない)"] as const;
+export const INQUIRY_DELETE_REASONS = ["誤って登録", "二重に登録", "お客様の取り消し (案件にならない)"] as const;
 
 /** 削除できない理由 (削除できるときは undefined) */
 export function inquiryDeleteBlocker(db: Pick<Database, "quotes" | "orders">, inq: Inquiry): string | undefined {

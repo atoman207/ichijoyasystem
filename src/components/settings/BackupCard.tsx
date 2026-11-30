@@ -136,7 +136,7 @@ export async function BackupCard({ downloadBlocked }: { downloadBlocked?: string
         )}
         <p className="mt-2 text-[11px] text-ink-3">
           ファイルにはお客様の個人情報がすべて含まれます。パスワードや鍵で守られた場所に保管し、メールに添付しないでください。ダウンロードはだれが何を取ったか変更履歴に残ります。
-          データベースは pg_dump の形式 (.dump) で、復元は技術担当が行います (手順は deploy/README.md の「バックアップと復元」)。
+          データベースは pg_dump の形式 (.dump) で、復元はシステムの管理担当が行います。
         </p>
       </div>
     </Card>

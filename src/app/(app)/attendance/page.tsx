@@ -51,7 +51,7 @@ export default async function AttendancePage({ searchParams }: { searchParams: P
         title="勤怠"
         description="出勤・退勤の打刻、勤務表 (日ごとの出勤・退勤・休憩・遅刻早退・残業・休暇)、打刻修正・休日出勤の申請と承認、労務士へ送る勤務表 (インセンティブを備考に)。有給・振休の申請は「有給・休暇」と共通です"
       />
-      {!ctx.ready && <Note tone="warn">勤怠の表がまだデータベースにありません。管理者がデプロイ (npm run deploy) するまで、表示は空で、打刻・登録はできません。</Note>}
+      {!ctx.ready && <Note tone="warn">勤怠の表がまだデータベースにありません。システムの更新が終わるまで、表示は空で、打刻・登録はできません。</Note>}
       <LinkTabs current={`/attendance?tab=${tab}`} items={tabs.map((t) => ({ href: `/attendance?tab=${t.id}`, label: t.label, count: "count" in t && t.count ? t.count : undefined }))} />
       {tab === "stamp" && <StampTab ctx={ctx} />}
       {tab === "sheet" && <SheetTab ctx={ctx} />}

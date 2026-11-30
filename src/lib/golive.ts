@@ -16,7 +16,7 @@ import { storageDir } from "@/lib/storage";
 import { customerPhoneDigits } from "@/lib/customer-contacts";
 
 /**
- * 本番運用の準備状況 (設定 → 本番運用の準備)
+ * システムの点検 (設定 → システムの点検)
  * サーバー・データベース・セキュリティ・AI・外部連携・バックアップ・移行データを自動で確かめる (秘密の値は表示しない)
  */
 
@@ -55,7 +55,7 @@ export function goLiveChecks(db: Database, now = new Date()): CheckGroup[] {
         ? { label: "データベース", status: "ok", detail: "Supabase (PostgreSQL) に接続しています" }
         : { label: "データベース", status: prod ? "ng" : "warn", detail: `ローカルファイル (data/${process.env.DATA_FILE_NAME ?? "db.json"}) で動いています`, fix: "NEXT_PUBLIC_SUPABASE_URL と SUPABASE_SECRET_KEY を設定してください (deploy/ichijoya.env.example)" },
       missing.length
-        ? { label: "データベースの表", status: "ng", detail: `足りない表: ${missing.join(", ")}`, fix: "デプロイ (npm run build) で表を追加するか、npm run db:migrate を実行してください" }
+        ? { label: "データベースの表", status: "ng", detail: `足りない表: ${missing.join(", ")}`, fix: "システムの管理担当に連絡してください" }
         : { label: "データベースの表", status: "ok", detail: "アプリの表がそろっています" },
       storageCheck(db),
       { label: "タイムゾーン", status: Intl.DateTimeFormat().resolvedOptions().timeZone === "Asia/Tokyo" ? "ok" : "ng", detail: Intl.DateTimeFormat().resolvedOptions().timeZone, fix: "APP_TIME_ZONE=Asia/Tokyo を設定してください" },
@@ -76,10 +76,10 @@ export function goLiveChecks(db: Database, now = new Date()): CheckGroup[] {
     title: "セキュリティ・アカウント",
     items: [
       secret.length >= 32 ? { label: "ログインの署名の鍵 (SESSION_SECRET)", status: "ok", detail: "設定あり" } : { label: "ログインの署名の鍵 (SESSION_SECRET)", status: secret ? "warn" : env("SUPABASE_SECRET_KEY") ? "warn" : "ng", detail: secret ? "短すぎます" : "未設定 (Supabase の鍵から作っています)", fix: "32 文字以上のランダムな値を設定してください (openssl rand -hex 32)" },
-      demo.length ? { label: "デモ用アカウント", status: "ng", detail: `有効なデモ用アカウントが ${demo.length} 件あります (パスワードが公開されています)`, fix: "node scripts/import/seed-demo-accounts.mjs --off で無効にしてください" } : { label: "デモ用アカウント", status: "ok", detail: "有効なデモ用アカウントはありません" },
-      admins.length ? { label: "管理者アカウント", status: "ok", detail: `${admins.length} 人 (${admins.map((u) => u.name).join("・")})` } : { label: "管理者アカウント", status: "ng", detail: "デモ用以外の管理者がいません", fix: "設定 → ユーザーと権限 で管理者を登録してください" },
-      notChanged.length ? { label: "初期パスワードの変更", status: "warn", detail: `一度もパスワードを変更していない社員が ${notChanged.length} 人います`, fix: "各社員に、最初のログインでプロフィールからパスワードを変更してもらってください" } : { label: "初期パスワードの変更", status: "ok", detail: "全員が変更済み" },
-      { label: "HTTPS", status: baseUrl.startsWith("https://") ? "ok" : "warn", detail: baseUrl.startsWith("https://") ? "https で公開" : "http で公開中 (ドメインの用意待ち)", fix: "ドメインを用意したら enable-domain.sh で証明書 (Let's Encrypt) を設定します。それまでは社内の確認用として使ってください" },
+      ...(demo.length ? [{ label: "見本のアカウント", status: "ng", detail: `有効な見本のアカウントが ${demo.length} 件あります (パスワードが公開されています)`, fix: "設定 → ユーザーと権限 で無効にしてください" } as CheckItem] : []),
+      admins.length ? { label: "管理者アカウント", status: "ok", detail: `${admins.length} 人 (${admins.map((u) => u.name).join("・")})` } : { label: "管理者アカウント", status: "ng", detail: "管理者がいません", fix: "設定 → ユーザーと権限 で管理者を登録してください" },
+      notChanged.length ? { label: "初期パスワードの変更", status: "warn", detail: `一度もパスワードを変更していない社員が ${notChanged.length} 人います`, fix: "各社員に、プロフィールからパスワードを変更してもらってください" } : { label: "初期パスワードの変更", status: "ok", detail: "全員が変更済み" },
+      { label: "HTTPS", status: baseUrl.startsWith("https://") ? "ok" : "warn", detail: baseUrl.startsWith("https://") ? "https で運用" : "http で公開中 (ドメインの用意待ち)", fix: "ドメインを用意したら enable-domain.sh で証明書 (Let's Encrypt) を設定します。" },
     ],
   });
 
@@ -90,7 +90,7 @@ export function goLiveChecks(db: Database, now = new Date()): CheckGroup[] {
   groups.push({
     title: "AI・外部連携",
     items: [
-      ai.enabled ? { label: "AI", status: "ok", detail: `${ai.label} · ${ai.model} (キー: ${ai.source})` } : { label: "AI", status: "warn", detail: "未設定 (サンプルモード)", fix: "OPENAI_API_KEY を設定し、設定 → 外部連携・AI の「接続を確認」で確かめてください" },
+      ai.enabled ? { label: "AI", status: "ok", detail: `${ai.label} · ${ai.model} (キー: ${ai.source})` } : { label: "AI", status: "warn", detail: "未接続", fix: "OPENAI_API_KEY を設定し、設定 → 外部連携・AI の「接続を確認」で確かめてください" },
       ...knowledgeChecks(db, sources, now),
       ...integ.map((i): CheckItem => ({ label: i.name, status: i.configured ? "ok" : "info", detail: i.configured ? i.detail : `未設定 (送信は「記録のみ」): ${i.detail}` })),
       { label: "定期実行の鍵 (CRON_SECRET)", status: env("CRON_SECRET") ? "ok" : onVercel ? "info" : "warn", detail: env("CRON_SECRET") ? "設定あり (社内資料の自動同期)" : "未設定", fix: "サーバーの設定ファイルに CRON_SECRET を設定してください" },
@@ -163,7 +163,7 @@ function storageCheck(db: Database): CheckItem {
   }
   const missing = db.attachments.filter((a) => !fs.existsSync(path.join(dir, a.storageKey))).length;
   return missing
-    ? { label: "ファイルの保存先", status: "ng", detail: `この VPS (${dir}) · 台帳 ${db.attachments.length} 件のうち ${missing} 件の本体がありません`, fix: "node scripts/ops/migrate-storage-to-vps.mjs で確かめてください" }
+    ? { label: "ファイルの保存先", status: "ng", detail: `この VPS (${dir}) · 台帳 ${db.attachments.length} 件のうち ${missing} 件の本体がありません`, fix: "システムの管理担当に連絡してください" }
     : { label: "ファイルの保存先", status: "ok", detail: `この VPS (${dir}) · ${db.attachments.length} 件 (Supabase には台帳の文字とパスだけ)` };
 }
 
@@ -178,8 +178,8 @@ function knowledgeChecks(db: Database, sources: KnowledgeSheetSource[], now: Dat
   const missing = q.counts.no_owner + q.counts.owner_invalid + q.counts.no_review + q.counts.no_visibility;
   return [
     q.active
-      ? { label: "社内資料 (マニュアル・議事録)", status: minutes && manuals ? "ok" : "warn", detail: `AI に使う資料 ${q.active} 件 (マニュアル・手順・ルール ${manuals} 件・議事録 ${minutes} 件)`, fix: "既存のマニュアルと議事録を取り込んでください (データ台帳の「社内資料をそろえる」、または npm run registry:promote -- --apply)" }
-      : { label: "社内資料 (マニュアル・議事録)", status: "ng", detail: "AI が回答に使う社内資料がありません", fix: "既存のマニュアルと議事録を取り込んでください (データ台帳の「社内資料をそろえる」、または npm run registry:promote -- --apply)" },
+      ? { label: "社内資料 (マニュアル・議事録)", status: minutes && manuals ? "ok" : "warn", detail: `AI に使う資料 ${q.active} 件 (マニュアル・手順・ルール ${manuals} 件・議事録 ${minutes} 件)`, fix: "既存のマニュアルと議事録を取り込んでください (データ台帳の「社内資料をそろえる」)" }
+      : { label: "社内資料 (マニュアル・議事録)", status: "ng", detail: "AI が回答に使う社内資料がありません", fix: "既存のマニュアルと議事録を取り込んでください (データ台帳の「社内資料をそろえる」)" },
     { label: "社内資料の担当者・確認期限", status: !q.total ? "info" : missing ? "warn" : q.counts.overdue ? "warn" : "ok", detail: q.total ? `整っている ${q.ready} / ${q.total} 件 · 担当者なし ${q.counts.no_owner} · 担当者を見直す ${q.counts.owner_invalid} · 確認日なし ${q.counts.no_review} · 公開範囲が未設定 ${q.counts.no_visibility} · 確認期限切れ ${q.counts.overdue}` : "資料がありません", fix: "社内資料の画面の「資料の管理の状況」から絞り込み、選んだ資料をまとめて変更で担当者・見られる人を割り当ててください" },
     sources.length
       ? { label: "スプレッドシートの同期", status: failing.length ? "ng" : sources.every((s) => sourceHealth(s, now.getTime()).tone === "good") ? "ok" : "warn", detail: sources.map((s) => `${s.label}: ${sourceHealth(s, now.getTime()).label} (最終成功 ${s.lastSuccessAt ? new Date(s.lastSuccessAt).toLocaleString("ja-JP") : "なし"})`).join(" / "), fix: "社内資料 → 取込元の画面で理由を確かめ、「シートを確認する」から同期してください" }

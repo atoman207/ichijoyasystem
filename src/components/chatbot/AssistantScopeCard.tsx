@@ -27,7 +27,7 @@ export function AssistantScopeCard({ db }: { db: Database }) {
           <label className="flex gap-2 rounded-lg border border-line p-2.5">
             <input type="radio" name="mode" value="all_stores" defaultChecked={active} className="mt-1" />
             <span>
-              <strong>全店舗 (テスト期間など)</strong>
+              <strong>全店舗 (期間を決めて広げる)</strong>
               <span className="block text-xs text-ink-2">全員が、AI アシスタントで全店舗の顧客・案件・予定・売上を調べられます。</span>
             </span>
           </label>

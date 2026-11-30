@@ -437,16 +437,6 @@ export function canImportData(user: User): boolean {
   return canSeeAllStores(user);
 }
 
-/** 試験期間のデータの本番への引き継ぎ: 対象の一覧を見て「引き継ぐ・引き継がない」を決める (管理者・本部スタッフ) */
-export function canReviewCarryover(user: User): boolean {
-  return canSeeAllStores(user);
-}
-
-/** 試験期間のデータの本番への引き継ぎ: 最終判断 (この内容で引き継ぐと決める) は管理者だけ */
-export function canDecideCarryover(user: User): boolean {
-  return user.role === "admin";
-}
-
 export const ROLE_ORDER: Role[] =["admin", "store_manager", "store_staff", "hq_staff"];
 
 /** 経費を閲覧・申請・削除できるか (店舗スタッフは自分の経費のみ) */

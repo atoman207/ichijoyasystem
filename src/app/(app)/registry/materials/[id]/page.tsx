@@ -93,7 +93,7 @@ export default async function MaterialPage({ params, searchParams }: { params: P
                 ["資料の日付", doc.recordDate ? fmtDate(doc.recordDate) : "-"],
                 ["読み取り", doc.scannedAt ? fmtDateTime(doc.scannedAt) : "-"],
                 ["取り込み先 (システムのデータ)", doc.importedTo ?? "-"],
-                ["元", doc.origin === "upload" ? "画面から追加した資料" : "クライアント資料"],
+                ["元", doc.origin === "upload" ? "画面から追加した資料" : "会社の資料"],
                 ...(doc.origin === "client" ? ([["サーバーの場所", `source/${doc.folder ? `${doc.folder}/` : ""}${doc.path}`]] as [string, string][]) : []),
                 ...(doc.originalPath ? ([["整理する前の場所", doc.originalPath.startsWith("../") ? `other/${doc.originalPath.slice(3)}` : `other/client-materials/${doc.originalPath}`]] as [string, string][]) : []),
                 [

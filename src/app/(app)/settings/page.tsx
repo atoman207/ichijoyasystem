@@ -64,7 +64,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           { href: `${base}?tab=rules`, label: "承認ルール・業務フロー" },
           { href: `${base}?tab=integrations`, label: "外部連携・AI" },
           { href: `${base}?tab=data`, label: "データ管理" },
-          { href: `${base}?tab=golive`, label: "本番運用の準備" },
+          { href: `${base}?tab=golive`, label: "システムの点検" },
         ]}
       />
 
@@ -242,7 +242,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
               <li>・見積書: 見積の画面 (改訂版ごとに出力できます)</li>
               <li>・請求書・領収書: 請求の画面、受注・施工の画面</li>
               <li>・書式: A4 縦。会社名・登録番号・振込先はこの画面の設定を使います</li>
-              <li>・社内で決まった書式がある場合は、見本 (紙・PDF) をいただければ同じ配置に合わせます</li>
+              <li>・書式を変えたいときは、システムの管理担当に連絡してください</li>
             </ul>
           </Card>
         </div>
@@ -302,14 +302,14 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
               <form action={updateApprovalSettings} className="mt-4 space-y-3 border-t border-line pt-4">
                 <div className="text-sm font-medium text-ink">承認ルールを変更する</div>
                 <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
-                  <Field label="見積・契約: 管理者の承認になる金額 (以上。0 = 上限なし)" hint="0 (既定) = 金額にかかわらず担当店舗の店長が承認します (お客様の決定 2026-11-29)"><Input name="quoteAdminThreshold" type="number" min={0} step={1000} defaultValue={rules.quoteAdminThreshold} required /></Field>
+                  <Field label="見積・契約: 管理者の承認になる金額 (以上。0 = 上限なし)" hint="0 (既定) = 金額にかかわらず担当店舗の店長が承認します"><Input name="quoteAdminThreshold" type="number" min={0} step={1000} defaultValue={rules.quoteAdminThreshold} required /></Field>
                   <Field label="経費: 管理者の承認になる金額 (以上)"><Input name="expenseAdminThreshold" type="number" min={1000} step={1000} defaultValue={rules.expenseAdminThreshold} required /></Field>
                 </div>
                 <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="customerChange" defaultChecked={rules.customerChange} className="h-4 w-4" /> 顧客の重要情報 (氏名・フリガナ・区分・電話・メール・住所) の変更に承認を必要とする</label>
                 <Field label="承認なしで反映する工事金額の変更の差額 (以下。0 = 使わない)" hint="確定した見積・契約金額の変更で、変更前と変更後の差がこの金額以下なら、誰の承認もなしでその場で反映します (仕様だけの変更を含む)"><Input name="smallChangeLimit" type="number" min={0} step={1000} defaultValue={rules.smallChangeLimit} required /></Field>
                 <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="scheduleChange" defaultChecked={rules.scheduleChange} className="h-4 w-4" /> 予定 (受注の引取・納品の日程を含む) の変更・削除に店長の承認を必要とする (オフ = 承認なしで反映し、担当店舗にお知らせ)</label>
                 <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="noticeHq" defaultChecked={rules.noticeHq} className="h-4 w-4" /> 案件の変更のお知らせを、担当店舗に加えて本部と管理者にも届ける</label>
-                <label className="flex items-start gap-2 text-sm"><input type="checkbox" name="changeBell" defaultChecked={rules.changeBell} className="mt-0.5 h-4 w-4" /> <span>日程・仕様・金額などの変更のお知らせと「予定の担当になりました・予定が変更されました」を、ヘッダーのベル (トースト) に出す <span className="block text-[11px] text-ink-3">オフ (既定) でも記録は残ります (変更のお知らせの一覧・案件の画面の変更履歴)。お客様のご要望 2026-11-27「■2」</span></span></label>
+                <label className="flex items-start gap-2 text-sm"><input type="checkbox" name="changeBell" defaultChecked={rules.changeBell} className="mt-0.5 h-4 w-4" /> <span>日程・仕様・金額などの変更のお知らせと「予定の担当になりました・予定が変更されました」を、ヘッダーのベル (トースト) に出す <span className="block text-[11px] text-ink-3">オフ (既定) でも記録は残ります (変更のお知らせの一覧・案件の画面の変更履歴)。</span></span></label>
                 <label className="flex items-start gap-2 text-sm"><input type="checkbox" name="autoReminders" defaultChecked={rules.autoReminders} className="mt-0.5 h-4 w-4" /> <span>依頼の期限 (日時) を過ぎたときの自動の再通知と、日程未定の連絡予定日の当日の知らせを送る <span className="block text-[11px] text-ink-3">オフ (既定) でも問い合わせ一覧の「期限超過」は出ます</span></span></label>
                 <Button type="submit" size="sm">保存</Button>
                 <p className="text-[11px] text-ink-3">変更は、これから申請するものに使われます (申請済みの承認者は変わりません)。変更は変更履歴に残ります。</p>
@@ -340,7 +340,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
                 <div className="text-sm font-medium text-ink">AI (書類の読取・アンケートはがきの読取・AI アシスタント)</div>
                 <p className="mt-1 text-xs text-ink-2">
                   API キーを環境変数に 1 つ設定すると、書類取込の AI 読取 (手書き見積・図面・施工資料・請求書・レシート・アンケートはがき) と AI アシスタントが動作します。
-                  OpenAI のキー (sk-…) は OPENAI_API_KEY、Anthropic のキー (sk-ant-…) は ANTHROPIC_API_KEY に設定します。ローカルは .env.local、本番は Vercel の Environment Variables に入れ、再起動 (再デプロイ) すると反映されます。
+                  OpenAI のキー (sk-…) は OPENAI_API_KEY、Anthropic のキー (sk-ant-…) は ANTHROPIC_API_KEY に設定します。設定はサーバーで行い、再起動すると反映されます (システムの管理担当)。
                 </p>
                 {ai.enabled && (
                   <p className="mt-2 text-xs text-ink-2">
@@ -349,7 +349,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
                 )}
                 {ai.note && <p className="mt-2 text-xs text-warn-ink">⚠ {ai.note}</p>}
               </div>
-              <Badge tone={ai.enabled ? "good" : "neutral"}>{ai.enabled ? "接続設定あり" : "未設定 (サンプルモード)"}</Badge>
+              <Badge tone={ai.enabled ? "good" : "neutral"}>{ai.enabled ? "接続設定あり" : "未接続"}</Badge>
             </div>
             {admin && <AiConnectionCheck enabled={ai.enabled} />}
           </Card>
@@ -373,7 +373,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           ))}
           {canManageIntegrations(user) && (
             <Card className="@2xl:col-span-2">
-              <CardHeader title="メール・LINE・Chatwork の接続" description="メールは SMTP (会社のメールアカウント) の設定でログインまで確かめます (届くかはテスト送信で)。ドメインを設定したら: ① APP_BASE_URL=https://<ドメイン> を設定して再起動 → ② 「LINE の Webhook URL をこのシステムに設定」→ ③ Chatwork は受信するルームごとに Webhook を作り (URL は下記、イベントは「メッセージ作成」)、トークンを CHATWORK_WEBHOOK_TOKEN にカンマ区切りで入れて再起動 → ④「接続を確認」" />
+              <CardHeader title="メール・LINE・Chatwork の接続" description="メールは SMTP (会社のメールアカウント) の設定でログインまで確かめます (届くかは「確認のメッセージを送る」で)。ドメインを設定したら: ① APP_BASE_URL=https://<ドメイン> を設定して再起動 → ② 「LINE の Webhook URL をこのシステムに設定」→ ③ Chatwork は受信するルームごとに Webhook を作り (URL は下記、イベントは「メッセージ作成」)、トークンを CHATWORK_WEBHOOK_TOKEN にカンマ区切りで入れて再起動 → ④「接続を確認」" />
               <ul className="mb-3 space-y-1 text-xs text-ink-2">
                 <li><span className="inline-block w-20 text-ink-3">LINE</span><span className="font-mono text-[11px] break-all">{appBaseUrl()}/api/integrations/line</span></li>
                 <li><span className="inline-block w-20 text-ink-3">Chatwork</span><span className="font-mono text-[11px] break-all">{appBaseUrl()}/api/integrations/chatwork</span></li>
@@ -507,7 +507,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           })()}
           {canManageIntegrations(user) && (
             <Card>
-              <CardHeader title="接続の確認 (テスト送信)" description="設定した送信が届くかを確かめます。送信の結果は下の送信履歴に残ります" />
+              <CardHeader title="送信の確認" description="設定した送信が届くかを確かめます。送信の結果は下の送信履歴に残ります" />
               <form action={sendTestMessage} className="space-y-2">
                 <Field label="サービス">
                   <Select name="channel" defaultValue="email">
@@ -517,7 +517,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
                   </Select>
                 </Field>
                 <Field label="宛先" hint="メールアドレス / LINE のユーザー ID / Chatwork のルーム ID (空欄で社内通知のルーム)"><Input name="to" /></Field>
-                <Button type="submit" size="sm" variant="secondary">テスト送信</Button>
+                <Button type="submit" size="sm" variant="secondary">確認のメッセージを送る</Button>
               </form>
             </Card>
           )}
@@ -546,7 +546,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
         </div>
       )}
 
-      {tab === "golive" && (admin ? <GoLivePanel db={db} /> : <Note>本番運用の準備の確認は管理者が行います。</Note>)}
+      {tab === "golive" && (admin ? <GoLivePanel db={db} /> : <Note>システムの点検は管理者が行います。</Note>)}
 
       {tab === "data" && (
         <div className="grid grid-cols-1 gap-4 @2xl:grid-cols-2">
@@ -565,7 +565,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
             )}
             <p className="mt-3 text-[11px] text-ink-3">
               保存先: {BACKEND === "supabase" ? "Supabase (PostgreSQL。文字とファイルのパスだけ。ファイルの本体はこの VPS)" : `ローカルファイル data/${process.env.DATA_FILE_NAME ?? "db.json"}`}
-              {db.meta.importedAt ? ` · クライアント資料から取込 ${fmtDateTime(db.meta.importedAt)}` : ` · サンプル生成 ${fmtDateTime(db.meta.seededAt)}`} · 件数: 顧客 {db.customers.length} / 問い合わせ {db.inquiries.length} / 受注 {db.orders.length} / 予定 {db.schedule.length} / アンケート {db.surveys.length} / 資料 {db.sourceFiles.length} / 履歴 {db.auditLogs.length}
+              {db.meta.importedAt ? ` · 業務資料から移行 ${fmtDateTime(db.meta.importedAt)}` : ` · サンプル生成 ${fmtDateTime(db.meta.seededAt)}`} · 件数: 顧客 {db.customers.length} / 問い合わせ {db.inquiries.length} / 受注 {db.orders.length} / 予定 {db.schedule.length} / アンケート {db.surveys.length} / 資料 {db.sourceFiles.length} / 履歴 {db.auditLogs.length}
             </p>
           </Card>
           {BACKEND === "json" && !db.meta.importedAt ? (
@@ -579,8 +579,8 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
             </Card>
           ) : (
             <Card>
-              <CardHeader title="本番データ" description="一畳屋の業務資料 (Google ドライブの共有資料 9 フォルダ) から移行したデータです" />
-              <p className="text-xs leading-relaxed text-ink-2">サンプルデータへの初期化はできません。取込をやり直す場合は、開発担当が取込スクリプト (scripts/import) を実行します。資料ごとの取込先は「資料・写真」画面で確認できます。</p>
+              <CardHeader title="データについて" description="移行した業務データと、このシステムで登録したデータです" />
+              <p className="text-xs leading-relaxed text-ink-2">データは毎日 3:30 に自動でバックアップしています。移行した資料ごとの取込先は「資料・写真」画面で確認できます。</p>
             </Card>
           )}
         </div>

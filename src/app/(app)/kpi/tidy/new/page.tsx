@@ -20,7 +20,7 @@ export default async function NewTidyCheckPage({ searchParams }: { searchParams:
     <div>
       <Flash msg={sp.msg} err={sp.err} />
       <PageHeader title="整理整頓チェックを記録する" description="項目ごとに 良い / 要改善 / 対象外 を選びます。要改善は内容と直す期限を入れると、直すまで一覧に残ります。写真は記録のあとの画面で追加できます" back={{ href: "/kpi/tidy", label: "整理整頓" }} />
-      {!postTablesReady(["tidy_checks"]) && <Note tone="warn">整理整頓チェックの表 (tidy_checks) がまだデータベースにありません。管理者がデプロイ (npm run deploy) するまで記録できません。</Note>}
+      {!postTablesReady(["tidy_checks"]) && <Note tone="warn">整理整頓チェックの表 (tidy_checks) がまだデータベースにありません。システムの更新が終わるまで記録できません。</Note>}
       <TidyForm db={db} user={user} action={createTidyCheck} linePhotos={pendingLinePhotos(db, user, "tidy")} submitLabel="記録する" />
     </div>
   );

@@ -27,7 +27,7 @@ export default async function TidyItemsPage({ searchParams }: { searchParams: Pr
         description={`${s.items.length} 項目${s.updatedAt ? ` · 更新 ${fmtDateTime(s.updatedAt)} ${userName(s.updatedBy ?? "")}` : " · 初期値"}。項目を変えても、記録済みのチェックはその時の項目のまま残ります`}
         back={{ href: "/kpi/tidy", label: "整理整頓" }}
       />
-      {s.provisional && <Note>いまの項目は暫定 (一般的な整理整頓の項目) です。お客様が使っているチェック項目の資料をいただいたら、下の欄に貼り付けて差し替えてください。</Note>}
+      {s.provisional && <Note>いまの項目は暫定 (一般的な整理整頓の項目) です。社内で使うチェック項目が決まったら、下の欄に貼り付けて差し替えてください。</Note>}
       <div className="mt-4 grid grid-cols-1 gap-4 @4xl:grid-cols-2">
         <Card>
           <CardHeader title="いまの項目" />
@@ -47,7 +47,7 @@ export default async function TidyItemsPage({ searchParams }: { searchParams: Pr
             <CardHeader title="まとめて差し替える (管理者)" description="1 行に 1 項目。「■作業場」のように ■ で始まる行 (または【作業場】・「作業場:」) は見出しで、その下の項目をまとめます。行の頭の番号・「・」「□」は外します。同じ名前の項目はキーが同じなので、過去の記録と比べられます" />
             <form action={saveTidyItems} className="space-y-3">
               <Field label="チェック項目"><Textarea name="text" defaultValue={tidyItemsText(s.items)} rows={18} className="font-mono text-sm" /></Field>
-              <label className="flex items-center gap-2 text-sm text-ink-2"><input type="checkbox" name="provisional" defaultChecked={s.provisional} className="h-4 w-4" /> 暫定の項目として表示する (お客様の資料で確定したら外す)</label>
+              <label className="flex items-center gap-2 text-sm text-ink-2"><input type="checkbox" name="provisional" defaultChecked={s.provisional} className="h-4 w-4" /> 暫定の項目として表示する (社内で項目が決まったら外す)</label>
               <div className="flex flex-wrap items-center gap-2">
                 <Button type="submit">保存する</Button>
                 <span className="text-xs text-ink-3">初期値 ({DEFAULT_TIDY_ITEMS.length} 項目) に戻すときは、初期値の内容を貼り付けて保存します</span>

@@ -12,7 +12,7 @@ import { materialsPath, materialsStats, openMaterials, recentRuns, type Material
  * データ台帳: システムの全データの一覧 (表ごとの件数・期間・最終更新) と、データフォルダーの中身
  * ------------------------------------------------------------
  * データの流れ (中央処理装置のように、すべてのデータがここを通る):
- *   入力 (画面・取込・受信・クライアント資料) → 解読 (読み取り・分類・個人情報の判定) → 記憶 (Supabase = 正本 → メモリ → VPS の写し・資料庫・ファイル)
+ *   入力 (画面・取込・受信・会社の資料) → 解読 (読み取り・分類・個人情報の判定) → 記憶 (Supabase = 正本 → メモリ → VPS の写し・資料庫・ファイル)
  *   → 実行 (集計・検索・AI の道具) → 出力 (画面・AI の回答・CSV/PDF・通知)
  * データ台帳の画面 (/registry) と AI アシスタントの道具 data_registry (view = catalog) が使う。権限は呼び出し側 (canViewRegistry)
  */
@@ -135,7 +135,7 @@ export async function dataStores(db: Database, backend: string): Promise<{ store
     materials = materialsStats(mdb, mfile);
     out.push({
       key: "materials",
-      name: "資料庫 (クライアント資料・追加した資料の中身)",
+      name: "資料庫 (会社の資料・追加した資料の中身)",
       role: "表計算・Word・PDF の文字を節に分けて全文検索。AI の search_materials が使う",
       location: mfile!,
       status: materials.docs ? "ok" : "warn",
@@ -143,9 +143,9 @@ export async function dataStores(db: Database, backend: string): Promise<{ store
       detail: `${materials.docs.toLocaleString()} 件・節 ${materials.chunks.toLocaleString()}・${materials.chars.toLocaleString()} 文字・社内資料の節 ${materials.knowledgeSections}`,
     });
   } else {
-    out.push({ key: "materials", name: "資料庫", role: "クライアント資料の中身", location: mfile ?? "(止めています)", status: "off", detail: "まだ作られていません (scripts/registry/scan-materials.mjs)" });
+    out.push({ key: "materials", name: "資料庫", role: "会社の資料の中身", location: mfile ?? "(止めています)", status: "off", detail: "まだ作られていません" });
   }
-  // クライアント資料のファイル (source/。読み取りのスクリプトが最後に読んだ場所。アプリ自身はファイルを読まない)
+  // 会社の資料のファイル (source/。読み取りのスクリプトが最後に読んだ場所。アプリ自身はファイルを読まない)
   const lastScan = mdb ? recentRuns(mdb, 50).find((r) => r.kind === "scan") : undefined;
   const srcDir = typeof lastScan?.summary.dirAbs === "string" ? lastScan.summary.dirAbs : undefined;
   if (srcDir || materials) {
@@ -153,11 +153,11 @@ export async function dataStores(db: Database, backend: string): Promise<{ store
     const files = Number(lastScan?.summary.files ?? 0);
     out.push({
       key: "source",
-      name: "クライアント資料のフォルダー (source/)",
-      role: "クライアントから受け取った資料の本体 (業務の分野ごと)。資料庫はここを読んで作る",
+      name: "会社の資料のフォルダー (source/)",
+      role: "会社の資料の本体 (業務の分野ごと)。資料庫はここを読んで作る",
       location: srcDir ?? "source/ (リポジトリ直下)",
       status: exists ? "ok" : "warn",
-      detail: exists ? `${files.toLocaleString()} ファイル (最後の読み取り)。決まりは source/README.md` : "最後の読み取りの場所が見つかりません (scripts/registry/scan-materials.mjs を実行してください)",
+      detail: exists ? `${files.toLocaleString()} ファイル (最後の読み取り)。決まりは source/README.md` : "最後の読み取りの場所が見つかりません (システムの管理担当に連絡してください)",
     });
   }
   // Supabase にだけ置く表 (source_items・source_texts。アプリは読み込まないので、最後に登録したときの件数)
@@ -166,11 +166,11 @@ export async function dataStores(db: Database, backend: string): Promise<{ store
     const n = (k: string) => Number(lastSync.summary[k] ?? 0).toLocaleString();
     out.push({
       key: "sourceDb",
-      name: "Supabase: クライアント資料 (source_items・source_texts)",
+      name: "Supabase: 会社の資料 (source_items・source_texts)",
       role: "source/ の全ファイル・全フォルダー (画像・動画・フォルダーは場所だけ) と文書の中身の正本。アプリはメモリに読み込まない",
       location: "Supabase (source_items・source_texts)",
       status: "ok",
-      detail: `${n("items")} 行 (ファイル ${n("files")}・フォルダー ${n("folders")})・節 ${n("texts")}・${n("chars")} 文字 (${lastSync.at.slice(0, 16).replace("T", " ")} UTC に登録。scripts/registry/sync-supabase.mjs)`,
+      detail: `${n("items")} 行 (ファイル ${n("files")}・フォルダー ${n("folders")})・節 ${n("texts")}・${n("chars")} 文字 (${lastSync.at.slice(0, 16).replace("T", " ")} UTC に登録)`,
     });
   }
   try {
@@ -228,7 +228,7 @@ export function catalogText(cat: ReturnType<typeof dataCatalog>, stores?: DataSt
     for (const s of stores) lines.push(`- ${s.name}: ${s.detail}`);
   }
   if (materials?.docs) {
-    lines.push("", "## クライアント資料 (資料庫)");
+    lines.push("", "## 会社の資料 (資料庫)");
     lines.push(`- ${materials.docs} 件 (文字のあるもの ${materials.byStatus.ok ?? 0}・社内資料に登録 ${materials.byAction.knowledge ?? 0}・資料庫 ${materials.byAction.materials ?? 0}・取込済みのデータ ${materials.byAction.structured ?? 0}・写真など ${materials.byAction.ledger ?? 0}・取り込まない ${materials.byAction.exclude ?? 0})`);
     lines.push(`- 分類: ${materials.byCategory.slice(0, 14).map((c) => `${c.category} ${c.docs}`).join("・")}`);
   }

@@ -84,7 +84,12 @@ export async function runVerify(opts) {
   const test = readTest(opts.test);
   const prodOnly = String(opts["prod-only"] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   const sinceProd = new Date(opts["since-prod"] ?? "2026-12-01T00:00:00+09:00").toISOString();
-  const after = (r) => [r?.createdAt, r?.at, r?.updatedAt, r?.uploadedAt].some((t) => typeof t === "string" && new Date(t).toISOString() >= sinceProd);
+  // 変更の日時 (updatedAt) があればそれだけを見る。移行した予定・問い合わせの createdAt は業務の日付 (予定の日 8:00 など) で、先の日付の行を
+  // 「12/1 以降に本番で登録」と取り違えるため (2026-12-01 に見つけた)
+  const after = (r) => {
+    const t = r?.updatedAt ?? r?.at ?? r?.uploadedAt ?? r?.createdAt;
+    return typeof t === "string" && new Date(t).toISOString() >= sinceProd;
+  };
   const target = opts.target?.startsWith("json:") ? jsonTarget(opts.target.slice(5)) : await pgTarget();
   const prodDb = {};
   try {

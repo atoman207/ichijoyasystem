@@ -38,7 +38,7 @@ export async function ReadyTab() {
   const done = items.filter((i) => i.status === "done").length;
   return (
     <Card>
-      <CardHeader title="一畳屋に用意していただく情報" description={`提案を一畳屋の実際の仕事に合わせるための情報です (${done}/${items.length} 項目が登録済み)。未登録の項目は、暫定の値・過去の実績からの推定で動いています`} />
+      <CardHeader title="登録しておく情報" description={`提案を実際の仕事に合わせるための情報です (${done}/${items.length} 項目が登録済み)。未登録の項目は、暫定の値・過去の実績からの推定で動いています`} />
       <ul className="divide-y divide-line">
         {items.map((i) => {
           const r = READY[i.status];
@@ -74,7 +74,7 @@ export async function WorkTab() {
     <form action={saveWorkTypesForm} className="space-y-3">
       <AdminNote admin={admin} />
       <Note tone="accent">
-        現場の時間は「基本 + 1 枚あたり × 枚数」(分)。製造は工程と 1 枚あたりの時間 (分)。製造日数は引き取りから納品までの最短の日数 (乾燥・取り寄せを含む)。「暫定」のチェックは、一畳屋の確認がとれたら外してください。名前を空にすると削除します。
+        現場の時間は「基本 + 1 枚あたり × 枚数」(分)。製造は工程と 1 枚あたりの時間 (分)。製造日数は引き取りから納品までの最短の日数 (乾燥・取り寄せを含む)。「暫定」のチェックは、社内で確認できたら外してください。名前を空にすると削除します。
       </Note>
       <fieldset disabled={!admin} className="space-y-3">
         {rows.map((w, i) => (
@@ -174,7 +174,7 @@ export async function WorkTab() {
                 <input type="checkbox" name={`wt.${i}.active`} defaultChecked={w ? w.active : true} /> 使う
               </label>
               <label className="inline-flex items-center gap-1">
-                <input type="checkbox" name={`wt.${i}.provisional`} defaultChecked={w ? w.provisional : true} /> 暫定 (一畳屋の確認待ち)
+                <input type="checkbox" name={`wt.${i}.provisional`} defaultChecked={w ? w.provisional : true} /> 暫定 (確認待ち)
               </label>
             </div>
           </Card>
@@ -569,7 +569,7 @@ export async function RoutingTab() {
           <li>保存した経路: {st.cached} 件 (30 日再利用)</li>
           {st.lastError && <li className="text-critical-ink">直近の失敗: {st.lastError}</li>}
         </ul>
-        <p className="mt-3 text-[11px] leading-relaxed text-ink-3">失敗・時間切れ・上限超えのときは自動で社内の計算に切り替えます (10 分は Google を呼びません)。キーは .env.local に入れて npm run env:apply で本番に写します。Google Maps Platform の請求の上限 (予算アラート) も設定してください。</p>
+        <p className="mt-3 text-[11px] leading-relaxed text-ink-3">失敗・時間切れ・上限超えのときは自動で社内の計算に切り替えます (10 分は Google を呼びません)。キーの設定はシステムの管理担当が行います。Google Maps Platform の請求の上限 (予算アラート) も設定してください。</p>
       </Card>
     </div>
   );

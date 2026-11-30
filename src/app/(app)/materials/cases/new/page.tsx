@@ -36,7 +36,7 @@ export default async function NewCasePostPage({ searchParams }: { searchParams: 
         description={<span className="inline-flex flex-wrap items-center gap-2">受注 <Link href={`/orders/${order.id}`} className="text-accent hover:underline">{order.number}</Link> · <StoreTag store={store} /> · {order.title}</span>}
         back={{ href: `/orders/${order.id}`, label: "受注・施工の画面" }}
       />
-      {!ready && <Note tone="warn">施工事例の投稿の表 (case_posts) がまだデータベースにありません。管理者がデプロイ (npm run deploy) するまで作れません。</Note>}
+      {!ready && <Note tone="warn">施工事例の投稿の表 (case_posts) がまだデータベースにありません。システムの更新が終わるまで作れません。</Note>}
       <Note>
         案件の写真・商品名・施工内容から{aiEnabled() ? " AI が" : " (AI のキーがないため定型文で)"}投稿文の下書きを作ります。お客様のお名前・番地・電話番号は AI に渡さず、投稿文にも入れません (地域は町名まで)。下の内容は投稿文の材料で、そのまま投稿されるわけではありません。作ったあとで直せます。
       </Note>

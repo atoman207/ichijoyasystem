@@ -68,7 +68,7 @@ export async function applySurveyWorkbook(fd: FormData) {
   const user = await start();
   const hash = str(fd, "hash");
   const back = `${BACK}?preview=${hash}`;
-  if (await workbookTablesMissing()) fail(back, "データベースに取込の表 (アンケートの過去の集計・クレーム・手直しの新しい列) がまだありません。開発担当が npm run db:migrate を実行すると取り込めます。");
+  if (await workbookTablesMissing()) fail(back, "データベースに取込の表 (アンケートの過去の集計・クレーム・手直しの新しい列) がまだありません。システムの更新のあとに取り込めます。");
   const p = await readPreview(hash);
   if (!p) fail(BACK, "確認した内容が見つかりません。もう一度「確認する」を押してください。");
   const y = str(fd, "startYear");

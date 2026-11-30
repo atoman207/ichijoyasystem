@@ -94,7 +94,7 @@ export default async function WorkReportsPage({ searchParams }: { searchParams: 
         ]}
       />
 
-      {!ready && <div className="mb-4"><Note tone="warn">作業日報の手入力のテーブルがまだデータベースにありません。集計は表示できますが、チラシ・来店数の入力は管理者がデプロイ (npm run db:migrate) した後に使えます。</Note></div>}
+      {!ready && <div className="mb-4"><Note tone="warn">作業日報の手入力のテーブルがまだデータベースにありません。集計は表示できますが、チラシ・来店数の入力はシステムの更新のあとに使えます。</Note></div>}
 
       {tab === "sheet" && (
         <>

@@ -138,7 +138,7 @@ export function CasePostsTab({ db, user, sp }: { db: Database; user: User; sp: S
   const candidates = db.users.filter((u) => u.active && u.signupStatus !== "pending" && !u.id.startsWith("u_review_")).sort((a, b) => Number(b.role === "admin") - Number(a.role === "admin") || a.name.localeCompare(b.name, "ja"));
   return (
     <div className="space-y-4">
-      {!postTablesReady(["case_posts"]) && <Note tone="warn">施工事例の投稿の表 (case_posts) がまだデータベースにありません。管理者がデプロイ (npm run deploy) するまで、登録はできません。</Note>}
+      {!postTablesReady(["case_posts"]) && <Note tone="warn">施工事例の投稿の表 (case_posts) がまだデータベースにありません。システムの更新が終わるまで、登録はできません。</Note>}
       <Note>
         進め方: 受注・施工の画面の「施工事例の投稿」→「投稿を作る」で、案件の写真・商品名・施工内容から AI が投稿文の下書きを作ります (お客様のお名前・番地・電話番号は入れず、地域は町名まで) → 担当者が直して「確認を依頼する」→ 確認する人 ({reviewers.map((u) => u.name).join("・") || "管理者"}) が承認 (または理由を付けて差し戻し) → 承認された文面をコピーし、写真を保存して Instagram・ホームページなどに投稿 →「投稿を記録する」で投稿した日・URL を残します。SNS へ自動では投稿しません。
       </Note>

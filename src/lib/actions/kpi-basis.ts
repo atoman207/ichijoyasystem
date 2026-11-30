@@ -184,7 +184,7 @@ export async function applyKpiBasisImport(fd: FormData) {
   const back = `${BACK}?preview=${hash}`;
   const p = await readBasisPreview(hash);
   if (!p) fail(BACK, "確認した内容が見つかりません。もう一度「読み取って確認する」を押してください。");
-  if (p.cardMonths.length && !(await countMonthColumnReady())) fail(back, "データベースにはがきの集計月の列がまだありません。開発担当が npm run db:migrate を実行すると取り込めます (個人件数だけなら、年間チラシ計画のファイルだけで確認し直してください)。");
+  if (p.cardMonths.length && !(await countMonthColumnReady())) fail(back, "データベースにはがきの集計月の列がまだありません。システムの更新のあとに取り込めます (個人件数だけなら、年間チラシ計画のファイルだけで確認し直してください)。");
   let summary = "";
   await mutate((db) => {
     const now = nowIso();

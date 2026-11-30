@@ -145,7 +145,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     nav.push({ href: "/data", label: "データ入出力 (CSV・スプレッドシート)", short: "入出力", icon: "dataio", group: "管理" });
   }
   if (canViewRegistry(user)) {
-    nav.push({ href: "/registry", label: "データ台帳 (全データ・クライアント資料・社内の活動の一覧)", short: "データ台帳", icon: "registry", group: "管理" });
+    nav.push({ href: "/registry", label: "データ台帳 (全データ・会社の資料・社内の活動の一覧)", short: "データ台帳", icon: "registry", group: "管理" });
   }
   if (canManageMaps(user)) {
     nav.push({ href: "/maps", label: "地図・住宅地図 (場所・住宅地図の PDF・一括処理)", short: "地図", icon: "maps", group: "管理" });

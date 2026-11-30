@@ -27,7 +27,7 @@ export function AllocTab({ ctx }: { ctx: Ctx }) {
     <div className="space-y-4">
       <PeriodForm ctx={ctx} monthOnly />
       <Note>
-        案分経費 (広告宣伝費の大部分・消耗品費のすべて・畳の処分費などの廃棄物処分費・開発費など全店舗共通の経費) を本部に集約し、店舗の<strong>{ruleLabel("alloc.basis", p.rules["alloc.basis"].value)}</strong>で案分します (2025-07〜 粗利比。お客様のご説明 2026-11-23・議事録 2025-09-19)。粗利益 = 管理売上 − 材料費 − 外注費 (案分の結果は基準に入れません)。対象: {ruleLabel("alloc.include_hq", p.rules["alloc.include_hq"].value)}
+        案分経費 (広告宣伝費の大部分・消耗品費のすべて・畳の処分費などの廃棄物処分費・開発費など全店舗共通の経費) を本部に集約し、店舗の<strong>{ruleLabel("alloc.basis", p.rules["alloc.basis"].value)}</strong>で案分します (2025-07〜 粗利比。議事録 2025-09-19)。粗利益 = 管理売上 − 材料費 − 外注費 (案分の結果は基準に入れません)。対象: {ruleLabel("alloc.include_hq", p.rules["alloc.include_hq"].value)}
         {p.rules["alloc.include_hq"].status === "provisional" ? " (暫定)" : ""}。端数: {ruleLabel("alloc.rounding", p.rules["alloc.rounding"].value)}
         {p.rules["alloc.rounding"].status === "provisional" ? " (暫定)" : ""}。粗利益の合計が 0 以下・マイナスの店舗があるときは<strong>保留</strong>し、管理者が比率を指定するまで案分しません。
       </Note>

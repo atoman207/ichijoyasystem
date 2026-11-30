@@ -42,7 +42,7 @@ export default async function KpiImportPage({ searchParams }: { searchParams: Pr
       <PageHeader title="KPI · スプレッドシートの取込" description={`「${WORKBOOK_NAME}」(Google スプレッドシート) のクレーム手直し内容・Google 口コミ集計・アンケートの過去の集計をシステムに取り込み、KPI のシートの手計算とシステムの集計を照合します`} />
       <KpiTabs current="/kpi/import" sp={sp} user={user} />
 
-      {tablesMissing && <Note tone="warn">データベースに取込の表 (アンケートの過去の集計・クレーム・手直しの新しい列) がまだありません。確認はできますが、取り込むには開発担当が npm run db:migrate を実行してください。</Note>}
+      {tablesMissing && <Note tone="warn">データベースに取込の表 (アンケートの過去の集計・クレーム・手直しの新しい列) がまだありません。確認はできますが、取り込みはシステムの更新のあとに行えます。</Note>}
 
       <div className="grid grid-cols-1 gap-4 @4xl:grid-cols-2">
         <Card>

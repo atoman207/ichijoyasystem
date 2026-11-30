@@ -132,7 +132,7 @@ export async function updateDocumentSettings(formData: FormData) {
   const back = "/settings?tab=documents";
   const admin = await requireAdmin(back);
   if (BACKEND === "supabase" && missingTables().includes("settings") && (await recheckMissingTables()).includes("settings")) {
-    fail(back, "データベースに設定の表 (settings) がまだありません。開発担当が npm run db:migrate を実行すると保存できるようになります。");
+    fail(back, "データベースに設定の表 (settings) がまだありません。システムの更新のあとに保存できるようになります。");
   }
   const registrationNumber = str(formData, "registrationNumber").normalize("NFKC").replace(/[\s-]/g, "").toUpperCase();
   if (!validRegistrationNumber(registrationNumber)) fail(back, "登録番号は T と 13 桁の数字で入力してください (例: T1234567890123)。");

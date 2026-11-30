@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
-import { syncDb } from "@/lib/db/store";
+import { BACKEND, syncDb } from "@/lib/db/store";
 import { getSessionUser, safeNext } from "@/lib/auth/session";
 import { hasReviewAccess, REVIEW_ACCOUNTS } from "@/lib/auth/review";
 import { reviewLogin } from "@/lib/actions/auth";
@@ -21,7 +21,8 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   if (await getSessionUser()) redirect(next);
   const db = await syncDb();
   const accounts: LoginAccount[] = db.users
-    .filter((u) => u.active && u.password)
+    // 一覧を出すのは開発用のサンプルデータ (JSON) だけ。本番のデータベースでは、どんな場合もアカウントの一覧・パスワードを出さない
+    .filter((u) => BACKEND === "json" && u.active && u.password)
     .map((u) => ({ id: u.id, name: u.name, email: u.email, password: u.password!, role: u.role, storeId: u.storeId, title: u.title }));
   const demo = accounts.length > 0;
   const review = !demo && (await hasReviewAccess());
@@ -34,7 +35,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
         <PageHeader
           icon={<LogIn />}
           title="ログイン"
-          description={demo ? "テスト用: ロールと店舗を選ぶと、ログイン ID とパスワードが自動で入ります。" : "社員のログイン ID とパスワードを入力してください。"}
+          description={demo ? "開発用: ロールと店舗を選ぶと、ログイン ID とパスワードが自動で入ります。" : "社員のログイン ID とパスワードを入力してください。"}
         />
 
         <Card className="sm:p-6">
@@ -80,7 +81,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
         {demo && (
           <details className="group mt-4 rounded-2xl border border-line/70 bg-panel text-ink shadow-card">
             <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-x-3 gap-y-1 px-5 py-3 text-sm font-medium select-none">
-              <span className="whitespace-nowrap">テスト用アカウント一覧 ({accounts.length} 名)</span>
+              <span className="whitespace-nowrap">開発用アカウント一覧 ({accounts.length} 名)</span>
               <span className="text-xs text-ink-3">
                 パスワードは共通: <code className="rounded bg-subtle px-1.5 py-0.5 font-mono text-[11px] text-ink">{accounts[0]?.password}</code>
               </span>

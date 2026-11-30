@@ -14,6 +14,7 @@ import { RECEPTION_SCHEMA } from "./reception";
 import { checkRows, hasRowContent, reconcileRows, retryInstruction } from "./ocr-rows";
 
 export { aiEnabled } from "./provider";
+import { sampleAllowed } from "./sample";
 
 /**
  * 紙書類の読取 (AI-OCR)
@@ -334,7 +335,10 @@ function systemPrompt(kind: DocumentKind, products: Product[], mode?: OcrMode): 
 export async function extractDocument(params: { kind: DocumentKind; fileName: string; mimeType: string; base64?: string; products: Product[]; storeId: StoreId; mode?: OcrMode }): Promise<OcrResult> {
   const { kind, fileName, mimeType, base64, products } = params;
   const mode = kind === "handwritten_quote" ? params.mode : undefined;
-  if (!aiEnabled() || !base64) return mockExtract(kind, fileName, products, mode);
+  if (!aiEnabled() || !base64) {
+    if (sampleAllowed()) return mockExtract(kind, fileName, products, mode);
+    return failed(kind, base64 ? "AI に接続できないため読み取れません。内容を手入力するか、管理者に連絡してください。" : "書類を撮影するか、画像・PDF のファイルを選んでください。");
+  }
   const isPdf = mimeType === "application/pdf" || /\.pdf$/i.test(fileName);
   const isImage = /^image\/(png|jpeg|jpg|webp|gif)$/.test(mimeType);
   if (!isPdf && !isImage) {

@@ -33,7 +33,7 @@ export default async function AiPage({ searchParams }: { searchParams: Promise<R
   const knowledgeCount = db.knowledge.filter((k) => k.active).length;
   return (
     <div>
-      <PageHeader title="AI アシスタント" badge={<Badge tone={enabled ? "good" : "neutral"}>{enabled ? `${status.label} 接続中 (${status.model})` : "サンプルモード"}</Badge>} />
+      <PageHeader title="AI アシスタント" badge={<Badge tone={enabled ? "good" : "neutral"}>{enabled ? `${status.label} 接続中 (${status.model})` : "未接続"}</Badge>} />
       <LinkTabs
         current={tab === "chat" ? "/ai" : `/ai?tab=${tab}`}
         items={[{ href: "/ai", label: "質問・検索・分析" }, { href: "/ai?tab=history", label: "相談の履歴" }, { href: "/ai?tab=draft", label: "文書の作成" }, ...(manage ? [{ href: "/ai?tab=bot", label: "チャットボットの管理" }, { href: "/ai?tab=quality", label: "品質・費用" }] : [])]}

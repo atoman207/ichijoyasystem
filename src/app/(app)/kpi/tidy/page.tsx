@@ -56,8 +56,8 @@ export default async function TidyPage({ searchParams }: { searchParams: Promise
         }
       />
       <KpiTabs current="/kpi/tidy" sp={sp} user={user} />
-      {!postTablesReady(["tidy_checks"]) && <Note tone="warn">整理整頓チェックの表 (tidy_checks) がまだデータベースにありません。管理者がデプロイ (npm run deploy) するまで記録できません。</Note>}
-      {settings.provisional && <Note>いまのチェック項目 ({settings.items.length} 項目) は暫定です。お客様が使っているチェック項目の資料をいただいたら、管理者が「チェック項目」で差し替えます (1 行に 1 項目を貼り付け)。</Note>}
+      {!postTablesReady(["tidy_checks"]) && <Note tone="warn">整理整頓チェックの表 (tidy_checks) がまだデータベースにありません。システムの更新が終わるまで記録できません。</Note>}
+      {settings.provisional && <Note>いまのチェック項目 ({settings.items.length} 項目) は暫定です。社内で使うチェック項目が決まったら、管理者が「チェック項目」で差し替えます (1 行に 1 項目を貼り付け)。</Note>}
       {linePhotos > 0 && <Note>LINE の「整理整頓の確認」グループに、まだチェックに付けていない写真が {linePhotos} 枚あります。「チェックを記録する」の画面で選べます。</Note>}
 
       <div className="mb-3 flex flex-wrap items-center gap-1.5 text-xs">

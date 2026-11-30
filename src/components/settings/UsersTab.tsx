@@ -37,7 +37,7 @@ export function UsersTab({ db, user, view = "settings" }: { db: Database; user: 
   const initialPw = new Set(manager ? managed.filter((u) => u.active && credentialStatus(db.auditLogs, u.id).password === "initial").map((u) => u.id) : []);
   const inactive = (u: User) => (u.active ? "" : " · 無効");
   const roleOptions = (list: Role[]) => list.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>);
-  // テスト期間中はアカウントの変更を止める。ボタンは押すと理由を出す
+  // 変更の停止 (ACCOUNT_EDIT_LOCK=on) のあいだはアカウントの変更を止める。ボタンは押すと理由を出す
   const locked = manager && accountEditLocked();
   const lockBtn = (label: string, variant: "primary" | "secondary" | "ghost" | "danger" = "primary") => <AccountLockButton label={label} variant={variant} message={ACCOUNT_LOCK_MESSAGE} />;
   const lockPwBtn = (label: string, variant: "primary" | "secondary" | "ghost" | "danger" = "primary") => <AccountLockButton label={label} variant={variant} message={PASSWORD_LOCK_MESSAGE} />;
@@ -46,7 +46,7 @@ export function UsersTab({ db, user, view = "settings" }: { db: Database; user: 
     <div className="space-y-4">
       {locked && (
         <Note tone="warn">
-          テスト期間中のため、現在はアカウントの情報 (氏名・ログイン ID・電話・有効と無効) の変更、アカウントの追加・削除、パスワードの再設定はできません。
+          現在、アカウントの変更を停止しています。アカウントの情報 (氏名・ログイン ID・電話・有効と無効) の変更、アカウントの追加・削除、パスワードの再設定はできません。
           {roleEdit ? "ロール・所属・役職の変更と、新規登録の申請の承認・却下はできます。" : "ロール・所属の変更と新規登録の申請の承認は管理者が行います。"}
         </Note>
       )}

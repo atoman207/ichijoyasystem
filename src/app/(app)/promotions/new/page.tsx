@@ -19,7 +19,7 @@ export default async function NewPromotionPage({ searchParams }: { searchParams:
       <Flash err={err} />
       <PageHeader title="販促を登録" back={{ href: "/promotions?tab=list", label: "販促の記録" }} />
       <Note tone="accent">チラシは配布日と地域ごとの部数を入れると、分析で「1,000 部あたりの問い合わせ」を地域ごとに出せます。年間のチラシ計画は状態を「計画」で登録し、配布したら「実施済み」にします。イベントは登録の後、受付票をまとめて問い合わせとして登録できます。</Note>
-      {!ready && <div className="mt-3"><Note tone="warn">販促の記録のテーブルがまだデータベースにありません。管理者がデプロイ (npm run db:migrate) した後に登録できます。</Note></div>}
+      {!ready && <div className="mt-3"><Note tone="warn">販促の記録のテーブルがまだデータベースにありません。システムの更新のあとに登録できます。</Note></div>}
       <Card className="mt-4">
         <PromotionForm action={createPromotion} stores={db.stores} storeLocked={!allStores} defaultStore={user.storeId} cancelHref="/promotions?tab=list" submitLabel="登録する" disabled={!ready} />
       </Card>

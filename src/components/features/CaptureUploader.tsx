@@ -32,10 +32,10 @@ export interface UploaderLabels {
   note?: string;
 }
 
-function SubmitButton({ hasFile, pending, labels }: { hasFile: boolean; pending: boolean; labels: UploaderLabels }) {
+function SubmitButton({ hasFile, pending, labels, sampleAllowed }: { hasFile: boolean; pending: boolean; labels: UploaderLabels; sampleAllowed: boolean }) {
   return (
-    <button type="submit" disabled={pending} className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-accent text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-60">
-      {pending ? (labels.pending ?? "AI が読み取り中…") : hasFile ? (labels.submit ?? "アップロードして読み取る") : (labels.sample ?? "サンプル画像で読み取りを試す")}
+    <button type="submit" disabled={pending || (!hasFile && !sampleAllowed)} className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-accent text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-60">
+      {pending ? (labels.pending ?? "AI が読み取り中…") : hasFile ? (labels.submit ?? "アップロードして読み取る") : sampleAllowed ? (labels.sample ?? "サンプル画像で読み取りを試す") : "撮影するか、ファイルを選んでください"}
     </button>
   );
 }
@@ -57,6 +57,7 @@ export function CaptureUploader({
   defaultStoreId,
   canChooseStore,
   aiEnabled,
+  sampleAllowed = false,
   fixedKind = false,
   hideStore = false,
   hidden,
@@ -70,6 +71,8 @@ export function CaptureUploader({
   defaultStoreId: StoreId;
   canChooseStore: boolean;
   aiEnabled: boolean;
+  /** ファイルなしで見本の読み取りを試せる (開発用のサンプルデータのサーバーだけ。src/lib/ai/sample.ts) */
+  sampleAllowed?: boolean;
   /** 書類の種類を選ばせない (defaultKind で送る) */
   fixedKind?: boolean;
   /** 店舗を選ばせない (書類の店舗を使う画面) */
@@ -272,7 +275,7 @@ export function CaptureUploader({
         />
       )}
 
-      {!file && (
+      {!file && sampleAllowed && (
         <label className="block">
           <span className="label">ファイルを選ばずに試す場合のサンプル名</span>
           <select name="sampleName" value={sample} onChange={(e) => setSample(e.target.value)} className="field">
@@ -284,11 +287,11 @@ export function CaptureUploader({
       )}
 
       {error && <p role="alert" className="rounded-lg bg-critical-soft px-3 py-2 text-xs text-critical-ink">{error}</p>}
-      <SubmitButton hasFile={Boolean(file)} pending={pending} labels={labels} />
+      <SubmitButton hasFile={Boolean(file)} pending={pending} labels={labels} sampleAllowed={sampleAllowed} />
       <p className="text-[11px] leading-relaxed text-ink-3">
         {labels.note ?? (aiEnabled
           ? "AI が画像・PDF を読み取り、書類の種類ごとの項目 (日付・取引先・品名・数量・金額など) に整理します。結果は登録前に確認・修正できます。"
-          : "AI の API キーが未設定のため、サンプルの読取結果が表示されます。キーを設定すると、撮影した画像・PDF を AI が読み取り、同じ画面に結果が表示されます。")}
+          : "AI に接続していないため、読み取りはできません。内容を手入力して登録するか、管理者に連絡してください。")}
       </p>
     </form>
   );

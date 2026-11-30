@@ -37,6 +37,7 @@ import { placeTextOrEmpty } from "@/lib/maps/address";
 import { StaffOptions } from "@/components/features/StaffOptions";
 import { Button, Card, CardHeader, Field, Flash, FormActions, Input, LinkButton, Note, PageHeader, Select, Textarea } from "@/components/ui";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
+import { sampleAllowed } from "@/lib/ai/sample";
 
 /** 手書きの見積書の撮影から開くとき、AI の読み取り (最大 50 秒・行が足りなければ読み直し) を待つ */
 export const maxDuration = 60;
@@ -270,6 +271,7 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
         defaultStoreId={contextStore ?? customer?.storeId ?? user.storeId}
         canChooseStore={false}
         aiEnabled={aiEnabled()}
+        sampleAllowed={sampleAllowed()}
         zoneFirst
         hidden={Object.fromEntries(Object.entries({ inquiryId: inquiry?.id, customerId: customerId || undefined, caseId: caseRoot, returnTo, back: here({ method: "photo" }) }).filter((e): e is [string, string] => Boolean(e[1])))}
         labels={{

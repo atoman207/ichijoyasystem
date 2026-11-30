@@ -10,7 +10,7 @@ import { SearchBox, useSearch } from "@/components/features/LinkSearch";
 import type { CustomerHit } from "@/lib/link-search";
 
 /** 削除の理由の候補 */
-const CUSTOMER_DELETE_REASONS = ["二重に登録", "誤って登録", "練習・テストの登録"] as const;
+const CUSTOMER_DELETE_REASONS = ["二重に登録", "誤って登録"] as const;
 
 /** 残すほうのお客様の候補 (重複の可能性がある顧客・検索の結果) */
 export interface MergeCandidate {

@@ -710,7 +710,7 @@ function SignoffCard({ runId }: { runId?: number }) {
     <Card id="signoff">
       <CardHeader
         title="代表シナリオのお客様の承認"
-        description={`代表シナリオ ${reps.length} 件 (正解付きの質問で「代表にする」)。AI アシスタントを変えたら評価を実行し、お客様 (一畳屋の責任者) が回答を読んで承認します。承認のあとに代表シナリオが不合格になる・アプリの版が変わってまだ評価していないときは「要再確認」になります`}
+        description={`代表シナリオ ${reps.length} 件 (正解付きの質問で「代表にする」)。AI アシスタントを変えたら評価を実行し、責任者が回答を読んで承認します。承認のあとに代表シナリオが不合格になる・アプリの版が変わってまだ評価していないときは「要再確認」になります`}
         icon={<ShieldCheck />}
         action={runId ? <a href={`/print/ai-acceptance?run=${runId}`} target="_blank" rel="noopener" className="inline-flex h-8 items-center rounded-xl border border-line bg-panel px-3 text-xs hover:bg-subtle">受入確認書を印刷</a> : undefined}
       />

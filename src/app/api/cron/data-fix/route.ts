@@ -102,6 +102,7 @@ export async function POST(req: Request) {
   if (task === "site-marks") return siteMarksFix(url);
   if (task === "slip-customers") return slipCustomersFix(url, req);
   if (task === "kana-katakana") return kanaKatakana(url);
+  if (task === "test-deliveries") return testDeliveries(url);
   if (task === "doc-titles") return docTitles(url);
   if (task !== "quote-line-units") return NextResponse.json({ error: "unknown task" }, { status: 400 });
   const from = url.searchParams.get("from") ?? "";
@@ -828,4 +829,23 @@ async function docTitles(url: URL) {
     return out;
   });
   return NextResponse.json({ ok: true, applied: true, count: written.length, quotes: written, at: nowIso() });
+}
+
+/**
+ * task=test-deliveries: 運用の開始の前に、確認用のアカウント (いまはいない社員) が送った接続の確認 (「テスト送信」) の送信履歴を消す。
+ * 条件 = purpose が test・本文に「テスト送信」・送った人が社員にいない、のすべて。確認 → apply=1。消した内容は変更履歴に残す
+ */
+async function testDeliveries(url: URL) {
+  const apply = url.searchParams.get("apply") === "1";
+  const isTarget = (db: Database, d: Database["deliveries"][number]) => d.purpose === "test" && d.body.includes("テスト送信") && !db.users.some((u) => u.id === d.userId);
+  const db0 = await syncDb();
+  const list = db0.deliveries.filter((d) => isTarget(db0, d)).map((d) => ({ id: d.id, at: d.createdAt, channel: d.channel, status: d.status, userId: d.userId }));
+  if (!apply || !list.length) return NextResponse.json({ ok: true, applied: false, list });
+  const removed = await mutate((db) => {
+    const gone = db.deliveries.filter((d) => isTarget(db, d));
+    db.deliveries = db.deliveries.filter((d) => !gone.includes(d));
+    for (const d of gone) addAudit(db, { userId: "system", action: "delete", entity: "delivery", entityId: d.id, entityLabel: d.subject ?? "接続の確認", summary: "運用の開始の前の接続の確認の送信履歴を削除", changes: [{ field: "deletedRecord", before: JSON.stringify(d), after: null }] });
+    return gone.map((d) => d.id);
+  });
+  return NextResponse.json({ ok: true, applied: true, removed });
 }

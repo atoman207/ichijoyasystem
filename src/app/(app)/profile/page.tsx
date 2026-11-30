@@ -62,7 +62,7 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
     { ok: true, label: `入金の登録 (${allStores ? "全店舗" : "自店舗"})` },
     { ok: canManageFinance(user), label: "請求書の無効化、仕入請求書 (買掛) の登録・支払処理" },
     { ok: canManageUsers(user), label: canManageSettings(user) ? "すべてのアカウントの追加・削除・権限の変更、新規登録の申請の承認" : `${storeName(user.storeId)} の店舗スタッフのアカウントの追加・削除` },
-    { ok: canManageSettings(user), label: "店舗・商品マスタ・運用ルールの変更、サンプルデータの初期化" },
+    { ok: canManageSettings(user), label: "店舗・商品マスタ・運用ルールの変更" },
     { ok: true, label: `予定表で全社員・全店舗の予定を閲覧し、${allStores ? "全店舗" : storeName(user.storeId)}の予定を登録・変更 (担当になった他店舗の予定も変更可)` },
     { ok: canManageCompanyEvents(user), label: "全社共通の予定 (社内行事・全社会議など全店舗のカレンダーに載る予定) の登録" },
   ];
@@ -77,7 +77,7 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
           <Note tone="warn">
             <span className="font-medium">初期パスワードのままです。</span>
             {passwordLocked
-              ? " テスト期間中のため、現在はパスワードを変更できません。12月1日 0:00 から、この画面で変更できます。"
+              ? " 現在、パスワードの変更を停止しています。再開したら、この画面で変更してください。"
               : <> 配られたパスワードはほかの人も知っているため、下の <a href="#password" className="font-medium underline">パスワードの変更</a> で、自分だけが知っているパスワード (8 文字以上) に変更してください。ログイン ID (メールアドレス) もこの画面で変えられます。</>}
           </Note>
         </div>
@@ -127,7 +127,6 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
                 </li>
               ))}
             </ul>
-            <p className="mt-3 text-[11px] leading-relaxed text-ink-3">権限は src/lib/auth/permissions.ts のルールで判定され、画面ごとにロール名を直接比較しません。</p>
           </div>
         </div>
       </Card>

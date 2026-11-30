@@ -340,7 +340,7 @@ export async function setChatPrefs(p: ChatPrefs): Promise<ActionResult<ChatPrefs
 export async function testChatPush(): Promise<ActionResult<{ sent: number; devices: number }>> {
   const user = await requireActionUser();
   if (!prefsOf(user.id).push) return fail("プッシュ通知がオフになっています。オンにしてからお試しください。");
-  const r = await pushToUsers([user.id], { title: "一畳屋 チャット", body: "テストの通知です。この通知が届けば、システムを閉じていてもお知らせが届きます。", url: "/chat", tag: "chat-test", priority: true });
+  const r = await pushToUsers([user.id], { title: "一畳屋 チャット", body: "通知の確認です。この通知が届けば、システムを閉じていてもお知らせが届きます。", url: "/chat", tag: "chat-test", priority: true });
   if (!r.devices) return fail("この端末はまだ通知を受け取る登録がありません。「この端末で通知を受け取る」を押してください。");
   if (!r.sent) return fail("通知を送れませんでした。端末の通知の設定を確かめて、もう一度「この端末で通知を受け取る」を押してください。");
   return { ok: true, data: { sent: r.sent, devices: r.devices } };

@@ -7,7 +7,7 @@ import { missingTables, recheckMissingTables } from "@/lib/db/supabase";
 import { attachmentsOf, detectType, discardStored, relinkDocumentAttachments, storeFile } from "@/lib/attachments";
 import { readObject } from "@/lib/storage";
 import type { Attachment, CapturedDocument, Database, DocumentKind, User } from "@/lib/db/types";
-import { aiEnabled, extractDocument, FIELD_KEYS, normalizeExtracted, type LineItem, type OcrMode, type OcrResult } from "@/lib/ai/ocr";
+import { extractDocument, FIELD_KEYS, normalizeExtracted, type LineItem, type OcrMode, type OcrResult } from "@/lib/ai/ocr";
 import { calcSheet, compareTranscription } from "@/lib/quote-sheet-calc";
 import { REGISTER_TARGETS } from "@/lib/capture-fields";
 import { DOCUMENT_KIND_LABEL } from "@/lib/constants";
@@ -16,6 +16,7 @@ import { assertCaseStore, assertStore, choice, fail, requireActionUser, resolveS
 import { canEditCaseStore } from "@/lib/auth/permissions";
 import { customerHasPhone } from "@/lib/customer-contacts";
 import { buildCaseMap, quoteLinkForCase } from "@/lib/case-group";
+import { sampleAllowed } from "@/lib/ai/sample";
 
 // 写真は画面側で縮小してから送る (image-prep.ts)。PDF などは 4 MB まで (Server Action の 1 回の送信の上限 4.5 MB = next.config.ts)
 const MAX_BYTES = 4 * 1024 * 1024;
@@ -111,7 +112,7 @@ export async function uploadDocument(formData: FormData) {
   const storeId = resolveStoreId(user, str(formData, "storeId"));
   assertStore(user, storeId, back);
   const up = await readUpload(formData, back);
-  if (!up && aiEnabled()) fail(back, "書類を撮影するか、画像・PDF のファイルを選んでください。");
+  if (!up && !sampleAllowed()) fail(back, "書類を撮影するか、画像・PDF のファイルを選んでください。");
   const fileName = up?.fileName ?? (str(formData, "sampleName").slice(0, 120) || "sample.jpg");
   const db = getDb();
   const result = await extractDocument({ kind, fileName, mimeType: up?.mimeType ?? "image/jpeg", base64: up?.base64, products: db.products, storeId, mode });
@@ -156,7 +157,7 @@ export async function captureCaseQuote(formData: FormData) {
   const storeId = inq?.storeId ?? (caseLink?.storeId || undefined) ?? customer?.storeId ?? resolveStoreId(user, str(formData, "storeId"));
   if (!canEditCaseStore(user, storeId)) fail(back, contextual ? "この案件の見積を作る権限がありません (担当店舗の社員・店長が作れます)。" : "この店舗の見積を作る権限がありません。");
   const up = await readUpload(formData, back);
-  if (!up && aiEnabled()) fail(back, "見積書を撮影してください。");
+  if (!up && !sampleAllowed()) fail(back, "見積書を撮影してください。");
   const fileName = up?.fileName ?? "sample.jpg";
   const result = await extractDocument({ kind: "handwritten_quote", fileName, mimeType: up?.mimeType ?? "image/jpeg", base64: up?.base64, products: db0.products, storeId });
   const id = newId("doc");
@@ -312,7 +313,7 @@ export async function saveExtraction(formData: FormData) {
   }
   let surveyId = "";
   if (intent === "survey" && BACKEND === "supabase" && missingTables().includes("survey_responses") && (await recheckMissingTables()).includes("survey_responses")) {
-    fail(back, "データベースにアンケートの表がまだありません。開発担当が npm run db:migrate を実行すると登録できるようになります。");
+    fail(back, "データベースにアンケートの表がまだありません。システムの更新のあとに登録できるようになります。");
   }
   await mutate((d) => {
     const doc = findDoc(d, user, id);
@@ -572,7 +573,7 @@ export async function recheckCalc(formData: FormData) {
   assertEditable(doc0, back);
   if (doc0.kind !== "handwritten_quote") fail(back, "書き写しの確認は手書き見積書だけです。");
   const up = await readUpload(formData, back);
-  if (!up && aiEnabled()) fail(back, "金額を書き写した見積書を撮影してください。");
+  if (!up && !sampleAllowed()) fail(back, "金額を書き写した見積書を撮影してください。");
   // 照合のもと: 計算の画面の結果 (保存されている明細から計算し直す)
   const ex0 = doc0.extracted ?? {};
   const calcItems = Array.isArray(ex0.items) ? (ex0.items as LineItem[]) : [];

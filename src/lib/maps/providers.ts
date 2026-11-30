@@ -47,7 +47,7 @@ export function zenrinStatus(): ProviderStatus {
     adapter: Boolean(LIVE_ADAPTERS.zenrin),
   };
   const reasons: string[] = [];
-  if (!configured.adapter) reasons.push("ゼンリンの公式 API (または公式に認められた取得方法) の仕様が確認できていないため、接続用のアダプターがありません");
+  if (!configured.adapter) reasons.push("ゼンリンの地図の自動取得は使っていません (ゼンリン GIS で出力した PDF・画像を登録します)");
   if (!configured.endpoint || !configured.apiKey) reasons.push("API の接続先・認証情報 (ZENRIN_API_ENDPOINT・ZENRIN_API_KEY) が設定されていません");
   if (!configured.licenseConfirmed) reasons.push("契約で社内サーバーへの保存と社内の複数人での閲覧が認められていることの確認 (ZENRIN_LICENSE_CONFIRMED=yes) がありません");
   return { provider: "zenrin", label: "ゼンリン 住宅地図", enabled: reasons.length === 0, reasons, configured };

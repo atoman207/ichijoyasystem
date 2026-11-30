@@ -93,7 +93,7 @@ export async function updateMaterial(fd: FormData) {
       ].filter((c) => c.before !== c.after),
     });
   });
-  const pending = effAction(after) !== "exclude" && after.status === "skipped" ? " 中身は次の読み取り (scripts/registry/scan-materials.mjs) で取り込みます。" : "";
+  const pending = effAction(after) !== "exclude" && after.status === "skipped" ? " 中身は次の読み取りで取り込みます。" : "";
   done(back, `「${after.name}」の扱いを変えました (社内資料: 追加 ${r.added}・更新 ${r.updated}・削除 ${r.removed})。${pending}`);
 }
 
@@ -144,13 +144,13 @@ export async function uploadMaterials(fd: FormData) {
   done(back, `${ok.length} 件を追加しました。${promoted}${errs.length ? ` 読めなかったもの: ${errs.map((e) => `${e.name} (${e.error})`).join("、")}` : ""}`);
 }
 
-/** 画面から追加した資料を消す (クライアント資料は消さずに「取り込まない」にする) */
+/** 画面から追加した資料を消す (会社の資料は消さずに「取り込まない」にする) */
 export async function deleteMaterial(fd: FormData) {
   const id = str(fd, "id");
   const { user, mdb } = await start(fd);
   const doc = getDoc(mdb, id);
   if (!doc) fail(`${BASE}?tab=materials`, "資料が見つかりません。");
-  if (doc.origin !== "upload") fail(`${BASE}/materials/${encodeURIComponent(id)}`, "クライアント資料は消せません。扱いを「取り込まない」にしてください。");
+  if (doc.origin !== "upload") fail(`${BASE}/materials/${encodeURIComponent(id)}`, "会社の資料は消せません。扱いを「取り込まない」にしてください。");
   deleteDoc(mdb, id);
   const r = await syncKnowledge(user, mdb, [id], doc.name);
   if (doc.storageKey) await removeObjects([doc.storageKey]).catch(() => undefined);

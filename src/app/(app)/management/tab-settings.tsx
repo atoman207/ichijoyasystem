@@ -159,7 +159,7 @@ export function SettingsTab({ ctx }: { ctx: Ctx }) {
       </Card>
 
       <Card>
-        <CardHeader title="店舗・本部 (管理部門)" description="名前の変更・閉鎖・統合を記録します。閉鎖・統合した後も過去の数字は残り、閉鎖後の月は共通経費の案分の対象から外れます。新しい店舗の追加は、受注・顧客などの画面の店舗の一覧 (src/lib/db/types.ts の StoreId) の追加が必要です" />
+        <CardHeader title="店舗・本部 (管理部門)" description="名前の変更・閉鎖・統合を記録します。閉鎖・統合した後も過去の数字は残り、閉鎖後の月は共通経費の案分の対象から外れます。新しい店舗の追加は 設定 → 店舗 で行います" />
         <div className="space-y-2">
           {db.stores.map((s) => (
             <form key={s.id} action={saveStoreUnit} className="flex flex-wrap items-end gap-2">

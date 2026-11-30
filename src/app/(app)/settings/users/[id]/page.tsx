@@ -42,12 +42,12 @@ export default async function UserAccountPage({ params, searchParams }: { params
   const passwordLabel =
     cred.password === "initial" ? <span className="text-warn-ink">初期パスワードのまま ({cred.passwordAt ? fmtDateTime(cred.passwordAt) : "-"} に設定。本人はまだ変更していません)</span>
     : cred.password === "own" ? `本人が設定 (${cred.passwordAt ? fmtDateTime(cred.passwordAt) : "-"})`
-    : u.passwordHash ? "設定済み" : u.password ? "サンプルデータ (平文)" : "未設定";
+    : u.passwordHash ? "設定済み" : u.password ? "設定済み" : "未設定";
   const loginIdLabel = cred.loginIdChangedAt ? `${cred.loginIdChangedBySelf ? "本人" : "管理者・店長"}が ${fmtDateTime(cred.loginIdChangedAt)} に変更${cred.loginIdBefore ? ` (変更前: ${cred.loginIdBefore})` : ""}` : "変更なし";
   const scope = canSeeAllStores(u) ? "全店舗の情報を閲覧・登録・編集できます" : `${store?.name ?? u.storeId} の情報だけを閲覧・登録・編集できます (予定表は全店舗を閲覧)`;
-  // テスト期間中はアカウントの変更を止める。通知の受け取り方は変更可。ボタンは押すと理由を出す
+  // 変更の停止 (ACCOUNT_EDIT_LOCK=on) のあいだはアカウントの変更を止める。通知の受け取り方は変更可。ボタンは押すと理由を出す
   const locked = accountEditLocked();
-  // 管理者のロール・所属・役職の変更はテスト期間中も (canChangeUserRole)
+  // 管理者のロール・所属・役職の変更は停止中も (canChangeUserRole)
   const roleEdit = canChangeUserRole(user);
   const lockBtn = (label: string, variant: "primary" | "secondary" | "danger" = "primary") => <AccountLockButton label={label} variant={variant} message={ACCOUNT_LOCK_MESSAGE} />;
   const lockPwBtn = (label: string, variant: "primary" | "secondary" | "danger" = "primary") => <AccountLockButton label={label} variant={variant} message={PASSWORD_LOCK_MESSAGE} />;
@@ -63,7 +63,7 @@ export default async function UserAccountPage({ params, searchParams }: { params
       />
       {locked && (
         <div className="mb-4">
-          <Note tone="warn">テスト期間中のため、現在はアカウントの情報 (氏名・ログイン ID・電話・有効と無効) の変更・削除と、パスワードの再設定はできません。{roleEdit ? "ロール・所属・役職 (権限) と通知の受け取り方は変更できます。" : "通知の受け取り方は変更できます。"}</Note>
+          <Note tone="warn">現在、アカウントの変更を停止しています。アカウントの情報 (氏名・ログイン ID・電話・有効と無効) の変更・削除と、パスワードの再設定はできません。{roleEdit ? "ロール・所属・役職 (権限) と通知の受け取り方は変更できます。" : "通知の受け取り方は変更できます。"}</Note>
         </div>
       )}
 

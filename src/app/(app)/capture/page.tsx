@@ -22,6 +22,7 @@ import { customerHasPhone } from "@/lib/customer-contacts";
 import { Badge, Card, CardHeader, Flash, LinkButton, Note, PageHeader, Pager, StatusBadge, StoreTag, paginate } from "@/components/ui";
 import { Calculator } from "lucide-react";
 import { compareStoreIds } from "@/lib/store-order";
+import { sampleAllowed } from "@/lib/ai/sample";
 
 /** AI の読み取り (最大 50 秒) を待つため、Vercel の処理時間の上限を 60 秒にする */
 export const maxDuration = 60;
@@ -148,13 +149,13 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
       <PageHeader
         title="書類取込 (紙 → データ)"
         description="手書き見積・図面・施工資料・請求書・レシートを撮影して読み取り、確認・修正してから登録します"
-        badge={<Badge tone={ai.enabled ? "good" : "neutral"}>{ai.enabled ? `AI 読取: ${ai.label}` : "AI 読取: サンプルモード"}</Badge>}
+        badge={<Badge tone={ai.enabled ? "good" : "neutral"}>{ai.enabled ? `AI 読取: ${ai.label}` : "AI 読取: 未接続"}</Badge>}
         actions={<LinkButton href="/capture/calc" variant="secondary"><Calculator className="h-4 w-4" /> 見積の金額の計算 (金額を書く前に撮影)</LinkButton>}
       />
       <div className="grid grid-cols-1 gap-4 @4xl:grid-cols-5">
         <Card className="@4xl:col-span-2">
           <CardHeader title="1. 撮影・取込" description="タブレット・スマートフォンのカメラで撮影、または画像/PDF を選択" />
-          <CaptureUploader action={uploadDocument} defaultKind={kind} stores={db.stores.map((s) => ({ id: s.id, name: s.name }))} defaultStoreId={user.storeId} canChooseStore={allStores} aiEnabled={ai.enabled} />
+          <CaptureUploader action={uploadDocument} defaultKind={kind} stores={db.stores.map((s) => ({ id: s.id, name: s.name }))} defaultStoreId={user.storeId} canChooseStore={allStores} aiEnabled={ai.enabled} sampleAllowed={sampleAllowed()} />
         </Card>
         <Card className="@4xl:col-span-3">
           <CardHeader
@@ -173,7 +174,7 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
               {calcCheck && !calcCheck.issues?.length && <Note tone="accent">書き写しの確認: {calcCheck.checked} 行の金額と合計が、すべてシステムの計算と一致しています。</Note>}
               {ex._mode === "calc" && <Note tone="accent">「金額を書く前に撮影」した見積書です。金額・合計はシステムの計算です。 <Link href={`/capture/calc?doc=${selected!.id}`} className="font-medium underline">計算の画面を開く</Link></Note>}
               {warnings.length > 0 && selected.status !== "failed" && <Note tone="warn">{warnings.map((w, i) => <div key={i}>⚠ {w}</div>)}</Note>}
-              {ex._provider === "mock" && <p className="text-[11px] text-ink-3">AI の API キーが未設定のため、サンプルの読取結果を表示しています。</p>}
+              {ex._provider === "mock" && <p className="text-[11px] text-ink-3">見本の読取結果です (開発用のサーバー)。</p>}
 
               <div className="grid grid-cols-1 gap-4 @3xl:grid-cols-[minmax(0,13rem)_minmax(0,1fr)]">
                 <div className="space-y-2">

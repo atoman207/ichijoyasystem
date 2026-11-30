@@ -55,7 +55,7 @@ export default async function LeavePage({ searchParams }: { searchParams: Promis
       <p className="mb-3 text-sm text-ink-2">
         <Link href="/attendance" className="text-accent underline-offset-2 hover:underline">勤怠 (打刻・勤務表・休日出勤の申請・労務士へ送る勤務表)</Link>
       </p>
-      {!ready && <Note tone="warn">有給・休日出勤の表がまだデータベースにありません。管理者がデプロイ (npm run deploy) するまで、表示は空で、登録はできません。</Note>}
+      {!ready && <Note tone="warn">有給・休日出勤の表がまだデータベースにありません。システムの更新が終わるまで、表示は空で、登録はできません。</Note>}
       <LinkTabs current={`/leave?tab=${tab}`} items={tabs.map((t) => ({ href: `/leave?tab=${t.id}`, label: t.label, count: "count" in t && t.count ? t.count : undefined }))} />
       {tab === "me" && <MeTab ctx={ctx} />}
       {tab === "approve" && <ApproveTab ctx={ctx} />}

@@ -29,7 +29,7 @@ export function TidyForm({ db, user, action, check, linePhotos = [], submitLabel
   const groups = [...new Set(defs.map((d) => d.group ?? ""))];
   return (
     <form action={action} className="space-y-4">
-      {settings.provisional && <Note>いまのチェック項目は暫定です (一般的な整理整頓の項目)。お客様が使っているチェック項目の資料をいただいたら、管理者が差し替えます。</Note>}
+      {settings.provisional && <Note>いまのチェック項目は暫定です (一般的な整理整頓の項目)。社内で使うチェック項目が決まったら、管理者が差し替えます。</Note>}
       <Card>
         <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @4xl:grid-cols-4">
           <Field label="店舗" required>

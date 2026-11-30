@@ -42,7 +42,7 @@ export default async function MapsPage({ searchParams }: { searchParams: Promise
       <Flash msg={sp.msg} err={sp.err} />
       <PageHeader title="地図・住宅地図" description="顧客・案件・予定の場所 (Google マップ) と、許諾を確認した住宅地図 (PDF) の管理。各画面の「地図・住宅地図」と同じデータです" />
       {missing.length > 0 && (
-        <div className="mb-4"><Note tone="warn">地図の表 ({missing.join("・")}) がまだデータベースにありません。デプロイ (npm run deploy) か npm run db:migrate の後に使えます。それまでは各画面に住所の文字と Google マップのリンクだけを表示します。</Note></div>
+        <div className="mb-4"><Note tone="warn">地図の表 ({missing.join("・")}) がまだデータベースにありません。システムの更新のあとに使えます。それまでは各画面に住所の文字と Google マップのリンクだけを表示します。</Note></div>
       )}
       <div className="mb-6 grid grid-cols-2 gap-3 @3xl:grid-cols-4">
         <Stat label="場所" value={`${active.length.toLocaleString()} か所`} sub={`位置 確認済み ${verified.toLocaleString()}`} />

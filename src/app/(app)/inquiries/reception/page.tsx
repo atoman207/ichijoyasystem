@@ -12,6 +12,7 @@ import type { Channel } from "@/lib/db/types";
 import { RECEPTION_SOURCE_LABEL, RECEPTION_TYPE_SHORT, RECEPTION_TYPE_TONE, RECEPTION_ACTION_LABEL, isPendingReception, receptionFieldsOf, receptionHref, receptionMetaOf, receptionTitle } from "@/lib/reception";
 import { ReceptionInput } from "@/components/reception/ReceptionInput";
 import { Badge, Card, CardHeader, ChannelTag, EmptyRow, Flash, LinkButton, LinkTabs, Note, PageHeader, StoreTag, Table, Td, Th, Tr } from "@/components/ui";
+import { sampleAllowed } from "@/lib/ai/sample";
 
 export const maxDuration = 60;
 
@@ -63,6 +64,7 @@ export default async function ReceptionPage({ searchParams }: { searchParams: Pr
             defaultStoreId={preset && canAccessStore(user, preset.storeId) ? preset.storeId : user.storeId}
             canChooseStore={allStores}
             aiEnabled={ai.enabled}
+            sampleAllowed={sampleAllowed()}
             voice={voiceEnabled()}
             customer={preset ? { id: preset.id, name: preset.name } : undefined}
             caseId={caseForInput?.id}

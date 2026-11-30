@@ -15,7 +15,7 @@ export async function hrTablesMissing(): Promise<string | null> {
   if (BACKEND !== "supabase") return null;
   if (!missingTables().some((t) => HR_TABLES.includes(t))) return null;
   const still = (await recheckMissingTables()).filter((t) => HR_TABLES.includes(t));
-  return still.length ? `有給・休日出勤のテーブル (${still.join("・")}) がまだデータベースにありません。管理者がデプロイ (npm run deploy) するか、npm run db:migrate を実行してください。` : null;
+  return still.length ? `有給・休日出勤のテーブル (${still.join("・")}) がまだデータベースにありません。システムの管理担当に連絡してください。` : null;
 }
 
 /** 勤怠月次の表があるか */
@@ -27,5 +27,5 @@ export async function attendanceTablesMissing(): Promise<string | null> {
   if (BACKEND !== "supabase") return null;
   if (!missingTables().some((t) => ATTENDANCE_TABLES.includes(t))) return null;
   const still = (await recheckMissingTables()).filter((t) => ATTENDANCE_TABLES.includes(t));
-  return still.length ? `勤怠月次のテーブル (${still.join("・")}) がまだデータベースにありません。管理者がデプロイ (npm run deploy) するか、npm run db:migrate を実行してください。` : null;
+  return still.length ? `勤怠月次のテーブル (${still.join("・")}) がまだデータベースにありません。システムの管理担当に連絡してください。` : null;
 }

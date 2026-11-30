@@ -13,5 +13,5 @@ export function materialTableReady(): boolean {
 export async function materialTableMissing(): Promise<string | null> {
   if (BACKEND !== "supabase" || !missingTables().includes(MATERIAL_TABLE)) return null;
   const still = (await recheckMissingTables()).includes(MATERIAL_TABLE);
-  return still ? `材料発注のテーブル (${MATERIAL_TABLE}) がまだデータベースにありません。管理者がデプロイ (npm run deploy) するか、npm run db:migrate を実行してください。` : null;
+  return still ? `材料発注のテーブル (${MATERIAL_TABLE}) がまだデータベースにありません。システムの管理担当に連絡してください。` : null;
 }

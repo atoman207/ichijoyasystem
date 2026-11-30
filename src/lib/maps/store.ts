@@ -25,7 +25,7 @@ export async function mapTablesMissing(): Promise<string | null> {
   if (BACKEND !== "supabase") return null;
   if (!missingTables().some((t) => MAP_TABLES.includes(t))) return null;
   const still = (await recheckMissingTables()).filter((t) => MAP_TABLES.includes(t));
-  return still.length ? `地図の表 (${still.join("・")}) がまだデータベースにありません。管理者がデプロイ (npm run deploy) するか、npm run db:migrate を実行してください。` : null;
+  return still.length ? `地図の表 (${still.join("・")}) がまだデータベースにありません。システムの管理担当に連絡してください。` : null;
 }
 
 /** 地図の表が使えるか (mutate の中で、既存の画面の保存に地図の書き込みを足すときの確認。ないときは地図の書き込みだけを省く) */

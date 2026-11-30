@@ -12,5 +12,5 @@ export async function mgmtTablesMissing(): Promise<string | null> {
   if (BACKEND !== "supabase") return null;
   if (!missingTables().some((t) => MGMT_TABLES.includes(t))) return null;
   const still = (await recheckMissingTables()).filter((t) => MGMT_TABLES.includes(t));
-  return still.length ? `管理会計のテーブル (${still.join("・")}) がまだデータベースにありません。管理者がデプロイ (npm run deploy) するか、npm run db:migrate を実行してください。` : null;
+  return still.length ? `管理会計のテーブル (${still.join("・")}) がまだデータベースにありません。システムの管理担当に連絡してください。` : null;
 }

@@ -37,7 +37,7 @@ const page = (id: string) => `${LIST}/${id}`;
 /** 文書の下書きの表 (doc_drafts) がまだ本番のデータベースにないときは断る (デプロイ・npm run db:migrate の前) */
 async function assertTable(back: string) {
   if (BACKEND !== "supabase" || !missingTables().includes("doc_drafts")) return;
-  if ((await recheckMissingTables()).includes("doc_drafts")) fail(back, "データベースに文書の下書きの表 (doc_drafts) がまだありません。管理者がデプロイ (npm run deploy) するか、npm run db:migrate を実行してください。");
+  if ((await recheckMissingTables()).includes("doc_drafts")) fail(back, "データベースに文書の下書きの表 (doc_drafts) がまだありません。システムの管理担当に連絡してください。");
 }
 
 /** 関数の中の DocDraftError を画面のエラーにする */

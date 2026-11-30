@@ -65,7 +65,7 @@ export async function runWorkbookSync(userId = SYSTEM_USER): Promise<{ ok: boole
     return { ok, message };
   };
   if (!s.sheetUrl && !s.tabUrls.length) return record(false, "スプレッドシートの URL が設定されていません");
-  if (await workbookTablesMissing()) return record(false, "データベースに取込の表がまだありません (npm run db:migrate)");
+  if (await workbookTablesMissing()) return record(false, "データベースに取込の表がまだありません (システムの更新のあとに使えます)");
   try {
     const { tabs, problems, label } = await tabsFromGoogle(s.sheetUrl, s.tabUrls);
     if (!tabs.length) return record(false, problems.join(" / ") || "読み取れるタブがありません");

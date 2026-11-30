@@ -25,7 +25,7 @@ const yen = (n: number) => `¥${n.toLocaleString("ja-JP")}`;
 
 async function assertTable(back: string) {
   if (BACKEND !== "supabase" || !missingTables().includes("receipts")) return;
-  if ((await recheckMissingTables()).includes("receipts")) fail(back, "領収書の台帳のテーブル (receipts) がまだデータベースにありません。開発担当がデプロイ (npm run deploy) すると発行できるようになります。");
+  if ((await recheckMissingTables()).includes("receipts")) fail(back, "領収書の台帳のテーブル (receipts) がまだデータベースにありません。システムの更新のあとに発行できるようになります。");
 }
 
 /**

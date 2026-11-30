@@ -19,5 +19,5 @@ export async function postTablesMissing(tables: readonly PostTable[]): Promise<s
   const want = tables as readonly string[];
   if (!missingTables().some((t) => want.includes(t))) return null;
   const still = (await recheckMissingTables()).filter((t) => want.includes(t)) as PostTable[];
-  return still.length ? `${still.map((t) => NAME[t]).join("・")}のテーブル (${still.join("・")}) がまだデータベースにありません。管理者がデプロイ (npm run deploy) するか、npm run db:migrate を実行してください。` : null;
+  return still.length ? `${still.map((t) => NAME[t]).join("・")}のテーブル (${still.join("・")}) がまだデータベースにありません。システムの管理担当に連絡してください。` : null;
 }

@@ -116,17 +116,17 @@ export async function sendTestMessage(formData: FormData) {
   const channel = str(formData, "channel");
   const to = str(formData, "to");
   if (channel !== "email" && channel !== "line" && channel !== "chatwork") fail(back, "送信先のサービスを選んでください。");
-  if (channel === "email" && !isEmail(to)) fail(back, "テストの送信先のメールアドレスを入力してください。");
-  if (channel === "line" && !/^U[0-9a-f]{32}$/.test(to)) fail(back, "テストの送信先の LINE ユーザー ID (U で始まる 33 文字) を入力してください。");
+  if (channel === "email" && !isEmail(to)) fail(back, "送信先のメールアドレスを入力してください。");
+  if (channel === "line" && !/^U[0-9a-f]{32}$/.test(to)) fail(back, "送信先の LINE ユーザー ID (U で始まる 33 文字) を入力してください。");
   if (channel === "chatwork" && to && !/^\d+$/.test(to)) fail(back, "Chatwork のルーム ID は数字です (空欄なら社内通知のルーム)。");
-  const out: Outgoing = { channel, to, subject: "接続の確認 (一畳屋 業務システム)", body: `業務システムからのテスト送信です。\n送信: ${user.name} さん\n画面: ${appBaseUrl()}`, purpose: "test" };
+  const out: Outgoing = { channel, to, subject: "接続の確認 (一畳屋 業務システム)", body: `業務システムからの送信の確認です。\n送信: ${user.name} さん\n画面: ${appBaseUrl()}`, purpose: "test" };
   const [d] = await sendAndRecord([out], user.id);
   await mutate((db) => {
     addAudit(db, { userId: user.id, action: "send", entity: "delivery", entityId: d.id, entityLabel: channel, summary: `外部連携の接続を確認 (${channel} / ${d.status === "sent" ? "送信" : d.status === "skipped" ? "設定なし" : `失敗: ${d.error ?? ""}`})` });
   }).catch(() => undefined);
   if (d.status === "skipped") fail(back, "このサービスの送信設定 (環境変数) がありません。");
   if (d.status === "failed") fail(back, `送信できませんでした: ${d.error ?? "原因不明"}`);
-  redirect(withMsg(back, "テスト送信しました。届いたことを確認してください。"));
+  redirect(withMsg(back, "確認のメッセージを送信しました。届いたことを確認してください。"));
 }
 
 /** 自分の通知の受け取り方 (プロフィール) */

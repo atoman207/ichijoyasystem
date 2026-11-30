@@ -103,13 +103,13 @@ async function sendSmtp(cfg: SmtpConfig, p: { to: string; subject: string; text:
 export async function verifyMail(): Promise<{ ok: boolean; lines: string[] }> {
   const cfg = mailConfig();
   if (!cfg) return { ok: false, lines: ["メールの送信設定がありません (SMTP_HOST・SMTP_USER・SMTP_PASSWORD)。"] };
-  if (cfg.provider !== "smtp") return { ok: true, lines: [`${cfg.provider === "resend" ? "Resend" : "SendGrid"} · 送信元 ${cfg.from} (接続の確認はテスト送信で行ってください)`] };
+  if (cfg.provider !== "smtp") return { ok: true, lines: [`${cfg.provider === "resend" ? "Resend" : "SendGrid"} · 送信元 ${cfg.from} (届くかどうかは「確認のメッセージを送る」で確かめてください)`] };
   const lines = [`SMTP: ${cfg.host}:${cfg.port} (${cfg.secure ? "SSL/TLS" : "STARTTLS"}) · アカウント ${cfg.user} · 送信元 ${cfg.from}`];
   const fromAddr = parseAddress(cfg.from).email.toLowerCase();
   if (fromAddr.split("@")[1] !== cfg.user.toLowerCase().split("@")[1]) lines.push(`⚠ 送信元 (${fromAddr}) のドメインがアカウントと違います。届かないことがあります。`);
   try {
     await smtpTransport(cfg).verify();
-    lines.push("ログインできました (送信の準備ができています)。届くかどうかは「テスト送信」で確かめてください。");
+    lines.push("ログインできました (送信の準備ができています)。届くかどうかは「確認のメッセージを送る」で確かめてください。");
     return { ok: true, lines };
   } catch (err) {
     lines.push(smtpError(err));

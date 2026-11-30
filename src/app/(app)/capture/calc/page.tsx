@@ -11,6 +11,7 @@ import type { LineItem } from "@/lib/ai/ocr";
 import { CaptureUploader } from "@/components/features/CaptureUploader";
 import { QuoteCalcSheet } from "@/components/features/QuoteCalcSheet";
 import { Badge, Card, CardHeader, Flash, LinkButton, Note, PageHeader } from "@/components/ui";
+import { sampleAllowed } from "@/lib/ai/sample";
 
 /** AI の読み取り (最大 50 秒) を待つため、処理時間の上限を 60 秒にする */
 export const maxDuration = 60;
@@ -39,7 +40,7 @@ export default async function QuoteCalcPage({ searchParams }: { searchParams: Pr
       icon={<Calculator />}
       back={{ href: "/capture", label: "書類取込" }}
       description="品名・数量・単価まで書いた手書き見積書を撮影すると、金額・小計・消費税・合計を計算します。確かめてから見積書に書き写してください。"
-      badge={<Badge tone={ai.enabled ? "good" : "neutral"}>{ai.enabled ? `AI 読取: ${ai.label}` : "AI 読取: サンプルモード"}</Badge>}
+      badge={<Badge tone={ai.enabled ? "good" : "neutral"}>{ai.enabled ? `AI 読取: ${ai.label}` : "AI 読取: 未接続"}</Badge>}
     />
   );
 
@@ -60,13 +61,14 @@ export default async function QuoteCalcPage({ searchParams }: { searchParams: Pr
               defaultStoreId={user.storeId}
               canChooseStore={canSeeAllStores(user)}
               aiEnabled={ai.enabled}
+              sampleAllowed={sampleAllowed()}
               labels={{
                 submit: "読み取って計算する",
                 pending: "AI が数量・単価を読み取り中… (10〜20 秒)",
                 sample: "サンプルで計算を試す",
                 drop: "見積書を撮影",
                 dropNote: "明るい場所で、影や斜めにならないように用紙全体を撮影してください",
-                note: ai.enabled ? "AI は品名・数量・単価を読むだけで、計算はシステムが行います (AI に計算はさせません)。" : "AI の API キーが未設定のため、サンプルの読取結果で計算します。",
+                note: ai.enabled ? "AI は品名・数量・単価を読むだけで、計算はシステムが行います (AI に計算はさせません)。" : "AI に接続していないため、読み取りはできません。",
               }}
             />
           </Card>
@@ -198,6 +200,7 @@ export default async function QuoteCalcPage({ searchParams }: { searchParams: Pr
               defaultStoreId={doc.storeId}
               canChooseStore={false}
               aiEnabled={ai.enabled}
+              sampleAllowed={sampleAllowed()}
               labels={{
                 submit: "撮影して書き写しを確かめる",
                 pending: "書き写した金額を読み取り中… (10〜20 秒)",

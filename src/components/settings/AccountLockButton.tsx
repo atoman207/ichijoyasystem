@@ -7,7 +7,7 @@ import { buttonClass } from "@/components/ui";
 type Variant = "primary" | "secondary" | "ghost" | "danger";
 
 /**
- * テスト期間中に止めているアカウントの操作のボタン (account-rules.ts の accountEditLocked)。
+ * 変更を停止しているときのアカウントの操作のボタン (account-rules.ts の accountEditLocked)。
  * 見た目は元のボタンと同じで、押すと送信せずに「テスト期間中のため変更できません」を出す
  */
 export function AccountLockButton({ label, message, variant = "primary", size = "sm", className }: { label: string; message: string; variant?: Variant; size?: "sm" | "md"; className?: string }) {

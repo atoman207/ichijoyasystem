@@ -10,7 +10,7 @@ const STATUS: Record<CheckStatus, { label: string; tone: "good" | "warn" | "crit
   info: { label: "参考", tone: "neutral" },
 };
 
-/** 設定 → 本番運用の準備: 自動の確認結果と、移行データの確認 */
+/** 設定 → システムの点検: 自動の確認結果と、移行データの確認 */
 export function GoLivePanel({ db }: { db: Database }) {
   const groups = goLiveChecks(db);
   const data = migrationChecks(db);
@@ -20,7 +20,7 @@ export function GoLivePanel({ db }: { db: Database }) {
   return (
     <div className="space-y-4">
       <Note tone={ng ? "warn" : "neutral"}>
-        本番運用の前に確かめる項目を、この画面を開いたときに自動で確認しています (秘密の値は表示しません)。要対応 {ng} 件・要確認 {warn} 件。サーバーの作業手順は deploy/README.md にまとめています。
+        サーバー・セキュリティ・外部連携・バックアップの状態を、この画面を開いたときに自動で点検しています (秘密の値は表示しません)。要対応 {ng} 件・要確認 {warn} 件。要対応の項目は、システムの管理担当に連絡してください。
       </Note>
       <div className="grid grid-cols-1 gap-4 @4xl:grid-cols-2">
         {groups.map((g) => (

@@ -14,7 +14,7 @@ async function missingOf(tables: string[], what: string): Promise<string | null>
   if (BACKEND !== "supabase") return null;
   if (!missingTables().some((t) => tables.includes(t))) return null;
   const still = (await recheckMissingTables()).filter((t) => tables.includes(t));
-  return still.length ? `${what}のテーブル (${still.join("・")}) がまだデータベースにありません。管理者がデプロイ (npm run deploy) するか、npm run db:migrate を実行してください。` : null;
+  return still.length ? `${what}のテーブル (${still.join("・")}) がまだデータベースにありません。システムの管理担当に連絡してください。` : null;
 }
 
 /** 事務の表がないときの説明 (書き込みの前に呼ぶ) */

@@ -56,6 +56,7 @@ import { newReceptionDoc, providerLabel, pushReceptionDoc, receptionExtracted } 
 import { assertStore, choice, fail, requireActionUser, resolveStoreId, str, withErr, withMsg } from "./guards";
 import { placeTextOrEmpty } from "@/lib/maps/address";
 import { guessAddKind, parseAddKind } from "@/lib/case-additions";
+import { sampleAllowed } from "@/lib/ai/sample";
 
 /**
  * 受付 (すべての問い合わせの共通の入口。src/lib/reception.ts)
@@ -117,7 +118,7 @@ export async function createReception(formData: FormData) {
       const t = detectType(file.name, file.type);
       if (!t || (!t.photo && t.contentType !== "application/pdf")) fail(LIST, "写真 (JPEG・PNG など) か PDF を取り込んでください。");
       photo = { fileName: file.name.slice(0, 200) || "memo.jpg", mimeType: t.contentType, bytes: Buffer.from(await file.arrayBuffer()) };
-    } else if (!sample) fail(LIST, "メモを撮影するか、写真のファイルを選んでください。");
+    } else if (!sample || !sampleAllowed()) fail(LIST, "メモを撮影するか、写真のファイルを選んでください。");
   } else {
     text = str(formData, "text").slice(0, 30_000);
     if (text.length < 4) fail(LIST, "受付の内容を入力するか、話して入力してください。");

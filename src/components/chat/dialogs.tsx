@@ -514,7 +514,7 @@ export function PrefsDialog({ prefs, vapidKey, channels, onClose, onPrefs, onCha
     setMsg(null);
     const r = await enablePush(vapidKey);
     setBusy(false);
-    setMsg(r.ok ? { ok: true, text: "この端末で通知を受け取れるようになりました。「テストの通知を送る」で確かめられます。" } : { ok: false, text: r.error ?? "登録できませんでした。" });
+    setMsg(r.ok ? { ok: true, text: "この端末で通知を受け取れるようになりました。「通知が届くか確かめる」を押すと確かめられます。" } : { ok: false, text: r.error ?? "登録できませんでした。" });
     setPs((await pushState()).state);
     if (r.ok) setP((x) => ({ ...x, push: true }));
   };
@@ -530,7 +530,7 @@ export function PrefsDialog({ prefs, vapidKey, channels, onClose, onPrefs, onCha
     setMsg(null);
     const r = await testChatPush().catch(() => null);
     setBusy(false);
-    setMsg(r?.ok ? { ok: true, text: `テストの通知を送りました (${r.data?.sent ?? 0} 台)。届かないときは端末の通知の設定を確かめてください。` } : { ok: false, text: r?.error ?? "送れませんでした。" });
+    setMsg(r?.ok ? { ok: true, text: `確認の通知を送りました (${r.data?.sent ?? 0} 台)。届かないときは端末の通知の設定を確かめてください。` } : { ok: false, text: r?.error ?? "送れませんでした。" });
   };
   const ios = typeof window !== "undefined" && isIos();
   const standalone = typeof window !== "undefined" && isStandalone();
@@ -561,7 +561,7 @@ export function PrefsDialog({ prefs, vapidKey, channels, onClose, onPrefs, onCha
               {ps === "on" && (
                 <>
                   <Button type="button" size="sm" variant="secondary" onClick={test} disabled={busy}>
-                    テストの通知を送る
+                    通知が届くか確かめる
                   </Button>
                   <Button type="button" size="sm" variant="ghost" onClick={disable} disabled={busy}>
                     この端末では受け取らない

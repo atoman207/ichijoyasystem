@@ -72,7 +72,7 @@ export default async function PromotionsPage({ searchParams }: { searchParams: P
           { href: base("mapping"), label: "媒体の分類と対応表" },
         ]}
       />
-      {!ready && <div className="mb-4"><Note tone="warn">販促の記録・作業日報の手入力のテーブルがまだデータベースにありません。分析は問い合わせの媒体だけで表示します。販促の登録は管理者がデプロイ (npm run db:migrate) した後に使えます。</Note></div>}
+      {!ready && <div className="mb-4"><Note tone="warn">販促の記録・作業日報の手入力のテーブルがまだデータベースにありません。分析は問い合わせの媒体だけで表示します。販促の登録はシステムの更新のあとに使えます。</Note></div>}
       {tab === "analysis" && <AnalysisTab db={db} user={user} report={promoReport(db, user, { from: period.from, to: period.to, store: sp.store })} periodValue={rp.value} periodLabel={rp.label} startMonth={startMonth} today={today} store={store} sp={sp} />}
       {tab === "list" && <ListTab db={db} user={user} storeIds={storeIds} from={period.from} to={period.to} periodValue={rp.value} periodLabel={rp.label} startMonth={startMonth} today={today} store={store} sp={sp} />}
       {tab === "mapping" && <MappingTab db={db} canEdit={canManageOpsReportSettings(user)} />}

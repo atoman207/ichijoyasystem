@@ -50,7 +50,7 @@ export default async function DocDraftPage({ params, searchParams }: { params: P
         badge={<DocDraftStatusBadge d={d} />}
         description={`${d.number} · ${DOC_DRAFT_FORMAT_LABEL[d.format]} · ${d.audience === "customer" ? "お客様向け" : "社内・取引先向け"} · 第 ${d.version} 版 · 作成 ${fmtDateTime(d.createdAt)} ${userName(d.createdBy)} · 更新 ${fmtDateTime(d.updatedAt)} ${userName(d.updatedBy ?? d.createdBy)}`}
       />
-      {tableMissing && <Note tone="warn">データベースに文書の下書きの表がまだないため、変更は保存できません (管理者がデプロイするか npm run db:migrate を実行してください)。</Note>}
+      {tableMissing && <Note tone="warn">データベースに文書の下書きの表がまだないため、変更は保存できません (システムの管理担当に連絡してください)。</Note>}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <DocDraftSteps status={d.status} />
         <span className="text-xs text-ink-3">{s.hint}</span>

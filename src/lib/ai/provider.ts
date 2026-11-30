@@ -80,7 +80,7 @@ export function aiEnabled(): boolean {
 /** 画面に表示する接続状態 (キーの値は出さない) */
 export function aiStatus(): { enabled: boolean; provider: AiProviderName | null; label: string; model: string | null; source: string | null; note?: string } {
   const c = aiConfig();
-  if (!c) return { enabled: false, provider: null, label: "未設定 (サンプルモード)", model: null, source: null };
+  if (!c) return { enabled: false, provider: null, label: "未接続", model: null, source: null };
   const model = c.provider === "claude" ? CLAUDE_MODEL : (process.env.OPENAI_MODEL?.trim() || workingOpenAiModel || OPENAI_MODELS[0]);
   const note = c.source.startsWith("NEXT_PUBLIC_") ? `環境変数の名前を ${c.source.replace(/^NEXT_PUBLIC_/, "")} に変えてください (NEXT_PUBLIC_ で始まる名前は画面側に公開される設定です)` : undefined;
   return { enabled: true, provider: c.provider, label: c.provider === "claude" ? "Claude (Anthropic)" : "OpenAI", model, source: c.source, note };

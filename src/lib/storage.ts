@@ -73,7 +73,7 @@ export async function removeObjects(keys: string[]): Promise<void> {
   await Promise.all(list.map((k) => fsp.rm(localPath(k), { force: true })));
 }
 
-/** 保存先の状態 (設定 → 本番運用の準備)。ファイルの数と合計の大きさ、ディスクの空き */
+/** 保存先の状態 (設定 → システムの点検)。ファイルの数と合計の大きさ、ディスクの空き */
 export async function storageStats(): Promise<{ dir: string; writable: boolean; files: number; bytes: number; freeBytes?: number }> {
   const dir = storageDir();
   let files = 0;

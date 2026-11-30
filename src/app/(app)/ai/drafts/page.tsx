@@ -59,7 +59,7 @@ export default async function DocDraftsPage({ searchParams }: { searchParams: Pr
         description="AI アシスタントで作って保存した文書です。下書き → 内容を確認した → 承認 → 送信 の順に進めます。承認のあとに文面を直すと下書きに戻ります"
         actions={<LinkButton href="/ai?tab=draft" size="sm">新しく作る</LinkButton>}
       />
-      {tableMissing && <Note tone="warn">データベースに文書の下書きの表がまだありません。管理者がデプロイ (npm run deploy) するか npm run db:migrate を実行するまで、保存はできません。</Note>}
+      {tableMissing && <Note tone="warn">データベースに文書の下書きの表がまだありません。システムの更新が終わるまで、保存はできません。</Note>}
       <LinkTabs
         current={href(view)}
         items={[

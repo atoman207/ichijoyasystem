@@ -21,7 +21,7 @@ const isMonth = (v: string) => /^\d{4}-(0[1-9]|1[0-2])$/.test(v);
 /** 新しい表 (反映前の本番) に書き込む前の確認 */
 async function assertTable(table: string, back: string) {
   if (BACKEND === "supabase" && missingTables().includes(table) && (await recheckMissingTables()).includes(table)) {
-    fail(back, "データベースにこの機能の表がまだありません。開発担当が npm run db:migrate を実行すると使えるようになります。");
+    fail(back, "データベースにこの機能の表がまだありません。システムの更新のあとに使えるようになります。");
   }
 }
 

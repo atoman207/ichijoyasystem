@@ -29,7 +29,7 @@ export async function prepareDayDocs(formData: FormData) {
   const keys = formData.getAll("case").map(String);
   if (!keys.length) redirect(withErr(base, "印刷する案件を選んでください。"));
   if (BACKEND === "supabase" && missingTables().some((t) => t === "receipts" || t === "doc_outputs") && (await recheckMissingTables()).some((t) => t === "receipts" || t === "doc_outputs")) {
-    redirect(withErr(base, "領収書・帳票の出力記録のテーブルがまだデータベースにありません。開発担当がデプロイ (npm run deploy) すると使えるようになります。"));
+    redirect(withErr(base, "領収書・帳票の出力記録のテーブルがまだデータベースにありません。システムの更新のあとに使えるようになります。"));
   }
   const docs: string[] = [];
   const notes: string[] = [];

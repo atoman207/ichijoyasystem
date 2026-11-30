@@ -24,6 +24,7 @@ export function ReceptionInput({
   defaultStoreId,
   canChooseStore,
   aiEnabled,
+  sampleAllowed = false,
   voice,
   customer,
   caseId,
@@ -35,6 +36,7 @@ export function ReceptionInput({
   defaultStoreId: StoreId;
   canChooseStore: boolean;
   aiEnabled: boolean;
+  sampleAllowed?: boolean;
   /** サーバーの音声入力 (OpenAI) が使えるか */
   voice: boolean;
   /** 顧客の画面から開いたときのお客様 (お客様が決まっている。お客様のご要望 2026-11-24「■6」) */
@@ -78,6 +80,7 @@ export function ReceptionInput({
           defaultStoreId={defaultStoreId}
           canChooseStore={canChooseStore}
           aiEnabled={aiEnabled}
+          sampleAllowed={sampleAllowed}
           hidden={{ source: "photo", ...preset }}
           zoneFirst
           extra={later}
@@ -87,7 +90,7 @@ export function ReceptionInput({
             sample: "サンプルのメモで試す",
             drop: "手書きのメモを撮影してください",
             dropNote: "用紙全体が写るように、明るい場所で撮影してください (写真は自動で縮小)",
-            note: aiEnabled ? "AI がお名前・住所・電話・用件を読み取ります。同じ住所のお客様・進行中の案件があれば、次の画面で「このお客様に紐付ける」を押すだけで登録できます。" : "AI の API キーが未設定のため、サンプルの内容が表示されます。",
+            note: aiEnabled ? "AI がお名前・住所・電話・用件を読み取ります。同じ住所のお客様・進行中の案件があれば、次の画面で「このお客様に紐付ける」を押すだけで登録できます。" : "AI に接続していないため、写真の読み取りはできません。内容を入力して登録してください。",
           }}
         />
       )}

@@ -19,7 +19,7 @@ import { kanaForSave } from "@/lib/kana";
  * ------------------------------------------------------------
  * - 管理者はすべてのアカウント、店長は自店舗の店舗スタッフを追加・変更・削除できる (permissions.ts の canManageUser)
  * - 新規登録 (ログイン画面から) は申請として受け付け、管理者が承認するまでログインできない (signupStatus = pending・active = false)
- * - ロール・所属・役職の変更 (updateUserRole) は、管理者ならテスト期間中のアカウントの変更の停止の対象外 (お客様のご要望 2026-11-26)
+ * - ロール・所属・役職の変更 (updateUserRole) は、管理者ならアカウントの変更の停止の対象外 (お客様のご要望 2026-11-26)
  * - 画面は 設定 → ユーザーと権限 と 社員管理 (/staff) の 2 か所。フォームの returnTo (アカウント画面の削除は listTo) で操作した画面に戻る
  * - 顔写真は本人が プロフィール から登録する (VPS の保存先の avatars/<ユーザー ID>/<時刻>.jpg)。管理者はアカウントの画面でほかの社員の顔写真も。
  *   顔写真は削除しない (お客様のご要望 2026-11-26): 「表示しない」で隠し、写真を変えても前の写真を残す (src/lib/avatar-photos.ts)。
@@ -28,7 +28,7 @@ import { kanaForSave } from "@/lib/kana";
 
 const USERS = "/settings?tab=users";
 
-/** テスト期間中はアカウントの変更を断る (account-rules.ts の accountEditLocked) */
+/** 変更の停止のあいだはアカウントの変更を断る (account-rules.ts の accountEditLocked) */
 function assertUnlocked(back: string) {
   if (accountEditLocked()) fail(back, ACCOUNT_LOCK_MESSAGE);
 }
@@ -110,7 +110,7 @@ export async function resetUserPassword(formData: FormData) {
 
 /**
  * ロール・所属・役職の変更。空欄の項目は変更しない (店長は役職のみ。ロール・所属は自店舗の店舗スタッフに固定)。
- * 管理者の変更はテスト期間中のアカウントの変更の停止の対象外 (canChangeUserRole。各社員を店長・店舗スタッフなどにできるように)
+ * 管理者の変更はアカウントの変更の停止の対象外 (canChangeUserRole。各社員を店長・店舗スタッフなどにできるように)
  */
 export async function updateUserRole(formData: FormData) {
   const back = safeReturn(str(formData, "returnTo"), USERS);
@@ -220,7 +220,7 @@ export async function deleteUser(id: string, formData: FormData) {
 
 /**
  * 新規登録の申請を承認する (管理者だけ。ロール・所属・役職は承認するときに決める)。承認するとすぐに、本人が登録したログイン ID とパスワードでログインできる。
- * テスト期間中のアカウントの変更の停止 (accountEditLocked) の対象外: 止めると申請した社員がログインできないため
+ * アカウントの変更の停止 (accountEditLocked) の対象外: 止めると申請した社員がログインできないため
  */
 export async function approveSignup(id: string, formData: FormData) {
   const back = safeReturn(str(formData, "returnTo"), USERS);
@@ -285,7 +285,7 @@ function avatarBack(actor: User, targetId: string, fd?: FormData): string {
   return safeReturn(fd ? str(fd, "returnTo") : "", `/settings/users/${encodeURIComponent(targetId)}`);
 }
 
-/** 顔写真を操作できる社員 (本人・管理者)。テスト期間中のアカウントの変更の停止の対象外 (本人の顔写真と同じ) */
+/** 顔写真を操作できる社員 (本人・管理者)。アカウントの変更の停止の対象外 (本人の顔写真と同じ) */
 function avatarTarget(db: Database, actor: User, targetId: string, back: string): User {
   const u = db.users.find((x) => x.id === targetId);
   if (!u) fail(back, "ユーザーが見つかりません。");

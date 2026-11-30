@@ -14,5 +14,5 @@ export function productionTableReady(): boolean {
 export async function productionTableMissing(): Promise<string | null> {
   if (BACKEND !== "supabase" || !missingTables().includes(PRODUCTION_TABLE)) return null;
   const still = (await recheckMissingTables()).includes(PRODUCTION_TABLE);
-  return still ? `畳製造予定のテーブル (${PRODUCTION_TABLE}) がまだデータベースにありません。管理者がデプロイ (npm run deploy) するか、npm run db:migrate を実行してください。` : null;
+  return still ? `畳製造予定のテーブル (${PRODUCTION_TABLE}) がまだデータベースにありません。システムの管理担当に連絡してください。` : null;
 }
