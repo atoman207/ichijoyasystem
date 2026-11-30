@@ -9,7 +9,7 @@ import { addDays, fmtDate, fmtDateTime, toDateKey, yen } from "@/lib/format";
 import { APPROVAL_TYPE_LABEL, AUDIT_ACTION_LABEL, ENTITY_LABEL, INQUIRY_STATUS, ORDER_STATUS, ROLE_DESCRIPTION, ROLE_LABEL } from "@/lib/constants";
 import { Avatar, Badge, Button, Card, CardHeader, ChannelTag, Field, Flash, Input, LinkButton, Note, PageHeader, Stat, StatusBadge, StoreTag } from "@/components/ui";
 import { changeOwnLoginId, changeOwnPassword } from "@/lib/actions/auth";
-import { accountEditLocked, avatarUrl, credentialStatus, PASSWORD_LOCK_MESSAGE } from "@/lib/account-rules";
+import { accountEditLocked, avatarUrl, credentialStatus, LOGIN_ID_LOCK_MESSAGE, PASSWORD_LOCK_MESSAGE } from "@/lib/account-rules";
 import { AvatarUploader } from "@/components/settings/AvatarUploader";
 import { avatarPhotoViews } from "@/lib/avatar-photos";
 import { updateOwnNotify } from "@/lib/actions/settings-ops";
@@ -77,7 +77,7 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
           <Note tone="warn">
             <span className="font-medium">初期パスワードのままです。</span>
             {passwordLocked
-              ? " テスト期間中のため、現在はパスワードを変更できません。テスト期間の設定を解除したあとに変更してください。"
+              ? " テスト期間中のため、現在はパスワードを変更できません。12月1日 0:00 から、この画面で変更できます。"
               : <> 配られたパスワードはほかの人も知っているため、下の <a href="#password" className="font-medium underline">パスワードの変更</a> で、自分だけが知っているパスワード (8 文字以上) に変更してください。ログイン ID (メールアドレス) もこの画面で変えられます。</>}
           </Note>
         </div>
@@ -278,17 +278,20 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
           {isDemoAccount(user) ? (
             <p className="text-xs text-ink-3">デモ用アカウントのログイン ID は変更できません。</p>
           ) : (
-            <form action={changeOwnLoginId} className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
-              <Field label="新しいログイン ID" required>
-                <Input name="email" required defaultValue={user.email} autoCapitalize="none" spellCheck={false} autoComplete="username" />
-              </Field>
-              <Field label="現在のパスワード" required>
-                <Input name="current" type="password" required autoComplete="current-password" />
-              </Field>
-              <div className="@xl:col-span-2">
-                <Button type="submit" size="sm">ログイン ID を変更する</Button>
-              </div>
-            </form>
+            <>
+              {passwordLocked && <Note tone="warn">{LOGIN_ID_LOCK_MESSAGE}</Note>}
+              <form action={changeOwnLoginId} className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
+                <Field label="新しいログイン ID" required>
+                  <Input name="email" required defaultValue={user.email} autoCapitalize="none" spellCheck={false} autoComplete="username" disabled={passwordLocked} />
+                </Field>
+                <Field label="現在のパスワード" required>
+                  <Input name="current" type="password" required autoComplete="current-password" disabled={passwordLocked} />
+                </Field>
+                <div className="@xl:col-span-2">
+                  <Button type="submit" size="sm" disabled={passwordLocked}>ログイン ID を変更する</Button>
+                </div>
+              </form>
+            </>
           )}
         </Card>
       </div>

@@ -179,6 +179,23 @@ const planFile = path.join(out, "carryover-plan.json");
   ok(s2.includes("inq_next001") && s2.includes("sup_new0001") && !s2.includes("inq_prac001"), "期間の指定なし = 期間中のすべて");
   const p3 = await makePlan({ test: testFile, base: baseFile, out: path.join(dir, "plan-only"), only: "Q-2026-0001" });
   ok(p3.plan.groups.filter((g) => g.selected).map((g) => g.id).join() === "c_new0001", "--only は指定した記録のまとまりだけ");
+  // --all (お客様の判断 2026-11-30「A. すべて反映する」): ログイン・閲覧の記録・日時のない行・練習の印も。--settings all = サーバーの記録を除くすべての設定
+  const t4 = structuredClone(test);
+  t4.suppliers.push({ id: "sup_nots001", name: "日時のない取込の行" });
+  t4.auditLogs.push({ id: "log_view1", at: t2, userId: "u_mgr", action: "view", entity: "customer", entityId: "c_old0001", summary: "顧客を閲覧" });
+  const f4 = path.join(testDir, "testweek-db-all.json");
+  fs.writeFileSync(f4, JSON.stringify(t4));
+  const pd = await makePlan({ test: f4, base: baseFile, out: path.join(dir, "plan-default4"), files: path.join(testDir, "uploads") });
+  const gd = (id) => pd.plan.groups.find((g) => g.id === id);
+  ok(!gd("sup_nots001")?.selected && gd("sup_nots001")?.reason.includes("日時") && !gd("log_login")?.selected && !gd("inq_prac001")?.selected, "既定: 日時のない行・ログインの記録・練習は引き継がない");
+  const pa = await makePlan({ test: f4, base: baseFile, out: path.join(dir, "plan-all4"), files: path.join(testDir, "uploads"), all: true, settings: "all", exclude: "INQ-2026-0005" });
+  const ga = (id) => pa.plan.groups.find((g) => g.id === id);
+  ok(ga("sup_nots001")?.selected && ga("log_login")?.selected && ga("inq_prac001")?.selected, "--all: 日時のない行・ログイン・閲覧の記録・練習の印も引き継ぐ");
+  ok(!ga("inq_next001")?.selected && ga("inq_next001")?.reason.includes("除外"), "--all でも --exclude は除く");
+  const ia = (c) => (pa.plan.rows[c]?.upsert ?? []).map((u) => u.id);
+  ok(ia("auditLogs").includes("log_login") && ia("auditLogs").includes("log_view1") && ia("suppliers").includes("sup_nots001"), "--all: 計画の行に入る");
+  ok(ia("settings").join() === "operations" && pa.plan.settings.find((x) => x.id === "knowledge_sync_state")?.selected === false, "--settings all: サーバーの記録 (knowledge_sync_state) を除くすべての設定");
+  ok(pa.plan.options.all === true, "計画に --all を残す");
 }
 {
   const other = path.join(dir, "other-base.ndjson.gz");

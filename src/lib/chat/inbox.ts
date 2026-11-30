@@ -113,7 +113,7 @@ export function chatState(db: Database, user: User, opts: { withLists?: boolean 
     if ((t.assigneeIds ?? []).includes(user.id) && t.taskStatus && t.taskStatus !== "confirmed") continue;
     if (m.at <= (reads.get(`thread:${t.id}`) ?? "")) continue;
     seenThreads.add(t.id);
-    items.push({ key: `tm:${t.id}`, kind: "thread_mention", title: `${nameOf(m.userId)} さんからメンション (社内連絡)`, detail: `${t.title} · ${m.body.replace(/\s+/g, " ").slice(0, 80)}`, fromId: m.userId, at: m.at, href: `/messages/${t.id}` });
+    items.push({ key: `tm:${t.id}`, kind: "thread_mention", title: m.userId === "system" ? "業務システムからのお知らせ (社内連絡)" : `${nameOf(m.userId)} さんからメンション (社内連絡)`, detail: `${t.title} · ${m.body.replace(/\s+/g, " ").slice(0, 80)}`, fromId: m.userId, at: m.at, href: `/messages/${t.id}` });
   }
 
   const rank: Record<InboxItem["kind"], number> = { task: 0, report: 1, important: 2, mention: 3, thread_mention: 3 };

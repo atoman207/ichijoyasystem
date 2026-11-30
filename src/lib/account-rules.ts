@@ -7,14 +7,24 @@ import { DEMO_EMAIL_DOMAIN } from "@/lib/auth/permissions";
  * - 止めないもの: 本人の顔写真、通知の受け取り方、新規登録の申請と、その承認・却下 (2026-11-19: 止めていると申請した社員がいつまでも
  *   ログインできないため。承認・却下できるのは管理者だけ = 2026-11-26)、管理者によるロール・所属・役職の変更 (2026-11-26 お客様のご要望
  *   「管理者は、各従業員の権限を店長や従業員などに変更できるように」。permissions.ts の canChangeUserRole)
- * - 既定で停止。ACCOUNT_EDIT_LOCK=off を設定して再起動すると変更できるようになる
- * 画面のボタンは押すとこの文言を出し (AccountLockButton)、サーバーの処理 (actions/accounts.ts) も同じ文言で断る
+ * - 本人のパスワードの変更・ログイン ID (メールアドレス) の変更も止める (changeOwnPassword・changeOwnLoginId)
+ * - 試験期間の終わり (2026-12-01 0:00 日本時間 = ACCOUNT_LOCK_UNTIL) に自動で解除する (ユーザーの指示 2026-11-30「12/1 0:00 から全社員がパスワードと
+ *   メールアドレスを変更できるように」。期間中にテスト用のデータベースで変えたパスワードは本番に引き継がないため)。
+ *   ACCOUNT_EDIT_LOCK=off でいつでも変更できる・on でいつまでも止める (再起動で反映)
+ * 画面のボタンは押すとこの文言を出し (AccountLockButton)、サーバーの処理 (actions/accounts.ts・auth.ts) も同じ文言で断る
  */
-export const ACCOUNT_LOCK_MESSAGE = "テスト期間中のため、現在はアカウントの情報を変更できません。";
-export const PASSWORD_LOCK_MESSAGE = "テスト期間中のため、現在はパスワードの変更・再設定はできません。";
+export const ACCOUNT_LOCK_MESSAGE = "テスト期間中のため、現在はアカウントの情報を変更できません (12月1日 0:00 から変更できます)。";
+export const PASSWORD_LOCK_MESSAGE = "テスト期間中のため、現在はパスワードの変更・再設定はできません (12月1日 0:00 から変更できます)。";
+export const LOGIN_ID_LOCK_MESSAGE = "テスト期間中のため、現在はログイン ID (メールアドレス) を変更できません (12月1日 0:00 から変更できます)。";
 
-export function accountEditLocked(): boolean {
-  return !/^(off|false|0|no)$/i.test(process.env.ACCOUNT_EDIT_LOCK?.trim() ?? "");
+/** 試験期間の終わり = アカウントの変更の停止を自動で解除する日時 */
+export const ACCOUNT_LOCK_UNTIL = "2026-12-01T00:00:00+09:00";
+
+export function accountEditLocked(now: Date = new Date()): boolean {
+  const v = process.env.ACCOUNT_EDIT_LOCK?.trim() ?? "";
+  if (/^(off|false|0|no)$/i.test(v)) return false;
+  if (/^(on|true|1|yes)$/i.test(v)) return true;
+  return now.getTime() < Date.parse(ACCOUNT_LOCK_UNTIL);
 }
 
 /** 変更履歴に残すパスワードの操作 (credentialStatus がこの文言で判定する。変えるときは両方そろえる) */

@@ -8,7 +8,7 @@ import { headers } from "next/headers";
 import { canResetData, DEMO_EMAIL_DOMAIN } from "@/lib/auth/permissions";
 import { hashPassword, verifyPassword } from "@/lib/auth/password";
 import { hasReviewAccess, REVIEW_ACCOUNTS } from "@/lib/auth/review";
-import { accountEditLocked, loginIdProblem, PASSWORD_AUDIT, PASSWORD_LOCK_MESSAGE, reservedLoginId } from "@/lib/account-rules";
+import { accountEditLocked, LOGIN_ID_LOCK_MESSAGE, loginIdProblem, PASSWORD_AUDIT, PASSWORD_LOCK_MESSAGE, reservedLoginId } from "@/lib/account-rules";
 import { putObject, removeObjects } from "@/lib/storage";
 import { ROLE_LABEL } from "@/lib/constants";
 import type { Role, StoreId, User } from "@/lib/db/types";
@@ -146,6 +146,7 @@ export async function changeOwnPassword(formData: FormData) {
 export async function changeOwnLoginId(formData: FormData) {
   const user = await requireActionUser();
   const back = "/profile";
+  if (accountEditLocked()) fail(back, LOGIN_ID_LOCK_MESSAGE);
   const email = str(formData, "email").toLowerCase();
   const key = `idchange:${user.id}`;
   const min = lockedMinutes(key);

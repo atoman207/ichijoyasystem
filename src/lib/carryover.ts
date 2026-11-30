@@ -4,7 +4,7 @@
  * - 期間の始まりの本番の控え (ndjson.gz の行) とテスト用のデータベースを行ごとに比べ、期間中に増えた・変わった・消えた行を取り出す (diffRows)
  * - ID の参照でつながる行を「まとまり」(お客様 → 問い合わせ → 見積 → 承認・写真・やりとり・変更履歴) に分け、引き継ぐかを決める (groupPlan)
  *   引き継がない: 変更履歴だけ (ログイン・閲覧)・お客様名・件名に「練習」「テスト」・期間外・画面で「引き継がない」にしたもの・--exclude。
- *   画面で「引き継ぐ」にしたもの・--only は練習の印・期間に関係なく引き継ぐ
+ *   画面で「引き継ぐ」にしたもの・--only は練習の印・期間に関係なく引き継ぐ。all (--all) はすべて引き継ぐ (画面の「引き継がない」・--exclude を除く)
  * - 引き継ぐ行が参照する、期間中に増えた行 (新しい仕入先など) は一緒に引き継ぐ (依存)
  * このファイルは Node のスクリプトからも読み込むため、import を使わない (表の定義は引数で受け取る)
  */
@@ -203,6 +203,12 @@ export interface CarryOptions {
   settings?: string[];
   noUsers?: boolean;
   keepPractice?: boolean;
+  /**
+   * すべて引き継ぐ (お客様の判断 2026-11-30「A. すべて反映する」「練習目的で登録したデータはありません」):
+   * 変更履歴だけのまとまり (ログイン・閲覧の記録)・操作の日時が分からない行 (アンケートの過去の集計など)・練習の印のあるまとまりも引き継ぐ。
+   * 画面で「引き継がない」にしたもの・--exclude は除く
+   */
+  all?: boolean;
   /** 画面での判断 (まとまりの ID) */
   review?: { include?: string[]; exclude?: string[] };
 }
@@ -293,13 +299,13 @@ export function groupPlan(tables: CarryTableDef[], diff: CarryDiff, test: Record
     const practice = idxs.some((i) => nodes[i].kind === "add" && PRACTICE.test([nodes[i].row.name, nodes[i].row.contactName, nodes[i].row.title, nodes[i].row.summary].filter(Boolean).join(" ")));
     const decision = rvExclude.has(id) ? "exclude" : rvInclude.has(id) ? "include" : undefined;
     let selected = true, reason = "";
-    if (idxs.every((i) => nodes[i].coll === "auditLogs")) { selected = false; reason = "変更履歴だけ (ログイン・閲覧など)"; }
+    if (!opts.all && idxs.every((i) => nodes[i].coll === "auditLogs")) { selected = false; reason = "変更履歴だけ (ログイン・閲覧など)"; }
     else if (decision === "exclude") { selected = false; reason = "画面で「引き継がない」にした"; }
     else if (only.length && !matches(idxs, only)) { selected = false; reason = "--only の指定にない"; }
     else if (exclude.length && matches(idxs, exclude)) { selected = false; reason = "--exclude で除外"; }
     else if (decision === "include" || matches(idxs, only)) reason = decision === "include" ? "画面で「引き継ぐ」にした" : "";
-    else if (!opts.keepPractice && practice) { selected = false; reason = "名前・件名に「練習」「テスト」(練習の記録)"; }
-    else if (!first && (since || until)) { selected = false; reason = "操作の日時が分からない"; }
+    else if (!opts.keepPractice && !opts.all && practice) { selected = false; reason = "名前・件名に「練習」「テスト」(練習の記録)"; }
+    else if (!first && (since || until) && !opts.all) { selected = false; reason = "操作の日時が分からない"; }
     else if (since && first! < since) { selected = false; reason = `期間より前 (${jst(first)})`; }
     else if (until && first! > until) { selected = false; reason = `期間より後 (${jst(first)})`; }
     groups.push({ id, label: rowLabel(defs, customers, nodes[root]), rootColl: nodes[root].coll, store, first, last, actors: [...actors], counts, idxs, selected, reason, decision, practice, pulled: [] });
@@ -339,11 +345,13 @@ export function groupPlan(tables: CarryTableDef[], diff: CarryDiff, test: Record
     }
   }
   const wantSettings = new Set(opts.settings ?? []);
+  // --settings all = 引き継ぎの判断・サーバーの動きの記録を除くすべての設定と店舗 (期間中に増えた社員は含めない)
+  const allSettings = wantSettings.has("all");
   const settingRows: { coll: string; id: string; row: Row; base: Row | null }[] = [];
   const settingList: CarryGroupPlan["settings"] = [];
   // 期間中に増えた社員 (新規登録の申請) は、設定と同じく指定したものだけ (users:<ID>)
   for (const s of [...special.settings, ...special.users.filter((u) => u.kind === "add")]) {
-    const want = (wantSettings.has(s.row.id) || wantSettings.has(`${s.coll}:${s.row.id}`)) && !RUNTIME_SETTINGS.has(s.row.id);
+    const want = ((allSettings && s.coll !== "users") || wantSettings.has(s.row.id) || wantSettings.has(`${s.coll}:${s.row.id}`)) && !RUNTIME_SETTINGS.has(s.row.id);
     settingList.push({ coll: s.coll, id: s.row.id, kind: s.kind, selected: want, reason: want ? "" : RUNTIME_SETTINGS.has(s.row.id) ? "サーバーの動きの記録・引き継ぎの判断 (引き継がない)" : "指定したものだけ (--settings・画面)" });
     if (want && s.kind !== "del") {
       settingRows.push({ coll: s.coll, id: s.row.id, row: s.row, base: s.base ?? null });

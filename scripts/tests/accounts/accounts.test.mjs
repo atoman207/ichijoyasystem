@@ -19,6 +19,7 @@ const table = await jiti.import(path.join(root, "src/lib/auth/permission-table.t
 const rules = await jiti.import(path.join(root, "src/lib/account-rules.ts"));
 const photos = await jiti.import(path.join(root, "src/lib/avatar-photos.ts"));
 const carry = await jiti.import(path.join(root, "src/lib/carryover.ts"));
+const golive = await jiti.import(path.join(root, "src/lib/golive-notice.ts"));
 
 let pass = 0;
 const fails = [];
@@ -53,14 +54,37 @@ ok(perm.roleStoreProblem("hq_staff", stores.hq) === undefined && perm.roleStoreP
 ok(perm.roleStoreProblem("admin", stores.chuo) === undefined, "管理者は店舗の所属にもできる (社長が店長を兼ねる)");
 ok(perm.roleStoreProblem("store_staff", undefined) !== undefined, "所属がない店舗のロールは不可");
 
-// 4. テスト期間中の停止は既定でオン (ロールの変更は管理者だけ停止の対象外)
+// 4. テスト期間中の停止は既定でオン、12/1 0:00 (日本時間) に自動で解除 (ロールの変更は管理者だけ停止の対象外)
 const saved = process.env.ACCOUNT_EDIT_LOCK;
 delete process.env.ACCOUNT_EDIT_LOCK;
-ok(rules.accountEditLocked() === true, "既定でアカウントの変更を停止");
+ok(rules.accountEditLocked(new Date("2026-11-30T23:59:59+09:00")) === true, "試験期間中 (11/30 23:59:59) はアカウントの変更を停止");
+ok(rules.accountEditLocked(new Date("2026-12-01T00:00:00+09:00")) === false, "12/1 0:00 から変更できる (パスワード・ログイン ID)");
+ok(rules.accountEditLocked(new Date("2027-01-15T10:00:00+09:00")) === false, "そのあとも変更できる");
+ok(rules.ACCOUNT_LOCK_UNTIL === "2026-12-01T00:00:00+09:00", "解除の日時は試験期間の終わり");
 process.env.ACCOUNT_EDIT_LOCK = "off";
-ok(rules.accountEditLocked() === false, "ACCOUNT_EDIT_LOCK=off で解除");
+ok(rules.accountEditLocked(new Date("2026-11-25T10:00:00+09:00")) === false, "ACCOUNT_EDIT_LOCK=off で期間中も解除");
+process.env.ACCOUNT_EDIT_LOCK = "on";
+ok(rules.accountEditLocked(new Date("2026-12-05T10:00:00+09:00")) === true, "ACCOUNT_EDIT_LOCK=on でいつまでも停止");
+ok(/12月1日 0:00/.test(rules.PASSWORD_LOCK_MESSAGE) && /12月1日 0:00/.test(rules.LOGIN_ID_LOCK_MESSAGE), "断りの文に変更できる日時");
 if (saved === undefined) delete process.env.ACCOUNT_EDIT_LOCK;
 else process.env.ACCOUNT_EDIT_LOCK = saved;
+
+// 4b. 本番の運用の開始のお知らせ (12/1 0:00。全社員にメンション・1 回だけ)
+{
+  const users = [
+    { ...admin, id: "u_a" }, { ...manager, id: "u_m" }, { ...staff, id: "u_s" },
+    { ...staff, id: "u_off", active: false },
+    { ...staff, id: "u_demo", email: `demo${perm.DEMO_EMAIL_DOMAIN}` },
+    { ...staff, id: "u_pend", signupStatus: "pending", active: false },
+    { ...staff, id: "u_review_x" },
+  ];
+  const db = { users, threads: [], messages: [] };
+  const r = golive.addGoliveNotice(db, "2026-11-30T15:01:00.000Z");
+  ok(r && r.message.mentions.join() === "u_a,u_m,u_s", "お知らせ: 有効な社員全員にメンション (無効・デモ用・確認用・承認待ちは除く)");
+  ok(r && r.thread.createdBy === "system" && r.thread.kind === "notice" && r.thread.id === golive.GOLIVE_NOTICE_ID, "お知らせ: システムからの社内連絡 (決まった ID)");
+  ok(/パスワード/.test(golive.GOLIVE_NOTICE_BODY) && /ログインID（メールアドレス）/.test(golive.GOLIVE_NOTICE_BODY) && /プロフィール/.test(golive.GOLIVE_NOTICE_BODY), "お知らせ: パスワードとログイン ID (メールアドレス) の変更のしかた");
+  ok(golive.addGoliveNotice(db, "2026-11-30T15:05:00.000Z") === null && db.threads.length === 1 && db.messages.length === 1, "お知らせ: 2 回目は送らない");
+}
 
 // 5. 権限一覧の行
 const rows = table.PERMISSION_TABLE;

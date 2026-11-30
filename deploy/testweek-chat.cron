@@ -1,4 +1,5 @@
 # 一畳屋: 試験期間のチャットを 12/1 に本番へ引き継ぐ (お客様のご指示 2026-11-27。scripts/ops/testweek-chat-carryover.mjs・deploy/README.md)。12/4 以降に消してよい
+# あわせて: テスト用のデータベースの写し (12/1 の引き継ぎ用) と、本番の運用の開始のお知らせ (2026-11-30 のお客様のご要望)
 # 入れ方 (ichijoya のユーザーで。いまの crontab を置き換える = 2026-11-27 の時点では空): crontab deploy/testweek-chat.cron / 確認: crontab -l / 消す: crontab -r
 SHELL=/bin/bash
 # 11/30〜12/1 0:04: テスト用のチャットの写しを残す (期間の終わりの控えを読めないときの予備)
@@ -7,3 +8,8 @@ SHELL=/bin/bash
 0-4 0 1 12 * [ "$(date +\%Y)" = 2026 ] && { cd /srv/ichijoya/current && [ -f scripts/ops/testweek-chat-carryover.mjs ] || cd /home/ichijoya/Documents/ichijoyasistem; } && /usr/bin/node scripts/ops/testweek-chat-carryover.mjs --stage >> /var/log/ichijoya/testweek-chat.log 2>&1
 # 12/1〜12/3: 10 分ごとに引き継ぐ (試験期間の終わりのあと 1 回だけ。済んだら何もしない)
 */10 * 1-3 12 * [ "$(date +\%Y)" = 2026 ] && { cd /srv/ichijoya/current && [ -f scripts/ops/testweek-chat-carryover.mjs ] || cd /home/ichijoya/Documents/ichijoyasistem; } && /usr/bin/node scripts/ops/testweek-chat-carryover.mjs --auto --apply >> /var/log/ichijoya/testweek-chat.log 2>&1
+# 11/30〜12/1 0:10: テスト用のデータベースの写し (end が削除するまでハードリンクで残す。引き継ぎ testweek-carryover.mjs の --test /var/backups/ichijoya/testweek-stage/testweek-db.json)
+* * 30 11 * [ "$(date +\%Y)" = 2026 ] && { cd /srv/ichijoya/current && [ -f scripts/ops/testweek-stage-db.sh ] || cd /home/ichijoya/Documents/ichijoyasistem; } && /bin/bash scripts/ops/testweek-stage-db.sh >> /var/log/ichijoya/testweek-stage.log 2>&1
+0-10 0 1 12 * [ "$(date +\%Y)" = 2026 ] && { cd /srv/ichijoya/current && [ -f scripts/ops/testweek-stage-db.sh ] || cd /home/ichijoya/Documents/ichijoyasistem; } && /bin/bash scripts/ops/testweek-stage-db.sh >> /var/log/ichijoya/testweek-stage.log 2>&1
+# 12/1 0:01: 本番の運用の開始のお知らせ (パスワード・ログイン ID の変更のお願い。全社員にメンション。1 回だけ。scripts/ops/golive-notice.sh)
+1 0 1 12 * [ "$(date +\%Y)" = 2026 ] && { cd /srv/ichijoya/current && [ -f scripts/ops/golive-notice.sh ] || cd /home/ichijoya/Documents/ichijoyasistem; } && /bin/bash scripts/ops/golive-notice.sh >> /var/log/ichijoya/golive-notice.log 2>&1

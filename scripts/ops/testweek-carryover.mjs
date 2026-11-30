@@ -3,7 +3,7 @@
  * 試験期間 (2026-11-23〜11-30) にテスト用のデータベースへ登録したデータを、本番のデータベースへ引き継ぐ
  * ------------------------------------------------------------
  *   node scripts/ops/testweek-carryover.mjs plan  [--since 2026-11-23] [--until 2026-11-23] [--exclude <番号・ID,...>] [--only <番号・ID,...>]
- *                                                 [--settings <設定の ID,...>] [--no-users] [--test <テスト用のデータベース>] [--base <期間の始まりの控え>] [--out <出力先>]
+ *                                                 [--settings <設定の ID,...> | all] [--all] [--no-users] [--test <テスト用のデータベース>] [--base <期間の始まりの控え>] [--out <出力先>]
  *   node scripts/ops/testweek-carryover.mjs check --plan <出力先>/carryover-plan.json          … 本番のデータベースと突き合わせる (読むだけ)
  *   node scripts/ops/testweek-carryover.mjs apply --plan <出力先>/carryover-plan.json [--yes]   … 書く (--yes がなければ最後に取り消す = 予行)
  *   node scripts/ops/testweek-carryover.mjs apply --plan ... --target json:<file> --files-dest <dir> [--yes]   … JSON のデータベースに書く (試しのサーバー・確認用)
@@ -18,6 +18,8 @@
  *    - 社員のパスワード・顔写真・通知先の変更は既定で引き継ぐ (--no-users で引き継がない)。社員のほかの項目は引き継がない
  *    - 設定 (settings)・店舗 (stores) の変更は --settings で ID を指定したものだけ
  *    - お客様名・件名・要約に「練習」「テスト」とある まとまりは練習として引き継がない (--keep-practice で引き継ぐ。--only で指定したものは引き継ぐ)
+ *    - --all: すべて引き継ぐ (変更履歴だけのまとまり・操作の日時が分からない行・練習の印も。--exclude と画面の「引き継がない」は除く)。
+ *      --settings all: 引き継ぎの判断・サーバーの動きの記録を除くすべての設定と店舗 (お客様の判断 2026-11-30「A. すべて反映する」「すべての設定を引き継いで」)
  * 2. check / apply: 本番のデータベース (.env.local の SUPABASE_DB_PASSWORD か SUPABASE_DB_URL。db:migrate と同じ接続) に
  *    1 つのトランザクションで、行を読む (for update) → 期間中に本番の側が変わった行・番号の重複・ファイルの重複があれば中止 →
  *    追加・更新・削除 → 書いた行を読み直して計画と照合 → 変更の記録 (record_changes。動いているサーバーは変わった行だけを取り直す) → commit。
@@ -56,7 +58,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const s = argv[i];
     if (!s.startsWith("--")) a._.push(s);
-    else if (["--yes", "--no-users", "--json", "--quiet", "--keep-practice", "--ignore-review"].includes(s)) a[s.slice(2)] = true;
+    else if (["--yes", "--no-users", "--json", "--quiet", "--keep-practice", "--ignore-review", "--all"].includes(s)) a[s.slice(2)] = true;
     else a[s.slice(2)] = argv[++i];
   }
   return a;
@@ -123,7 +125,7 @@ export async function makePlan(opts) {
   const until = parseWhen(opts.until ?? review.until, true);
   const wantSettings = [...new Set([...list(opts.settings), ...review.settings])];
   const diff = await diffRows(TABLES, lines, test);
-  const g = groupPlan(TABLES, diff, test, { since, until, exclude: list(opts.exclude), only: list(opts.only), settings: wantSettings, noUsers: Boolean(opts["no-users"]), keepPractice: Boolean(opts["keep-practice"]), review });
+  const g = groupPlan(TABLES, diff, test, { since, until, exclude: list(opts.exclude), only: list(opts.only), settings: wantSettings, noUsers: Boolean(opts["no-users"]), keepPractice: Boolean(opts["keep-practice"]), all: Boolean(opts.all), review });
   const files = [];
   for (const s of g.fileCandidates) {
     const p = path.join(filesFrom, s);
@@ -139,7 +141,7 @@ export async function makePlan(opts) {
     test: { path: testFile, sha256: testSha, files: filesFrom, copiedAt: meta.copiedAt ?? null },
     base: { path: baseFile, savedAt: head.savedAt, revision: head.revision },
     window: { since, until },
-    options: { exclude: list(opts.exclude), only: list(opts.only), settings: wantSettings, users: !opts["no-users"] },
+    options: { exclude: list(opts.exclude), only: list(opts.only), settings: wantSettings, users: !opts["no-users"], all: Boolean(opts.all) },
     review: { include: review.include.length, exclude: review.exclude.length, decidedAt: review.decidedAt ?? null, decidedBy: review.decidedBy ? ((test.users ?? []).find((u) => u.id === review.decidedBy)?.name ?? review.decidedBy) : null },
     groups: g.groups.map(({ idxs: _i, ...x }) => x),
     settings: g.settings,
@@ -155,7 +157,7 @@ export async function makePlan(opts) {
 
 // ---------------------------------------------------------------- 書き込み先 (本番の PostgreSQL / JSON)
 
-async function pgTarget() {
+export async function pgTarget() {
   const { loadEnv } = await import("../import/env.mjs");
   const { connectDatabase, mask } = await import("../import/db-connect.mjs");
   loadEnv(ROOT);
@@ -170,6 +172,11 @@ async function pgTarget() {
   };
   return {
     label: "本番のデータベース",
+    /** 表のすべての行 (読み取りだけ。scripts/ops/revert-prod-sheet-import.mjs) */
+    async all(def) {
+      const r = await client.query(`select to_jsonb(t) as j from ${def.table} t`);
+      return r.rows.map(({ j }) => fromJsonb(def, j));
+    },
     async get(def, ids) {
       const out = new Map();
       for (let i = 0; i < ids.length; i += 500) {
@@ -229,11 +236,14 @@ async function pgTarget() {
   };
 }
 
-function jsonTarget(file) {
+export function jsonTarget(file) {
   const db = JSON.parse(fs.readFileSync(file, "utf8"));
   const coll = (def) => (db[def.collection] ??= []);
   return {
     label: `JSON のデータベース (${file})`,
+    async all(def) {
+      return structuredClone(coll(def));
+    },
     async get(def, ids) {
       const want = new Set(ids);
       return new Map(coll(def).filter((r) => want.has(r.id)).map((r) => [r.id, r]));

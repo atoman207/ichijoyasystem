@@ -128,9 +128,10 @@ export function approvalResultNotices(db: Database, a: Approval, href: string): 
   );
 }
 
-export function mentionNotices(db: Database, t: Thread, m: Message): Outgoing[] {
+/** intro: 書き出しの文 (既定は「○○ さんからメンションがありました。」。システムからのお知らせ = golive-notice.ts) */
+export function mentionNotices(db: Database, t: Thread, m: Message, intro?: string): Outgoing[] {
   const users = db.users.filter((u) => m.mentions.includes(u.id) && u.id !== m.userId);
-  return build(db, "mention", users, `社内連絡: ${t.title}`, `${nameOf(db, m.userId)} さんからメンションがありました。\n\n${m.body.slice(0, 1000)}`, `/messages/${t.id}`, { relatedType: "thread", relatedId: t.id });
+  return build(db, "mention", users, `社内連絡: ${t.title}`, `${intro ?? `${nameOf(db, m.userId)} さんからメンションがありました。`}\n\n${m.body.slice(0, 1000)}`, `/messages/${t.id}`, { relatedType: "thread", relatedId: t.id });
 }
 
 /** 業務依頼の通知: 依頼・差し戻しは担当者へ、確認・報告は依頼者へ、完了は担当者へ */
