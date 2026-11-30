@@ -295,6 +295,8 @@ section("メールの受信 (mail.ts。偽物の IMAP サーバー)");
   ];
   const commands = [];
   let uidValidity = 777;
+  /** Xserver のように、読み取り専用で開いたときに UIDNEXT を返さないサーバー */
+  let omitUidNext = false;
   const server = net.createServer((sock) => {
     let buf = "";
     let selected = false;
@@ -317,7 +319,10 @@ section("メールの受信 (mail.ts。偽物の IMAP サーバー)");
         else if (cmd === "EXAMINE" || cmd === "SELECT") {
           selected = true;
           const max = Math.max(0, ...messages.map((x) => x.uid));
-          send(`* FLAGS (\\Seen \\Answered)\r\n* ${messages.length} EXISTS\r\n* 0 RECENT\r\n* OK [UIDVALIDITY ${uidValidity}] ok\r\n* OK [UIDNEXT ${max + 1}] ok\r\n${tag} OK [${cmd === "EXAMINE" ? "READ-ONLY" : "READ-WRITE"}] done\r\n`);
+          send(`* FLAGS (\\Seen \\Answered)\r\n* ${messages.length} EXISTS\r\n* 0 RECENT\r\n* OK [UIDVALIDITY ${uidValidity}] ok\r\n${omitUidNext ? "" : `* OK [UIDNEXT ${max + 1}] ok\r\n`}${tag} OK [${cmd === "EXAMINE" ? "READ-ONLY" : "READ-WRITE"}] done\r\n`);
+        } else if (cmd === "STATUS") {
+          const max = Math.max(0, ...messages.map((x) => x.uid));
+          send(`* STATUS INBOX (MESSAGES ${messages.length} UIDNEXT ${max + 1} UIDVALIDITY ${uidValidity})\r\n${tag} OK done\r\n`);
         } else if (cmd === "UID" && /^SEARCH/i.test(args)) {
           const um = args.match(/UID (\d+):\*/i);
           const found = um ? messages.filter((x) => x.uid >= Number(um[1])) : messages;
@@ -390,6 +395,14 @@ section("メールの受信 (mail.ts。偽物の IMAP サーバー)");
   uidValidity = 888;
   r = await M.pollInboundMail({ force: true });
   ok(r.ok && r.baseline, "UIDVALIDITY が変わったら起点を作り直す");
+
+  // Xserver のように EXAMINE で UIDNEXT を返さないサーバー: STATUS の値で読んだところを残す (2026-12-01 の本番)
+  omitUidNext = true;
+  r = await M.pollInboundMail({ force: true });
+  ok(r.ok && typeof F.inboundMailState(db()).lastUid === "number" && commands.some((c) => c.startsWith("STATUS")), `UIDNEXT を返さないサーバーでも読んだところ (lastUid) を残す (${F.inboundMailState(db()).lastUid})`);
+  r = await M.pollInboundMail({ force: true });
+  ok(r.ok && !r.baseline, "次の回は「最初の 1 回」を繰り返さない");
+  omitUidNext = false;
 
   process.env.INBOUND_MAIL_PASSWORD = "wrong";
   r = await M.pollInboundMail({ force: true });

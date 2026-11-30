@@ -156,6 +156,9 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
   const client = new ImapFlow({ host: cfg.host, port: cfg.port, secure: cfg.secure, auth: { user: cfg.user, pass: cfg.pass }, logger: false, disableAutoIdle: true, connectionTimeout: 15_000, greetingTimeout: 15_000, socketTimeout: 45_000 });
   try {
     await client.connect();
+    // Xserver のメールサーバーは読み取り専用で開いたとき (EXAMINE) に次の UID (UIDNEXT) を返さないため、STATUS でも聞いておく
+    // (返さないまま進めると、読んだところ (lastUid) が残らず、毎回「最初の 1 回」になっていた。2026-12-01 の本番で分かった)
+    const stat = await client.status(cfg.mailbox, { uidNext: true }).catch(() => undefined);
     const lock = await client.getMailboxLock(cfg.mailbox, { readOnly: true });
     let recorded = 0;
     let baseline = false;
@@ -164,7 +167,9 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
       const box = client.mailbox;
       if (!box) throw new Error("メールボックスを開けませんでした");
       const uidValidity = String(box.uidValidity);
-      const top = Math.max(0, box.uidNext - 1);
+      const uidNext = Number.isFinite(box.uidNext) ? box.uidNext : Number(stat ? stat.uidNext : undefined);
+      if (!Number.isFinite(uidNext)) throw new Error("メールボックスの次の番号 (UIDNEXT) を取得できませんでした");
+      const top = Math.max(0, uidNext - 1);
       let uids: number[];
       if (st.uidValidity !== uidValidity || typeof st.lastUid !== "number") {
         // 最初の 1 回 (または起点の作り直し): 直近 24 時間の 20 通まで
