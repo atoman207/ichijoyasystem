@@ -51,7 +51,7 @@ const sum = (rows, f) => rows.reduce((n, r) => n + (Number(f(r)) || 0), 0);
 const month = (d) => String(d ?? "").slice(0, 7);
 
 /** 業務の数字 (画面・お客様に見せる単位で) */
-export function figures(db) {
+export function figures(db, monthsWanted) {
   const live = (rows) => rows.filter((r) => !r.deleted);
   const inq = (db.inquiries ?? []).filter((i) => !i.deleted);
   const orders = live(db.orders ?? []).filter((o) => o.status !== "cancelled");
@@ -71,7 +71,7 @@ export function figures(db) {
     ["仕入", `${(db.purchases ?? []).length} 件 / ${yen(sum(db.purchases ?? [], (p) => p.amount))}`],
     ["予定表 (すべて)", `${ev.length} 件`],
   ];
-  const months = [...new Set(ev.map((e) => month(e.date)).filter((m) => m >= "2026-11"))].sort().slice(0, 4);
+  const months = monthsWanted ?? [...new Set(ev.map((e) => month(e.date)).filter((m) => m >= "2026-11"))].sort().slice(0, 4);
   for (const m of months) out.push([`予定表 ${m}`, `${ev.filter((e) => month(e.date) === m).length} 件`]);
   out.push(["写真・資料 (添付)", `${(db.attachments ?? []).length} 件`]);
   out.push(["承認", `${(db.approvals ?? []).length} 件`]);
@@ -139,7 +139,11 @@ export async function runVerify(opts) {
   }
   // 業務の数字は、本番にだけある行 (--prod-only) を除いて比べる
   const prodFig = Object.fromEntries(Object.entries(prodDb).map(([c, rows]) => [c, rows.filter((r) => !prodOnly.some((x) => `${c}:${r.id}`.startsWith(x)))]));
-  const ft = figures(test), fp = figures(prodFig);
+  // 予定表の月は両方の月を合わせて (行は項目の名前で並べる)
+  const monthsOf = (db) => (db.schedule ?? []).map((e) => month(e.date)).filter((m) => m >= "2026-11");
+  const months = [...new Set([...monthsOf(test), ...monthsOf(prodFig)])].sort().slice(0, 6);
+  const ft = figures(test, months), fpMap = new Map(figures(prodFig, months));
+  const fp = ft.map(([k]) => [k, fpMap.get(k)]);
   const result = { at: new Date().toISOString(), test: opts.test, target: target.label, ok: unexplained === 0, unexplained, tables: tables.filter((r) => r.diff.length || r.expected.length || r.test || r.prod).map((r) => ({ ...r, diff: r.diff.slice(0, 30), diffCount: r.diff.length, expected: r.expected.slice(0, 30), expectedCount: r.expected.length })), figures: ft.map(([k, v], i) => ({ item: k, test: v, prod: fp[i]?.[1], same: v === fp[i]?.[1] })) };
   if (opts.out) {
     fs.mkdirSync(opts.out, { recursive: true, mode: 0o700 });
