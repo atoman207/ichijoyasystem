@@ -199,7 +199,7 @@ export async function analyzeAndLink(faxId: string, userId = "system"): Promise<
   });
   // AI が見積書と判定した業務の FAX は「届いた見積書」にも入れる (協力業者様の見積書を原価・粗利の計算に読み取るため。ファイルは FAX のものを使う)
   if (res && res.fileKey && isFaxQuote(res.ai)) {
-    await intakeQuote({ via: "fax", sourceKey: `fax_${res.id}`, receivedAt: res.createdAt ?? nowIso(), from: res.remoteName || fmtFax(res.remoteNumber) || "FAX", fromDetail: `FAX ${res.number}`, supplierId: res.supplierId, caseHint: res.orderIds[0], storeId: res.storeId, subject: res.ai?.documentType, body: res.ai?.summary, files: [], stored: [{ name: res.fileName, key: res.fileKey, contentType: res.contentType, size: res.size ?? bytes.length }] }).catch((err) => console.warn("[fax] quote intake failed:", res.id, (err as Error).message));
+    await intakeQuote({ via: "fax", sourceKey: `fax_${res.id}`, receivedAt: res.createdAt ?? nowIso(), from: res.remoteName || fmtFax(res.remoteNumber) || "FAX", fromDetail: `FAX ${res.number}`, supplierId: res.supplierId, ...(normFax(res.remoteNumber ?? "") ? { senderKey: `f:${normFax(res.remoteNumber ?? "")}` } : {}), caseHint: res.orderIds[0], storeId: res.storeId, subject: res.ai?.documentType, body: res.ai?.summary, files: [], stored: [{ name: res.fileName, key: res.fileKey, contentType: res.contentType, size: res.size ?? bytes.length }] }).catch((err) => console.warn("[fax] quote intake failed:", res.id, (err as Error).message));
   }
   return res;
 }

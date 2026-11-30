@@ -81,6 +81,11 @@ interface FeedValue {
 export interface InboundSettings {
   /** 会社のメールボックス (IMAP) の受信を通知する (既定はオフ。管理者が 設定 → 外部連携・AI でオンにする) */
   mailEnabled?: boolean;
+  /**
+   * 会社のメールに届いた協力業者様の見積書 (添付の PDF・写真) を「届いた見積書」に取り込む (オプション機能「AI によるリフォーム見積の作成」のご契約 2026-11-30)。
+   * 既定はオン (false で止める)。メールの受信の通知 (mailEnabled) がオフでも、見積書のメールだけを読み取り専用で確かめる
+   */
+  quoteMail?: boolean;
   /** Slack のチャンネル → 知らせる店舗 (決めていないチャンネルは本部・管理者だけ) */
   slackStores?: Record<string, StoreId>;
 }
@@ -122,6 +127,9 @@ export function slackNames(db: Pick<Database, "settings">): { users: Record<stri
 export function slackSeenChannels(db: Pick<Database, "settings">): Record<string, SlackSeenChannel> {
   return feedValue(db).slackChannels ?? {};
 }
+
+/** 届いた見積書のメールの取り込みが動いているか (既定はオン) */
+export const quoteMailOn = (set: InboundSettings): boolean => set.quoteMail !== false;
 
 export function inboundSettings(db: Pick<Database, "settings">): InboundSettings {
   const v = (db.settings ?? []).find((s) => s.id === INBOUND_SETTINGS_ID)?.value;

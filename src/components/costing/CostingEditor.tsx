@@ -5,9 +5,9 @@ import Link from "@/components/ui/Link";
 import { Badge, Card, CardHeader, Note, buttonClass } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import { applyOps, computeCosting, itemFromLines, pct, WEIGHT_LABEL, WEIGHTS, type CostingConfig, type CostingDiff, type CostingState, type CostItem, type CostLine, type CostOp, type CostWeight } from "@/lib/costing/calc";
-import { sourceCheck } from "@/lib/costing/read";
+import { sourceCheck, sourceNeedsConfirm } from "@/lib/costing/read";
 import type { CostingSheetView } from "@/lib/costing/view";
-import { planCostingChat, readCostingFiles, restoreCostingVersion, saveCosting } from "@/lib/actions/costing";
+import { confirmCostingSource, planCostingChat, readCostingFiles, restoreCostingVersion, saveCosting } from "@/lib/actions/costing";
 import { QuoteFileViewer, type ViewerFile } from "./QuoteFileViewer";
 
 /**
@@ -153,6 +153,19 @@ export function CostingEditor({ initial, cfg, caseFiles, canEdit }: { initial: C
     });
   };
 
+  /** 元の見積書と見比べて確かめた (合計が合わない・要確認の行がある見積は、確かめるまで見積書に反映できない) */
+  const confirmSource = (sourceId: string, undo = false) =>
+    start(async () => {
+      if (dirty) {
+        const sv = await saveCosting(view.id, st, "保存 (確かめる前)", { title });
+        if (!sv.ok) return void toast.error(sv.error ?? "保存できませんでした。");
+      }
+      const res = await confirmCostingSource(view.id, sourceId, undo);
+      if (!res.ok || !res.data) return void toast.error(res.error ?? "記録できませんでした。");
+      adopt(res.data);
+      toast.success(undo ? "「確かめました」を取り消しました。" : "確かめたことを記録しました。");
+    });
+
   const linesBySource = (sid?: string) => st.lines.filter((l) => (sid ? l.sourceId === sid : !l.sourceId));
   /** 元の見積書と並べて見比べる見積 */
   const [sideBy, setSideBy] = useState<string | null>(null);
@@ -244,6 +257,29 @@ export function CostingEditor({ initial, cfg, caseFiles, canEdit }: { initial: C
                     </button>
                   )}
                 </div>
+                {(src.confirmedAt || sourceNeedsConfirm(src, st.lines)) && (
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-xs" data-testid="costing-source-confirm">
+                    {src.confirmedAt ? (
+                      <>
+                        <Badge tone="good">確認済み {view.confirmers[src.confirmedBy ?? ""] ?? ""} {src.confirmedAt.slice(5, 16).replace("-", "/").replace("T", " ")}</Badge>
+                        {canEdit && (
+                          <button type="button" className="text-ink-3 hover:underline" disabled={pending} onClick={() => confirmSource(src.id, true)}>
+                            取り消す
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-critical">見積書に反映する前に、元の見積書と見比べて確かめてください (合計が合わない・要確認の行があります)。</span>
+                        {canEdit && (
+                          <button type="button" className={buttonClass("secondary", "sm")} disabled={pending} onClick={() => confirmSource(src.id)} data-testid="costing-source-confirm-btn">
+                            元の見積書と見比べて確かめました
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
                 {src.warnings.length > 0 && (
                   <ul className="mt-1 text-xs text-warn">
                     {src.warnings.map((w) => (

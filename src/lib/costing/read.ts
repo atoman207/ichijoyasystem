@@ -22,7 +22,22 @@ export interface RawContractorQuote {
   subtotalExTax?: number | null;
   tax?: number | null;
   totalInclTax?: number | null;
+  /** 見積書に「合計」と書かれた金額 (税抜・税込の区別が書かれていないとき) */
+  writtenTotal?: number | null;
   warnings?: string[];
+  /** 同じファイルに入っていたほかの見積書 (別々の業者の見積を 1 つの PDF にスキャンしたときなど)。見積書ごとに別の「読み取った見積」にする */
+  others?: RawContractorQuote[];
+}
+
+/** 読み取りに入っている見積書をすべて (1 つ目 + others) */
+export function quotesOf(raw: RawContractorQuote): RawContractorQuote[] {
+  const { others, ...first } = raw;
+  const rest = Array.isArray(others) ? others.filter((x) => x && typeof x === "object").map((x) => {
+    const y = { ...x };
+    delete y.others;
+    return y;
+  }) : [];
+  return [first, ...rest];
 }
 
 const n = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
@@ -61,7 +76,17 @@ export function normalizeContractorQuote(raw: RawContractorQuote, ids: { source:
   const sub = n(raw.subtotalExTax);
   const tax = n(raw.tax);
   const total = n(raw.totalInclTax);
-  const statedExTax = sub ?? (total !== undefined && tax !== undefined ? total - tax : total !== undefined && included ? Math.round(total / 1.1) : total !== undefined && raw.taxBasis === "excluded" && tax === undefined ? total : undefined);
+  let statedExTax = sub ?? (total !== undefined && tax !== undefined ? total - tax : total !== undefined && included ? Math.round(total / 1.1) : total !== undefined && raw.taxBasis === "excluded" && tax === undefined ? total : undefined);
+  // 税抜・税込の区別が書かれていない「合計」: 明細の合計と同じなら、消費税の行のない税抜の合計として照らし合わせる
+  const written = n(raw.writtenTotal);
+  let writtenUsed = false;
+  if (statedExTax === undefined && written !== undefined && tax === undefined && !included) {
+    const sumNow = lines.reduce((a, l) => a + l.amount, 0);
+    if (Math.abs(sumNow - written) <= Math.max(2, lines.length)) {
+      statedExTax = written;
+      writtenUsed = true;
+    }
+  }
   if (!lines.length && statedExTax !== undefined) {
     lines.push({ id: ids.line(0), sourceId: ids.source, vendor, name: s(raw.title, 100) || "工事一式", qty: 1, unit: "式", amount: statedExTax, check: true });
     warnings.push("明細が読み取れなかったため、合計を 1 行にしました。内訳書があれば一緒に読み取ってください。");
@@ -73,7 +98,8 @@ export function normalizeContractorQuote(raw: RawContractorQuote, ids: { source:
     warnings.push("見積書の合計が読み取れなかったため、明細の合計を確かめられませんでした。");
   }
   if (included) warnings.push("税込で書かれた見積のため、金額を税抜 (÷ 1.1) に直しました。");
-  if (raw.taxBasis !== "included" && raw.taxBasis !== "excluded") warnings.push("税抜か税込か分からなかったため、税抜として扱いました。");
+  if (writtenUsed) warnings.push(`見積書の合計 ${yen(written!)} に税抜・税込の区別が書かれていませんが、消費税の行がなく明細の合計と同じため、税抜の合計として扱いました (表紙などで確かめてください)。`);
+  else if (raw.taxBasis !== "included" && raw.taxBasis !== "excluded") warnings.push("税抜か税込か分からなかったため、税抜として扱いました。");
   return {
     source: {
       id: ids.source,
@@ -100,4 +126,18 @@ export function sourceCheck(src: CostSource, lines: CostLine[]): { sum: number; 
   if (src.statedExTax === undefined) return { sum, ok: false };
   const diff = sum - src.statedExTax;
   return { sum, diff, ok: Math.abs(diff) <= 2 };
+}
+
+/**
+ * 担当者の確かめが要る読み取り (第 1 段階 (2)「担当者が確認してから使う流れ」):
+ * 明細の合計と見積書の合計が合わない・合計が読めなかった・要確認の行がある見積で、まだ確かめていないもの
+ */
+export function sourceNeedsConfirm(src: CostSource, lines: CostLine[]): boolean {
+  if (src.confirmedAt) return false;
+  return !sourceCheck(src, lines).ok || lines.some((l) => l.sourceId === src.id && l.check);
+}
+
+/** 見積書に反映する前に確かめが要る読み取り */
+export function unconfirmedSources(state: { sources: CostSource[]; lines: CostLine[] }): CostSource[] {
+  return state.sources.filter((x) => sourceNeedsConfirm(x, state.lines));
 }

@@ -9,6 +9,7 @@ import { canViewAttachment } from "@/lib/attachments";
 import { actualMargin, costingConfig, sheetOf } from "@/lib/costing/store";
 import { sheetView } from "@/lib/costing/view";
 import { pct } from "@/lib/costing/calc";
+import { unconfirmedSources } from "@/lib/costing/read";
 import { deleteCosting, reflectCosting } from "@/lib/actions/costing";
 import { Badge, Card, CardHeader, Note, PageHeader, StoreTag, buttonClass } from "@/components/ui";
 import { PendingButton } from "@/components/ui/PendingButton";
@@ -98,6 +99,11 @@ export default async function CostingPage({ params }: { params: Promise<{ id: st
             </fieldset>
           )}
           {view.quoteId && !view.quoteEditable && <p className="text-xs text-ink-3">見積書 {view.quoteNumber} は今は直せない状態 (承認待ち・変更の申請中など) のため、反映すると別の見積書を作ります。</p>}
+          {unconfirmedSources(view.state).length > 0 && (
+            <p className="text-xs text-critical" data-testid="costing-reflect-unconfirmed">
+              読み取った見積書のうち、まだ確かめていないものがあります ({unconfirmedSources(view.state).map((x) => x.vendor || "協力業者").join("・")})。上の「① 協力業者様の見積」で元の見積書と見比べ、「確かめました」を押してから反映してください。
+            </p>
+          )}
           <div className="flex flex-wrap gap-2">
             <PendingButton type="submit" name="intent" value="save" className={buttonClass("primary", "sm")}>見積書に反映 (下書き)</PendingButton>
             {!(view.quoteId && view.quoteEditable) && <PendingButton type="submit" name="intent" value="submit" className={buttonClass("secondary", "sm")}>見積書を作成して承認を申請</PendingButton>}

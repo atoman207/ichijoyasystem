@@ -12,6 +12,7 @@ import { putObject, readObject } from "@/lib/storage";
 import { withAiContext } from "@/lib/ai/usage";
 import type { ContractorFile } from "@/lib/ai/contractor-quote";
 import { appendRead, readWithAi } from "@/lib/costing/apply-read";
+import { unconfirmedSources } from "@/lib/costing/read";
 import { planInstruction } from "@/lib/costing/chat";
 import { applyOps, cleanConfig, cleanState, computeCosting, diffCosting, emptyState, opLabel, quoteLines, type CostingDiff, type CostingState } from "@/lib/costing/calc";
 import { COSTING_CONFIG_ID, costingConfig, putSheet, removeSheet, sheetOf, type CostingSheet } from "@/lib/costing/store";
@@ -164,6 +165,38 @@ export async function planCostingChat(id: string, text: string, rawState: unknow
   return { ok: true, data: { reply: plan.reply, ops: plan.ops.map((o) => opLabel(o, names)), errors: applied.errors, state: applied.state, diff, via: plan.via } };
 }
 
+/**
+ * 読み取った見積を、担当者が元の見積書と見比べて確かめた (合計が合わない・要確認の行がある見積は、確かめるまで見積書に反映できない)。
+ * 確かめた人・日時は計算の記録に残し、版にも残る。undo = true で取り消す
+ */
+export async function confirmCostingSource(id: string, sourceId: string, undo = false): Promise<CostingResultOf<CostingSheetView>> {
+  const user = await requireActionUser();
+  let error = "";
+  let view: CostingSheetView | undefined;
+  await mutate((db) => {
+    const s = guard(db, user, id);
+    if (typeof s === "string") {
+      error = s;
+      return;
+    }
+    const src = s.state.sources.find((x) => x.id === sourceId);
+    if (!src) {
+      error = "読み取った見積書が見つかりません。";
+      return;
+    }
+    if (undo) {
+      delete src.confirmedAt;
+      delete src.confirmedBy;
+    } else {
+      src.confirmedAt = nowIso();
+      src.confirmedBy = user.id;
+    }
+    putSheet(db, s, user.id, nowIso(), undo ? `${src.vendor || "協力業者"} の見積の「確かめました」を取り消し` : `${src.vendor || "協力業者"} の見積を元の見積書と見比べて確かめました`);
+    view = sheetView(db, s);
+  });
+  return error ? { ok: false, error } : { ok: true, data: view };
+}
+
 /** 前の版に戻す (戻したことも版として残る) */
 export async function restoreCostingVersion(id: string, index: number): Promise<CostingResultOf<CostingSheetView>> {
   const user = await requireActionUser();
@@ -260,6 +293,8 @@ export async function reflectCosting(id: string, formData: FormData) {
   if (!items.length) fail(back, "見積の項目がありません。");
   if (r.unassigned.length) fail(back, "見積の項目にまとめていない原価の行があります。項目にまとめるか、行を削除してから反映してください。");
   if (r.items.some((i) => i.unitEx < 0)) fail(back, "単価がマイナスの項目があります。");
+  const unchecked = unconfirmedSources(s.state);
+  if (unchecked.length) fail(back, `読み取った見積書のうち、合計が合わない・要確認の行がある見積があります (${unchecked.map((x) => x.vendor || "協力業者").join("・")})。元の見積書と見比べて直し、「確かめました」を押してから反映してください。`);
   const title = (str(formData, "title") || s.title).slice(0, 120);
   const fd = new FormData();
   fd.set("items", JSON.stringify(items));

@@ -169,7 +169,7 @@ export async function saveLineQuotes(jobs: LineQuoteJob[]): Promise<void> {
       console.warn("[line] quote download failed:", job.messageId, got.error);
       continue;
     }
-    await intakeQuote({ via: "line", sourceKey: `line_${job.messageId}`, receivedAt: job.at, from: job.from, fromDetail: job.fromDetail, supplierId: job.supplierId, caseHint: job.caseHint, storeId: job.storeId, subject: job.fileName, files: [{ name: job.fileName, bytes: got.bytes }] }).catch((err) => console.warn("[line] quote intake failed:", job.messageId, (err as Error).message));
+    await intakeQuote({ via: "line", sourceKey: `line_${job.messageId}`, receivedAt: job.at, from: job.from, fromDetail: job.fromDetail, supplierId: job.supplierId, caseHint: job.caseHint, storeId: job.storeId, senderKey: job.senderKey, subject: job.fileName, files: [{ name: job.fileName, bytes: got.bytes }] }).catch((err) => console.warn("[line] quote intake failed:", job.messageId, (err as Error).message));
   }
 }
 

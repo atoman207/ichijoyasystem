@@ -13,7 +13,7 @@ import type { ContractorFile } from "@/lib/ai/contractor-quote";
 import { appendRead, readWithAi } from "@/lib/costing/apply-read";
 import { emptyState } from "@/lib/costing/calc";
 import { costingConfig, putSheet, sheetOf, sheetsOf, type CostingSheet } from "@/lib/costing/store";
-import { canSeeInboxItem, inboxCandidates, inboxItem, inboxStoreOf, putInboxItem, type InboxItem } from "@/lib/costing/inbox";
+import { canSeeInboxItem, inboxItem, inboxStoreOf, putInboxItem, readCandidates, type InboxItem } from "@/lib/costing/inbox";
 import { intakeQuote, INBOX_FILE_MAX } from "@/lib/costing/inbox-intake";
 
 /**
@@ -52,7 +52,8 @@ export async function uploadInboxFiles(formData: FormData) {
     files.push({ name: f.name, bytes: Buffer.from(await f.arrayBuffer()) });
   }
   const from = str(formData, "from") || "画面から追加";
-  const r = await intakeQuote({ via: "upload", sourceKey: `upload_${newId("u")}`, receivedAt: nowIso(), from, fromDetail: user.name, subject: str(formData, "memo") || undefined, files, storeId: user.storeId, createdBy: user.id });
+  const vendorKey = str(formData, "from").normalize("NFKC").replace(/[\s　]+/g, "").replace(/^(株式会社|有限会社|\(株\)|\(有\))|(株式会社|有限会社|\(株\)|\(有\))$/g, "");
+  const r = await intakeQuote({ via: "upload", sourceKey: `upload_${newId("u")}`, receivedAt: nowIso(), from, fromDetail: user.name, subject: str(formData, "memo") || undefined, files, storeId: user.storeId, createdBy: user.id, ...(vendorKey ? { senderKey: `n:${vendorKey}` } : {}) });
   if (!r.id) fail(BACK, `取り込めませんでした: ${r.skipped.join(" / ")}`);
   revalidatePath("/quotes/costing");
   redirect(withMsg(`${BACK}#${r.id}`, `見積書を追加しました${r.skipped.length ? ` (取り込めなかったファイル: ${r.skipped.join(" / ")})` : ""}。案件を選んで読み取ってください。`));
@@ -72,7 +73,7 @@ export async function aiReadInbox(id: string) {
     if (!cur) return;
     const at = nowIso();
     cur.read = read.data ? { data: read.data, ai: read.ai, at } : { data: {}, at, error: read.error };
-    const cands = inboxCandidates(db, { text: cur.text ?? "", clientName: read.data?.clientName, siteAddress: read.data?.siteAddress, supplierId: cur.supplierId, caseHint: cur.caseHint }, toDateKey(new Date()));
+    const cands = readCandidates(db, cur, read.data, toDateKey(new Date()));
     cur.candidates = cands;
     if (cur.storeId === "hq") cur.storeId = inboxStoreOf(db, cands, "hq");
     found = cands.length;

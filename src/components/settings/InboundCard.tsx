@@ -1,8 +1,8 @@
 import type { Database } from "@/lib/db/types";
-import { inboundItems, inboundMailState, inboundSettings, slackSeenChannels } from "@/lib/inbound/feed";
+import { inboundItems, inboundMailState, inboundSettings, quoteMailOn, slackSeenChannels } from "@/lib/inbound/feed";
 import { inboundMailConfig } from "@/lib/inbound/mail";
 import { slackBotToken, slackSigningSecret } from "@/lib/inbound/slack";
-import { checkInboundMailNow, setInboundMail, setSlackChannelStore } from "@/lib/actions/inbound";
+import { checkInboundMailNow, setInboundMail, setQuoteMail, setSlackChannelStore } from "@/lib/actions/inbound";
 import { lineSecret, chatworkWebhookTokens } from "@/lib/notify/config";
 import { fmtDateTime } from "@/lib/format";
 import { Badge, Button, Card, CardHeader, LinkButton, Select } from "@/components/ui";
@@ -53,7 +53,10 @@ export function InboundCard({ db, admin, base }: { db: Database; admin: boolean;
               <p className="mt-0.5 text-ink-2">
                 読み取り専用で読みます (メールソフトの未読・既読は変わらず、削除・移動もしません)。お客様・取引先のメールはやりとり履歴にも残します。自動送信・メールマガジンは一覧だけ (ベルに出しません)。
               </p>
-              {set.mailEnabled && (
+              <p className="mt-0.5 text-ink-2" data-testid="inbound-quote-mail">
+                協力業者様の見積書の取り込み: <span className="font-medium">{quoteMailOn(set) ? "オン" : "オフ"}</span> (PDF・写真の添付があり、件名・本文・ファイル名・PDF に「見積」「内訳」のあるメールを、原価・粗利の計算の「届いた見積書」に取り込みます。通知をオフにしていても動き、ほかのメールは記録しません)
+              </p>
+              {(set.mailEnabled || quoteMailOn(set)) && (
                 <p className="mt-1 text-ink-2">
                   最後の確認: {mail.lastRunAt ? fmtDateTime(mail.lastRunAt) : "まだ"} · これまで {mail.received ?? 0} 通
                   {mail.lastError && <span className="ml-1 text-critical-ink">· {mail.lastError}</span>}
@@ -71,7 +74,14 @@ export function InboundCard({ db, admin, base }: { db: Database; admin: boolean;
                   {set.mailEnabled ? "メールの受信の通知をオフにする" : "メールの受信の通知をオンにする"}
                 </Button>
               </form>
-              {set.mailEnabled && (
+              <form action={setQuoteMail}>
+                {back}
+                <input type="hidden" name="enabled" value={quoteMailOn(set) ? "0" : "1"} />
+                <Button type="submit" size="sm" variant="secondary" data-testid="inbound-quote-mail-toggle">
+                  {quoteMailOn(set) ? "見積書の取り込みをオフにする" : "見積書の取り込みをオンにする"}
+                </Button>
+              </form>
+              {(set.mailEnabled || quoteMailOn(set)) && mailCfg && (
                 <form action={checkInboundMailNow}>
                   {back}
                   <Button type="submit" size="sm" variant="secondary">今すぐ確認</Button>

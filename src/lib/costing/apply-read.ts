@@ -4,7 +4,7 @@ import { withAiContext } from "@/lib/ai/usage";
 import { AiError } from "@/lib/ai/provider";
 import { readContractorQuote, type ContractorFile } from "@/lib/ai/contractor-quote";
 import { itemFromLines, type CostSource } from "./calc";
-import { normalizeContractorQuote, type RawContractorQuote } from "./read";
+import { normalizeContractorQuote, quotesOf, type RawContractorQuote } from "./read";
 import { costingConfig, putSheet, sheetOf } from "./store";
 import { sheetView, type CostingSheetView } from "./view";
 
@@ -22,21 +22,29 @@ export async function readWithAi(files: ContractorFile[], userId: string): Promi
   }
 }
 
-/** 読み取った結果 (読めなかったときは注意だけの見積) を計算に足す。足したら版を残す */
+/** 読み取った結果 (読めなかったときは注意だけの見積) を計算に足す。1 つのファイルに別々の業者の見積書があれば見積書ごとに分けて足す。足したら版を残す */
 export async function appendRead(sheetId: string, read: { data?: RawContractorQuote; ai?: string; error: string }, files: CostSource["files"], userId: string): Promise<{ view?: CostingSheetView; lines: number; vendor: string }> {
   const now = nowIso();
-  const sourceId = newId("cs");
-  const norm = normalizeContractorQuote(read.data ?? { vendor: "", warnings: [`読み取れませんでした: ${read.error} 原価の行を手で入力してください。`] }, { source: sourceId, line: () => newId("cl") }, { files, readAt: now, readBy: userId, ai: read.ai });
+  const raws = quotesOf(read.data ?? { vendor: "", warnings: [`読み取れませんでした: ${read.error} 原価の行を手で入力してください。`] });
+  const norms = raws.map((raw) => {
+    const n = normalizeContractorQuote(raw, { source: newId("cs"), line: () => newId("cl") }, { files, readAt: now, readBy: userId, ai: read.ai });
+    if (raws.length > 1) n.source.warnings.unshift(`1 つのファイルに ${raws.length} 通の見積書が入っていたため、見積書ごとに分けました。`);
+    return n;
+  });
+  const lines = norms.reduce((a, x) => a + x.lines.length, 0);
+  const vendor = [...new Set(norms.map((x) => x.source.vendor))].join("・");
   let view: CostingSheetView | undefined;
   await mutate((d) => {
     const s = sheetOf(d, sheetId);
     if (!s) return;
     const cfg = costingConfig(d);
-    s.state.sources.push(norm.source);
-    s.state.lines.push(...norm.lines);
-    for (const l of norm.lines) s.state.items.push(itemFromLines(newId("ci"), [l], cfg));
-    putSheet(d, s, userId, now, `${norm.source.vendor} の見積を読み取り (${norm.lines.length} 行)`);
+    for (const norm of norms) {
+      s.state.sources.push(norm.source);
+      s.state.lines.push(...norm.lines);
+      for (const l of norm.lines) s.state.items.push(itemFromLines(newId("ci"), [l], cfg));
+    }
+    putSheet(d, s, userId, now, `${vendor} の見積を読み取り (${norms.length > 1 ? `${norms.length} 通・` : ""}${lines} 行)`);
     view = sheetView(d, s);
   });
-  return { view, lines: norm.lines.length, vendor: norm.source.vendor };
+  return { view, lines, vendor };
 }

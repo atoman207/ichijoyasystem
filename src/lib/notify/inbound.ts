@@ -81,6 +81,8 @@ export interface LineQuoteJob {
   /** ひも付けたグループの受注 (案件の候補) */
   caseHint?: string;
   storeId?: StoreId;
+  /** 差出人の印 (g:グループ / l:ユーザー。同じ差出人から前に届いた見積書の案件を候補にする) */
+  senderKey?: string;
 }
 
 /** 用途のグループ (施工事例写真・整理整頓の確認) の写真を、受信のあとで取得してこのサーバーに保存する依頼 */
@@ -162,10 +164,10 @@ export function recordLineEvents(db: Database, events: LineEvent[]): LineInbound
       g.lastMessageAt = at;
       g.messageCount = (g.messageCount ?? 0) + 1;
       const pm: PendingLineMessage = { id: msgId, at, userId: ev.source?.userId, type: ev.message.type ?? "", text: ev.message.type === "text" ? String(ev.message.text ?? "").slice(0, 5000) : "", fileName: ev.message.type === "file" ? ev.message.fileName : undefined };
-      // 協力業者様の見積書: 業者のグループのファイル・写真 / そのほかのグループは名前に「見積」「内訳」のある PDF
-      if (fileName && isQuoteLineFile(pm.fileName ?? fileName, { fromSupplier: Boolean(g.supplierId) })) {
+      // 協力業者様の見積書: 業者のグループのファイル・写真 / 案件にひも付けた現場のグループの PDF / そのほかのグループは名前に「見積」「内訳」のある PDF
+      if (fileName && isQuoteLineFile(pm.fileName ?? fileName, { fromSupplier: Boolean(g.supplierId), siteGroup: Boolean(g.orderId) })) {
         const supplier = g.supplierId ? db.suppliers.find((x) => x.id === g.supplierId) : undefined;
-        res.quotes.push({ messageId: msgId, fileName: pm.fileName ?? fileName, at, from: supplier?.name ?? lineSender(db, pm.userId), fromDetail: `LINE グループ: ${lineGroupName(g)}`, supplierId: supplier?.id, caseHint: g.orderId, storeId: g.storeId });
+        res.quotes.push({ messageId: msgId, fileName: pm.fileName ?? fileName, at, from: supplier?.name ?? lineSender(db, pm.userId), fromDetail: `LINE グループ: ${lineGroupName(g)}`, supplierId: supplier?.id, caseHint: g.orderId, storeId: g.storeId, senderKey: pm.userId && !db.customers.some((c) => c.lineId === pm.userId) ? `l:${pm.userId}` : `g:${groupId}` });
       }
       if (!g.orderId && !g.supplierId) {
         // ひも付け前・用途のグループ (店舗別・クレーム報告など) はグループのメッセージとして残す
@@ -196,11 +198,13 @@ export function recordLineEvents(db: Database, events: LineEvent[]): LineInbound
       addAudit(db, { userId: SYSTEM_USER, action: "create", entity: "comm", entityId: logId, entityLabel: customer?.name ?? supplier?.name ?? "", summary: `LINE のメッセージを受信 (${customer ? `お客様: ${customer.name}` : `協力業者・仕入先: ${supplier!.name}`})`, storeId: customer?.storeId ?? "hq" });
       if (fileName && saveTo) res.media.push({ messageId: msgId, fileName, ...saveTo, logId, caption: "LINE で受信" });
       // 協力業者様から 1 対 1 で届いた PDF・写真は「届いた見積書」に (案件はあとで選ぶ)
-      if (supplier && fileName && isQuoteLineFile(ev.message.fileName ?? fileName, { fromSupplier: true })) res.quotes.push({ messageId: msgId, fileName: ev.message.fileName ?? fileName, at, from: supplier.name, fromDetail: "LINE (1 対 1)", supplierId: supplier.id });
+      if (supplier && fileName && isQuoteLineFile(ev.message.fileName ?? fileName, { fromSupplier: true })) res.quotes.push({ messageId: msgId, fileName: ev.message.fileName ?? fileName, at, from: supplier.name, fromDetail: "LINE (1 対 1)", supplierId: supplier.id, senderKey: `l:${userId}` });
       addInbound(db, { id: `line_${msgId}`, channel: "line", at, from: customer ? `${customer.name} 様` : supplier!.name, fromDetail: "LINE (1 対 1)", text: lineText(ev.message, false).replace(` ${LINE_MEDIA_APP}`, ""), storeId: customer?.storeId ?? "hq", href: customer ? `/customers/${customer.id}` : `/suppliers/${supplier!.id}`, ref: customer ? "お客様" : "協力業者・仕入先" });
       res.recorded++;
       continue;
     }
+    // 登録していない相手からの、名前に「見積」「内訳」のある PDF (協力業者様が公式アカウントに送ったなど) も「届いた見積書」に (問い合わせの登録はいつもどおり)
+    if (fileName && isQuoteLineFile(ev.message.fileName ?? fileName, { fromSupplier: false })) res.quotes.push({ messageId: msgId, fileName: ev.message.fileName ?? fileName, at, from: "LINE (未登録の相手)", fromDetail: "LINE (1 対 1)", senderKey: `l:${userId}` });
     const text = lineText(ev.message, Boolean(fileName));
     const ref = `line:${userId}`;
     const open = openInquiry(db, ref);

@@ -2,7 +2,7 @@ import type { AppSetting, Database, StoreId, Supplier, User } from "@/lib/db/typ
 import { buildCaseMap, type CaseMembers } from "@/lib/case-group";
 import { addressMatch, addressParts } from "@/lib/customer-match";
 import { canManageCostingSettings, canUseCosting } from "@/lib/auth/permissions";
-import type { RawContractorQuote } from "./read";
+import { quotesOf, type RawContractorQuote } from "./read";
 
 /**
  * 届いた協力業者様の見積書 (オプション機能「AI によるリフォーム見積の作成」第 1 段階 (6))
@@ -42,6 +42,8 @@ export interface InboxItem {
   from: string;
   fromDetail?: string;
   supplierId?: string;
+  /** 差出人の印 (m:メールアドレス / f:FAX 番号 / l:LINE のユーザー / g:LINE のグループ)。前に同じ差出人から届いた見積書の案件を候補にする */
+  senderKey?: string;
   subject?: string;
   /** 本文 (先頭 1,000 文字) */
   body?: string;
@@ -153,11 +155,39 @@ export function isQuoteMail(m: { subject?: string; text?: string; fromAddress?: 
   return Boolean(addr) && suppliers.some((s) => (s.email ?? "").trim().toLowerCase() === addr) && files.some((n) => /\.pdf$/i.test(n));
 }
 
-/** LINE のファイルを届いた見積書にするか (グループの写真は現場の写真が多いので、名前に見積・内訳のある PDF・写真だけ) */
-export function isQuoteLineFile(fileName: string | undefined, opts: { fromSupplier: boolean }): boolean {
+/**
+ * LINE のファイルを届いた見積書にするか: 協力業者様 (登録済み) からの PDF・写真 / 案件にひも付けた現場のグループの PDF (名前に関わらず。現場の写真は除く) /
+ * そのほかは名前に「見積」「内訳」のある PDF だけ (グループの写真は現場の写真が多いため)
+ */
+export function isQuoteLineFile(fileName: string | undefined, opts: { fromSupplier: boolean; siteGroup?: boolean }): boolean {
   if (!fileName || !FILE_RE.test(fileName)) return false;
   if (opts.fromSupplier) return true;
+  if (opts.siteGroup && /\.pdf$/i.test(fileName)) return true;
   return QUOTE_WORDS.test(fileName.normalize("NFKC")) && /\.pdf$/i.test(fileName);
+}
+
+/** PDF の文字に見積書の言葉があるか (件名・ファイル名に言葉のないメールの PDF を確かめる) */
+export const hasQuoteWords = (text: string) => QUOTE_WORDS.test(text.normalize("NFKC"));
+
+/** 差出人の印 (前に同じ差出人から届いた見積書の案件を候補にするため) */
+export function senderKeyOf(item: Pick<InboxItem, "senderKey" | "supplierId">): string | undefined {
+  return item.supplierId ? `s:${item.supplierId}` : item.senderKey || undefined;
+}
+
+/** 同じ差出人から前に届いて案件に読み取った見積書の案件 (計算の案件) */
+function senderCaseIds(db: Database, keys: string[]): string[] {
+  if (!keys.length) return [];
+  const out: string[] = [];
+  for (const it of inboxItems(db)) {
+    if (it.status !== "assigned" || !it.costingId) continue;
+    const k = senderKeyOf(it);
+    if (!k || !keys.includes(k)) continue;
+    // 計算の案件 (案件から作った計算は caseId、見積書から作った計算は見積の ID = buildCaseMap で案件になる)
+    const sheet = db.settings.find((x) => x.id === `quote_costing:${it.costingId}`)?.value as { caseId?: string; quoteId?: string } | undefined;
+    const caseId = sheet?.caseId || sheet?.quoteId;
+    if (caseId && !out.includes(caseId)) out.push(caseId);
+  }
+  return out;
 }
 
 /* ------------------------------------------------------------------ */
@@ -187,6 +217,8 @@ export interface MatchInput {
   siteAddress?: string;
   supplierId?: string;
   caseHint?: string;
+  /** 差出人の印 (senderKeyOf) */
+  senderKey?: string;
 }
 
 /**
@@ -194,7 +226,8 @@ export interface MatchInput {
  * - LINE のグループ・FAX の案件番号の案件 = 100 / 本文・PDF に受注・見積・問い合わせの番号 = 95
  * - お客様のお名前: フルネーム 70・名字 + 様 / 邸 55 (1 文字の名字は「様」「邸」が続くときだけ)
  * - 現場の住所: AI が読んだ工事場所と案件の住所が同じ 80 (号の省略 65・同じ建物 50) / 本文に町名と番地 60
- * - お名前と住所の両方なら +25、この業者に発注・仕入のある案件なら +10
+ * - お名前と住所の両方なら +25、この業者に発注・仕入のある案件・同じ差出人から前に見積書が届いた案件なら +10
+ * - 同じ差出人から前に見積書が届いた進行中の案件が 1 つだけなら、お名前・住所が書かれていなくても候補 (50)
  */
 export function inboxCandidates(db: Database, input: MatchInput, today: string): InboxCandidate[] {
   const map = buildCaseMap(db);
@@ -206,6 +239,11 @@ export function inboxCandidates(db: Database, input: MatchInput, today: string):
     for (const p of db.purchases) if (p.supplierId === input.supplierId && p.orderId) supplierOrders.add(p.orderId);
     for (const po of db.purchaseOrders ?? []) if (po.supplierId === input.supplierId) for (const id of po.orderIds ?? []) supplierOrders.add(id);
   }
+  const fromSender = new Set(senderCaseIds(db, [input.senderKey, input.supplierId ? `s:${input.supplierId}` : undefined].filter((x): x is string => Boolean(x))).map((c) => map.caseOf(c)).filter(Boolean));
+  const activeSender = [...fromSender].filter((id) => {
+    const mm = map.members(id!);
+    return mm && activeCase(mm, since);
+  });
   const out: InboxCandidate[] = [];
   for (const m of map.all()) {
     const hinted = input.caseHint && map.caseOf(input.caseHint) === m.id;
@@ -261,6 +299,15 @@ export function inboxCandidates(db: Database, input: MatchInput, today: string):
       score = Math.min(100, score + 10);
       reasons.push("この業者に発注・仕入のある案件");
     }
+    if (fromSender.has(m.id)) {
+      if (score) {
+        score = Math.min(100, score + 10);
+        reasons.push("同じ差出人から前にも見積書が届いた案件");
+      } else if (activeSender.length === 1 && activeSender[0] === m.id) {
+        score = 50;
+        reasons.push("同じ差出人から前にも見積書が届いた案件 (進行中はこの案件だけ)");
+      }
+    }
     if (score >= 50) out.push({ caseId: m.id, score, reasons: [...new Set(reasons)].slice(0, 4) });
   }
   return out.sort((a, b) => b.score - a.score).slice(0, 5);
@@ -276,4 +323,17 @@ export function inboxStoreOf(db: Pick<Database, "inquiries" | "quotes" | "orders
   if (!top) return fallback;
   const r = [...db.orders, ...db.quotes, ...db.inquiries].find((x) => x.id === top.caseId);
   return r?.storeId ?? fallback;
+}
+
+/** AI の読み取り (1 つのファイルに複数の見積書があればそれぞれ) から案件の候補 (案件ごとに高い点数) */
+export function readCandidates(db: Database, item: Pick<InboxItem, "text" | "supplierId" | "caseHint" | "senderKey">, read: RawContractorQuote | undefined, today: string): InboxCandidate[] {
+  const base = { text: item.text ?? "", supplierId: item.supplierId, caseHint: item.caseHint, senderKey: senderKeyOf(item) };
+  const quotes = read ? quotesOf(read) : [];
+  const all = (quotes.length ? quotes : [{} as RawContractorQuote]).flatMap((q) => inboxCandidates(db, { ...base, clientName: q.clientName, siteAddress: q.siteAddress }, today));
+  const best = new Map<string, InboxCandidate>();
+  for (const c of all) {
+    const cur = best.get(c.caseId);
+    if (!cur || c.score > cur.score) best.set(c.caseId, c);
+  }
+  return [...best.values()].sort((a, b) => b.score - a.score).slice(0, 5);
 }

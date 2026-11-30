@@ -9,7 +9,7 @@ import { putObject, removeObjects } from "@/lib/storage";
 import { inspectPdf } from "@/lib/maps/pdf";
 import { toDateKey } from "@/lib/format";
 import { addInbound } from "@/lib/inbound/feed";
-import { hasInboxSource, inboxCandidates, inboxStoreOf, INBOX_VIA_LABEL, pruneInbox, putInboxItem, type InboxFile, type InboxItem, type InboxVia } from "./inbox";
+import { hasInboxSource, hasQuoteWords, inboxCandidates, inboxStoreOf, INBOX_VIA_LABEL, pruneInbox, putInboxItem, senderKeyOf, type InboxFile, type InboxItem, type InboxVia } from "./inbox";
 
 /**
  * 届いた見積書の取り込み (メール・LINE・FAX・画面から。src/lib/costing/inbox.ts)
@@ -65,6 +65,10 @@ export interface IncomingQuote {
   body?: string;
   caseHint?: string;
   storeId?: StoreId;
+  /** 差出人の印 (m:メールアドレス / f:FAX 番号 / l:LINE のユーザー / g:LINE のグループ) */
+  senderKey?: string;
+  /** 件名・本文・ファイル名に見積の言葉がないメール: PDF の文字に「見積」「内訳」があるときだけ取り込む */
+  needsWords?: boolean;
   files: { name: string; bytes: Buffer }[];
   /** すでにストレージにあるファイル (FAX) */
   stored?: InboxFile[];
@@ -103,12 +107,17 @@ export async function intakeQuote(input: IncomingQuote): Promise<{ id?: string; 
   }
   if (!files.length) return { skipped };
   const text = [input.subject ?? "", input.body ?? "", ...texts].join("\n").slice(0, TEXT_MAX);
+  if (input.needsWords && !hasQuoteWords(texts.join("\n"))) {
+    await removeObjects(files.filter((f) => f.key.startsWith(`quote-inbox/${id}/`)).map((f) => f.key)).catch(() => undefined);
+    return { skipped: [...skipped, "見積書ではないようです (PDF に「見積」「内訳」の言葉がありません)"] };
+  }
   let created = false;
   try {
     await mutate((db) => {
       if (hasInboxSource(db, input.sourceKey)) return;
       const now = nowIso();
-      const candidates = inboxCandidates(db, { text, supplierId: input.supplierId, caseHint: input.caseHint }, toDateKey(new Date()));
+      const senderKey = input.senderKey?.slice(0, 200) || undefined;
+      const candidates = inboxCandidates(db, { text, supplierId: input.supplierId, caseHint: input.caseHint, senderKey: senderKeyOf({ supplierId: input.supplierId, senderKey }) }, toDateKey(new Date()));
       const item: InboxItem = {
         id,
         via: input.via,
@@ -117,6 +126,7 @@ export async function intakeQuote(input: IncomingQuote): Promise<{ id?: string; 
         from: input.from.slice(0, 120) || "差出人不明",
         fromDetail: input.fromDetail?.slice(0, 200),
         supplierId: input.supplierId,
+        ...(senderKey ? { senderKey } : {}),
         subject: input.subject?.slice(0, 200),
         body: input.body?.slice(0, 1000),
         files,

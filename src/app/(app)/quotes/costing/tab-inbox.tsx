@@ -4,6 +4,7 @@ import { buildCaseMap, caseHref } from "@/lib/case-group";
 import { canUseCosting } from "@/lib/auth/permissions";
 import { canSeeInboxItem, INBOX_VIA_LABEL, inboxItems, type InboxItem } from "@/lib/costing/inbox";
 import { sheetsOf } from "@/lib/costing/store";
+import { quotesOf } from "@/lib/costing/read";
 import { aiReadInbox, assignInbox, setInboxIgnored, uploadInboxFiles } from "@/lib/actions/costing-inbox";
 import { Badge, Card, CardHeader, LinkTabs, Note, StoreTag, buttonClass } from "@/components/ui";
 import { PendingButton } from "@/components/ui/PendingButton";
@@ -63,7 +64,7 @@ export function InboxTab({ db, user, status }: { db: Database; user: User; statu
       {list.length === 0 && <Note>{st === "new" ? "未対応の見積書はありません。" : "ありません。"}</Note>}
       {list.map((it) => {
         const read = it.read && !it.read.error ? it.read.data : undefined;
-        const total = read?.subtotalExTax ?? (read?.totalInclTax !== undefined && read?.totalInclTax !== null && read?.tax !== undefined && read?.tax !== null ? read.totalInclTax - read.tax : undefined);
+        const reads = read ? quotesOf(read) : [];
         return (
           <Card key={it.id} id={it.id}>
             <div className="flex flex-wrap items-center gap-2 text-sm" data-testid="inbox-item">
@@ -93,11 +94,14 @@ export function InboxTab({ db, user, status }: { db: Database; user: User; statu
                 </div>
               </details>
               <div className="space-y-2 text-sm">
-                {read && (
-                  <p className="text-xs text-ink-2" data-testid="inbox-read">
-                    AI の読み取り: {read.vendor || "業者不明"}{read.title ? ` · ${read.title}` : ""}{read.clientName ? ` · お客様 ${read.clientName}` : ""}{read.siteAddress ? ` · 工事場所 ${read.siteAddress}` : ""}{total !== undefined ? ` · 税抜 ${yen(total)}` : ""} · {read.lines?.length ?? 0} 行
-                  </p>
-                )}
+                {reads.map((q, qi) => {
+                  const total = q.subtotalExTax ?? (q.totalInclTax !== undefined && q.totalInclTax !== null && q.tax !== undefined && q.tax !== null ? q.totalInclTax - q.tax : q.writtenTotal ?? undefined);
+                  return (
+                    <p key={qi} className="text-xs text-ink-2" data-testid="inbox-read">
+                      AI の読み取り{reads.length > 1 ? ` (${qi + 1}/${reads.length} 通目)` : ""}: {q.vendor || "業者不明"}{q.title ? ` · ${q.title}` : ""}{q.clientName ? ` · お客様 ${q.clientName}` : ""}{q.siteAddress ? ` · 工事場所 ${q.siteAddress}` : ""}{total !== undefined && total !== null ? ` · 税抜 ${yen(total)}` : ""} · {q.lines?.length ?? 0} 行
+                    </p>
+                  );
+                })}
                 {it.read?.error && <p className="text-xs text-warn">AI で読み取れませんでした: {it.read.error}</p>}
                 {it.status !== "assigned" && (
                   <>

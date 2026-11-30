@@ -2,10 +2,10 @@
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { addAudit, mutate } from "@/lib/db/store";
+import { addAudit, getDb, mutate } from "@/lib/db/store";
 import type { StoreId } from "@/lib/db/types";
 import { canManageIntegrations } from "@/lib/auth/permissions";
-import { INBOUND_SETTINGS_ID, inboundSettings, type InboundSettings } from "@/lib/inbound/feed";
+import { INBOUND_SETTINGS_ID, inboundSettings, quoteMailOn, type InboundSettings } from "@/lib/inbound/feed";
 import { inboundMailConfig, pollInboundMail } from "@/lib/inbound/mail";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
 
@@ -53,18 +53,36 @@ export async function setInboundMail(formData: FormData) {
   redirect(withMsg(back, on ? `メールの受信の通知をオンにしました。新しいメールは 2〜5 分ごとに確認します。${note}` : "メールの受信の通知をオフにしました。"));
 }
 
+/** 会社のメールに届いた協力業者様の見積書の取り込み (オン・オフ。既定はオン) */
+export async function setQuoteMail(formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), BACK);
+  if (!canManageIntegrations(user)) fail(back, "見積書のメールの取り込みを変えられるのは管理者です。");
+  const on = str(formData, "enabled") === "1";
+  await mutate((db) => {
+    const before = quoteMailOn(inboundSettings(db));
+    if (before === on) fail(back, on ? "すでにオンです。" : "すでにオフです。");
+    saveSettings(db, user.id, { quoteMail: on });
+    addAudit(db, { userId: user.id, action: "update", entity: "settings", entityId: INBOUND_SETTINGS_ID, entityLabel: "外部から届いたメッセージの通知", summary: on ? "メールに届いた見積書の取り込みをオンにしました" : "メールに届いた見積書の取り込みをオフにしました", changes: [{ field: "quoteMail", before, after: on }] });
+  });
+  revalidatePath("/", "layout");
+  redirect(withMsg(back, on ? "メールに届いた協力業者様の見積書の取り込みをオンにしました。" : "メールに届いた協力業者様の見積書の取り込みをオフにしました。"));
+}
+
 /** 今すぐメールを確認する */
 export async function checkInboundMailNow(formData: FormData) {
   const user = await requireActionUser();
   const back = safeReturn(str(formData, "returnTo"), BACK);
   if (!canManageIntegrations(user)) fail(back, "メールの受信を確認できるのは管理者です。");
   const r = await pollInboundMail({ force: true });
-  if (r.skipped === "disabled") fail(back, "メールの受信の通知がオフです。");
+  if (r.skipped === "disabled") fail(back, "メールの受信の通知と見積書の取り込みがどちらもオフです。");
   if (r.skipped === "not_configured") fail(back, "メールサーバーの設定 (INBOUND_MAIL_* か SMTP_*) がありません。");
   if (r.skipped === "running") fail(back, "ほかの確認が実行中です。少し待ってからもう一度押してください。");
   if (!r.ok) fail(back, r.error ?? "メールの受信に失敗しました。");
   revalidatePath("/", "layout");
-  redirect(withMsg(back, `メールを確認しました: 新しいメール ${r.recorded ?? 0} 通${r.baseline ? " (最初の確認のため直近 24 時間)" : ""}。`));
+  const notify = Boolean(inboundSettings(getDb()).mailEnabled);
+  const first = r.baseline ? (notify ? " (最初の確認のため直近 24 時間)" : " (最初の確認のため、これまでのメールは取り込まず、これから届くメールを確かめます)") : "";
+  redirect(withMsg(back, `メールを確認しました: ${notify ? `新しいメール ${r.recorded ?? 0} 通` : "接続できました"}${r.quotes ? `・見積書 ${r.quotes} 通を取り込み` : ""}${first}。`));
 }
 
 /** Slack のチャンネルの通知を知らせる店舗 (空 = 本部・管理者だけ) */

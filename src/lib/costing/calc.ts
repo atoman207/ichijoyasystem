@@ -52,6 +52,9 @@ export interface CostSource {
   readAt: string;
   readBy: string;
   ai?: string;
+  /** 担当者が元の見積書と見比べて確かめた (合計が合わない・要確認の行がある見積は、確かめるまで見積書に反映できない) */
+  confirmedAt?: string;
+  confirmedBy?: string;
 }
 
 /** お客様向けの見積の項目 (原価の行をまとめたもの) */
@@ -633,7 +636,7 @@ export function cleanState(raw: unknown, cfg: CostingConfig): CostingState {
       return { name: str(ff.name, 120) || "見積書", ...(str(ff.key, 200) ? { key: str(ff.key, 200) } : {}), ...(str(ff.attachmentId, 40) ? { attachmentId: str(ff.attachmentId, 40) } : {}) };
     });
     const tb = o.taxBasis === "included" || o.taxBasis === "excluded" ? o.taxBasis : "unknown";
-    return [{ id, vendor: str(o.vendor, 80), title: str(o.title, 120) || undefined, date: str(o.date, 10) || undefined, files, taxBasis: tb, statedExTax: num(o.statedExTax), statedTax: num(o.statedTax), statedTotal: num(o.statedTotal), warnings: (Array.isArray(o.warnings) ? o.warnings : []).map((w) => str(w, 300)).filter(Boolean).slice(0, 20), readAt: str(o.readAt, 40), readBy: str(o.readBy, 40), ai: str(o.ai, 80) || undefined }];
+    return [{ id, vendor: str(o.vendor, 80), title: str(o.title, 120) || undefined, date: str(o.date, 10) || undefined, files, taxBasis: tb, statedExTax: num(o.statedExTax), statedTax: num(o.statedTax), statedTotal: num(o.statedTotal), warnings: (Array.isArray(o.warnings) ? o.warnings : []).map((w) => str(w, 300)).filter(Boolean).slice(0, 20), readAt: str(o.readAt, 40), readBy: str(o.readBy, 40), ai: str(o.ai, 80) || undefined, ...(str(o.confirmedAt, 40) ? { confirmedAt: str(o.confirmedAt, 40), confirmedBy: str(o.confirmedBy, 40) } : {}) }];
   });
   const seen = new Set<string>();
   const cats = new Set(cfg.categories.map((c) => c.key));

@@ -299,6 +299,54 @@ section("4. 届いた見積書: 見分け方・案件の候補・見る人・画
   const S = await imp("lib/costing/store.ts");
   const src = S.sheetOf(db(), globalThis.__costingId).state.sources.at(-1);
   ok(src && src.files[0].key.startsWith(`costing/${globalThis.__costingId}/`) && src.warnings.some((w) => w.includes("読み取れませんでした")), "ファイルは計算の場所に写す・AI なしは「読み取れませんでした」と残す");
+  // 担当者の確かめ: 読み取れなかった見積 (合計を確かめられない) は、確かめるまで見積書に反映できない
+  const RD = await imp("lib/costing/read.ts");
+  const AC2 = await imp("lib/actions/costing.ts");
+  ok(RD.sourceNeedsConfirm(src, S.sheetOf(db(), globalThis.__costingId).state.lines), "合計を確かめられない読み取りは「確かめが要る」");
+  const blocked = await act(staff, () => AC2.reflectCosting(globalThis.__costingId, fd({ title: "外構工事", intent: "save" })));
+  ok(blocked.err?.includes("確かめ"), `確かめていない読み取りがあると見積書に反映しない (${blocked.err})`);
+  const cf = await act(staff, () => AC2.confirmCostingSource(globalThis.__costingId, src.id));
+  const srcAfter = S.sheetOf(db(), globalThis.__costingId).state.sources.find((x) => x.id === src.id);
+  ok(cf.value?.ok && srcAfter.confirmedAt && srcAfter.confirmedBy === staff.id && RD.unconfirmedSources(S.sheetOf(db(), globalThis.__costingId).state).length === 0, "「確かめました」を押すと、確かめた人と日時を残す");
+  ok(S.sheetOf(db(), globalThis.__costingId).versions[0]?.note.includes("確かめました"), "確かめたことは版にも残る");
+  const saveBack = await act(staff, () => AC2.saveCosting(globalThis.__costingId, { ...S.sheetOf(db(), globalThis.__costingId).state, sources: S.sheetOf(db(), globalThis.__costingId).state.sources.map((x) => ({ ...x, confirmedAt: undefined })) }, "画面から"));
+  ok(saveBack.value?.ok && S.sheetOf(db(), globalThis.__costingId).state.sources.find((x) => x.id === src.id)?.confirmedAt, "確かめた記録は画面の保存では消せない (サーバーの記録を使う)");
+  const okNow = await act(staff, () => AC2.reflectCosting(globalThis.__costingId, fd({ title: "外構工事", intent: "save", mode: "update" })));
+  ok(!okNow.err?.includes("確かめ"), `確かめたあとは反映できる (${okNow.msg ?? okNow.err})`);
+  const deny2 = await act(other, () => AC2.confirmCostingSource(globalThis.__costingId, src.id));
+  ok(!deny2.value?.ok, "ほかの店舗の社員は確かめられない");
+
+  // 差出人の記録: 同じ差出人 (画面から追加の業者名) から次に届いた見積書は、前に読み取った案件を候補にする
+  const p2 = await PDFDocument.create();
+  p2.addPage([595, 842]).drawText("Mitsumori (no number)", { x: 50, y: 780, size: 14, font: await p2.embedFont(StandardFonts.Helvetica) });
+  const f2 = new FormData();
+  f2.append("files", new File([Buffer.from(await p2.save())], "scan_0002.pdf", { type: "application/pdf" }));
+  f2.set("from", "外構の業者");
+  const up2 = await act(staff, () => A.uploadInboxFiles(f2));
+  const item2 = IB.inboxItem(db(), (up2.hash ?? "").replace("#", ""));
+  const caseOf = (await imp("lib/case-group.ts")).buildCaseMap(db()).caseOf("o_koutei_test");
+  ok(item2 && item2.senderKey === "n:外構の業者" && item2.candidates.some((x) => x.caseId === caseOf && x.reasons.some((r) => r.includes("同じ差出人"))), `番号・お名前がなくても、同じ差出人から前に届いた案件を候補にする (${JSON.stringify(item2?.candidates)})`);
+  ok(IB.senderKeyOf({ supplierId: "sup_1", senderKey: "m:a@b.jp" }) === "s:sup_1" && IB.senderKeyOf({ senderKey: "m:a@b.jp" }) === "m:a@b.jp", "差出人の印: 協力業者の登録があればそれ・なければメールアドレスなど");
+  ok(IB.isQuoteLineFile("scan_0001.pdf", { fromSupplier: false, siteGroup: true }) && !IB.isQuoteLineFile("IMG_0001.jpg", { fromSupplier: false, siteGroup: true }) && !IB.isQuoteLineFile("scan_0001.pdf", { fromSupplier: false }), "LINE: 案件にひも付けた現場のグループは名前に関わらず PDF (写真は除く)");
+  ok(IB.hasQuoteWords("工事費内訳書") && IB.hasQuoteWords("御見積書") && !IB.hasQuoteWords("請求書"), "PDF の文字の「見積」「内訳」");
+
+  // 1 つのファイルに別々の業者の見積書: 見積書ごとに分ける
+  const CQ = await imp("lib/ai/contractor-quote.ts");
+  const joined = CQ.joinQuotes([{ vendor: "外構の業者", lines: [{ name: "土間", amount: 100 }], subtotalExTax: 100 }, { vendor: "解体の業者", lines: [{ name: "解体", amount: 50 }], subtotalExTax: 50 }]);
+  ok(RD.quotesOf(joined).length === 2 && RD.quotesOf(joined)[1].vendor === "解体の業者" && !("others" in RD.quotesOf(joined)[0]), "見積書ごとの読み取り → 1 つ目 + others");
+  const AR = await imp("lib/costing/apply-read.ts");
+  const before = S.sheetOf(db(), globalThis.__costingId).state.sources.length;
+  await AR.appendRead(globalThis.__costingId, { data: joined, ai: "test", error: "" }, [{ name: "both.pdf", key: "x" }], staff.id);
+  const st2 = S.sheetOf(db(), globalThis.__costingId).state;
+  const added = st2.sources.slice(before);
+  ok(added.length === 2 && added.every((x) => RD.sourceCheck(x, st2.lines).ok) && added[0].warnings.some((w) => w.includes("2 通")), "別々の業者の見積書は別々の「読み取った見積」に (それぞれの合計と照らし合わせ)");
+  const wt = RD.normalizeContractorQuote({ vendor: "外構", taxBasis: "unknown", lines: [{ name: "土間", amount: 1200 }, { name: "諸経費", amount: 600 }], writtenTotal: 1800 }, { source: "sx", line: (i) => `lx${i}` }, { files: [], readAt: "2031-11-25T00:00:00Z", readBy: "u" });
+  ok(wt.source.statedExTax === 1800 && RD.sourceCheck(wt.source, wt.lines).ok && wt.source.warnings.some((w) => w.includes("区別が書かれていません")), "税抜・税込の書かれていない合計: 明細の合計と同じなら税抜の合計として照らし合わせる");
+  const wt2 = RD.normalizeContractorQuote({ vendor: "外構", taxBasis: "unknown", lines: [{ name: "土間", amount: 1200 }], writtenTotal: 1800 }, { source: "sy", line: (i) => `ly${i}` }, { files: [], readAt: "2031-11-25T00:00:00Z", readBy: "u" });
+  ok(wt2.source.statedExTax === undefined && RD.sourceNeedsConfirm(wt2.source, wt2.lines), "合わなければ合計は決めず、確かめが要る");
+  const rc = IB.readCandidates(db(), { text: "", senderKey: undefined }, { vendor: "a", clientName: "", siteAddress: "", others: [{ vendor: "b", siteAddress: "熊本県合志市須屋1-2-3" }] }, today);
+  ok(rc.some((x) => x.score >= 80), "2 通目の見積書の工事場所からも案件の候補を出す");
+
   const ig = await act(staff, () => A.setInboxIgnored(inId, fd({ ignore: "1", note: "重複" })));
   ok(IB.inboxItem(db(), inId).status === "ignored" && ig.msg, "対象外にする");
 }

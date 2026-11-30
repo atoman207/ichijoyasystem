@@ -345,9 +345,24 @@ section("メールの受信 (mail.ts。偽物の IMAP サーバー)");
   Object.assign(process.env, { INBOUND_MAIL_HOST: "127.0.0.1", INBOUND_MAIL_PORT: String(server.address().port), INBOUND_MAIL_USER: "imapuser", INBOUND_MAIL_PASSWORD: "imappass", INBOUND_MAIL_SECURE: "false", MAIL_FROM: "一畳屋 <info@example.test>" });
   const M = await imp("lib/inbound/mail.ts");
   eq(M.inboundMailConfig()?.source, "INBOUND_MAIL_*", "接続先は INBOUND_MAIL_* (なければ SMTP_*)");
-  let r = await M.pollInboundMail({ force: true });
-  eq(r.skipped, "disabled", "設定でオンにするまで読まない");
+  // 協力業者様の見積書の取り込み (inbound_settings.quoteMail) は既定でオン: 通知がオフでも読むが、メールは記録しない
+  ok(F.quoteMailOn(F.inboundSettings(db())), "見積書のメールの取り込みは既定でオン");
   await store.mutate((d) => {
+    const row = d.settings.find((s) => s.id === F.INBOUND_SETTINGS_ID);
+    row.value = { ...row.value, quoteMail: false };
+  });
+  let r = await M.pollInboundMail({ force: true });
+  eq(r.skipped, "disabled", "通知も見積書の取り込みもオフなら読まない");
+  await store.mutate((d) => {
+    const row = d.settings.find((s) => s.id === F.INBOUND_SETTINGS_ID);
+    row.value = { ...row.value, quoteMail: true };
+  });
+  const feedBefore = F.inboundItems(db()).length;
+  r = await M.pollInboundMail({ force: true });
+  ok(r.ok && r.baseline && (r.recorded ?? 0) === 0 && F.inboundItems(db()).length === feedBefore, `見積書の取り込みだけのときは、メールを記録・通知しない (${JSON.stringify(r)})`);
+  // 起点を戻して、通知をオンにしたときの最初の 1 回を確かめる
+  await store.mutate((d) => {
+    F.feedRow(d).mail = {};
     const row = d.settings.find((s) => s.id === F.INBOUND_SETTINGS_ID);
     row.value = { ...row.value, mailEnabled: true };
   });

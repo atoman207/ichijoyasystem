@@ -2,7 +2,7 @@ import "server-only";
 import { ImapFlow, type MessageStructureObject } from "imapflow";
 import { simpleParser, type ParsedMail } from "mailparser";
 import { getDb, mutate, syncDb } from "@/lib/db/store";
-import { inboundMailState, inboundSettings, setInboundMailState } from "@/lib/inbound/feed";
+import { inboundMailState, inboundSettings, quoteMailOn, setInboundMailState } from "@/lib/inbound/feed";
 import { isBulkMail, recordMail, type MailLike } from "@/lib/inbound/mail-record";
 import { isQuoteMail } from "@/lib/costing/inbox";
 import { intakeQuote, INBOX_FILE_MAX, type IncomingQuote } from "@/lib/costing/inbox-intake";
@@ -15,12 +15,14 @@ import { intakeQuote, INBOX_FILE_MAX, type IncomingQuote } from "@/lib/costing/i
  * - 接続先: INBOUND_MAIL_HOST・INBOUND_MAIL_PORT (993)・INBOUND_MAIL_USER・INBOUND_MAIL_PASSWORD・INBOUND_MAIL_MAILBOX (INBOX)。
  *   なければ送信と同じ SMTP_HOST・SMTP_USER・SMTP_PASSWORD (Xserver は同じアカウントで IMAP も使える。smtp.〜 は imap.〜 に読み替え)。
  *   INBOUND_MAIL=off で止める
- * - 管理者が 設定 → 外部連携・AI で「メールの受信を通知する」をオンにしたときだけ動く (settings の inbound_settings.mailEnabled)
+ * - 通知 (やりとり履歴・ベル) は、管理者が 設定 → 外部連携・AI で「メールの受信を通知する」をオンにしたときだけ (settings の inbound_settings.mailEnabled)
+ * - 協力業者様の見積書の取り込み (inbound_settings.quoteMail。既定はオン) だけのときは、メールを記録せず、見積書のメールだけを取り込む
  * - 動くきっかけ: 画面の 1 分ごとの /api/notifications/summary (2 分に 1 回まで・応答は待たない) と定期の /api/cron/inbound-mail
  * - 最初の 1 回は直近 24 時間 (20 通まで) を読み、そのあとは前回より新しい UID だけ。UIDVALIDITY が変わったら起点を作り直す
  * - 1 回に読むのは 30 通まで (残りは次の回)。1 通は 512 KB まで読む (それより後ろの添付ファイルは読まない)
  * - 協力業者様の見積書のメール (PDF・写真の添付があり、件名・本文・ファイル名に「見積」「内訳」がある・協力業者のアドレスからの PDF) は、
- *   そのメールだけ 1 通まるごと (30 MB まで) を読み直し、添付ファイルを「届いた見積書」にする (src/lib/costing/inbox.ts。1 回 5 通まで)
+ *   そのメールだけ 1 通まるごと (30 MB まで) を読み直し、添付ファイルを「届いた見積書」にする (src/lib/costing/inbox.ts。1 回 5 通まで)。
+ *   言葉のない PDF のメール (お客様・自動送信・自分からを除く) も読み直し、PDF の文字に「見積」「内訳」があれば取り込む
  */
 
 const env = (name: string) => (process.env[name] ?? "").trim().replace(/^["']|["']$/g, "");
@@ -138,7 +140,11 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
   const cfg = inboundMailConfig();
   if (!cfg) return { ok: false, skipped: "not_configured" };
   const db0 = await syncDb();
-  if (!inboundSettings(db0).mailEnabled) return { ok: true, skipped: "disabled" };
+  const set0 = inboundSettings(db0);
+  /** メールを記録して通知する (オフなら見積書の取り込みだけ) */
+  const notify = Boolean(set0.mailEnabled);
+  const quotesOn = quoteMailOn(set0);
+  if (!notify && !quotesOn) return { ok: true, skipped: "disabled" };
   if (state.running) return { ok: true, skipped: "running" };
   const st = inboundMailState(db0);
   const now = Date.now();
@@ -175,7 +181,8 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
         }
       }
       const parsed: { uid: number; at: string; mail: MailLike }[] = [];
-      const quoteMails: { uid: number; at: string; mail: MailLike }[] = [];
+      const quoteMails: { uid: number; at: string; mail: MailLike; needsWords?: boolean }[] = [];
+      const customerAddrs = new Set(db0.customers.map((c) => (c.email ?? "").trim().toLowerCase()).filter(Boolean));
       if (uids.length) {
         for await (const m of client.fetch(uids.join(","), { uid: true, internalDate: true, bodyStructure: true, source: { maxLength: SOURCE_MAX } }, { uid: true })) {
           if (!m.source) continue;
@@ -187,7 +194,12 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
             parsed.push({ uid: m.uid, at, mail });
             const fileNames = attachmentNames(m.bodyStructure);
             const fromSelf = selfAddresses(cfg).some((a) => a.toLowerCase() === (mail.fromAddress ?? "").trim().toLowerCase());
-            if (!baseline && !fromSelf && quoteMails.length < QUOTE_PER_RUN && isQuoteMail({ ...mail, fileNames, bulk: isBulkMail(mail) }, db0.suppliers)) quoteMails.push({ uid: m.uid, at, mail });
+            if (quotesOn && !baseline && !fromSelf && quoteMails.length < QUOTE_PER_RUN) {
+              const bulk = isBulkMail(mail);
+              if (isQuoteMail({ ...mail, fileNames, bulk }, db0.suppliers)) quoteMails.push({ uid: m.uid, at, mail });
+              // 件名・本文・ファイル名に言葉のない PDF (協力業者様がスキャナーの名前のまま送ったなど): PDF の文字で確かめる。お客様からのメールは除く
+              else if (!bulk && fileNames.some((n) => /\.pdf$/i.test(n)) && !customerAddrs.has((mail.fromAddress ?? "").trim().toLowerCase())) quoteMails.push({ uid: m.uid, at, mail, needsWords: true });
+            }
           } catch (err) {
             console.warn("[inbound-mail] parse failed:", m.uid, (err as Error).message);
           }
@@ -203,7 +215,7 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
           if (!files.length) continue;
           const addr = (q.mail.fromAddress ?? "").trim().toLowerCase();
           const supplier = addr ? db0.suppliers.find((x) => (x.email ?? "").trim().toLowerCase() === addr) : undefined;
-          quoteJobs.push({ via: "mail", sourceKey: `mail_${uidValidity}_${q.uid}`, receivedAt: q.at, from: supplier?.name || q.mail.fromName || addr || "差出人不明", fromDetail: addr || undefined, supplierId: supplier?.id, subject: q.mail.subject, body: mailBodyPreview(q.mail.text), files });
+          quoteJobs.push({ via: "mail", sourceKey: `mail_${uidValidity}_${q.uid}`, receivedAt: q.at, from: supplier?.name || q.mail.fromName || addr || "差出人不明", fromDetail: addr || undefined, supplierId: supplier?.id, ...(addr ? { senderKey: `m:${addr}` } : {}), ...(q.needsWords ? { needsWords: true } : {}), subject: q.mail.subject, body: mailBodyPreview(q.mail.text), files });
         } catch (err) {
           console.warn("[inbound-mail] quote attachments failed:", q.uid, (err as Error).message);
         }
@@ -212,7 +224,7 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
       const nextLast = baseline ? top : Math.max(st.lastUid ?? 0, ...uids);
       const self = selfAddresses(cfg);
       await mutate((db) => {
-        for (const p of parsed.sort((a, b) => a.uid - b.uid)) if (recordMail(db, p.mail, { id: `mail_${uidValidity}_${p.uid}`, at: p.at, selfAddresses: self }) === "recorded") recorded++;
+        if (notify) for (const p of parsed.sort((a, b) => a.uid - b.uid)) if (recordMail(db, p.mail, { id: `mail_${uidValidity}_${p.uid}`, at: p.at, selfAddresses: self }) === "recorded") recorded++;
         const cur = inboundMailState(db);
         // ほかのサーバーが先に進めていたら戻さない
         const keep = cur.uidValidity === uidValidity && typeof cur.lastUid === "number" && cur.lastUid > nextLast ? cur.lastUid : nextLast;
@@ -239,7 +251,8 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
 export function triggerInboundMail(): void {
   const t = Date.now();
   if (state.running || t - state.last < THROTTLE_MS) return;
-  if (!inboundMailConfig() || !inboundSettings(getDb()).mailEnabled) return;
+  const set = inboundSettings(getDb());
+  if (!inboundMailConfig() || !(set.mailEnabled || quoteMailOn(set))) return;
   state.last = t;
   pollInboundMail().catch((err) => console.warn("[inbound-mail] failed:", (err as Error).message));
 }

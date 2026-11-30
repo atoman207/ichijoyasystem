@@ -20,6 +20,8 @@ export interface CostingSheetView {
   quoted: (CostingQuoted & { quoteNumber?: string; byName: string })[];
   updatedAt: string;
   updatedByName: string;
+  /** 読み取りを確かめた人の名前 (社員 ID → 名前) */
+  confirmers: Record<string, string>;
 }
 
 export function sheetView(db: Database, s: CostingSheet): CostingSheetView {
@@ -41,5 +43,6 @@ export function sheetView(db: Database, s: CostingSheet): CostingSheetView {
     quoted: (s.quoted ?? []).map((x) => ({ ...x, quoteNumber: db.quotes.find((qq) => qq.id === x.quoteId)?.number, byName: users.get(x.by) ?? "" })),
     updatedAt: s.updatedAt,
     updatedByName: users.get(s.updatedBy) ?? "",
+    confirmers: Object.fromEntries(s.state.sources.filter((x) => x.confirmedBy).map((x) => [x.confirmedBy!, users.get(x.confirmedBy!) ?? ""])),
   };
 }
