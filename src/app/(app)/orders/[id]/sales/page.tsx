@@ -17,6 +17,7 @@ import { documentSettings } from "@/lib/doc-settings";
 import { fmtDate, toDateKey, yen } from "@/lib/format";
 import { saveSales } from "@/lib/actions/sales";
 import { Badge, Button, Card, CardHeader, Field, Flash, Input, Note, PageHeader, Select, StatusBadge, Textarea, buttonClass } from "@/components/ui";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { PdfLink } from "@/components/features/PdfLink";
 import { WorkStaffFields } from "@/components/features/WorkStaffFields";
 import { PostingFields } from "@/components/features/PostingFields";
@@ -104,6 +105,8 @@ export default async function SalesClosePage({ params, searchParams }: { params:
       {amountBlock && <Note tone="warn">{amountBlock}</Note>}
 
       <form action={saveSales.bind(null, o.id)} className="space-y-4" data-testid="sales-form">
+        {/* Enter キーでは売上確定・保存しない (ボタンを押したときだけ。お客様のご要望 2026-11-30) */}
+        <NoEnterSubmit />
         {returnTo && <input type="hidden" name="returnTo" value={returnTo} />}
         <fieldset disabled={!canUse} className="space-y-4">
           <Card>

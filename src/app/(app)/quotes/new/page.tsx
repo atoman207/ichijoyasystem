@@ -34,6 +34,7 @@ import { staffChoiceGroups } from "@/lib/staff-choices";
 import { placeTextOrEmpty } from "@/lib/maps/address";
 import { StaffOptions } from "@/components/features/StaffOptions";
 import { Button, Card, CardHeader, Field, Flash, FormActions, Input, LinkButton, Note, PageHeader, Select, Textarea } from "@/components/ui";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 
 /** 手書きの見積書の撮影から開くとき、AI の読み取り (最大 50 秒・行が足りなければ読み直し) を待つ */
 export const maxDuration = 60;
@@ -162,6 +163,8 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
         <CustomerSearch total={choices.total} q={sp.cq} shown={customers.filter((c) => c.id !== customerId).length} keep={{ customerId: sp.customerId, inquiryId: sp.inquiryId, caseId: caseRoot ? sp.caseId : undefined, documentId: sp.documentId, category: sp.category, returnTo: sp.returnTo }} />
       )}
       <form action={createQuote} className="space-y-5">
+        {/* Enter キーでは保存・確定しない (ボタンを押したときだけ。お客様のご要望 2026-11-30) */}
+        <NoEnterSubmit />
         {inquiry && <input type="hidden" name="inquiryId" value={inquiry.id} />}
         {caseRoot && <input type="hidden" name="caseId" value={caseRoot} />}
         {returnTo && <input type="hidden" name="returnTo" value={returnTo} />}

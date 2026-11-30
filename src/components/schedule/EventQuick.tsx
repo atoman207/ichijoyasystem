@@ -15,6 +15,7 @@ import { QUICK_MAX_ASSIGNEES, SCHEDULE_KIND } from "@/lib/constants";
 import type { ConflictQuery, ConflictReport } from "@/lib/calendar";
 import { addPairedDelivery, changeEventStore, checkScheduleConflicts, deleteScheduleEvent, quickUpdateScheduleEvent, updateEventWork } from "@/lib/actions/schedule";
 import { Button, buttonClass } from "@/components/ui";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { MapDocUploader } from "@/components/maps/MapDocUploader";
 import { CopyAddress } from "@/components/maps/CopyAddress";
 import { mapViewHref, reopenHref } from "@/lib/maps/links";
@@ -1272,6 +1273,7 @@ function LinesBlock({ data, returnTo }: { data: EventQuickData; returnTo: string
         </>
       ) : (
         <form action={quickAmendLines.bind(null, q.id)} className="mt-2 space-y-2" data-testid="lines-form">
+          <NoEnterSubmit />
           <input type="hidden" name="returnTo" value={returnTo} />
           <input type="hidden" name="items" value={JSON.stringify(live.map(plainLine))} />
           <ul className="space-y-1.5">

@@ -14,6 +14,7 @@ import { dokoChoiceInfo } from "@/lib/mgmt/costing";
 import { toDateKey } from "@/lib/format";
 import { approvalSettings, manYen } from "@/lib/approval-rules";
 import { Button, Card, Field, Flash, FormActions, Input, LinkButton, Note, PageHeader, Select, Textarea } from "@/components/ui";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 
 export default async function EditQuotePage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ err?: string }> }) {
   const { id } = await params;
@@ -49,6 +50,8 @@ export default async function EditQuotePage({ params, searchParams }: { params: 
       )}
       <Card className="mt-4">
         <form action={updateQuote.bind(null, id)} className="space-y-5">
+          {/* Enter キーでは保存・確定しない (ボタンを押したときだけ。お客様のご要望 2026-11-30) */}
+          <NoEnterSubmit />
           <div className="grid grid-cols-1 gap-4 @xl:grid-cols-2 @4xl:grid-cols-4">
             <Field label="件名" required className="@4xl:col-span-2"><Input name="title" required defaultValue={q.title} /></Field>
             {!amend && (
