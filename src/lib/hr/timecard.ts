@@ -121,7 +121,8 @@ export interface AttendanceSettings {
   /** アカウントのない社員 (勤務表にだけ載せる) */
   extraStaff: ExtraStaff[];
   /** companyLine = 勤務表の 2 行目の会社名 (空 = 帳票の会社名) */
-  sharoushi: { name: string; to: string; cc: string; subject: string; body: string; companyLine: string };
+  /** address・tel = 労務士事務所の住所・電話 (控え。勤務表・メールには載せない) */
+  sharoushi: { name: string; to: string; cc: string; subject: string; body: string; companyLine: string; address: string; tel: string };
   incentives: {
     /** Google 口コミ (星・コメント・写真 1 点 = 1,000 円) */
     review: IncentiveRule;
@@ -134,8 +135,9 @@ export interface AttendanceSettings {
   };
 }
 
-const SHIFT_STAFF: ShiftDef = { id: "staff", name: "社員", start: "08:00", end: "17:00", breaks: [{ start: "10:30", end: "10:45" }, { start: "12:00", end: "13:00" }, { start: "14:30", end: "14:45" }] };
-const SHIFT_PART: ShiftDef = { id: "part", name: "パート", start: "08:00", end: "17:00", breaks: [{ start: "10:30", end: "10:40" }, { start: "12:00", end: "13:00" }, { start: "14:30", end: "14:40" }] };
+// お客様のご回答 (2026-11-30): 社員 8:00〜17:20・パート 9:00〜16:00 (休憩は社員 15 分・60 分・15 分、パート 10 分・60 分・10 分)
+const SHIFT_STAFF: ShiftDef = { id: "staff", name: "社員", start: "08:00", end: "17:20", breaks: [{ start: "10:30", end: "10:45" }, { start: "12:00", end: "13:00" }, { start: "14:30", end: "14:45" }] };
+const SHIFT_PART: ShiftDef = { id: "part", name: "パート", start: "09:00", end: "16:00", breaks: [{ start: "10:30", end: "10:40" }, { start: "12:00", end: "13:00" }, { start: "14:30", end: "14:40" }] };
 
 export const ATTENDANCE_DEFAULTS: AttendanceSettings = {
   startDate: "",
@@ -151,6 +153,8 @@ export const ATTENDANCE_DEFAULTS: AttendanceSettings = {
   sharoushi: {
     name: "",
     companyLine: "",
+    address: "",
+    tel: "",
     to: "",
     cc: "",
     subject: "{月}分 出勤簿 ({会社})",
@@ -287,6 +291,8 @@ export function attendanceSettings(db: Pick<Database, "settings">): AttendanceSe
     sharoushi: {
       name: str(sh.name, 80),
       companyLine: str(sh.companyLine, 80),
+      address: str(sh.address, 160),
+      tel: str(sh.tel, 40),
       to: str(sh.to, 200),
       cc: str(sh.cc, 300),
       subject: str(sh.subject, 200) || d.sharoushi.subject,
@@ -539,7 +545,11 @@ export function calcDay(
   } else {
     attended = hasIn || hasOut;
     if (!hasIn && !hasOut && past && started && category !== "part" && category !== "officer") {
-      if (!am && !pm) absent = true;
+      if (!am && !pm) {
+        absent = true;
+        // 出勤・退勤とも打刻のない出勤日 (打刻を忘れた日も): 本人に知らせて申請を促す (お客様のご確認 2026-11-30「打刻漏れは本人に注意表示・通知」)
+        warnings.push("出勤・退勤の打刻がありません (出勤した日は打刻修正、休んだ日は休暇を申請してください。欠勤のときはそのままで構いません)");
+      }
       else if (window) earlyMin = sched(window.start, window.end); // 半日休暇で残りの半日に来ていない = 欠勤の時間
     }
     if (fullLeave && (hasIn || hasOut)) warnings.push("終日の休暇の日に打刻があります");

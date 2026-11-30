@@ -87,7 +87,7 @@ export const HR_DEFAULTS: HrSettings = {
   amStart: "08:00",
   amEnd: "12:00",
   pmStart: "13:00",
-  pmEnd: "17:00",
+  pmEnd: "17:20",
   profiles: {},
 };
 

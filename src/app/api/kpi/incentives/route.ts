@@ -6,6 +6,7 @@ import { toCsv } from "@/lib/csv";
 import { computeIncentives } from "@/lib/incentive";
 import { formatAssign, readIncentiveYear } from "@/lib/incentive-year";
 import { monthlyAllowances } from "@/lib/kpi-monthly";
+import { attendanceSettings } from "@/lib/hr/timecard";
 import { fiscalRange, fiscalYearOf, kpiSettings } from "@/lib/kpi-settings";
 import { toDateKey } from "@/lib/format";
 
@@ -66,7 +67,7 @@ export async function GET(req: Request) {
   rows.push(["単位", "返信率 (%)", "はがき (枚)", "個人件数", "④ 工事仕上り", "全案件数", "クレーム・手直し (件)", "ポイント", "ポイント率 (%)"]);
   for (const u of r.units) rows.push([storeName(u.unit), u.replyRate === null ? "" : u.replyRate.toFixed(1), u.cards, u.individual, u.finishAvg === null ? "" : u.finishAvg.toFixed(2), u.orders, u.qualityCount, u.qualityPoints, u.qualityRate === null ? "" : u.qualityRate.toFixed(2)]);
   rows.push(["事務", "", "", "", r.companyPhoneAvg === null ? "" : `① ${r.companyPhoneAvg.toFixed(2)}`, r.office.orders, r.office.qualityCount, r.office.qualityPoints, r.office.qualityRate === null ? "" : r.office.qualityRate.toFixed(2)]);
-  const monthly = monthlyAllowances(db, fy, settings, { today, officePeople: r.people.filter((p) => p.role === "clerk").length });
+  const monthly = monthlyAllowances(db, fy, settings, { today, officePeople: r.people.filter((p) => p.role === "clerk").length, slipUntil: attendanceSettings(db).incentives.slip.until });
   if (monthly.length) {
     rows.push([]);
     rows.push(["月次の手当 (月間人日・伝票件数)"]);

@@ -82,7 +82,7 @@ export function slipCount(db: Pick<Database, "orders">, month: string): number {
 }
 
 /** 年度の月次の手当の表 (店舗 × 月の人日、事務 × 月の伝票件数)。今日より後の月は出さない */
-export function monthlyAllowances(db: MonthlyDb, fy: number, s: KpiSettings, opts: { today: string; officePeople: number; storePeople?: (storeId: StoreId) => number }): MonthlyRow[] {
+export function monthlyAllowances(db: MonthlyDb, fy: number, s: KpiSettings, opts: { today: string; officePeople: number; storePeople?: (storeId: StoreId) => number; slipUntil?: string }): MonthlyRow[] {
   const rules = s.incentive.monthly;
   const entries = readMonthlyEntries(db, fy);
   const months = fiscalMonths(fy, s.fiscalStartMonth).filter((m) => m <= opts.today.slice(0, 7));
@@ -110,6 +110,8 @@ export function monthlyAllowances(db: MonthlyDb, fy: number, s: KpiSettings, opt
       const overtime = e?.overtime ?? 0;
       rows.push({ unit: st.id, month, auto, autoNote, value, autoClears: auto !== null && auto >= rules.manDayMin, threshold: rules.manDayMin, cleared, clearedBy: e?.cleared !== undefined ? "manual" : value !== null ? "value" : "none", people, overtime, perPerson: pay(cleared, rules.manDayYen, people, overtime), entry: e });
     }
+    // 事務の伝票件数の手当を廃止した月より後は出さない (勤怠の設定 incentives.slip.until。お客様のご回答 2026-11-30「11月分から廃止」)
+    if (opts.slipUntil && month > opts.slipUntil) continue;
     const e = entries[monthlyKey("office", month)];
     const auto = slipCount(db, month);
     const people = e?.people ?? opts.officePeople;

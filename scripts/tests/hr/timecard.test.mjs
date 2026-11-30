@@ -25,9 +25,14 @@ db.schedule = db.schedule.filter((e) => e.date < "2031-01-01");
 db.reviews = (db.reviews ?? []).filter((r) => r.postedOn < "2031-01-01");
 db.holidays = []; // 登録がない = 日曜だけ休み
 db.settings = db.settings.filter((s) => s.id !== T.ATTENDANCE_SETTINGS_ID && s.id !== L.HR_SETTINGS_ID && !s.id.startsWith("attendance_incentive_"));
+// マニュアルの計算例は 8:00〜17:00 のシフトで書かれているので、計算のテストはこのシフトで行う (実際の既定は 8:00〜17:20 = 下の「シフトと設定の既定」)
+const MANUAL_SHIFTS = [
+  { id: "staff", name: "社員", start: "08:00", end: "17:00", breaks: [{ start: "10:30", end: "10:45" }, { start: "12:00", end: "13:00" }, { start: "14:30", end: "14:45" }] },
+  { id: "part", name: "パート", start: "08:00", end: "17:00", breaks: [{ start: "10:30", end: "10:40" }, { start: "12:00", end: "13:00" }, { start: "14:30", end: "14:40" }] },
+];
 const setAtt = (v) => {
   db.settings = db.settings.filter((s) => s.id !== T.ATTENDANCE_SETTINGS_ID);
-  db.settings.push({ id: T.ATTENDANCE_SETTINGS_ID, value: v, updatedAt: new Date().toISOString() });
+  db.settings.push({ id: T.ATTENDANCE_SETTINGS_ID, value: { shifts: MANUAL_SHIFTS, ...v }, updatedAt: new Date().toISOString() });
 };
 setAtt({ startDate: "2031-02-21" });
 
@@ -53,6 +58,10 @@ const day = (date, i, o, opts = {}) => T.calcDay(ctx(opts.category), date, { rec
 section("シフトと設定の既定 (マニュアル: 社員の休憩は 10:30〜10:45・12:00〜13:00・14:30〜14:45 の計 1.5 時間)");
 {
   eq(shift.breaks.map((b) => `${b.start}-${b.end}`), ["10:30-10:45", "12:00-13:00", "14:30-14:45"], "社員のシフトの休憩 3 つ");
+  const [ds, dp] = T.ATTENDANCE_DEFAULTS.shifts;
+  eq([ds.start, ds.end, ds.breaks.map((b) => `${b.start}-${b.end}`).join(",")], ["08:00", "17:20", "10:30-10:45,12:00-13:00,14:30-14:45"], "既定の社員のシフト = 8:00〜17:20 (お客様のご回答 2026-11-30)");
+  eq([dp.start, dp.end, dp.breaks.map((b) => `${b.start}-${b.end}`).join(",")], ["09:00", "16:00", "10:30-10:40,12:00-13:00,14:30-14:40"], "既定のパートのシフト = 9:00〜16:00・休憩 10 分・60 分・10 分");
+  eq(L.HR_DEFAULTS?.pmEnd ?? L.hrSettings({ settings: [] }).pmEnd, "17:20", "午後休の終わり (予定表の休暇の時間) = 17:20");
   eq([s0.fixedOvertime.craft, s0.fixedOvertime.office], [30, 20], "固定残業: 職人 30 時間・事務 20 時間");
   eq([s0.incentives.review.yen, s0.incentives.inspection.yen], [1000, 500], "口コミ 1 点 1,000 円・点検 1 件 500 円");
   eq([s0.incentives.review.pay, s0.incentives.inspection.pay, s0.incentives.inspection.period], ["cash", "cash", "prev_month"], "点検も口コミと同じ運用 (前月 1 日〜末日・現金) が既定 (お客様 2026-11-26)");
@@ -85,6 +94,11 @@ section("1 日の計算");
   eq([amOnly.absent, amOnly.earlyMin], [false, 225], "午前休で午後に来なかった = 欠勤ではなく残りの半日 (欠勤の時間) を遅刻・早退に");
   const absent = day("2031-03-11");
   ok(absent.absent && !absent.attended, "打刻も休暇もない出勤日 = 全日欠勤");
+  ok(absent.warnings.some((w) => w.includes("出勤・退勤の打刻がありません")), "打刻のない出勤日は本人に知らせる (打刻修正か休暇の申請を促す。お客様のご確認 2026-11-30)");
+  ok(day("2031-03-11", undefined, undefined, { category: "part" }).warnings.length === 0, "パートの打刻のない日は知らせない (出勤日が決まっていない)");
+  ok(day("2031-03-11", undefined, undefined, { leaves: [{ type: "paid", slot: "day", requestId: "r" }] }).warnings.length === 0, "終日の休暇の日は知らせない");
+  const att = T.attentionDays(db, staff, "2031-03-04");
+  ok(att.length > 0 && att.some((d) => d.absent) && att.every((d) => d.date >= "2031-02-21" && d.date < "2031-03-04"), "打刻のない出勤日も本人の「確かめてください」・ヘッダーの数に出る (使い始めた日から昨日まで)");
   ok(!day("2031-02-18").absent, "打刻を使い始めた日より前は欠勤に数えない");
   ok(!day("2031-03-11", undefined, undefined, { category: "part" }).absent, "パートは欠勤を数えない");
   const miss = day("2031-03-12", "08:00");

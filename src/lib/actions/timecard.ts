@@ -372,6 +372,8 @@ export async function saveSharoushi(formData: FormData) {
       sharoushi: {
         name: str(formData, "name").slice(0, 80),
         companyLine: formData.has("companyLine") ? String(formData.get("companyLine") ?? "").trim().slice(0, 80) : cur.sharoushi.companyLine,
+        address: formData.has("address") ? str(formData, "address").slice(0, 160) : cur.sharoushi.address,
+        tel: formData.has("tel") ? str(formData, "tel").slice(0, 40) : cur.sharoushi.tel,
         to: to.slice(0, 200),
         cc: "",
         subject: str(formData, "subject").slice(0, 200) || cur.sharoushi.subject,

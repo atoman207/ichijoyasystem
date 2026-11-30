@@ -7,6 +7,7 @@ import { saveIncentiveAdjustments, saveIncentiveMembers, saveMonthlyAllowances }
 import { computeIncentives } from "@/lib/incentive";
 import { formatAssign, readIncentiveYear } from "@/lib/incentive-year";
 import { monthlyAllowances, monthlyKey } from "@/lib/kpi-monthly";
+import { attendanceSettings } from "@/lib/hr/timecard";
 import { fmtRate, fmtScore, inPeriod, reviewMonths } from "@/lib/kpi";
 import { fiscalRange, fiscalYearOf, isPayable, kpiSettings } from "@/lib/kpi-settings";
 import { resolvePeriod } from "@/lib/kpi-period";
@@ -55,7 +56,8 @@ export default async function IncentivesPage({ searchParams }: { searchParams: P
   const admin = canManageSettings(user);
   // 月次の手当 (月間人日・伝票件数): 事務の人数 = 事務担当 + アカウントのない事務
   const officePeople = result.people.filter((r) => r.role === "clerk").length;
-  const monthly = admin || canImportData(user) ? monthlyAllowances(db, fy, settings, { today, officePeople }) : [];
+  const slipUntil = attendanceSettings(db).incentives.slip.until;
+  const monthly = admin || canImportData(user) ? monthlyAllowances(db, fy, settings, { today, officePeople, slipUntil }) : [];
   const monthlyMonths = [...new Set(monthly.map((m) => m.month))];
   const unitName = (u: string) => (u === "office" ? "事務 (伝票件数)" : `${db.stores.find((x) => x.id === u)?.shortName ?? u} (人日)`);
   // 対象者と所属の月割りの入力 (有効な社員 + アカウントのない対象者)
@@ -204,7 +206,7 @@ export default async function IncentivesPage({ searchParams }: { searchParams: P
 
       {monthly.length > 0 && (
         <Card className="mt-4" padded={false} id="monthly">
-          <div className="px-5 pt-5"><CardHeader title="月次の手当 (月間人日・伝票件数)" description={`月締め・翌月に現金で支給。月間人日 = 畳と襖類 (係数後) ÷ 人日が ${settings.incentive.monthly.manDayMin} 以上で (${yen(settings.incentive.monthly.manDayYen)} × 人数 − 総残業代) ÷ 人数、伝票件数 = 事務 1 人 ${settings.incentive.monthly.slipPerClerk} 件 × 人数 以上で (${yen(settings.incentive.monthly.slipYen)} × 人数 − 総残業代) ÷ 人数。目安の値だけでは支給にしません (実績の値かクリアの印を入れます)`} /></div>
+          <div className="px-5 pt-5"><CardHeader title="月次の手当 (月間人日・伝票件数)" description={`月締め・翌月に現金で支給。月間人日 = 畳と襖類 (係数後) ÷ 人日が ${settings.incentive.monthly.manDayMin} 以上で (${yen(settings.incentive.monthly.manDayYen)} × 人数 − 総残業代) ÷ 人数、伝票件数 = 事務 1 人 ${settings.incentive.monthly.slipPerClerk} 件 × 人数 以上で (${yen(settings.incentive.monthly.slipYen)} × 人数 − 総残業代) ÷ 人数。目安の値だけでは支給にしません (実績の値かクリアの印を入れます)${slipUntil ? `。事務の伝票件数の手当は ${slipUntil.slice(0, 4)}年${Number(slipUntil.slice(5))}月分で廃止 (勤怠 → 設定)` : ""}`} /></div>
           <form action={saveMonthlyAllowances.bind(null, fy)}>
             <div className="max-h-[36rem] overflow-auto">
               <table className="w-full min-w-[980px] text-xs">

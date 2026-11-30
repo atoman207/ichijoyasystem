@@ -25,7 +25,7 @@ import { createHash } from "node:crypto";
 import { isPlaceText } from "@/lib/maps/address";
 import { applyAttendanceWorkbook, matchAttendanceUser, parseAttendanceWorkbook, planWorkbookSetup, workbookImportSummary } from "@/lib/hr/attendance";
 import { attendanceTablesMissing } from "@/lib/hr/tables";
-import { attendanceEmployees, attendanceSettings, staffCategory } from "@/lib/hr/timecard";
+import { ATTENDANCE_SETTINGS_ID, attendanceEmployees, attendanceSettings, staffCategory } from "@/lib/hr/timecard";
 import { monthIncentives } from "@/lib/hr/incentive-month";
 import { kpiSettings } from "@/lib/kpi-settings";
 import { parseSalesCsv } from "@/lib/sales-ledger";
@@ -98,6 +98,7 @@ export async function POST(req: Request) {
   if (task === "avatars") return avatarsFix(url, req);
   if (task === "user-names") return userNamesFix(url, req);
   if (task === "attendance-workbook") return attendanceWorkbookFix(url, req);
+  if (task === "attendance-settings") return attendanceSettingsFix(url, req);
   if (task === "site-marks") return siteMarksFix(url);
   if (task === "slip-customers") return slipCustomersFix(url, req);
   if (task === "kana-katakana") return kanaKatakana(url);
@@ -536,6 +537,91 @@ function noteIncentives(note: string | undefined): { cash: number; salary: numbe
 }
 
 /** 令和○年度.xlsx (労務士へ送っている勤務表) を勤怠に取り込む */
+/**
+ * 勤怠の設定をお客様のご回答のとおりに (2026-11-30: 利用開始日・勤務時間と休憩・労務士事務所・事務の伝票件数の手当の廃止・勤務表にだけ載せる社員の終わり)。
+ * 本文 JSON: { startDate?, shifts?: { <シフトの ID>: { start, end, breaks: [{ start, end }] } }, sharoushi?: { name?, address?, tel?, to? }, slipUntil?: "YYYY-MM", extraStaffUntil?: [{ employeeNo, until: "YYYY-MM" }] }。
+ * 確認だけ → apply=1 で書く (変更履歴)。社員の名前はコードに書かない (社員番号で指す)
+ */
+async function attendanceSettingsFix(url: URL, req: Request) {
+  const apply = url.searchParams.get("apply") === "1";
+  type ShiftPatch = { start?: string; end?: string; breaks?: { start: string; end: string }[] };
+  const body = (await req.json().catch(() => null)) as { startDate?: string; shifts?: Record<string, ShiftPatch>; sharoushi?: Record<string, string>; slipUntil?: string; extraStaffUntil?: { employeeNo: string; until: string }[] } | null;
+  if (!body || typeof body !== "object") return NextResponse.json({ error: "JSON の本文を送ってください" }, { status: 400 });
+  const hm = (v: unknown) => typeof v === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+  const ym = (v: unknown) => typeof v === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(v);
+  if (body.startDate !== undefined && !isDateKey(body.startDate)) return NextResponse.json({ error: "startDate は YYYY-MM-DD" }, { status: 400 });
+  if (body.slipUntil !== undefined && body.slipUntil !== "" && !ym(body.slipUntil)) return NextResponse.json({ error: "slipUntil は YYYY-MM" }, { status: 400 });
+  for (const [id, sp] of Object.entries(body.shifts ?? {})) {
+    if ((sp.start && !hm(sp.start)) || (sp.end && !hm(sp.end)) || (sp.breaks ?? []).some((b) => !hm(b.start) || !hm(b.end) || b.end <= b.start)) return NextResponse.json({ error: `シフト ${id} の時刻が正しくありません (HH:MM)` }, { status: 400 });
+  }
+  if ((body.extraStaffUntil ?? []).some((e) => !e.employeeNo || !ym(e.until))) return NextResponse.json({ error: "extraStaffUntil は { employeeNo, until: YYYY-MM }" }, { status: 400 });
+
+  const patch = (raw: Record<string, unknown>): { value: Record<string, unknown>; errors: string[] } => {
+    const v: Record<string, unknown> = JSON.parse(JSON.stringify(raw));
+    const errors: string[] = [];
+    if (body.startDate !== undefined) v.startDate = body.startDate;
+    if (body.shifts) {
+      const cur = attendanceSettings({ settings: [{ id: ATTENDANCE_SETTINGS_ID, value: v, updatedBy: SYSTEM_USER, updatedAt: "" }] }).shifts;
+      v.shifts = cur.map((sh) => {
+        const sp = body.shifts![sh.id];
+        return sp ? { ...sh, ...(sp.start ? { start: sp.start } : {}), ...(sp.end ? { end: sp.end } : {}), ...(sp.breaks ? { breaks: sp.breaks.map((b) => ({ start: b.start, end: b.end })) } : {}) } : sh;
+      });
+      for (const id of Object.keys(body.shifts)) if (!cur.some((x) => x.id === id)) errors.push(`シフト ${id} がありません`);
+    }
+    if (body.sharoushi) {
+      const sh = { ...((v.sharoushi ?? {}) as Record<string, unknown>) };
+      for (const k of ["name", "address", "tel", "to"] as const) if (typeof body.sharoushi[k] === "string") sh[k] = body.sharoushi[k].trim();
+      v.sharoushi = sh;
+    }
+    if (body.slipUntil !== undefined) {
+      const inc = { ...((v.incentives ?? {}) as Record<string, unknown>) };
+      const slip = { ...attendanceSettings({ settings: [] }).incentives.slip, ...((inc.slip ?? {}) as Record<string, unknown>) };
+      if (body.slipUntil) slip.until = body.slipUntil;
+      else delete slip.until;
+      inc.slip = slip;
+      v.incentives = inc;
+    }
+    for (const e of body.extraStaffUntil ?? []) {
+      const list = (Array.isArray(v.extraStaff) ? v.extraStaff : []) as Record<string, unknown>[];
+      const hit = list.filter((x) => String(x.employeeNo ?? "") === String(e.employeeNo));
+      if (hit.length !== 1) errors.push(`勤務表にだけ載せる社員で社員番号 ${e.employeeNo} の人が ${hit.length} 人です`);
+      else hit[0].until = e.until;
+    }
+    return { value: v, errors };
+  };
+  const view = (value: Record<string, unknown>) => {
+    const s = attendanceSettings({ settings: [{ id: ATTENDANCE_SETTINGS_ID, value, updatedBy: SYSTEM_USER, updatedAt: "" }] });
+    return {
+      startDate: s.startDate || "(未設定)",
+      shifts: s.shifts.map((x) => `${x.name} ${x.start}〜${x.end} 休憩 ${x.breaks.map((b) => `${b.start}〜${b.end}`).join("・")}`),
+      sharoushi: { name: s.sharoushi.name, address: s.sharoushi.address, tel: s.sharoushi.tel, to: s.sharoushi.to ? "(設定あり)" : "(未設定)" },
+      slip: s.incentives.slip,
+      extraStaff: s.extraStaff.map((x) => ({ employeeNo: x.employeeNo, until: x.until ?? "(続ける)" })),
+    };
+  };
+  const db0 = await syncDb();
+  const raw0 = (db0.settings.find((x) => x.id === ATTENDANCE_SETTINGS_ID)?.value ?? {}) as Record<string, unknown>;
+  const p0 = patch(raw0);
+  if (p0.errors.length) return NextResponse.json({ error: p0.errors.join(" / ") }, { status: 400 });
+  const before = view(raw0);
+  const after = view(p0.value);
+  const changed = JSON.stringify(before) !== JSON.stringify(after);
+  if (!apply || !changed) return NextResponse.json({ ok: true, applied: false, changed, before, after });
+  await mutate((db) => {
+    const now = nowIso();
+    const row = db.settings.find((x) => x.id === ATTENDANCE_SETTINGS_ID);
+    const p = patch((row?.value ?? {}) as Record<string, unknown>);
+    if (p.errors.length) throw new Error(p.errors.join(" / "));
+    if (row) Object.assign(row, { value: p.value, updatedBy: SYSTEM_USER, updatedAt: now });
+    else db.settings.push({ id: ATTENDANCE_SETTINGS_ID, value: p.value, updatedBy: SYSTEM_USER, updatedAt: now });
+    const b = before as Record<string, unknown>;
+    const a = after as Record<string, unknown>;
+    const changes = Object.keys(a).filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k])).map((k) => ({ field: k, before: JSON.stringify(b[k]), after: JSON.stringify(a[k]) }));
+    addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "settings", entityId: ATTENDANCE_SETTINGS_ID, entityLabel: "勤怠の設定", summary: `勤怠の設定をお客様のご回答のとおりに変更 (${changes.map((c) => c.field).join("・")})`, changes });
+  });
+  return NextResponse.json({ ok: true, applied: true, before, after, at: nowIso() });
+}
+
 async function attendanceWorkbookFix(url: URL, req: Request) {
   const apply = url.searchParams.get("apply") === "1";
   const body = (await req.json().catch(() => null)) as { file?: unknown; name?: unknown; force?: unknown } | null;

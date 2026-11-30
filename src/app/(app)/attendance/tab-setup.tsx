@@ -316,6 +316,12 @@ export function SetupTab({ ctx }: { ctx: Ctx }) {
           <Field label="送り先のメールアドレス (複数はカンマ区切り)">
             <Input name="to" defaultValue={s.sharoushi.to} placeholder="roumu@example.jp" />
           </Field>
+          <Field label="労務士事務所の住所" hint="控え (勤務表・メールには載せません)">
+            <Input name="address" defaultValue={s.sharoushi.address} placeholder="〒000-0000 熊本県…" />
+          </Field>
+          <Field label="労務士事務所の電話番号" hint="控え">
+            <Input name="tel" defaultValue={s.sharoushi.tel} placeholder="096-000-0000" inputMode="tel" />
+          </Field>
           <Field label="勤務表の 2 行目の会社名" hint="空のときは帳票の会社名。以前の表を取り込むと、その表の書き方 (空白を含む) が入ります" className="@xl:col-span-2">
             <Input name="companyLine" defaultValue={s.sharoushi.companyLine} placeholder={companyName} />
           </Field>
