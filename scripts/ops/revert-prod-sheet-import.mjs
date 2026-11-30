@@ -139,9 +139,11 @@ export async function runRevert(opts) {
       // 4. 書く: 増えた行は消す・変わった行と消えた行は控えの行に戻す
       const changes = {};
       const note = (def, k, id) => ((changes[def.table] ??= {})[k] ??= []).push(id);
-      for (const d of todo.filter((x) => x.kind !== "add")) {
-        await target.upsert(d.def, d.base);
-        note(d.def, "u", d.id);
+      for (const def of TABLES) {
+        const back = todo.filter((x) => x.kind !== "add" && x.def === def);
+        if (!back.length) continue;
+        await target.upsertMany(def, back.map((d) => d.base));
+        for (const d of back) note(def, "u", d.id);
       }
       for (const def of TABLES) {
         const ids = todo.filter((x) => x.kind === "add" && x.def === def).map((x) => x.id);

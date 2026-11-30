@@ -157,6 +157,9 @@ export async function makePlan(opts) {
 
 // ---------------------------------------------------------------- 書き込み先 (本番の PostgreSQL / JSON)
 
+/** 列の定義 (schema.ts) の SQL の型 (「text primary key」→ text・「double precision not null」→ double precision) */
+const sqlType = (spec) => spec.replace(/\s+(primary|not|default|unique|references|check|generated|collate)\b.*$/i, "").trim();
+
 export async function pgTarget() {
   const { loadEnv } = await import("../import/env.mjs");
   const { connectDatabase, mask } = await import("../import/db-connect.mjs");
@@ -198,6 +201,35 @@ export async function pgTarget() {
       });
       const set = cols.filter((c) => c !== "id").map((c) => `${snake(c)} = excluded.${snake(c)}`).join(", ");
       await client.query(`insert into ${def.table} (${cols.map(snake).join(", ")}) values (${cols.map((_, i) => `$${i + 1}`).join(", ")}) on conflict (id) do update set ${set}`, vals);
+    },
+    /** 一意の列の値 → その値を持つ行の ID (まとめて 1 回で。値は文字にして比べる) */
+    async uniqueOwners(def, field, values) {
+      const out = new Map();
+      const vals = [...new Set(values.map(String))];
+      for (let i = 0; i < vals.length; i += 1000) {
+        const r = await client.query(`select id, ${snake(field)}::text as v from ${def.table} where ${snake(field)}::text = any($1::text[])`, [vals.slice(i, i + 1000)]);
+        for (const { id, v } of r.rows) (out.get(v) ?? out.set(v, []).get(v)).push(id);
+      }
+      return out;
+    },
+    /** 行をまとめて追加・更新する (複数行の insert … on conflict。本番のデータベースは遠く、1 行ずつだと 1 万行で 30 分以上かかるため) */
+    async upsertMany(def, rows) {
+      const cols = def.columns.map(([f]) => f);
+      const types = def.columns.map(([, spec]) => sqlType(spec));
+      const set = cols.filter((c) => c !== "id").map((c) => `${snake(c)} = excluded.${snake(c)}`).join(", ");
+      const per = Math.max(1, Math.min(200, Math.floor(20000 / cols.length)));
+      for (let i = 0; i < rows.length; i += per) {
+        const chunk = rows.slice(i, i + per);
+        const vals = [];
+        const tuples = chunk.map((row, k) => {
+          for (const [f, spec] of def.columns) {
+            const v = row[f];
+            vals.push(v === undefined || v === null ? null : /^jsonb\b/.test(spec) ? JSON.stringify(v) : v);
+          }
+          return `(${cols.map((_, j) => `$${k * cols.length + j + 1}::${types[j]}`).join(", ")})`;
+        });
+        await client.query(`insert into ${def.table} (${cols.map(snake).join(", ")}) values ${tuples.join(", ")} on conflict (id) do update set ${set}`, vals);
+      }
     },
     async patch(def, id, fields) {
       const ks = Object.keys(fields);
@@ -250,6 +282,19 @@ export function jsonTarget(file) {
     },
     async uniqueOwner(def, field, value) {
       return coll(def).filter((r) => normValue("text", r[field]) === normValue("text", value)).map((r) => r.id);
+    },
+    async uniqueOwners(def, field, values) {
+      const want = new Set(values.map(String));
+      const out = new Map();
+      for (const r of coll(def)) {
+        if (r[field] === undefined || r[field] === null || !want.has(String(r[field]))) continue;
+        const v = String(r[field]);
+        (out.get(v) ?? out.set(v, []).get(v)).push(r.id);
+      }
+      return out;
+    },
+    async upsertMany(def, rows) {
+      for (const row of rows) await this.upsert(def, row);
     },
     async upsert(def, row) {
       const c = coll(def);
@@ -328,12 +373,19 @@ export async function runApply(opts) {
           conflicts.push(`${def.label} ${u.row.number ?? u.row.code ?? u.id}: ${u.base ? "期間中に本番の側でも変わっています" : "本番に同じ ID の行があります"}`);
           continue;
         }
-        for (const [f, spec] of def.columns) {
-          if (!/\bunique\b/.test(spec) || /primary key/.test(spec) || u.row[f] === undefined || u.row[f] === null) continue;
-          const owners = (await target.uniqueOwner(def, f, u.row[f])).filter((id) => id !== u.id);
-          if (owners.length) conflicts.push(`${def.label} ${u.row.number ?? u.id}: ${f} = ${u.row[f]} が本番の別の行 (${owners.join(", ")}) と重複しています (12/1 以降に本番で登録した記録など)`);
-        }
         todo.push({ def, op: "upsert", u });
+      }
+      // 一意の列 (番号・コードなど) が本番の別の行と重ならないか (列ごとにまとめて 1 回で)
+      const mine = todo.filter((t) => t.def === def && t.op === "upsert");
+      for (const [f, spec] of def.columns) {
+        if (!/\bunique\b/.test(spec) || /primary key/.test(spec)) continue;
+        const withValue = mine.filter((t) => t.u.row[f] !== undefined && t.u.row[f] !== null);
+        if (!withValue.length) continue;
+        const owners = await target.uniqueOwners(def, f, withValue.map((t) => t.u.row[f]));
+        for (const t of withValue) {
+          const other = (owners.get(String(t.u.row[f])) ?? []).filter((id) => id !== t.u.id);
+          if (other.length) conflicts.push(`${def.label} ${t.u.row.number ?? t.u.id}: ${f} = ${t.u.row[f]} が本番の別の行 (${other.join(", ")}) と重複しています (12/1 以降に本番で登録した記録など)`);
+        }
       }
       for (const d of r.delete) {
         const now = canonRow(def, cur.get(d.id));
@@ -390,10 +442,12 @@ export async function runApply(opts) {
       return report(result, plan, planFile, opts, todo, userTodo, fileTodo);
     }
     // 3. 書く (トランザクションの中。--yes がなければ最後に取り消す)
-    for (const t of todo.filter((x) => x.op === "upsert")) {
-      await target.upsert(t.def, t.u.row);
-      note(t.def, "u", t.u.id);
-      result.upserted++;
+    for (const def of TABLES) {
+      const ups = todo.filter((x) => x.op === "upsert" && x.def === def);
+      if (!ups.length) continue;
+      await target.upsertMany(def, ups.map((t) => t.u.row));
+      for (const t of ups) note(def, "u", t.u.id);
+      result.upserted += ups.length;
     }
     for (const u of userTodo) {
       await target.patch(userDef, u.id, u.set);
