@@ -10,7 +10,7 @@ import { KPI_SETTINGS_ID, QUALITY_CATEGORIES, QUALITY_KIND_LABEL, kpiSettings, p
 import { extraKey, incentiveYearId, parseAssign, readIncentiveYear, writeIncentiveYearPart, type AssignSegment, type IncentiveExtra } from "@/lib/incentive-year";
 import { readMonthlyEntries, type MonthlyEntry } from "@/lib/kpi-monthly";
 import { MEDIA_OPTIONS, PRIORITY_OPTIONS, normPostcardNo, tagComment } from "@/lib/survey";
-import { findOrderByPostcard, findSurveyByPostcard, storeFromPostcard, surveyFromExtracted } from "@/lib/survey-link";
+import { fillSurveyStaff, findOrderByNumber, findOrderByPostcard, findSurveyByPostcard, storeFromPostcard, surveyFromExtracted } from "@/lib/survey-link";
 import { analyzeVoices } from "@/lib/ai/voice";
 import { findLineGroup, markLineMessageHandled, parseLineMessageRef } from "@/lib/line-groups";
 import { assertStore, choice, fail, numField, requireActionUser, safeReturn, str, withMsg } from "./guards";
@@ -385,11 +385,13 @@ export async function createSurvey(formData: FormData) {
   let id = "";
   await mutate((db) => {
     const ref = str(formData, "orderRef").normalize("NFKC").trim().split(/\s+/)[0]?.toUpperCase() ?? "";
-    const order = ref ? db.orders.find((o) => o.number.toUpperCase() === ref) : findOrderByPostcard(db, f.postcardNo, { storeId: storeFromPostcard(f.postcardNo) ?? ((str(formData, "storeId") || undefined) as StoreId | undefined), date: f.answeredOn || undefined });
+    const order = ref ? findOrderByNumber(db, ref) : findOrderByPostcard(db, f.postcardNo, { storeId: storeFromPostcard(f.postcardNo) ?? ((str(formData, "storeId") || undefined) as StoreId | undefined), date: f.answeredOn || undefined });
     if (ref && !order) fail(back, `受注番号「${ref}」が見つかりません。`);
     const storeId = (order?.storeId ?? (str(formData, "storeId") || storeFromPostcard(f.postcardNo) || user.storeId)) as StoreId;
     assertStore(user, storeId, back);
-    const links = staffLinks(formData, new Set(db.users.map((u) => u.id)));
+    const picked = staffLinks(formData, new Set(db.users.map((u) => u.id)));
+    // 担当を選んでいない欄は受注の作業の担当から (お客様のご確認 2026-11-30)
+    const links = { ...picked, ...fillSurveyStaff(db, order, picked) };
     const r = surveyFromExtracted(db, { extracted: f, order, storeId, ...links, userId: user.id, source: "manual" });
     if ("error" in r) fail(back, r.error);
     if (f.countMonth) r.survey.countMonth = f.countMonth;
@@ -418,12 +420,13 @@ export async function updateSurvey(id: string, formData: FormData) {
     assertStore(user, sv.storeId, back);
     if (!canManageKpi(user) && sv.createdBy !== user.id) fail(back, "修正は登録した本人・店長・本部・管理者が行えます。");
     const ref = str(formData, "orderRef").normalize("NFKC").trim().split(/\s+/)[0]?.toUpperCase() ?? "";
-    const order = ref ? db.orders.find((o) => o.number.toUpperCase() === ref) : undefined;
+    const order = ref ? findOrderByNumber(db, ref) : undefined;
     if (ref && !order) fail(back, `受注番号「${ref}」が見つかりません。`);
     if (order) assertStore(user, order.storeId, back);
     const postcardNo = normPostcardNo(f.postcardNo) || undefined;
     if (postcardNo && findSurveyByPostcard(db, postcardNo, { exceptId: sv.id, storeId: order?.storeId ?? sv.storeId, date: f.answeredOn || sv.answeredOn })) fail(back, `はがき No.${postcardNo} (同じ店舗・1 年以内) は別のアンケートで登録されています。`);
-    const links = staffLinks(formData, new Set(db.users.map((u) => u.id)));
+    const picked = staffLinks(formData, new Set(db.users.map((u) => u.id)));
+    const links = { ...picked, ...fillSurveyStaff(db, order ?? db.orders.find((o) => o.id === sv.orderId), picked) };
     const r = surveyFromExtracted({ surveys: [] }, { extracted: { ...f, postcardNo }, order: order ?? db.orders.find((o) => o.id === sv.orderId), storeId: order?.storeId ?? sv.storeId, ...links, userId: user.id, source: sv.source });
     if ("error" in r) fail(back, r.error);
     // 集計月の欄がないフォーム (古い画面) からの修正では、いまの集計月を残す

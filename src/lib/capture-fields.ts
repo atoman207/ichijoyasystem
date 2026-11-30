@@ -201,6 +201,7 @@ export const CAPTURE_LAYOUT: Record<DocumentKind, KindLayout> = {
   survey_postcard: {
     top: [
       { key: "postcardNo", label: "はがき No.", type: "text", placeholder: "例: 13338 / T698" },
+      { key: "orderNumber", label: "受注番号 (はがきの記入)", type: "text", placeholder: "例: O-2026-0123" },
       { key: "answeredOn", label: "回答日", type: "date" },
       { key: "phoneScore", label: "① 電話対応 (事務の評価)", type: "score" },
       { key: "salesScore", label: "② 営業担当者の対応 (営業担当の評価)", type: "score" },

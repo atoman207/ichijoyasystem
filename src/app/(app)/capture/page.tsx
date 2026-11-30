@@ -1,4 +1,3 @@
-import { deliveryStaffOf } from "@/lib/work-staff";
 import Link from "@/components/ui/Link";
 import { redirect } from "next/navigation";
 import { receptionHref } from "@/lib/reception";
@@ -15,7 +14,7 @@ import { DOCUMENT_KIND_LABEL, DOCUMENT_STATUS } from "@/lib/constants";
 import type { CapturedDocument, Customer, DocumentKind } from "@/lib/db/types";
 import { CaptureUploader } from "@/components/features/CaptureUploader";
 import { DocumentReview, type SurveyLinkProps } from "@/components/features/DocumentReview";
-import { findOrderByPostcard, findSurveyByPostcard, matchStaff, storeFromPostcard } from "@/lib/survey-link";
+import { findOrderByNumber, findOrderByPostcard, findSurveyByPostcard, matchStaff, orderSurveyStaff, storeFromPostcard } from "@/lib/survey-link";
 import { kpiSettings } from "@/lib/kpi-settings";
 import { userCanCreateCustomer } from "@/lib/ops-settings";
 import { accuracyStats } from "@/lib/ocr-accuracy";
@@ -114,12 +113,14 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
   if (selected && editable && selected.kind === "survey_postcard") {
     const no = ex.postcardNo as string | undefined;
     const answeredOn = ex.answeredOn as string | undefined;
-    const order = findOrderByPostcard(db, no, { storeId: storeFromPostcard(no), date: answeredOn });
+    // 案件: はがきに書いた受注番号 (No. の欄に書いたときも) → はがき No. と売上台帳の「ハガキ」欄
+    const order = findOrderByNumber(db, ex.orderNumber as string | undefined) ?? findOrderByNumber(db, no) ?? findOrderByPostcard(db, no, { storeId: storeFromPostcard(no), date: answeredOn });
     const storeId = order?.storeId ?? storeFromPostcard(no) ?? selected.storeId;
     const dup = findSurveyByPostcard(db, no, { storeId, date: answeredOn });
     const sales = matchStaff(db.users, ex.salesName as string | undefined, storeId);
     const craft = matchStaff(db.users, ex.craftsmanName as string | undefined, storeId);
     const delivery = [...new Set([...sales, ...craft])];
+    const orderStaff = order ? orderSurveyStaff(db, order) : undefined;
     const recent = scopeByStore(user, db.orders)
       .filter((o) => ["completed", "invoiced", "paid"].includes(o.status))
       .sort((a, b) => (b.salesDate ?? b.contractDate).localeCompare(a.salesDate ?? a.contractDate))
@@ -133,9 +134,9 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
         .filter((u) => u.active)
         .sort((a, b) => (a.storeId === storeId ? -1 : 0) - (b.storeId === storeId ? -1 : 0) || compareStoreIds(a.storeId, b.storeId) || a.kana.localeCompare(b.kana, "ja"))
         .map((u) => ({ id: u.id, label: `${u.name} (${storeShort(u.storeId)})` })),
-      salesUserId: order?.workStaff?.survey[0] ?? sales[0] ?? "",
-      // 作業の担当 (施工完了で確定した実績) があればそれ。なければ手書きの名前 → 受注の施工担当
-      deliveryUserIds: order?.workStaff ? deliveryStaffOf(order.workStaff) : delivery.length ? delivery : (order?.workerIds ?? []),
+      // 受注が決まれば、作業の担当 (施工完了・売上確定で確定した実績。まだなら予定の担当者) から。はがきに担当者の名前を書かなくてよい
+      salesUserId: (orderStaff?.source === "saved" ? orderStaff.salesUserId : undefined) ?? sales[0] ?? orderStaff?.salesUserId ?? "",
+      deliveryUserIds: orderStaff?.source === "saved" && orderStaff.deliveryUserIds.length ? orderStaff.deliveryUserIds : delivery.length ? delivery : (orderStaff?.deliveryUserIds ?? []),
       clerkUserId: kpiSettings(db).clerkByStore[storeId] ?? "",
       duplicate: dup ? `はがき No.${dup.postcardNo} (同じ店舗・1 年以内) のアンケートはすでに登録されています (二重に集計しないよう、登録できません)。` : undefined,
     };

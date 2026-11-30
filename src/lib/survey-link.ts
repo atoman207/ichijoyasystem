@@ -2,6 +2,7 @@ import "server-only";
 import type { Database, Order, StoreId, SurveyResponse, User } from "@/lib/db/types";
 import { newId, nowIso } from "@/lib/db/store";
 import { normPostcardNo, tagComment } from "@/lib/survey";
+import { deliveryStaffOf, workStaffOf } from "@/lib/work-staff";
 
 /**
  * アンケートはがきを案件・担当者に紐づける
@@ -43,6 +44,40 @@ export function findOrderByPostcard(db: Pick<Database, "orders">, no: string | u
   const digits = n.replace(/^[A-Z]+/, "");
   if (!digits) return undefined;
   return pick(db.orders.filter((o) => o.postcardNo && normPostcardNo(o.postcardNo).replace(/^[A-Z]+/, "") === digits));
+}
+
+/**
+ * はがきに書いた受注番号 (お客様のご確認 2026-11-30「ハガキに受注番号さえ記載しておけば」) から受注を探す。
+ * 手書きの揺れを許す: 「O-2026-0123」「O2026-123」「Ｏ－２０２６－０１２３」「2026-0123」(頭の O は 0 と読み違えることもある)。年と番号がそろわなければ探さない
+ */
+export function findOrderByNumber(db: Pick<Database, "orders">, raw: string | undefined | null): Order | undefined {
+  const t = (raw ?? "").normalize("NFKC").toUpperCase().replace(/[\s　]/g, "");
+  if (!t) return undefined;
+  const exact = db.orders.find((o) => o.number.toUpperCase() === t);
+  if (exact) return exact;
+  const m = t.match(/^(?:[O0]|受注)?[-ー－―‐]?(20\d{2})[-ー－―‐]?(\d{1,5})$/);
+  if (!m) return undefined;
+  const want = `O-${m[1]}-${m[2].padStart(4, "0")}`;
+  return db.orders.find((o) => o.number.toUpperCase() === want);
+}
+
+/**
+ * 受注の担当をはがきの ② 営業担当・③ 工事担当に (お客様のご確認 2026-11-30「担当者名を書かなくても自動で紐付け」)。
+ * 作業の担当 (施工完了・売上確定で確定した実績。まだなら予定の担当者から) の 見積 = 営業担当、引取・納品・施工 = 工事担当。どれもなければ受注の施工担当
+ */
+export function orderSurveyStaff(db: Pick<Database, "schedule" | "quotes" | "inquiries">, order: Order): { salesUserId?: string; deliveryUserIds: string[]; source: "saved" | "auto" } {
+  const ws = workStaffOf(db, order);
+  const delivery = deliveryStaffOf(ws);
+  return { salesUserId: ws.survey[0], deliveryUserIds: delivery.length ? delivery : [...(order.workerIds ?? [])], source: ws.source };
+}
+
+/**
+ * 登録するはがきの担当: 確定した作業の担当 > 手書きの名前 > 予定の担当者 (まだ確定していない受注)。空の欄だけを埋める (選んだ担当は変えない)
+ */
+export function fillSurveyStaff(db: Pick<Database, "schedule" | "quotes" | "inquiries">, order: Order | undefined, picked: { salesUserId?: string; deliveryUserIds: string[] }): { salesUserId?: string; deliveryUserIds: string[] } {
+  if (!order) return picked;
+  const o = orderSurveyStaff(db, order);
+  return { salesUserId: picked.salesUserId || o.salesUserId, deliveryUserIds: picked.deliveryUserIds.length ? picked.deliveryUserIds : o.deliveryUserIds };
 }
 
 /** 登録済みの同じはがき (No. が同じ・同じ店舗・回答日が 300 日以内) */

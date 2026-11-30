@@ -416,11 +416,12 @@ export function DocumentReview({
                 {survey.duplicate && <p className="rounded-lg bg-warn-soft px-3 py-2 text-xs text-warn-ink">{survey.duplicate}</p>}
                 <label className="block">
                   <span className="label">案件 (受注番号)</span>
-                  <input name="orderRef" list={`orders_${id}`} value={link.orderRef} onChange={(e) => setLink((l) => ({ ...l, orderRef: e.target.value }))} className="field" placeholder="はがき No. が売上台帳にあれば自動で入ります" autoComplete="off" />
+                  <input name="orderRef" list={`orders_${id}`} value={link.orderRef} onChange={(e) => setLink((l) => ({ ...l, orderRef: e.target.value }))} className="field" placeholder="はがきに書いた受注番号・売上台帳のはがき No. から自動で入ります" autoComplete="off" />
                   <datalist id={`orders_${id}`}>
                     {survey.orderOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                   </datalist>
-                  {survey.orderLabel && <span className="mt-1 block text-[11px] text-good-ink">はがき No. で見つかった案件: {survey.orderLabel}</span>}
+                  {survey.orderLabel && <span className="mt-1 block text-[11px] text-good-ink">はがきの受注番号・No. で見つかった案件: {survey.orderLabel}</span>}
+                  <span className="mt-1 block text-[11px] text-ink-3">案件が決まれば、営業担当・工事担当を空欄のまま登録しても、受注の作業の担当 (施工完了・売上確定で確定した担当) が入ります。</span>
                 </label>
                 <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
                   <label className="block">
