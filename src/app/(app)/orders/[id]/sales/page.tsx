@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
-import { ClipboardCheck, FileText, TriangleAlert } from "lucide-react";
+import { ClipboardCheck, FileText, Receipt, TriangleAlert } from "lucide-react";
+import Link from "@/components/ui/Link";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canConfirmSales, skipsApproval } from "@/lib/auth/permissions";
@@ -24,6 +25,7 @@ import { PostingFields } from "@/components/features/PostingFields";
 import { SalesLinesEditor } from "@/components/orders/SalesLinesEditor";
 import { DocTitleInput } from "@/components/features/DocTitleInput";
 import { invoiceTitleOf } from "@/lib/doc-title-sync";
+import { activeReceipts } from "@/lib/receipts";
 
 export const metadata: Metadata = { title: "売上確定・請求書発行" };
 
@@ -63,6 +65,8 @@ export default async function SalesClosePage({ params, searchParams }: { params:
   const settings = documentSettings(db);
   const dueDefault = customer?.type === "corporate" ? Math.max(settings.paymentDays, 30) : 14;
   const title = confirmed ? "売上・請求書の修正" : "売上確定・請求書発行";
+  const receipt = invoice ? activeReceipts(db, invoice.id).at(-1) : undefined;
+  const receiptLabel = receipt ? `領収書 ${receipt.number} (印刷・修正)` : "領収書を発行";
 
   return (
     <div className="mx-auto max-w-4xl">
@@ -88,6 +92,13 @@ export default async function SalesClosePage({ params, searchParams }: { params:
             ) : batch ? (
               <span className="text-xs text-ink-2">まとめ請求のお客様のため、請求書は締め日にまとめて発行します</span>
             ) : null}
+            {/* 領収書 (お客様のご要望 2026-11-30「領収書ボタンも設置」。発行・宛名と内訳の修正は領収書の画面で) */}
+            {invoice && (
+              <Link href={`/orders/${o.id}/receipt?returnTo=${encodeURIComponent(returnTo ?? self)}`} className={buttonClass("primary", "sm")} data-testid="sales-receipt">
+                <Receipt />
+                {receiptLabel}
+              </Link>
+            )}
           </div>
           <p className="mt-2 text-[11px] text-ink-2">
             直すときは下の内容を変えて「修正を保存」を押してください。施工内容・作業の担当{withPosting ? "・ポスティング" : ""}はすぐに反映します。明細・金額は{ownAmend ? "店長・管理者のためすぐに反映し" : "店長の承認のあとに反映し"}、受注・請求書 (入金前)・経営の集計・作業日報・インセンティブにも反映します。

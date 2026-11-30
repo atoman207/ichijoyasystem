@@ -463,6 +463,77 @@ section("9. 帳票をシステムの画面の中で見る (スマートフォン
   } else console.log("  (pdftoppm がないため画像の確かめは省略)");
 }
 
+/* ================================================================== */
+section("10. 領収書の宛名・内訳・金額の修正 (お客様のご要望 2026-11-30: 発行時・発行後に宛名・支払い内訳等を編集)");
+{
+  // 名字だけの宛名の知らせ
+  eq(
+    [R.addresseeLooksPartial("架空", { type: "individual", tags: [] }), R.addresseeLooksPartial("架空 太郎", { type: "individual", tags: [] }), R.addresseeLooksPartial("架空", { type: "corporate", tags: [] }), R.addresseeLooksPartial("架空太郎", { type: "individual", tags: [] }), R.addresseeLooksPartial("架空 太郎", { type: "individual", tags: ["予定表から登録"] }), R.addresseeLooksPartial("テスト工務店", { type: "individual", tags: [] })],
+    [true, false, false, false, true, false],
+    "宛名が名字だけのようなら知らせる (個人・空白なし・3 文字以下 / 予定表から仮に登録したお客様)。法人・フルネーム・お店の名前は知らせない",
+  );
+  eq(R.sameParts([{ method: "cash", amount: 1 }, { method: "card", amount: 2 }], [{ method: "card", amount: 2 }, { method: "cash", amount: 1 }]), true, "内訳の比べ方 (並びは問わない)");
+  const ch = R.receiptRevisionChanges({ addressee: "架空", honorific: "様", purpose: "畳工事代として", issueDate: "2026-12-01", amount: 55000, parts: [{ method: "cash", amount: 55000 }] }, { addressee: "架空 太郎", honorific: "様", purpose: "畳工事代として", issueDate: "2026-12-01", amount: 55000, parts: [{ method: "cash", amount: 30000 }, { method: "card", amount: 25000 }] });
+  eq([ch.changes.map((c) => c.field), ch.money, ch.amountChanged], [["宛名", "お支払の内訳"], true, false], "直した項目 (宛名・内訳。金額は同じ)");
+  const own = [{ id: "p1", recordedBy: "u1" }];
+  eq(
+    [R.canFixReceiptPayments(own, { userId: "u1", manager: false, amountChanged: false, cashEntries: [] }).ok, R.canFixReceiptPayments(own, { userId: "u1", manager: false, amountChanged: false, cashEntries: [{ source: "payment", sourceId: "p1" }] }).ok, R.canFixReceiptPayments(own, { userId: "u1", manager: false, amountChanged: true, cashEntries: [] }).ok, R.canFixReceiptPayments(own, { userId: "u2", manager: false, amountChanged: false, cashEntries: [] }).ok, R.canFixReceiptPayments(own, { userId: "u2", manager: true, amountChanged: true, cashEntries: [{ source: "payment", sourceId: "p1" }] }).ok],
+    [true, false, false, false, true],
+    "入金も直せる: 店長・本部・管理者はいつも / 記録した本人は金額が同じでまだ現金出納帳に入っていないとき",
+  );
+
+  // 操作: 発行 (入金も記録) → 印刷の前の修正は同じ番号 → 印刷のあとの修正は新しい番号 + 入金も直す
+  await store.mutate((x) => {
+    x.customers.push({ id: "c_rv", code: "C-99902", name: "架空", kana: "カクウ", phone: "", postalCode: "", address: "熊本県テスト市テスト町3-4", storeId: S, type: "individual", preferredChannel: "phone", firstContactChannel: "phone", tags: [], notes: "", createdAt: now, updatedAt: now });
+    x.invoices.push({ id: "inv_rv1", number: "I-2026-9911", customerId: "c_rv", storeId: S, title: "畳工事", issueDate: today, dueDate: today, items: [], subtotal: 50000, tax: 5000, total: 55000, paidAmount: 0, status: "issued", createdBy: "u_rc_mgr", createdAt: now, updatedAt: now });
+    x.invoices.push({ id: "inv_rv2", number: "I-2026-9912", customerId: "c_rv", storeId: S, title: "網戸", issueDate: today, dueDate: today, items: [], subtotal: 10000, tax: 1000, total: 11000, paidAmount: 0, status: "issued", createdBy: "u_rc_mgr", createdAt: now, updatedAt: now });
+  });
+  await act(u("u_rc_staff"), () => RA.issueReceipt(form({ invoiceId: "inv_rv1", amount: "55000", parts: JSON.stringify([{ method: "cash", amount: 55000 }]), issueDate: today, alsoRecord: "1", returnTo: "/invoices/inv_rv1" })));
+  const r0 = db().receipts.find((r) => r.invoiceId === "inv_rv1" && r.status === "issued");
+  eq([r0?.addressee, db().invoices.find((i) => i.id === "inv_rv1").paidAmount], ["架空", 55000], "発行 (宛名はお客様の登録のまま = 名字だけ・入金も記録)");
+  eq(R.receiptLinkedPayments(db(), r0).map((p) => [p.method, p.amount]), [["cash", 55000]], "領収書の内訳で記録した入金を見つける");
+  const next = { addressee: "架空 太郎", honorific: "様", purpose: r0.purpose, issueDate: today, amount: "55000", parts: JSON.stringify([{ method: "cash", amount: 30000 }, { method: "card", amount: 25000 }]), returnTo: "/orders/x/receipt" };
+  const e1 = await act(u("u_rc_staff"), () => RA.reviseReceipt(r0.id, form({ ...next, fixPayments: "1" })));
+  ok(/店長・本部・管理者/.test(e1.err ?? ""), "店舗スタッフ: 現金出納帳に入った入金は直せない (断る)");
+  const e2 = await act(u("u_rc_staff"), () => RA.reviseReceipt(r0.id, form({ addressee: r0.addressee, honorific: r0.honorific, purpose: r0.purpose, issueDate: r0.issueDate, amount: String(r0.amount), parts: JSON.stringify(r0.parts) })));
+  ok(/同じ内容/.test(e2.err ?? ""), "何も変えていなければ断る");
+  const e3 = await act(u("u_rc_staff"), () => RA.reviseReceipt(r0.id, form({ ...next, amount: "60000", parts: JSON.stringify([{ method: "cash", amount: 60000 }]) })));
+  ok(/二重発行/.test(e3.err ?? ""), "請求の金額を超える修正は断る");
+  const m1 = await act(u("u_rc_staff"), () => RA.reviseReceipt(r0.id, form(next)));
+  const r1 = db().receipts.find((r) => r.id === r0.id);
+  eq([r1.number, r1.status, r1.addressee, r1.parts.map((p) => `${p.method}:${p.amount}`).join("+")], [r0.number, "issued", "架空 太郎", "cash:30000+card:25000"], "印刷の前: 同じ番号のまま宛名・内訳を直す");
+  ok(/同じ番号/.test(m1.msg ?? "") && /そのまま/.test(m1.msg ?? ""), "入金の記録はそのまま (知らせる)");
+  ok(db().auditLogs.some((l) => l.entity === "receipt" && l.entityId === r0.id && l.action === "update" && l.changes?.some((c) => c.field === "宛名" && c.after === "架空 太郎 様")), "修正は変更履歴に残る (前 → 後)");
+  ok(R.receiptChecks(db(), db().invoices.find((i) => i.id === "inv_rv1")).some((c) => /支払方法と入金の記録が合いません/.test(c.text)), "内訳と入金の記録の違いを知らせる");
+  // 印刷したあと → 店長が直す (新しい番号・入金も直す)
+  await store.mutate((x) => {
+    x.docOutputs ??= [];
+    x.docOutputs.push({ id: "do_rv1", kind: "receipt", refId: r0.id, number: r0.number, userId: "u_rc_staff", at: now, via: "single", reissue: 0 });
+  });
+  const cashBefore = db().cashEntries.length;
+  const m2 = await act(u("u_rc_mgr"), () => RA.reviseReceipt(r0.id, form({ ...next, parts: JSON.stringify([{ method: "cash", amount: 20000 }, { method: "card", amount: 35000 }]), fixPayments: "1" })));
+  const old = db().receipts.find((r) => r.id === r0.id);
+  const nw = db().receipts.find((r) => r.replacesId === r0.id);
+  eq([old.status, Boolean(nw), nw?.number !== r0.number, nw?.addressee, nw?.parts.map((p) => `${p.method}:${p.amount}`).join("+")], ["void", true, true, "架空 太郎", "cash:20000+card:35000"], "印刷のあと: 前の領収書を取り消して新しい番号で発行し直す");
+  ok(/回収/.test(m2.msg ?? "") && /入金の記録も直しました/.test(m2.msg ?? ""), "お渡しした前の領収書の回収と入金の訂正を知らせる");
+  const pays = db().payments.filter((p) => p.invoiceId === "inv_rv1");
+  eq([pays.map((p) => `${p.method}:${p.amount}`).sort(), db().invoices.find((i) => i.id === "inv_rv1").paidAmount], [["card:35000", "cash:20000"], 55000], "入金の記録も新しい内訳に (請求の入金額は同じ)");
+  const cashNew = db().cashEntries.slice(cashBefore);
+  eq(cashNew.map((c) => `${c.direction}:${c.amount}:${c.date === today}`).sort(), ["in:20000:true", "out:55000:true"], "現金出納帳: 前の現金は打ち消しの行・直した現金は今日の日付で記帳");
+  eq(R.receiptChainNumbers(db(), nw), [nw.number, r0.number], "作り直す前の番号もたどる");
+  eq(R.receiptChecks(db(), db().invoices.find((i) => i.id === "inv_rv1")).filter((c) => c.tone === "warn"), [], "直したあとは領収書と入金の記録が合う");
+  // 店舗スタッフ: 自分が記録した、まだ店舗で確認していない現金 (現場で預かり中) は内訳だけ直せる
+  await act(u("u_rc_staff"), () => RA.issueReceipt(form({ invoiceId: "inv_rv2", amount: "11000", parts: JSON.stringify([{ method: "cash", amount: 11000 }]), issueDate: today, alsoRecord: "1", fieldCash: "1", returnTo: "/invoices/inv_rv2" })));
+  const s0 = db().receipts.find((r) => r.invoiceId === "inv_rv2" && r.status === "issued");
+  ok(db().payments.find((p) => p.invoiceId === "inv_rv2")?.heldBy === "u_rc_staff", "現場で受け取った現金 (店舗での確認待ち)");
+  await act(u("u_rc_staff"), () => RA.reviseReceipt(s0.id, form({ addressee: s0.addressee, honorific: s0.honorific, purpose: s0.purpose, issueDate: today, amount: "11000", parts: JSON.stringify([{ method: "epay", amount: 11000 }]), fixPayments: "1" })));
+  eq(db().payments.filter((p) => p.invoiceId === "inv_rv2").map((p) => `${p.method}:${p.amount}`), ["paypay:11000"], "店舗スタッフ: 自分の記録で金額が同じなら入金も直せる (現金 → 電子決済)");
+  const e4 = await act(u("u_rc_staff"), () => RA.reviseReceipt(s0.id, form({ addressee: s0.addressee, honorific: s0.honorific, purpose: s0.purpose, issueDate: today, amount: "10000", parts: JSON.stringify([{ method: "epay", amount: 10000 }]), fixPayments: "1" })));
+  ok(/店長・本部・管理者/.test(e4.err ?? ""), "金額を変えるときの入金の訂正は店長・本部・管理者");
+  const e5 = await act(u("u_rc_other"), () => RA.reviseReceipt(s0.id, form({ addressee: "架空 次郎", honorific: "様", purpose: s0.purpose, issueDate: today, amount: "11000", parts: JSON.stringify([{ method: "epay", amount: 11000 }]) })));
+  ok(/直せる/.test(e5.err ?? ""), "ほかの店舗のスタッフは直せない");
+}
+
 console.log(`\n${pass} passed, ${fails.length} failed`);
 if (fails.length) {
   console.log(fails.map((f) => `  - ${f}`).join("\n"));

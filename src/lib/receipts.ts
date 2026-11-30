@@ -169,3 +169,94 @@ export function receiptHeading(customer: Pick<Customer, "name" | "type"> | undef
     : `${(inv.title ?? order?.title ?? "工事").replace(/代$/, "")}代として`;
   return { addressee, honorific: h, purpose };
 }
+
+/* ------------------------------------------------------------------
+ * 発行のあとの修正 (お客様のご要望 2026-11-30「宛名が名字のみ・支払いの内訳の誤り → 発行時・発行後に宛名・支払い内訳等を編集」)
+ * - まだ印刷していない領収書は同じ番号のまま直す。印刷した領収書は取り消して新しい番号で発行し直す (お渡しした領収書は回収する)
+ * - 領収書の内訳で記録した入金 (memo「領収書 R-… (現金)」。作り直す前の番号も replacesId でたどる) は、権限があれば一緒に直す
+ * ------------------------------------------------------------------ */
+
+/** 領収書の番号と、作り直す前の領収書の番号 (replacesId をたどる。新しい順) */
+export function receiptChainNumbers(db: Pick<Database, "receipts">, r: Pick<Receipt, "number" | "replacesId">): string[] {
+  const out = [r.number];
+  const seen = new Set<string>();
+  let prev = r.replacesId;
+  while (prev && !seen.has(prev) && out.length < 50) {
+    seen.add(prev);
+    const p = (db.receipts ?? []).find((x) => x.id === prev);
+    if (!p) break;
+    out.push(p.number);
+    prev = p.replacesId;
+  }
+  return out;
+}
+
+/** この領収書の内訳で記録した入金 (「この内訳で入金も記録する」「この領収書の内訳で入金を記録」) */
+export function receiptLinkedPayments<P extends Pick<Database["payments"][number], "invoiceId" | "memo">>(db: Pick<Database, "receipts"> & { payments: P[] }, r: Pick<Receipt, "number" | "replacesId" | "invoiceId">): P[] {
+  const heads = receiptChainNumbers(db, r).map((n) => `領収書 ${n} (`);
+  return db.payments.filter((p) => p.invoiceId === r.invoiceId && heads.some((h) => (p.memo ?? "").startsWith(h)));
+}
+
+export interface ReceiptRevision {
+  addressee: string;
+  honorific: "様" | "御中";
+  purpose: string;
+  issueDate: string;
+  amount: number;
+  parts: ReceiptPart[];
+  note?: string;
+}
+
+const partsText = (parts: ReceiptPart[]) => parts.map((p) => `${partLabel(p)} ¥${p.amount.toLocaleString("ja-JP")}`).join("・") || "なし";
+/** 内訳が同じか (並びは問わない) */
+export function sameParts(a: ReceiptPart[], b: ReceiptPart[]): boolean {
+  const key = (ps: ReceiptPart[]) => ps.map((p) => `${p.method}|${p.method === "other" ? (p.note ?? "").trim() : ""}|${p.amount}`).sort().join(",");
+  return key(a) === key(b);
+}
+
+/** 直した項目 (変更履歴の changes の形)。money = 金額・内訳が変わった */
+export function receiptRevisionChanges(r: Pick<Receipt, keyof ReceiptRevision>, next: ReceiptRevision): { changes: { field: string; before: string; after: string }[]; money: boolean; amountChanged: boolean } {
+  const changes: { field: string; before: string; after: string }[] = [];
+  const add = (field: string, before: string, after: string) => {
+    if (before !== after) changes.push({ field, before, after });
+  };
+  add("宛名", `${r.addressee} ${r.honorific}`, `${next.addressee} ${next.honorific}`);
+  add("但し書き", r.purpose, next.purpose);
+  add("領収日", r.issueDate, next.issueDate);
+  add("領収金額", `¥${r.amount.toLocaleString("ja-JP")}`, `¥${next.amount.toLocaleString("ja-JP")}`);
+  if (!sameParts(r.parts, next.parts)) changes.push({ field: "お支払の内訳", before: partsText(r.parts), after: partsText(next.parts) });
+  add("備考", r.note ?? "", next.note ?? "");
+  const amountChanged = r.amount !== next.amount;
+  return { changes, money: amountChanged || !sameParts(r.parts, next.parts), amountChanged };
+}
+
+/**
+ * 領収書の内訳で記録した入金を、修正と一緒に直せるか。入金の訂正は管理者・本部・その店舗の店長 (canCorrectPayment の結果を manager で渡す)。
+ * ほかの社員も、金額が同じ (支払方法の内訳だけの直し) で、自分が記録した入金がまだ現金出納帳・決済の消込に入っていないときは直せる
+ * (現場で記録した直後の書き間違い。請求の残高と現金出納帳は動かない)
+ */
+export function canFixReceiptPayments(
+  links: Pick<Database["payments"][number], "id" | "recordedBy" | "settledOn" | "depositedAt">[],
+  opts: { userId: string; manager: boolean; amountChanged: boolean; cashEntries: Pick<Database["cashEntries"][number], "source" | "sourceId">[] },
+): { ok: boolean; reason?: string } {
+  if (!links.length) return { ok: false };
+  if (opts.manager) return { ok: true };
+  if (opts.amountChanged) return { ok: false, reason: "領収金額を変えるときの入金の訂正は、店長・本部・管理者が行います。" };
+  const posted = (id: string) => opts.cashEntries.some((c) => c.source === "payment" && c.sourceId === id);
+  const own = links.every((p) => p.recordedBy === opts.userId && !p.settledOn && !p.depositedAt && !posted(p.id));
+  return own ? { ok: true } : { ok: false, reason: "記録した入金はほかの社員の記録か、すでに現金出納帳・決済の消込に入っているため、店長・本部・管理者が訂正します。" };
+}
+
+/**
+ * 宛名がお名前の一部 (名字だけ) のようか: 個人のお客様で、空白がなく 3 文字以下のお名前、または予定表から仮に登録したお客様
+ * (お客様のご連絡 2026-11-30「宛名が名字のみになっていたり (顧客情報未修正で)」)。発行の画面で知らせるだけ (止めない)
+ */
+export function addresseeLooksPartial(addressee: string, customer?: Pick<Customer, "type" | "tags">): boolean {
+  const name = addressee.trim();
+  if (!name || customer?.type === "corporate") return false;
+  // 予定表から仮に登録したお客様 (src/lib/placeholder-match.ts の PLACEHOLDER_TAG。画面でも読むので import しない)
+  if (customer?.tags?.includes("予定表から登録")) return true;
+  if (/[\s　]/.test(name)) return false;
+  if (/(株式会社|有限会社|合同会社|法人|組合|商店|工務店|建設|不動産|会館|病院|医院|寺|神社|学校|園|店|社|事務所|センター|ホーム)/.test(name)) return false;
+  return [...name].length <= 3;
+}

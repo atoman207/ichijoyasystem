@@ -115,6 +115,37 @@ function CaptureQuote({ eventId, returnTo, capture }: { eventId: string; returnT
   );
 }
 
+/** 領収書の画面 (発行・印刷・宛名と内訳の修正・取り消し。戻り先 = この予定の小さな画面) */
+const receiptPage = (orderId: string, returnTo: string) => `/orders/${orderId}/receipt?returnTo=${encodeURIComponent(returnTo)}`;
+
+/**
+ * 帳票の「領収書」(お客様のご要望 2026-11-30「予定表の帳票の領収書について、領収書ボタンも設置 (売上確定・請求書発行)」):
+ * 発行済みなら印刷 + 宛名・内訳を直す、まだなら「領収書を発行」(領収書の画面。請求書がまだなければその画面から売上確定・請求書発行へ)
+ */
+function ReceiptButton({ receipt, invoice, confirmed, returnTo }: { receipt: NonNullable<NonNullable<QuickWork["docs"]>["receipt"]>; invoice?: NonNullable<QuickWork["docs"]>["invoice"]; confirmed: boolean; returnTo: string }) {
+  const active = receipt.issued.filter((r) => r.status === "issued").at(-1);
+  const page = receiptPage(receipt.orderId, returnTo);
+  if (active)
+    return (
+      <div className="flex flex-col gap-1" data-testid="case-receipt">
+        <PdfLink href={`/api/pdf/receipts/${active.id}`} returnTo={returnTo} className={clsx(buttonClass(active.outputs ? "secondary" : "primary", "md"), "justify-center")}>
+          <ReceiptIcon />
+          領収書 {active.number} {yen(active.amount)}
+          {active.outputs ? " (再発行)" : ""}
+        </PdfLink>
+        <Link href={active.canEdit ? `${page}&edit=${active.id}#rc-${active.id}` : page} className={clsx("text-center text-[11px] hover:underline", active.nameHint ? "font-semibold text-warn-ink" : "text-accent")} data-testid="case-receipt-fix">
+          {active.nameHint ? `宛名が名字だけのようです (${active.addressee}) → 直す` : active.canEdit ? "宛名・内訳・金額を直す" : "領収書の画面"}
+        </Link>
+      </div>
+    );
+  return (
+    <Link href={page} className={clsx(buttonClass(invoice && confirmed && receipt.wanted ? "primary" : "secondary", "md"), "justify-center")} data-testid="case-receipt">
+      <ReceiptIcon />
+      {invoice ? `領収書を発行${receipt.wanted ? "" : " (ご希望のとき)"}` : "領収書 (売上確定のあと)"}
+    </Link>
+  );
+}
+
 export function CaseWorkSection({ work, order, eventId, returnTo: listReturn, onReload }: { work: QuickWork; order?: CasePanel["order"]; eventId: string; returnTo: string; onReload: () => void }) {
   // 保存のあとは同じ予定の小さな画面を開き直す (結果 = 受注・領収書の印刷などをその場で続けられるように)
   const returnTo = reopenHref(listReturn, eventId);
@@ -175,7 +206,7 @@ export function CaseWorkSection({ work, order, eventId, returnTo: listReturn, on
       )}
 
       {/* 帳票 (見積書・納品書・売上確定・請求書発行) はいつも開いて上に (お客様のご要望 2026-11-28「■8」) */}
-      {docs && (docs.quote?.canPrint || docs.delivery?.canPrint || docs.invoice?.canPrint || docs.sales) && (
+      {docs && (docs.quote?.canPrint || docs.delivery?.canPrint || docs.invoice?.canPrint || docs.sales || docs.receipt) && (
         <div className="border-b border-line bg-accent-soft/20 px-3 py-2.5" data-testid="case-docs-main">
           <p className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-ink">
             <Printer className="h-4 w-4 text-accent" aria-hidden />
@@ -194,6 +225,8 @@ export function CaseWorkSection({ work, order, eventId, returnTo: listReturn, on
                 請求書 {docs.invoice.number} {yen(docs.invoice.total)}
               </PdfLink>
             )}
+            {/* 領収書 (お客様のご要望 2026-11-30「領収書ボタンも設置」。発行・宛名と内訳の修正は領収書の画面 /orders/<ID>/receipt) */}
+            {docs.receipt && <ReceiptButton receipt={docs.receipt} invoice={docs.invoice} confirmed={Boolean(docs.sales?.confirmed)} returnTo={returnTo} />}
             {docs.quote && docs.quote.canPrint && (
               <PdfLink href={`/api/pdf/quotes/${docs.quote.id}`} returnTo={returnTo} className={clsx(buttonClass("secondary", "md"), "justify-center")}>
                 <FileText />
@@ -292,6 +325,17 @@ export function CaseWorkSection({ work, order, eventId, returnTo: listReturn, on
                         <span className="font-mono">{r.number}</span>
                         <span className="tnum">{yen(r.amount)}</span>
                         <span className="text-ink-3">{r.parts}</span>
+                        {r.status === "issued" && (
+                          <span className={r.nameHint ? "rounded bg-warn-soft px-1 text-warn-ink" : "text-ink-3"}>
+                            宛名 {r.addressee}
+                            {r.nameHint ? " (名字だけ?)" : ""}
+                          </span>
+                        )}
+                        {r.canEdit && (
+                          <Link href={`${receiptPage(docs.receipt!.orderId, returnTo)}&edit=${r.id}#rc-${r.id}`} className="text-[11px] text-accent hover:underline" data-testid="case-receipt-edit">
+                            宛名・内訳を直す
+                          </Link>
+                        )}
                         {r.status === "void" ? (
                           <span className="text-critical-ink">取り消し</span>
                         ) : (
@@ -310,8 +354,8 @@ export function CaseWorkSection({ work, order, eventId, returnTo: listReturn, on
                   !docs.invoice && <p className="text-[11px] text-ink-3">請求書を発行すると、領収書を発行できます。</p>
                 )}
                 {docs.invoice && (
-                  <Link href={`${docs.invoice.href}#receipts`} className="inline-flex text-[11px] text-accent hover:underline">
-                    領収書の取り消し・入金の記録・出力の記録は請求書の画面で
+                  <Link href={receiptPage(docs.receipt.orderId, returnTo)} className="inline-flex text-[11px] text-accent hover:underline">
+                    領収書の修正・取り消し・入金の記録・出力の記録は領収書の画面で
                   </Link>
                 )}
               </div>

@@ -33,9 +33,9 @@ import { taxModeOf } from "@/lib/quote-calc";
 import { WORK_ROLES, WORK_ROLE_LABEL, workStaffOf } from "@/lib/work-staff";
 import type { QuickWork } from "@/components/schedule/quick-types";
 import { ATTACHMENT_ACCEPT, canAddToParent, canViewAttachment, resolveParent, toView } from "@/lib/attachments";
-import { canConfirmSales, canIssueReceipt, canOutputDocument } from "@/lib/auth/permissions";
+import { canConfirmSales, canIssueReceipt, canOutputDocument, canVoidReceipt } from "@/lib/auth/permissions";
 import { invoiceAccessInfo, orderAccessInfo, quoteAccessInfo } from "@/lib/case-access";
-import { partLabel, receiptChecks, receiptDraft, receiptHeading, receiptWanted } from "@/lib/receipts";
+import { addresseeLooksPartial, partLabel, receiptChecks, receiptDraft, receiptHeading, receiptWanted } from "@/lib/receipts";
 import { outputsOf } from "@/lib/doc-outputs";
 import { quoteOrderPlan } from "@/lib/quote-order-plan";
 import { QUOTE_STATUS, ORDER_STATUS } from "@/lib/constants";
@@ -354,8 +354,10 @@ function quickWork(db: Database, user: User, e: ScheduleEvent): QuickWork | unde
         reason: w.reason,
         canSetWanted,
         orderId: o.id,
-        issued: (db.receipts ?? []).filter((r) => r.invoiceId === inv.id).map((r) => ({ id: r.id, number: r.number, amount: r.amount, parts: r.parts.map((p) => `${partLabel(p)} ¥${p.amount.toLocaleString("ja-JP")}`).join("・"), outputs: outputsOf(db, "receipt", r.id).length, status: r.status })),
-        form: canIssueReceipt(user, access) && d.remaining > 0 && inv.status !== "void" ? { invoiceId: inv.id, invoiceNumber: inv.number, total: inv.total, paidAmount: inv.paidAmount, remaining: d.remaining, amount: d.amount, parts: d.parts, beforePayment: d.beforePayment, addressee: head.addressee, honorific: head.honorific, purpose: head.purpose, canRecord: canAccessStore(user, inv.storeId) } : undefined,
+        issued: (db.receipts ?? [])
+          .filter((r) => r.invoiceId === inv.id)
+          .map((r) => ({ id: r.id, number: r.number, amount: r.amount, parts: r.parts.map((p) => `${partLabel(p)} ¥${p.amount.toLocaleString("ja-JP")}`).join("・"), outputs: outputsOf(db, "receipt", r.id).length, status: r.status, addressee: `${r.addressee} ${r.honorific}`, nameHint: r.status === "issued" && addresseeLooksPartial(r.addressee, customer), canEdit: r.status === "issued" && canVoidReceipt(user, r) })),
+        form: canIssueReceipt(user, access) && d.remaining > 0 && inv.status !== "void" ? { invoiceId: inv.id, invoiceNumber: inv.number, total: inv.total, paidAmount: inv.paidAmount, remaining: d.remaining, amount: d.amount, parts: d.parts, beforePayment: d.beforePayment, addressee: head.addressee, honorific: head.honorific, purpose: head.purpose, canRecord: canAccessStore(user, inv.storeId), nameHint: addresseeLooksPartial(head.addressee, customer), customerHref: customer ? `/customers/${customer.id}` : undefined } : undefined,
         checks: receiptChecks(db, inv, o),
       };
     } else {

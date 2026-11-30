@@ -254,8 +254,9 @@ export interface QuickDocs {
     reason: string;
     canSetWanted: boolean;
     orderId: string;
-    issued: { id: string; number: string; amount: number; parts: string; outputs: number; status: "issued" | "void" }[];
-    form?: { invoiceId: string; invoiceNumber: string; total: number; paidAmount: number; remaining: number; amount: number; parts: ReceiptPart[]; beforePayment: boolean; addressee: string; honorific: "様" | "御中"; purpose: string; canRecord?: boolean };
+    /** nameHint = 宛名が名字だけのよう (src/lib/receipts.ts の addresseeLooksPartial)。canEdit = 宛名・内訳を直せる (領収書の画面で) */
+    issued: { id: string; number: string; amount: number; parts: string; outputs: number; status: "issued" | "void"; addressee: string; nameHint?: boolean; canEdit?: boolean }[];
+    form?: { invoiceId: string; invoiceNumber: string; total: number; paidAmount: number; remaining: number; amount: number; parts: ReceiptPart[]; beforePayment: boolean; addressee: string; honorific: "様" | "御中"; purpose: string; canRecord?: boolean; nameHint?: boolean; customerHref?: string };
     checks: ReceiptCheck[];
   };
   /** まとめて印刷の画面 (その日・その店舗) */

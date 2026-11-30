@@ -9,7 +9,7 @@ import { canAccessStore, canEditCaseStore, canVoidReceipt } from "@/lib/auth/per
 import { isDateKey } from "@/lib/calendar";
 import { toDateKey } from "@/lib/format";
 import { RECEIPT_TO_PAYMENT, activeReceipts, cleanParts, partLabel } from "@/lib/receipts";
-import { makeReceipt } from "@/lib/receipt-issue";
+import { makeReceipt, reviseReceipt as reviseReceiptIn } from "@/lib/receipt-issue";
 import { applyPayment } from "@/lib/payments";
 import { BACKEND } from "@/lib/db/store";
 import { missingTables, recheckMissingTables } from "@/lib/db/supabase";
@@ -137,38 +137,48 @@ export async function recordReceiptPayments(id: string, formData: FormData) {
 }
 
 /**
- * 宛名・但し書きを直して再発行 (お客様のご要望 2026-11-29「■1 領収書の発行」: 現場で宛名・但し書きの変更を頼まれたとき)。
- * 前の領収書を取り消し (理由 = 宛名・但し書きの変更)、同じ金額・内訳で新しい領収書を作る。入金の記録は変えない (二重に計上しない)
+ * 発行した領収書の修正 (お客様のご要望 2026-11-30「宛名が名字のみ・支払いの内訳の誤り → 発行後も宛名・支払い内訳等を編集」。
+ * 2026-11-29 の「宛名・但し書きを直して再発行」を広げた)。宛名・敬称・但し書き・領収日・領収金額・お支払の内訳・備考を直す。
+ * まだ印刷していない領収書は同じ番号のまま、印刷した領収書は取り消して新しい番号で発行し直す (src/lib/receipt-issue.ts の reviseReceipt)。
+ * fixPayments = 1 なら領収書の内訳で記録した入金も直す (権限は canFixReceiptPayments)
  */
-export async function reissueReceipt(id: string, formData: FormData) {
+export async function reviseReceipt(id: string, formData: FormData) {
   const user = await requireActionUser();
   const db0 = getDb();
   const r0 = (db0.receipts ?? []).find((x) => x.id === id);
   const back = safeReturn(str(formData, "returnTo"), r0 ? `/invoices/${r0.invoiceId}` : "/invoices");
-  if (!r0 || r0.status !== "issued") fail(back, "有効な領収書が見つかりません。");
-  if (!canVoidReceipt(user, r0)) fail(back, "この領収書を作り直せるのは、請求書の店舗の社員・本部・管理者と発行した本人です。");
-  const honorific = str(formData, "honorific");
-  const addressee = str(formData, "addressee") || r0.addressee;
-  const purpose = str(formData, "purpose") || r0.purpose;
-  const nextHonorific = honorific === "様" || honorific === "御中" ? honorific : r0.honorific;
-  if (addressee === r0.addressee && purpose === r0.purpose && nextHonorific === r0.honorific && (str(formData, "note") || r0.note || "") === (r0.note ?? "")) fail(back, "宛名・敬称・但し書き・備考が前の領収書と同じです。直す内容を入れてください。");
-  let number = "";
+  if (!r0 || r0.status !== "issued") fail(back, "有効な領収書が見つかりません (取り消し済みの可能性があります)。");
+  if (!canVoidReceipt(user, r0)) fail(back, "この領収書を直せるのは、請求書の店舗の社員・本部・管理者と発行した本人です。");
+  await assertTable(back);
+  let parts: Receipt["parts"] = r0.parts;
+  if (formData.has("parts")) {
+    try {
+      parts = cleanParts(JSON.parse(str(formData, "parts") || "[]"));
+    } catch {
+      fail(back, "支払方法の内訳を読めませんでした。もう一度入力してください。");
+    }
+  }
+  const amountRaw = str(formData, "amount");
+  const amount = amountRaw ? Math.round(Number(amountRaw.normalize("NFKC").replace(/[,，円¥\s]/g, ""))) : r0.amount;
+  const issueDate = str(formData, "issueDate") || r0.issueDate;
+  if (!isDateKey(issueDate)) fail(back, "領収日を正しく入力してください。");
+  const h = str(formData, "honorific");
+  const honorific = h === "様" || h === "御中" ? h : r0.honorific;
+  const fixPayments = str(formData, "fixPayments") === "1" || formData.get("fixPayments") === "on";
+  const extra = fixPayments ? paymentExtrasOf(formData, user) : undefined;
+  const today = toDateKey(new Date());
+  let res: ReturnType<typeof reviseReceiptIn> | undefined;
   await mutate((db) => {
-    const r = db.receipts.find((x) => x.id === id);
-    if (!r || r.status !== "issued") fail(back, "有効な領収書が見つかりません。");
-    const now = nowIso();
-    r.status = "void";
-    r.voidReason = "宛名・但し書きの変更 (再発行)";
-    r.voidedAt = now;
-    r.voidedBy = user.id;
-    r.updatedAt = now;
-    addAudit(db, { userId: user.id, action: "update", entity: "receipt", entityId: r.id, entityLabel: r.number, summary: `領収書を取り消し (宛名・但し書きの変更で再発行)`, storeId: r.storeId, changes: [{ field: "状態", before: "発行済み", after: "取り消し (再発行)" }] });
-    const res = makeReceipt(db, user, { invoiceId: r.invoiceId, amount: r.amount, parts: r.parts, issueDate: r.issueDate, addressee, honorific: nextHonorific, purpose, note: str(formData, "note") || r.note, via: `${r.number} の再発行 (宛名・但し書きの変更)` });
+    res = reviseReceiptIn(db, user, id, { addressee: formData.has("addressee") ? str(formData, "addressee") : r0.addressee, honorific, purpose: formData.has("purpose") ? str(formData, "purpose") : r0.purpose, issueDate, amount, parts, note: formData.has("note") ? str(formData, "note") : r0.note }, { fixPayments, today, extra });
     if (res.error) fail(back, res.error);
-    number = res.receipt!.number;
   });
+  const out = res!;
   revalidatePath(`/invoices/${r0.invoiceId}`);
-  redirect(withMsg(back, `宛名・但し書きを直した領収書 ${number} を発行しました (前の領収書 ${r0.number} は取り消し。入金の記録はそのままです)。お客様にお渡しした前の領収書は回収してください。`));
+  if (out.payments) revalidatePath("/cashbook");
+  const what = out.changes!.map((c) => c.field).join("・");
+  const head = out.mode === "edit" ? `領収書 ${out.receipt!.number} の${what}を直しました (まだ印刷していないため同じ番号のままです)。` : `${what}を直した領収書 ${out.receipt!.number} を発行しました。前の領収書 ${out.previous} は取り消しました。お客様にお渡しした前の領収書は回収してください。`;
+  const pay = out.payments ? ` 入金の記録も直しました (取り消し ${yen(out.payments.voided)} → 新しい内訳で ${yen(out.payments.recorded)})。` : out.paymentsLeft ? ` この領収書の内訳で記録した入金 ${yen(out.paymentsLeft)} はそのままです (入金の記録の訂正は請求書の画面の入金履歴で)。` : "";
+  redirect(withMsg(back, `${head}${pay}「印刷」を押して PDF を出してください。`));
 }
 
 /** 領収書を発行する・しない (案件ごと。空 = 入金の予定方法から自動)。お客様のご要望 2026-11-25「⑦」 */
