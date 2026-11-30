@@ -1,9 +1,11 @@
 import "server-only";
-import { ImapFlow } from "imapflow";
+import { ImapFlow, type MessageStructureObject } from "imapflow";
 import { simpleParser, type ParsedMail } from "mailparser";
 import { getDb, mutate, syncDb } from "@/lib/db/store";
 import { inboundMailState, inboundSettings, setInboundMailState } from "@/lib/inbound/feed";
-import { recordMail, type MailLike } from "@/lib/inbound/mail-record";
+import { isBulkMail, recordMail, type MailLike } from "@/lib/inbound/mail-record";
+import { isQuoteMail } from "@/lib/costing/inbox";
+import { intakeQuote, INBOX_FILE_MAX, type IncomingQuote } from "@/lib/costing/inbox-intake";
 
 /**
  * 会社のメールボックス (例: Xserver の info@ichijoya.co.jp) に届いたメールを通知にする (お客様のご要望 2026-11-26)
@@ -17,6 +19,8 @@ import { recordMail, type MailLike } from "@/lib/inbound/mail-record";
  * - 動くきっかけ: 画面の 1 分ごとの /api/notifications/summary (2 分に 1 回まで・応答は待たない) と定期の /api/cron/inbound-mail
  * - 最初の 1 回は直近 24 時間 (20 通まで) を読み、そのあとは前回より新しい UID だけ。UIDVALIDITY が変わったら起点を作り直す
  * - 1 回に読むのは 30 通まで (残りは次の回)。1 通は 512 KB まで読む (それより後ろの添付ファイルは読まない)
+ * - 協力業者様の見積書のメール (PDF・写真の添付があり、件名・本文・ファイル名に「見積」「内訳」がある・協力業者のアドレスからの PDF) は、
+ *   そのメールだけ 1 通まるごと (30 MB まで) を読み直し、添付ファイルを「届いた見積書」にする (src/lib/costing/inbox.ts。1 回 5 通まで)
  */
 
 const env = (name: string) => (process.env[name] ?? "").trim().replace(/^["']|["']$/g, "");
@@ -24,6 +28,19 @@ const THROTTLE_MS = 2 * 60 * 1000;
 const PER_RUN = 30;
 const FIRST_RUN_MAX = 20;
 const SOURCE_MAX = 512 * 1024;
+const QUOTE_SOURCE_MAX = 30 * 1024 * 1024;
+const QUOTE_PER_RUN = 5;
+
+/** メールの添付ファイル (の名前と種類) を bodyStructure から集める */
+export function attachmentNames(node: MessageStructureObject | undefined, out: string[] = []): string[] {
+  if (!node) return out;
+  const name = node.dispositionParameters?.filename || node.parameters?.name;
+  const t = (node.type || "").toLowerCase();
+  if (name && (node.disposition === "attachment" || node.disposition === "inline" || /^(application\/pdf|image\/)/.test(t))) out.push(name);
+  else if (!name && t === "application/pdf") out.push("document.pdf");
+  for (const c of node.childNodes ?? []) attachmentNames(c, out);
+  return out;
+}
 
 export interface InboundMailConfig {
   host: string;
@@ -92,7 +109,14 @@ export interface MailPollResult {
   skipped?: "disabled" | "not_configured" | "throttled" | "running";
   recorded?: number;
   baseline?: boolean;
+  /** 届いた見積書として取り込んだメール */
+  quotes?: number;
   error?: string;
+}
+
+/** 本文の先頭 (届いた見積書に残す) */
+function mailBodyPreview(text: string | undefined): string {
+  return (text ?? "").replace(/\r\n?/g, "\n").replace(/\n{3,}/g, "\n\n").trim().slice(0, 1000);
 }
 
 const g = globalThis as typeof globalThis & { __ichijoyaInboundMail?: { running: boolean; last: number } };
@@ -129,6 +153,7 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
     const lock = await client.getMailboxLock(cfg.mailbox, { readOnly: true });
     let recorded = 0;
     let baseline = false;
+    const quoteJobs: IncomingQuote[] = [];
     try {
       const box = client.mailbox;
       if (!box) throw new Error("メールボックスを開けませんでした");
@@ -150,17 +175,37 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
         }
       }
       const parsed: { uid: number; at: string; mail: MailLike }[] = [];
+      const quoteMails: { uid: number; at: string; mail: MailLike }[] = [];
       if (uids.length) {
-        for await (const m of client.fetch(uids.join(","), { uid: true, internalDate: true, source: { maxLength: SOURCE_MAX } }, { uid: true })) {
+        for await (const m of client.fetch(uids.join(","), { uid: true, internalDate: true, bodyStructure: true, source: { maxLength: SOURCE_MAX } }, { uid: true })) {
           if (!m.source) continue;
           try {
             const p = await simpleParser(m.source);
             const internal = m.internalDate ? new Date(m.internalDate) : undefined;
             const mail = toMailLike(p);
-            parsed.push({ uid: m.uid, at: internal && !Number.isNaN(internal.getTime()) ? internal.toISOString() : mail.date ?? runAt, mail });
+            const at = internal && !Number.isNaN(internal.getTime()) ? internal.toISOString() : mail.date ?? runAt;
+            parsed.push({ uid: m.uid, at, mail });
+            const fileNames = attachmentNames(m.bodyStructure);
+            const fromSelf = selfAddresses(cfg).some((a) => a.toLowerCase() === (mail.fromAddress ?? "").trim().toLowerCase());
+            if (!baseline && !fromSelf && quoteMails.length < QUOTE_PER_RUN && isQuoteMail({ ...mail, fileNames, bulk: isBulkMail(mail) }, db0.suppliers)) quoteMails.push({ uid: m.uid, at, mail });
           } catch (err) {
             console.warn("[inbound-mail] parse failed:", m.uid, (err as Error).message);
           }
+        }
+      }
+      // 協力業者様の見積書のメール: 1 通まるごと読み直して添付ファイルを取り出す
+      for (const q of quoteMails) {
+        try {
+          const full = await client.fetchOne(String(q.uid), { uid: true, source: { maxLength: QUOTE_SOURCE_MAX } }, { uid: true });
+          if (!full || !full.source) continue;
+          const p = await simpleParser(full.source);
+          const files = (p.attachments ?? []).filter((a) => a.content && a.size <= INBOX_FILE_MAX).map((a) => ({ name: a.filename || "attachment", bytes: Buffer.from(a.content) }));
+          if (!files.length) continue;
+          const addr = (q.mail.fromAddress ?? "").trim().toLowerCase();
+          const supplier = addr ? db0.suppliers.find((x) => (x.email ?? "").trim().toLowerCase() === addr) : undefined;
+          quoteJobs.push({ via: "mail", sourceKey: `mail_${uidValidity}_${q.uid}`, receivedAt: q.at, from: supplier?.name || q.mail.fromName || addr || "差出人不明", fromDetail: addr || undefined, supplierId: supplier?.id, subject: q.mail.subject, body: mailBodyPreview(q.mail.text), files });
+        } catch (err) {
+          console.warn("[inbound-mail] quote attachments failed:", q.uid, (err as Error).message);
         }
       }
       // 読んだところまで進める (読めなかったメールで止まらないように)。最初の 1 回は今の最後まで
@@ -177,7 +222,8 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
       lock.release();
     }
     await client.logout().catch(() => undefined);
-    return { ok: true, recorded, baseline };
+    for (const job of quoteJobs) await intakeQuote(job).catch((err) => console.warn("[inbound-mail] quote intake failed:", job.sourceKey, (err as Error).message));
+    return { ok: true, recorded, baseline, quotes: quoteJobs.length || undefined };
   } catch (err) {
     const msg = mailError(err);
     console.warn("[inbound-mail]", msg);

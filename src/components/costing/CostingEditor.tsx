@@ -8,6 +8,7 @@ import { applyOps, computeCosting, itemFromLines, pct, WEIGHT_LABEL, WEIGHTS, ty
 import { sourceCheck } from "@/lib/costing/read";
 import type { CostingSheetView } from "@/lib/costing/view";
 import { planCostingChat, readCostingFiles, restoreCostingVersion, saveCosting } from "@/lib/actions/costing";
+import { QuoteFileViewer, type ViewerFile } from "./QuoteFileViewer";
 
 /**
  * 原価・粗利の計算の画面 (お客様のご説明 2026-11-30「見積の作成方法」)
@@ -153,6 +154,15 @@ export function CostingEditor({ initial, cfg, caseFiles, canEdit }: { initial: C
   };
 
   const linesBySource = (sid?: string) => st.lines.filter((l) => (sid ? l.sourceId === sid : !l.sourceId));
+  /** 元の見積書と並べて見比べる見積 */
+  const [sideBy, setSideBy] = useState<string | null>(null);
+  const viewerFiles = (src: CostingState["sources"][number]): ViewerFile[] =>
+    src.files.map((f) => {
+      const pdf = /\.pdf$/i.test(f.key ?? f.name);
+      if (f.attachmentId) return { name: f.name, url: `/api/attachments/${f.attachmentId}`, pdf, pages: `/api/attachments/${f.attachmentId}/page`, info: pdf ? `/api/attachments/${f.attachmentId}/page?info=1` : undefined };
+      const base = `/api/costing/${view.id}/file?key=${encodeURIComponent(f.key ?? "")}`;
+      return { name: f.name, url: base, pdf, info: pdf ? `${base}&info=1` : undefined };
+    });
   const lineName = new Map(st.lines.map((l) => [l.id, l]));
   const basisText = st.basis.kind === "margin" ? `粗利率 ${pct(st.basis.rate)} から見積総額を決めています` : st.basis.kind === "total" ? `見積総額 (税抜) ${yen(st.basis.amount)} を決めています` : "単価を手で決めたため、ほかの項目の振り分けをそのままにしています (総額は振り分けの合計)";
 
@@ -241,7 +251,21 @@ export function CostingEditor({ initial, cfg, caseFiles, canEdit }: { initial: C
                     ))}
                   </ul>
                 )}
-                <LineTable lines={linesBySource(src.id)} canEdit={canEdit} setLine={setLine} removeLine={removeLine} />
+                {src.files.length > 0 && (
+                  <button type="button" className="mt-1 text-xs text-accent hover:underline" onClick={() => setSideBy((x) => (x === src.id ? null : src.id))} data-testid="costing-side-by-side">
+                    {sideBy === src.id ? "並べて見るのをやめる" : "元の見積書と並べて確かめる"}
+                  </button>
+                )}
+                {sideBy === src.id ? (
+                  <div className="mt-2 grid grid-cols-1 gap-2 @4xl:grid-cols-2">
+                    <div className="@4xl:sticky @4xl:top-2 @4xl:self-start">
+                      <QuoteFileViewer files={viewerFiles(src)} />
+                    </div>
+                    <LineTable lines={linesBySource(src.id)} canEdit={canEdit} setLine={setLine} removeLine={removeLine} />
+                  </div>
+                ) : (
+                  <LineTable lines={linesBySource(src.id)} canEdit={canEdit} setLine={setLine} removeLine={removeLine} />
+                )}
               </div>
             );
           })}

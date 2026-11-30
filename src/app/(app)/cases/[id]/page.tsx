@@ -1,11 +1,12 @@
 import Link from "@/components/ui/Link";
 import { notFound, redirect } from "next/navigation";
-import { Calculator, CalendarDays, ClipboardList, FileText, FolderOpen, Inbox, MapPin, Megaphone, MessageSquarePlus, Phone, Receipt, Wrench } from "lucide-react";
+import { Calculator, CalendarDays, CalendarRange, ClipboardList, FileText, FolderOpen, Inbox, MapPin, Megaphone, MessageSquarePlus, Phone, Receipt, Wrench } from "lucide-react";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import type { Inquiry, Order, Quote, ScheduleKind } from "@/lib/db/types";
 import { canEditCaseStore, canUseCosting } from "@/lib/auth/permissions";
 import { sheetsOf } from "@/lib/costing/store";
+import { kouteisFor } from "@/lib/costing/koutei-store";
 import { buildCaseMap, caseHref, summarizeCase } from "@/lib/case-group";
 import { caseIndex, STAGE_TONE } from "@/lib/case-status";
 import { completedCaseLock, completedLockMessage, customerAccessInfo, inquiryAccessInfo, invoiceAccessInfo, orderAccessInfo, quoteAccessInfo } from "@/lib/case-access";
@@ -131,6 +132,11 @@ export default async function CasePage({ params, searchParams }: { params: Promi
     actions.push({ href: quoteNew, label: "見積を作成 (撮影 / 手入力)", icon: FileText, primary: !quotes.length });
     // リフォーム: 協力業者様の見積 (原価) → 粗利率 → 項目への振り分け → 見積書 (お客様のご説明 2026-11-30「見積の作成方法」。src/lib/costing/)
     if (canUseCosting(user, s.storeId)) actions.push({ href: costings.length ? `/quotes/costing/${costings[0].id}` : `/quotes/costing/new?caseId=${caseId}`, label: costings.length ? `原価・粗利の計算を開く (${costings.length} 件)` : "協力業者の見積から作成 (原価・粗利)", icon: Calculator, note: "協力業者様の見積書を読み取り、粗利率から見積総額を決めて項目に振り分けます (社内だけ)" });
+    // 工程表 (見積の工事項目 → 作業の順番と日数 → 予定表・近隣挨拶文。src/lib/costing/koutei.ts)
+    if (canUseCosting(user, s.storeId) && quotes.length) {
+      const ks = kouteisFor(db, { caseId });
+      actions.push({ href: ks.length ? `/quotes/koutei/${ks[0].id}` : `/quotes/koutei/new?caseId=${caseId}`, label: ks.length ? `工程表を開く (${ks.length} 件)` : "工程表を作る (リフォーム)", icon: CalendarRange, note: "見積の工事項目から作業の順番と日数の案を作り、休業日を避けて日程を組みます。受注のあとに確定すると予定表・近隣挨拶文に" });
+    }
     if (pendingQuotes.length === 1 && pendingQuotes[0].status !== "draft" && pendingQuotes[0].status !== "pending_approval") actions.push({ href: `/quotes/${pendingQuotes[0].id}#to-order`, label: `受注にする (${pendingQuotes[0].number})`, icon: ClipboardList, primary: true });
     else if (pendingQuotes.length > 1) actions.push({ href: "#quotes", label: `受注にする見積を選ぶ (${pendingQuotes.length} 件)`, icon: ClipboardList, primary: true });
     if (anchor) actions.push({ href: "#case-schedule", label: "日程を登録", icon: CalendarDays });

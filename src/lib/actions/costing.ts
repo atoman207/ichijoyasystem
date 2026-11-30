@@ -10,11 +10,10 @@ import { buildCaseMap } from "@/lib/case-group";
 import { canViewAttachment, detectType } from "@/lib/attachments";
 import { putObject, readObject } from "@/lib/storage";
 import { withAiContext } from "@/lib/ai/usage";
-import { AiError } from "@/lib/ai/provider";
-import { readContractorQuote, type ContractorFile } from "@/lib/ai/contractor-quote";
-import { normalizeContractorQuote } from "@/lib/costing/read";
+import type { ContractorFile } from "@/lib/ai/contractor-quote";
+import { appendRead, readWithAi } from "@/lib/costing/apply-read";
 import { planInstruction } from "@/lib/costing/chat";
-import { applyOps, cleanConfig, cleanState, computeCosting, diffCosting, emptyState, itemFromLines, opLabel, quoteLines, type CostingDiff, type CostingState } from "@/lib/costing/calc";
+import { applyOps, cleanConfig, cleanState, computeCosting, diffCosting, emptyState, opLabel, quoteLines, type CostingDiff, type CostingState } from "@/lib/costing/calc";
 import { COSTING_CONFIG_ID, costingConfig, putSheet, removeSheet, sheetOf, type CostingSheet } from "@/lib/costing/store";
 import { sheetView, type CostingSheetView } from "@/lib/costing/view";
 import { createQuote, updateQuote } from "./quotes";
@@ -118,30 +117,10 @@ export async function readCostingFiles(id: string, formData: FormData): Promise<
     stored.push({ name: a.fileName, attachmentId: a.id });
     files.push({ name: a.fileName, mimeType: t.contentType, base64: bytes.toString("base64") });
   }
-  const now = nowIso();
-  let read: Awaited<ReturnType<typeof readContractorQuote>> | undefined;
-  let readError = "";
-  try {
-    read = await withAiContext({ kind: "contractor_quote", userId: user.id }, () => readContractorQuote(files));
-  } catch (err) {
-    readError = err instanceof AiError ? err.message : "AI の読み取りに失敗しました。";
-    console.warn("[costing] read failed:", err);
-  }
-  const sourceId = newId("cs");
-  const norm = normalizeContractorQuote(read?.data ?? { vendor: "", warnings: [`読み取れませんでした: ${readError} 原価の行を手で入力してください。`] }, { source: sourceId, line: () => newId("cl") }, { files: stored, readAt: now, readBy: user.id, ai: read?.ai });
-  let view: CostingSheetView | undefined;
-  await mutate((d) => {
-    const s = sheetOf(d, id);
-    if (!s) return;
-    const cfg = costingConfig(d);
-    s.state.sources.push(norm.source);
-    s.state.lines.push(...norm.lines);
-    for (const l of norm.lines) s.state.items.push(itemFromLines(newId("ci"), [l], cfg));
-    putSheet(d, s, user.id, now, `${norm.source.vendor} の見積を読み取り (${norm.lines.length} 行)`);
-    view = sheetView(d, s);
-  });
-  if (!view) return { ok: false, error: "計算が見つかりません。" };
-  return read ? { ok: true, data: view } : { ok: true, data: view, error: readError };
+  const read = await readWithAi(files, user.id);
+  const r = await appendRead(id, read, stored, user.id);
+  if (!r.view) return { ok: false, error: "計算が見つかりません。" };
+  return read.data ? { ok: true, data: r.view } : { ok: true, data: r.view, error: read.error };
 }
 
 /** 保存 (版として残す) */

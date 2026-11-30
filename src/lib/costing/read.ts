@@ -12,6 +12,10 @@ import type { CostLine, CostSource } from "./calc";
 export interface RawContractorQuote {
   vendor?: string;
   title?: string;
+  /** 施主・お客様のお名前 (案件の候補に使う) */
+  clientName?: string;
+  /** 工事場所 (案件の候補に使う) */
+  siteAddress?: string;
   date?: string | null;
   taxBasis?: string;
   lines?: { name?: string; spec?: string; maker?: string; partNo?: string; qty?: number | null; unit?: string; unitPrice?: number | null; amount?: number | null }[];

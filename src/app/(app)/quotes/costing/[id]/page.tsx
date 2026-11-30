@@ -13,6 +13,11 @@ import { deleteCosting, reflectCosting } from "@/lib/actions/costing";
 import { Badge, Card, CardHeader, Note, PageHeader, StoreTag, buttonClass } from "@/components/ui";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { CostingEditor, type CaseFile } from "@/components/costing/CostingEditor";
+import { MakerDocsPanel } from "@/components/costing/MakerDocsPanel";
+import { makerPanelData } from "@/lib/maker-docs/view";
+import { kouteisFor, planOf } from "@/lib/costing/koutei-store";
+import { mdOf } from "@/lib/costing/koutei";
+import { createKoutei } from "@/lib/actions/koutei";
 import { ConfirmSubmit } from "@/components/costing/ConfirmSubmit";
 
 /**
@@ -57,6 +62,7 @@ export default async function CostingPage({ params }: { params: Promise<{ id: st
   const actual = actualMargin(db, sheet);
   const lastQuoted = view.quoted.at(-1);
   const store = db.stores.find((s) => s.id === sheet.storeId);
+  const kouteis = kouteisFor(db, { costingId: sheet.id });
 
   return (
     <div>
@@ -97,6 +103,11 @@ export default async function CostingPage({ params }: { params: Promise<{ id: st
             {!(view.quoteId && view.quoteEditable) && <PendingButton type="submit" name="intent" value="submit" className={buttonClass("secondary", "sm")}>見積書を作成して承認を申請</PendingButton>}
           </div>
         </form>
+        {view.quoteId && (
+          <p className="mt-2 text-sm">
+            <Link href={`/print/proposal/${view.quoteId}`} className="text-accent hover:underline">提案資料を印刷 (見積書 + 工程表 + 商品資料)</Link>
+          </p>
+        )}
         {view.quoted.length > 0 && (
           <ul className="mt-3 divide-y divide-line text-xs" data-testid="costing-quoted">
             {view.quoted.map((x, i) => (
@@ -111,6 +122,34 @@ export default async function CostingPage({ params }: { params: Promise<{ id: st
           </ul>
         )}
       </Card>
+
+      {/* 工程表 (見積の工事項目から) */}
+      <Card className="mt-4" id="koutei">
+        <CardHeader title="工程表" description="見積の工事項目 (解体 → 土間 → フェンス → カーポート など) から、作業の順番と日数の案を作り、休業日を避けて日程を組みます。お客様の「工事予定日・工程表」の書式で印刷・Excel にでき、受注のあとに確定すると予定表と近隣挨拶文の工期になります" />
+        {kouteis.length > 0 && (
+          <ul className="mb-2 divide-y divide-line text-sm" data-testid="costing-kouteis">
+            {kouteis.map((k) => {
+              const p = planOf(db, k);
+              return (
+                <li key={k.id} className="flex flex-wrap items-center gap-2 py-1">
+                  <Link href={`/quotes/koutei/${k.id}`} className="text-accent hover:underline">{k.title}</Link>
+                  <span className="text-xs text-ink-2">{p.start && p.end ? `${mdOf(p.start)} 〜 ${mdOf(p.end)} · 作業日 ${p.workdays} 日 · ${k.state.tasks.length} 工程` : "日程なし"}</span>
+                  {k.confirmed ? <Badge tone="good">確定済み</Badge> : <Badge tone="neutral">案</Badge>}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <form action={createKoutei}>
+          <input type="hidden" name="costingId" value={sheet.id} />
+          <PendingButton type="submit" className={buttonClass(kouteis.length ? "secondary" : "primary", "sm")}>{kouteis.length ? "工程表をもう 1 つ作る" : "工程表を作る (AI で案)"}</PendingButton>
+          <span className="ml-2 text-xs text-ink-3">保存した計算の項目から作ります (10〜30 秒)。</span>
+        </form>
+      </Card>
+
+      <div className="mt-4">
+        <MakerDocsPanel costingId={sheet.id} initial={makerPanelData(db, sheet)} canEdit />
+      </div>
 
       {/* 計画と実際の粗利 */}
       <Card className="mt-4" id="actual">

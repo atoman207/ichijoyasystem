@@ -1,4 +1,5 @@
 import "server-only";
+import { intakeQuote } from "@/lib/costing/inbox-intake";
 import type { Database, FaxEvent, FaxMessage, StoreId } from "@/lib/db/types";
 import { addAudit, getDb, mutate, newId, nextNumber, nowIso, syncDb } from "@/lib/db/store";
 import { putObject, readObject, removeObjects } from "@/lib/storage";
@@ -164,7 +165,7 @@ export async function analyzeAndLink(faxId: string, userId = "system"): Promise<
   }
   const ai = await analyzeFax({ bytes, contentType: f.contentType, fileName: f.fileName, text: pendingText.get(faxId), sender: fmtFax(f.remoteNumber) || undefined });
   pendingText.delete(faxId);
-  return mutate((db) => {
+  const res = await mutate((db) => {
     const x = db.faxMessages.find((y) => y.id === faxId);
     if (!x) return undefined;
     x.ai = ai;
@@ -196,6 +197,16 @@ export async function analyzeAndLink(faxId: string, userId = "system"): Promise<
     addAudit(db, { userId, action: "update", entity: "fax", entityId: x.id, entityLabel: x.number, summary: `FAX を AI で判定 (${ai.error ? "失敗" : ai.label})`, storeId: x.storeId });
     return x;
   });
+  // AI が見積書と判定した業務の FAX は「届いた見積書」にも入れる (協力業者様の見積書を原価・粗利の計算に読み取るため。ファイルは FAX のものを使う)
+  if (res && res.fileKey && isFaxQuote(res.ai)) {
+    await intakeQuote({ via: "fax", sourceKey: `fax_${res.id}`, receivedAt: res.createdAt ?? nowIso(), from: res.remoteName || fmtFax(res.remoteNumber) || "FAX", fromDetail: `FAX ${res.number}`, supplierId: res.supplierId, caseHint: res.orderIds[0], storeId: res.storeId, subject: res.ai?.documentType, body: res.ai?.summary, files: [], stored: [{ name: res.fileName, key: res.fileKey, contentType: res.contentType, size: res.size ?? bytes.length }] }).catch((err) => console.warn("[fax] quote intake failed:", res.id, (err as Error).message));
+  }
+  return res;
+}
+
+/** AI の判定で見積書の FAX か (業務関連・書類の種類に「見積」) */
+export function isFaxQuote(ai: FaxMessage["ai"]): boolean {
+  return Boolean(ai && !ai.error && ai.label === "business" && /見積|内訳/.test(`${ai.documentType} ${ai.summary}`.slice(0, 400)) && !/請求書|注文請書|納期/.test(ai.documentType ?? ""));
 }
 
 /** 読み取った発注番号・案件番号でひも付ける (すでに発注書にひも付いた FAX は変えない) */

@@ -4,10 +4,12 @@ import { canUseCosting } from "@/lib/auth/permissions";
 import { sheetOf } from "@/lib/costing/store";
 import { readObject } from "@/lib/storage";
 import { detectType } from "@/lib/attachments";
+import { quoteFileResponse } from "@/lib/costing/file-response";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 
-/** 原価・粗利の計算で読み取った協力業者様の見積書 (画面から選んだファイル)。計算を見られる人だけ */
+/** 原価・粗利の計算で読み取った協力業者様の見積書 (画面から選んだファイル・届いた見積書から写したファイル)。計算を見られる人だけ。?p= でページの画像 */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const user = await getSessionUser();
   if (!user) return new Response("ログインしてください。", { status: 401 });
@@ -21,12 +23,5 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const bytes = await readObject(key);
   if (!bytes) return new Response("ファイルが見つかりません。", { status: 404 });
   const t = detectType(key, "");
-  return new Response(new Uint8Array(bytes), {
-    headers: {
-      "Content-Type": t?.contentType ?? "application/octet-stream",
-      "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(file.name)}`,
-      "Cache-Control": "private, no-store",
-      "X-Content-Type-Options": "nosniff",
-    },
-  });
+  return quoteFileResponse(req, bytes, file.name, t?.contentType ?? "application/octet-stream");
 }

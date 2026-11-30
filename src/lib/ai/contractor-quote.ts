@@ -12,10 +12,12 @@ const nullable = (t: string) => ({ anyOf: [{ type: t }, { type: "null" }] });
 const SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["vendor", "title", "date", "taxBasis", "lineCount", "lines", "subtotalExTax", "tax", "totalInclTax", "warnings"],
+  required: ["vendor", "title", "clientName", "siteAddress", "date", "taxBasis", "lineCount", "lines", "subtotalExTax", "tax", "totalInclTax", "warnings"],
   properties: {
     vendor: { type: "string", description: "見積書を出した会社 (協力業者)。宛先の一畳屋ではない" },
     title: { type: "string", description: "工事名・件名" },
+    clientName: { type: "string", description: "施主・お客様のお名前 (「○○様邸」「○○様」の○○。工事名・現場名に書かれていれば。宛先の一畳屋ではない。なければ空)" },
+    siteAddress: { type: "string", description: "工事場所・現場の住所 (書かれていれば。工事名・件名に地名だけがあればその地名。なければ空)" },
     date: { ...nullable("string"), description: "見積の日付 YYYY-MM-DD" },
     taxBasis: { type: "string", enum: ["excluded", "included", "unknown"], description: "明細の金額が税抜 (excluded) か税込 (included) か" },
     lineCount: { type: "integer", description: "内訳 (明細) の行の数。小計・合計・消費税の行は数えない" },
@@ -53,6 +55,7 @@ const SYSTEM = [
   "- 「一式」は数量 1・単位「式」です。",
   "- 読みにくい数字・合計と合わない箇所・判断に迷った箇所は warnings に日本語で書いてください。",
   "- 日付は YYYY-MM-DD (和暦は西暦に直す)。",
+  "- 施主 (お客様) のお名前と工事場所が書かれていれば clientName・siteAddress に入れてください (案件を探すのに使います)。",
 ].join("\n");
 
 export interface ContractorFile {

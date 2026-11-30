@@ -4,7 +4,8 @@ import { getDb, mutate, syncDb } from "@/lib/db/store";
 import { MAX_ATTACHMENT_BYTES, discardStored, resolveParent, storeFile } from "@/lib/attachments";
 import { findLineGroup, touchLineGroups } from "@/lib/line-groups";
 import { lineConfig, lineDataBase, lineWebhookUrl } from "./config";
-import { LINE_MEDIA_APP, LINE_MEDIA_SAVED, LINE_MEDIA_SAVING, SYSTEM_USER, type LineHeldJob, type LineMediaJob } from "./inbound";
+import { LINE_MEDIA_APP, LINE_MEDIA_SAVED, LINE_MEDIA_SAVING, SYSTEM_USER, type LineHeldJob, type LineMediaJob, type LineQuoteJob } from "./inbound";
+import { intakeQuote } from "@/lib/costing/inbox-intake";
 import { putObject } from "@/lib/storage";
 
 /**
@@ -160,9 +161,22 @@ export async function saveHeldLinePhotos(jobs: LineHeldJob[]): Promise<{ saved: 
   return { saved, failed };
 }
 
+/** 協力業者様の見積書らしいファイルを LINE から取得して「届いた見積書」にする (src/lib/costing/inbox-intake.ts) */
+export async function saveLineQuotes(jobs: LineQuoteJob[]): Promise<void> {
+  for (const job of jobs) {
+    const got = await downloadLineContent(job.messageId);
+    if ("error" in got) {
+      console.warn("[line] quote download failed:", job.messageId, got.error);
+      continue;
+    }
+    await intakeQuote({ via: "line", sourceKey: `line_${job.messageId}`, receivedAt: job.at, from: job.from, fromDetail: job.fromDetail, supplierId: job.supplierId, caseHint: job.caseHint, storeId: job.storeId, subject: job.fileName, files: [{ name: job.fileName, bytes: got.bytes }] }).catch((err) => console.warn("[line] quote intake failed:", job.messageId, (err as Error).message));
+  }
+}
+
 /** 応答のあとの処理 (写真・資料の保存とグループ名の取得)。失敗しても受信の登録は残る */
-export async function afterLineWebhook(media: LineMediaJob[], groups: string[], held: LineHeldJob[] = []): Promise<void> {
+export async function afterLineWebhook(media: LineMediaJob[], groups: string[], held: LineHeldJob[] = [], quotes: LineQuoteJob[] = []): Promise<void> {
   if (media.length) await saveLineMedia(media).catch((err) => console.warn("[line] media:", (err as Error).message));
+  if (quotes.length) await saveLineQuotes(quotes).catch((err) => console.warn("[line] quotes:", (err as Error).message));
   if (held.length) await saveHeldLinePhotos(held).catch((err) => console.warn("[line] held:", (err as Error).message));
   if (groups.length) await fetchLineGroupNames(groups).catch((err) => console.warn("[line] groups:", (err as Error).message));
 }

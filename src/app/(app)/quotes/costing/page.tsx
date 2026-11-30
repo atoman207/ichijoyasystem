@@ -5,10 +5,17 @@ import { canManageCostingSettings, canUseCosting } from "@/lib/auth/permissions"
 import { actualMargin, categoryTrends, costingConfig, sheetsOf } from "@/lib/costing/store";
 import { computeCosting, pct, WEIGHT_LABEL } from "@/lib/costing/calc";
 import { saveCostingConfig } from "@/lib/actions/costing";
+import { saveKouteiPresets } from "@/lib/actions/koutei";
+import { kouteiPresets, kouteisOf } from "@/lib/costing/koutei-store";
+import { InboxTab, visibleInbox } from "./tab-inbox";
+import { KouteiTab } from "./tab-koutei";
+import { MakerTermsSettings } from "./settings-makers";
 import { Card, CardHeader, Flash, LinkTabs, Note, PageHeader, StoreTag, Table, Td, Th, Tr, EmptyRow, buttonClass } from "@/components/ui";
 import { PendingButton } from "@/components/ui/PendingButton";
 
 export const dynamic = "force-dynamic";
+// 届いた見積書の読み取り (AI)
+export const maxDuration = 60;
 
 const yen = (v: number) => `¥${Math.round(v).toLocaleString("ja-JP")}`;
 const fieldClass = "mt-1 w-full rounded-md border border-line bg-white px-2 py-1 text-sm";
@@ -19,13 +26,17 @@ export default async function CostingListPage({ searchParams }: { searchParams: 
   const user = await requireUser();
   const db = getDb();
   const cfg = costingConfig(db);
-  const tab = sp.tab === "trend" || sp.tab === "settings" ? sp.tab : "list";
+  const tab = sp.tab === "trend" || sp.tab === "settings" || sp.tab === "inbox" || sp.tab === "koutei" ? sp.tab : "list";
   const sheets = sheetsOf(db).filter((s) => canUseCosting(user, s.storeId));
   const customers = new Map(db.customers.map((c) => [c.id, c.name]));
   const users = new Map(db.users.map((u) => [u.id, u.name]));
   const canSettings = canManageCostingSettings(user);
+  const inboxNew = visibleInbox(db, user).filter((i) => i.status === "new").length;
+  const kouteiCount = kouteisOf(db).filter((k) => canUseCosting(user, k.storeId)).length;
   const tabs = [
     { href: "/quotes/costing", label: `一覧 (${sheets.length})` },
+    { href: "/quotes/costing?tab=inbox", label: `届いた見積書${inboxNew ? ` (未対応 ${inboxNew})` : ""}` },
+    { href: "/quotes/costing?tab=koutei", label: `工程表 (${kouteiCount})` },
     { href: "/quotes/costing?tab=trend", label: "工事の種類ごとの傾向" },
     { href: "/quotes/costing?tab=settings", label: "設定" },
   ];
@@ -35,7 +46,7 @@ export default async function CostingListPage({ searchParams }: { searchParams: 
       <PageHeader
         title="原価・粗利の計算 (リフォームの見積)"
         back={{ href: "/quotes", label: "見積の一覧" }}
-        description="協力業者様の見積 (原価) から、粗利率で見積総額を決め、項目ごとに濃淡をつけて振り分けた計算の一覧です。原価・粗利は社内だけ。新しい計算は案件の画面の「協力業者の見積から作成 (原価・粗利)」から"
+        description="協力業者様の見積 (原価) から、粗利率で見積総額を決め、項目ごとに濃淡をつけて振り分けた計算の一覧です。原価・粗利は社内だけ。新しい計算は案件の画面の「協力業者の見積から作成 (原価・粗利)」か、「届いた見積書」から。工程表・商品資料も計算の画面から"
       />
       <LinkTabs items={tabs} current={tab === "list" ? "/quotes/costing" : `/quotes/costing?tab=${tab}`} />
       {tab === "list" && (
@@ -81,6 +92,8 @@ export default async function CostingListPage({ searchParams }: { searchParams: 
           </Table>
         </Card>
       )}
+      {tab === "inbox" && <InboxTab db={db} user={user} status={sp.status ?? ""} />}
+      {tab === "koutei" && <KouteiTab db={db} user={user} />}
       {tab === "trend" && <Trend sheets={sheets} />}
       {tab === "settings" && (
         <Card>
@@ -114,6 +127,17 @@ export default async function CostingListPage({ searchParams }: { searchParams: 
           </form>
         </Card>
       )}
+      {tab === "settings" && (
+        <Card className="mt-4" id="koutei-presets">
+          <CardHeader title="工程表の目安 (区分ごと)" description="AI が使えないときの工程の案と、AI への参考にします。1 行 1 区分: 区分の key | 見出し | 並び (小さいほど先) | 日数 | 同時 (前の工程と同じ日に始めるなら「同時」) | 養生 (言葉/言葉:日数。例 土間/コンクリ:3)" />
+          <form action={saveKouteiPresets} className="space-y-2">
+            <textarea name="presets" rows={7} className={`${fieldClass} font-mono text-xs`} disabled={!canSettings} defaultValue={kouteiPresets(db).map((p) => `${p.category} | ${p.group} | ${p.order} | ${p.days} | ${p.parallel ? "同時" : ""} | ${p.cure ? `${p.cure.words.join("/")}:${p.cure.days}` : ""}`).join("\n")} />
+            <p className="text-xs text-ink-3">区分の key は上の「区分」の key (demolition・earth・product・interior・equipment・other など) と同じにします。</p>
+            {canSettings && <PendingButton type="submit" className={buttonClass("primary", "sm")}>工程表の目安を保存</PendingButton>}
+          </form>
+        </Card>
+      )}
+      {tab === "settings" && <MakerTermsSettings db={db} canEdit={canSettings} />}
     </div>
   );
 

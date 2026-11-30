@@ -13,6 +13,7 @@ import { notFound, redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canAccessStore, canApprove, canEditCaseStore, canEditProduction, canUseCosting, skipsApproval } from "@/lib/auth/permissions";
+import { kouteisFor } from "@/lib/costing/koutei-store";
 import { sheetsForQuote } from "@/lib/costing/store";
 import { quoteOrderPlan } from "@/lib/quote-order-plan";
 import { QuoteToOrderForm } from "@/components/schedule/QuoteToOrderForm";
@@ -92,6 +93,14 @@ export default async function QuoteDetailPage({ params, searchParams }: { params
             <LinkButton href={`/print/quotes/${q.id}`} variant="ghost" size="sm">画面で表示・印刷</LinkButton>
             {/* 原価・粗利の計算から作った見積 (社内だけ。src/lib/costing/) */}
             {canUseCosting(user, q.storeId) && sheetsForQuote(db, q.id).slice(0, 1).map((c) => <LinkButton key={c.id} href={`/quotes/costing/${c.id}`} variant="ghost" size="sm">原価・粗利の計算</LinkButton>)}
+            {/* 工程表・提案資料 (見積書 + 工程表 + 商品資料)。リフォームの見積と、原価・粗利の計算から作った見積 */}
+            {canUseCosting(user, q.storeId) && (q.category === "reform" || sheetsForQuote(db, q.id).length > 0 || kouteisFor(db, { quoteId: q.id }).length > 0) && (
+              <>
+                {kouteisFor(db, { quoteId: q.id }).slice(0, 1).map((k) => <LinkButton key={k.id} href={`/quotes/koutei/${k.id}`} variant="ghost" size="sm">工程表</LinkButton>)}
+                {!kouteisFor(db, { quoteId: q.id }).length && <LinkButton href={`/quotes/koutei/new?quoteId=${q.id}`} variant="ghost" size="sm">工程表を作る</LinkButton>}
+                <LinkButton href={`/print/proposal/${q.id}`} variant="ghost" size="sm">提案資料を印刷</LinkButton>
+              </>
+            )}
             {!viewOnly && ["draft", "approved", "sent", "accepted"].includes(q.status) && !q.pendingChange && !lock.locked && <LinkButton href={`/quotes/${q.id}/edit`} variant="secondary" size="sm">{q.status === "draft" ? "編集" : "変更を申請 (金額・数量・施工内容)"}</LinkButton>}
           </>
         }

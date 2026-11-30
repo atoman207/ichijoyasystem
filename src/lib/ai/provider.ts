@@ -338,6 +338,164 @@ export async function testConnection(): Promise<{ ok: true; provider: AiProvider
 }
 
 /* ================================================================== */
+/* Web の検索 (メーカーの商品資料を探す。src/lib/maker-docs/search.ts)    */
+/* ================================================================== */
+
+export interface WebSearchRequest {
+  system: string;
+  prompt: string;
+  /** この中のサイトだけを探す (メーカーの公式サイト)。空ならすべて */
+  allowedDomains?: string[];
+  /** 検索の回数の上限 (既定 4) */
+  maxUses?: number;
+  maxTokens?: number;
+}
+
+export interface WebSearchResult {
+  /** AI の答えの文 (JSON を書かせる) */
+  text: string;
+  /** 検索で見たページ (引用・検索結果) */
+  sources: { url: string; title: string }[];
+  provider: AiProviderName;
+  model: string;
+  ms: number;
+}
+
+/**
+ * Web を検索させて答えを受け取る。Claude は web_search ツール、OpenAI は Responses API の web_search。
+ * 答えの文は呼び出し側が読む (検索の結果の URL は sources にも集める)。検索 1 回ごとに AI の利用料とは別の料金がかかる
+ */
+export async function webSearch(req: WebSearchRequest): Promise<WebSearchResult> {
+  const c = aiConfig();
+  if (!c) throw new AiError("config", "AI の API キーが設定されていません。");
+  const t0 = Date.now();
+  const domains = (req.allowedDomains ?? []).map((d) => d.trim().toLowerCase()).filter((d) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d)).slice(0, 20);
+  if (c.provider === "claude") return claudeWebSearch(c, req, domains, t0);
+  return openAiWebSearch(c, req, domains, t0);
+}
+
+async function claudeWebSearch(c: AiConfig, req: WebSearchRequest, domains: string[], t0: number): Promise<WebSearchResult> {
+  const client = new Anthropic({ apiKey: c.apiKey, maxRetries: 1, timeout: DEADLINE_MS });
+  const tool: Anthropic.Beta.BetaWebSearchTool20260209 = { type: "web_search_20260209", name: "web_search", max_uses: req.maxUses ?? 4, ...(domains.length ? { allowed_domains: domains } : {}) };
+  const messages: Anthropic.Beta.BetaMessageParam[] = [{ role: "user", content: req.prompt }];
+  const sources: { url: string; title: string }[] = [];
+  let text = "";
+  let model: string = CLAUDE_MODEL;
+  try {
+    // 検索が長くなると pause_turn で一度止まる: 答えを足して続きを頼む (2 回まで)
+    for (let turn = 0; turn < 3; turn++) {
+      const res = await client.beta.messages.create(
+        { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default", model: CLAUDE_MODEL, max_tokens: req.maxTokens ?? 6000, system: req.system, output_config: { effort: "low" }, tools: [tool], messages },
+        { timeout: Math.max(5_000, DEADLINE_MS - (Date.now() - t0)) },
+      );
+      model = res.model ?? CLAUDE_MODEL;
+      const u = res.usage;
+      reportAiCall({ provider: "claude", model, inputTokens: (u?.input_tokens ?? 0) + (u?.cache_read_input_tokens ?? 0), outputTokens: u?.output_tokens ?? 0, cachedTokens: u?.cache_read_input_tokens ?? 0, ms: Date.now() - t0, ok: true });
+      if (res.stop_reason === "refusal") throw new AiError("refusal", MSG.refusal);
+      for (const b of res.content) {
+        if (b.type === "text") {
+          text += b.text;
+          for (const ci of b.citations ?? []) if (ci.type === "web_search_result_location") sources.push({ url: ci.url, title: ci.title ?? "" });
+        } else if (b.type === "web_search_tool_result" && Array.isArray(b.content)) {
+          for (const r of b.content) if (r.type === "web_search_result") sources.push({ url: r.url, title: r.title });
+        }
+      }
+      if (res.stop_reason !== "pause_turn") break;
+      messages.push({ role: "assistant", content: res.content as Anthropic.Beta.BetaContentBlockParam[] });
+    }
+  } catch (err) {
+    const e = claudeError(err);
+    reportAiCall({ provider: "claude", model: CLAUDE_MODEL, inputTokens: 0, outputTokens: 0, cachedTokens: 0, ms: Date.now() - t0, ok: false, error: e.code });
+    throw e;
+  }
+  return { text, sources: dedupeSources(sources), provider: "claude", model, ms: Date.now() - t0 };
+}
+
+type ResponsesBody = {
+  model?: string;
+  output?: { type?: string; content?: { type?: string; text?: string; annotations?: { type?: string; url?: string; title?: string }[] }[]; action?: { sources?: { url?: string; title?: string }[] } }[];
+  usage?: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number } };
+  error?: { message?: string; code?: string };
+} | null;
+
+async function openAiWebSearch(c: AiConfig, req: WebSearchRequest, domains: string[], t0: number): Promise<WebSearchResult> {
+  const base = (process.env.OPENAI_BASE_URL?.trim() || "https://api.openai.com/v1").replace(/\/$/, "");
+  const preferred = process.env.OPENAI_MODEL?.trim();
+  const models = [...new Set([preferred, workingOpenAiModel, ...OPENAI_MODELS].filter(Boolean) as string[])];
+  let lastError: AiError | undefined;
+  for (const toolType of ["web_search", "web_search_preview"]) {
+    for (const model of models) {
+      const remaining = DEADLINE_MS - (Date.now() - t0);
+      if (remaining < 5_000) throw lastError ?? new AiError("timeout", MSG.timeout);
+      const reasoning = isReasoningModel(model);
+      let res: Response;
+      try {
+        res = await fetch(`${base}/responses`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${c.apiKey}`, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model,
+            input: [
+              { role: "system", content: req.system },
+              { role: "user", content: req.prompt },
+            ],
+            tools: [{ type: toolType, ...(domains.length && toolType === "web_search" ? { filters: { allowed_domains: domains } } : {}) }],
+            ...(toolType === "web_search" ? { include: ["web_search_call.action.sources"] } : {}),
+            max_output_tokens: (req.maxTokens ?? 6000) + (reasoning ? REASONING_HEADROOM : 0),
+            ...(reasoning ? { reasoning: { effort: "low" } } : {}),
+          }),
+          signal: AbortSignal.timeout(remaining),
+        });
+      } catch (err) {
+        if ((err as Error).name === "TimeoutError" || (err as Error).name === "AbortError") throw new AiError("timeout", MSG.timeout);
+        throw new AiError("api", MSG.network, (err as Error).message);
+      }
+      const body = (await res.json().catch(() => null)) as ResponsesBody;
+      if (!res.ok) {
+        const msg = body?.error?.message ?? `HTTP ${res.status}`;
+        reportAiCall({ provider: "openai", model, inputTokens: 0, outputTokens: 0, cachedTokens: 0, ms: Date.now() - t0, ok: false, error: res.status === 429 ? "rate_limit" : "api" });
+        if (res.status === 401) throw new AiError("auth", MSG.auth, msg);
+        if (res.status === 429) throw new AiError(/quota|billing|insufficient/i.test(msg) ? "quota" : "rate_limit", /quota|billing|insufficient/i.test(msg) ? "AI の利用枠 (残高・上限) を超えています。OpenAI の請求設定 (Billing) を確認してください。" : MSG.busy, msg);
+        // このモデル・この道具が使えない → 次のモデル・古い道具の名前で
+        if (res.status === 404 || res.status === 400 || res.status === 403) {
+          lastError = new AiError("unsupported", "Web の検索に対応した OpenAI のモデルが見つかりませんでした。", msg);
+          continue;
+        }
+        throw new AiError("api", `AI の処理に失敗しました (エラー ${res.status})。時間をおいて、もう一度お試しください。`, msg);
+      }
+      let text = "";
+      const sources: { url: string; title: string }[] = [];
+      for (const item of body?.output ?? []) {
+        if (item.type === "message") {
+          for (const part of item.content ?? []) {
+            if (part.type === "output_text" && part.text) text += part.text;
+            for (const a of part.annotations ?? []) if (a.type === "url_citation" && a.url) sources.push({ url: a.url, title: a.title ?? "" });
+          }
+        } else if (item.type === "web_search_call") {
+          for (const src of item.action?.sources ?? []) if (src.url) sources.push({ url: src.url, title: src.title ?? "" });
+        }
+      }
+      const u = body?.usage;
+      reportAiCall({ provider: "openai", model: body?.model ?? model, inputTokens: u?.input_tokens ?? 0, outputTokens: u?.output_tokens ?? 0, cachedTokens: u?.input_tokens_details?.cached_tokens ?? 0, ms: Date.now() - t0, ok: true });
+      return { text, sources: dedupeSources(sources), provider: "openai", model: body?.model ?? model, ms: Date.now() - t0 };
+    }
+  }
+  throw lastError ?? new AiError("unsupported", "Web の検索に対応した OpenAI のモデルが見つかりませんでした。");
+}
+
+function dedupeSources(list: { url: string; title: string }[]): { url: string; title: string }[] {
+  const seen = new Set<string>();
+  const out: { url: string; title: string }[] = [];
+  for (const s of list) {
+    const u = s.url.replace(/[?&]utm_[^&]*/g, "").replace(/#.*$/, "");
+    if (!/^https?:\/\//i.test(u) || seen.has(u)) continue;
+    seen.add(u);
+    out.push({ url: u, title: s.title });
+  }
+  return out.slice(0, 40);
+}
+
+/* ================================================================== */
 /* Claude (Anthropic)                                                   */
 /* ================================================================== */
 

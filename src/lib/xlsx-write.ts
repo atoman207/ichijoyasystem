@@ -19,6 +19,10 @@ export interface XStyle {
   valign?: "top" | "center";
   /** 文字列の表示形式 (「@」= 文字。時刻の「0:21」を数にしない) */
   text?: boolean;
+  /** 塗りつぶしの色 (RRGGBB。工程表の棒・休業日) */
+  fill?: string;
+  /** 文字の色 (RRGGBB) */
+  color?: string;
 }
 
 export type XCell = string | number | null | undefined | ({ v: string | number | null | undefined } & XStyle);
@@ -138,33 +142,47 @@ export function colName(i: number): string {
 class StyleTable {
   private fonts = new Map<string, number>();
   private xfs = new Map<string, number>();
+  private fills = new Map<string, number>();
   private fontXml: string[] = [];
   private xfXml: string[] = [];
+  private fillXml: string[] = [`<fill><patternFill patternType="none"/></fill>`, `<fill><patternFill patternType="gray125"/></fill>`];
   constructor(private fontName: string) {
     this.font({});
     this.xfXml.push(`<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>`);
     this.xfs.set("", 0);
   }
   private font(st: XStyle): number {
-    const key = `${st.bold ? "b" : ""}${st.underline ? "u" : ""}${st.size ?? 11}`;
+    const color = st.color && /^[0-9a-f]{6}$/i.test(st.color) ? st.color.toUpperCase() : "";
+    const key = `${st.bold ? "b" : ""}${st.underline ? "u" : ""}${st.size ?? 11}${color ? `c${color}` : ""}`;
     const hit = this.fonts.get(key);
     if (hit !== undefined) return hit;
     const id = this.fontXml.length;
-    this.fontXml.push(`<font>${st.bold ? "<b/>" : ""}${st.underline ? "<u/>" : ""}<sz val="${st.size ?? 11}"/><name val="${esc(this.fontName)}"/><family val="3"/><charset val="128"/></font>`);
+    this.fontXml.push(`<font>${st.bold ? "<b/>" : ""}${st.underline ? "<u/>" : ""}<sz val="${st.size ?? 11}"/>${color ? `<color rgb="FF${color}"/>` : ""}<name val="${esc(this.fontName)}"/><family val="3"/><charset val="128"/></font>`);
     this.fonts.set(key, id);
+    return id;
+  }
+  private fill(st: XStyle): number {
+    const c = st.fill && /^[0-9a-f]{6}$/i.test(st.fill) ? st.fill.toUpperCase() : "";
+    if (!c) return 0;
+    const hit = this.fills.get(c);
+    if (hit !== undefined) return hit;
+    const id = this.fillXml.length;
+    this.fillXml.push(`<fill><patternFill patternType="solid"><fgColor rgb="FF${c}"/><bgColor indexed="64"/></patternFill></fill>`);
+    this.fills.set(c, id);
     return id;
   }
   of(st: XStyle): number {
     const valign = st.valign ?? (st.border || st.size || st.align ? "center" : st.wrap ? "top" : undefined);
-    const key = JSON.stringify([st.bold, st.underline, st.size, st.wrap, st.border, st.align, valign, st.text]);
+    const key = JSON.stringify([st.bold, st.underline, st.size, st.wrap, st.border, st.align, valign, st.text, ...(st.fill || st.color ? [st.fill, st.color] : [])]);
     if (key === JSON.stringify([undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined])) return 0;
     const hit = this.xfs.get(key);
     if (hit !== undefined) return hit;
     const fontId = this.font(st);
+    const fillId = this.fill(st);
     const align = st.align || valign || st.wrap ? `<alignment${st.align ? ` horizontal="${st.align}"` : ""}${valign ? ` vertical="${valign}"` : ""}${st.wrap ? ` wrapText="1"` : ""}/>` : "";
     const id = this.xfXml.length;
     this.xfXml.push(
-      `<xf numFmtId="${st.text ? 49 : 0}" fontId="${fontId}" fillId="0" borderId="${st.border ? 1 : 0}" xfId="0"${st.text ? ` applyNumberFormat="1"` : ""}${fontId ? ` applyFont="1"` : ""}${st.border ? ` applyBorder="1"` : ""}${align ? ` applyAlignment="1">${align}</xf>` : "/>"}`,
+      `<xf numFmtId="${st.text ? 49 : 0}" fontId="${fontId}" fillId="${fillId}" borderId="${st.border ? 1 : 0}" xfId="0"${st.text ? ` applyNumberFormat="1"` : ""}${fontId ? ` applyFont="1"` : ""}${fillId ? ` applyFill="1"` : ""}${st.border ? ` applyBorder="1"` : ""}${align ? ` applyAlignment="1">${align}</xf>` : "/>"}`,
     );
     this.xfs.set(key, id);
     return id;
@@ -173,7 +191,7 @@ class StyleTable {
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
 <fonts count="${this.fontXml.length}">${this.fontXml.join("")}</fonts>
-<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
+<fills count="${this.fillXml.length}">${this.fillXml.join("")}</fills>
 <borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color auto="1"/></left><right style="thin"><color auto="1"/></right><top style="thin"><color auto="1"/></top><bottom style="thin"><color auto="1"/></bottom><diagonal/></border></borders>
 <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
 <cellXfs count="${this.xfXml.length}">${this.xfXml.join("")}</cellXfs>

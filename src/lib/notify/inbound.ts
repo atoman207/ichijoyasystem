@@ -7,6 +7,7 @@ import { detectType } from "@/lib/attachments";
 import { customerHasPhone } from "@/lib/customer-contacts";
 import { LINE_GROUP_ID_RE, LINE_GROUP_PURPOSE_LABEL, ensureLineGroup, findLineGroup, lineGroupName, touchLineGroups, trimPending, type LineGroup, type PendingLineMessage } from "@/lib/line-groups";
 import { addInbound } from "@/lib/inbound/feed";
+import { isQuoteLineFile } from "@/lib/costing/inbox";
 
 /**
  * 外部からの受信 (LINE・Chatwork・Web フォーム) をやりとり履歴・問い合わせに登録する
@@ -65,6 +66,21 @@ export interface LineInboundResult {
   groupsToName: string[];
   /** 施工事例写真・整理整頓の確認のグループの写真 (受信のあとでこのサーバーに保存する。src/lib/line-photos.ts) */
   held: LineHeldJob[];
+  /** 協力業者様の見積書らしいファイル (受信のあとで取得して「届いた見積書」にする。src/lib/costing/inbox.ts) */
+  quotes: LineQuoteJob[];
+}
+
+/** 届いた見積書にする LINE のファイル */
+export interface LineQuoteJob {
+  messageId: string;
+  fileName: string;
+  at: string;
+  from: string;
+  fromDetail?: string;
+  supplierId?: string;
+  /** ひも付けたグループの受注 (案件の候補) */
+  caseHint?: string;
+  storeId?: StoreId;
 }
 
 /** 用途のグループ (施工事例写真・整理整頓の確認) の写真を、受信のあとで取得してこのサーバーに保存する依頼 */
@@ -98,7 +114,7 @@ function lineText(m: { type?: string; text?: string; fileName?: string }, saving
  * - 写真・ファイルは media に入れ、ルートが応答のあとで取得して添付ファイルに保存する
  */
 export function recordLineEvents(db: Database, events: LineEvent[]): LineInboundResult {
-  const res: LineInboundResult = { recorded: 0, media: [], groupsToName: [], held: [] };
+  const res: LineInboundResult = { recorded: 0, media: [], groupsToName: [], held: [], quotes: [] };
   for (const ev of events) {
     const at = new Date(Number.isFinite(ev.timestamp) ? Number(ev.timestamp) : Date.now()).toISOString();
     const groupId = ev.source?.type === "group" ? ev.source.groupId : ev.source?.type === "room" ? ev.source.roomId : undefined;
@@ -146,6 +162,11 @@ export function recordLineEvents(db: Database, events: LineEvent[]): LineInbound
       g.lastMessageAt = at;
       g.messageCount = (g.messageCount ?? 0) + 1;
       const pm: PendingLineMessage = { id: msgId, at, userId: ev.source?.userId, type: ev.message.type ?? "", text: ev.message.type === "text" ? String(ev.message.text ?? "").slice(0, 5000) : "", fileName: ev.message.type === "file" ? ev.message.fileName : undefined };
+      // 協力業者様の見積書: 業者のグループのファイル・写真 / そのほかのグループは名前に「見積」「内訳」のある PDF
+      if (fileName && isQuoteLineFile(pm.fileName ?? fileName, { fromSupplier: Boolean(g.supplierId) })) {
+        const supplier = g.supplierId ? db.suppliers.find((x) => x.id === g.supplierId) : undefined;
+        res.quotes.push({ messageId: msgId, fileName: pm.fileName ?? fileName, at, from: supplier?.name ?? lineSender(db, pm.userId), fromDetail: `LINE グループ: ${lineGroupName(g)}`, supplierId: supplier?.id, caseHint: g.orderId, storeId: g.storeId });
+      }
       if (!g.orderId && !g.supplierId) {
         // ひも付け前・用途のグループ (店舗別・クレーム報告など) はグループのメッセージとして残す
         g.pending.push(pm);
@@ -174,6 +195,8 @@ export function recordLineEvents(db: Database, events: LineEvent[]): LineInbound
       db.commLogs.push({ id: logId, customerId: customer?.id, supplierId: supplier?.id, storeId: customer?.storeId ?? "hq", channel: "line", direction: "inbound", subject: `LINE: ${text.slice(0, 30)}`, body: text, at, userId: SYSTEM_USER });
       addAudit(db, { userId: SYSTEM_USER, action: "create", entity: "comm", entityId: logId, entityLabel: customer?.name ?? supplier?.name ?? "", summary: `LINE のメッセージを受信 (${customer ? `お客様: ${customer.name}` : `協力業者・仕入先: ${supplier!.name}`})`, storeId: customer?.storeId ?? "hq" });
       if (fileName && saveTo) res.media.push({ messageId: msgId, fileName, ...saveTo, logId, caption: "LINE で受信" });
+      // 協力業者様から 1 対 1 で届いた PDF・写真は「届いた見積書」に (案件はあとで選ぶ)
+      if (supplier && fileName && isQuoteLineFile(ev.message.fileName ?? fileName, { fromSupplier: true })) res.quotes.push({ messageId: msgId, fileName: ev.message.fileName ?? fileName, at, from: supplier.name, fromDetail: "LINE (1 対 1)", supplierId: supplier.id });
       addInbound(db, { id: `line_${msgId}`, channel: "line", at, from: customer ? `${customer.name} 様` : supplier!.name, fromDetail: "LINE (1 対 1)", text: lineText(ev.message, false).replace(` ${LINE_MEDIA_APP}`, ""), storeId: customer?.storeId ?? "hq", href: customer ? `/customers/${customer.id}` : `/suppliers/${supplier!.id}`, ref: customer ? "お客様" : "協力業者・仕入先" });
       res.recorded++;
       continue;
