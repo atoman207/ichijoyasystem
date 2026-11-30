@@ -27,7 +27,7 @@
     "test:office": "node scripts/tests/office/office.test.mjs",
     "test:cases": "node scripts/tests/cases/case-group.test.mjs && node scripts/tests/cases/customer-delete.test.mjs && node scripts/tests/cases/customer-phones.test.mjs",
     "test:notify": "node scripts/tests/notify/seen.test.mjs && node scripts/tests/notify/toast.test.mjs",
-    "test:accounts": "node scripts/tests/accounts/accounts.test.mjs",
+    "test:accounts": "node scripts/tests/accounts/accounts.test.mjs && node scripts/tests/accounts/golive-route.test.mjs",
     "test:inbound": "node scripts/tests/inbound/inbound.test.mjs",
     "test:registry": "node scripts/tests/registry/registry.test.mjs",
     "test:drafts": "node scripts/tests/drafts/drafts.test.mjs",
