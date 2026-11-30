@@ -12,7 +12,8 @@ import { logRecordView } from "@/lib/record-views";
 import { notFound, redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canAccessStore, canApprove, canEditCaseStore, canEditProduction, skipsApproval } from "@/lib/auth/permissions";
+import { canAccessStore, canApprove, canEditCaseStore, canEditProduction, canUseCosting, skipsApproval } from "@/lib/auth/permissions";
+import { sheetsForQuote } from "@/lib/costing/store";
 import { quoteOrderPlan } from "@/lib/quote-order-plan";
 import { QuoteToOrderForm } from "@/components/schedule/QuoteToOrderForm";
 import { caseHref, caseIdOf } from "@/lib/case-group";
@@ -89,6 +90,8 @@ export default async function QuoteDetailPage({ params, searchParams }: { params
           <>
             <PdfLink href={`/api/pdf/quotes/${q.id}`} className={buttonClass("secondary", "sm")}>見積書 PDF</PdfLink>
             <LinkButton href={`/print/quotes/${q.id}`} variant="ghost" size="sm">画面で表示・印刷</LinkButton>
+            {/* 原価・粗利の計算から作った見積 (社内だけ。src/lib/costing/) */}
+            {canUseCosting(user, q.storeId) && sheetsForQuote(db, q.id).slice(0, 1).map((c) => <LinkButton key={c.id} href={`/quotes/costing/${c.id}`} variant="ghost" size="sm">原価・粗利の計算</LinkButton>)}
             {!viewOnly && ["draft", "approved", "sent", "accepted"].includes(q.status) && !q.pendingChange && !lock.locked && <LinkButton href={`/quotes/${q.id}/edit`} variant="secondary" size="sm">{q.status === "draft" ? "編集" : "変更を申請 (金額・数量・施工内容)"}</LinkButton>}
           </>
         }

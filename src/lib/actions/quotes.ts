@@ -34,6 +34,7 @@ import { amendBlockedByInvoice } from "@/lib/invoice-sync";
 import { placeTextOrEmpty } from "@/lib/maps/address";
 import { titleFromItems } from "@/lib/doc-title";
 import { followTitle, quoteHasInquiryTitle } from "@/lib/doc-title-sync";
+import { linkCostingQuote } from "@/lib/costing/store";
 
 /**
  * 案件に見積を足すときのつながり (お客様のご要望 2026-11-26「■4」「■6」: 1 つの案件に見積を複数)。
@@ -282,6 +283,9 @@ export async function createQuote(formData: FormData) {
     };
     db.quotes.push(q);
     addAudit(db, { userId: user.id, action: "create", entity: "quote", entityId: id, entityLabel: q.number, summary: `見積を作成 (${customer.name} 様 / ${title} / ${t.total.toLocaleString("ja-JP")}円)`, storeId });
+    // 原価・粗利の計算から作った見積 (src/lib/costing/。計画の粗利率を計算の記録に残す)
+    const costingId = str(formData, "costingId");
+    if (costingId) linkCostingQuote(db, costingId, q, user.id, now, "見積書を作成");
     const inq = db.inquiries.find((i) => i.id === q.inquiryId);
     if (inq) {
       inq.quoteId = id;
@@ -348,6 +352,7 @@ export async function updateQuote(id: string, formData: FormData) {
       Object.assign(q, t);
       q.updatedAt = now;
       addAudit(db, { userId: user.id, action: "update", entity: "quote", entityId: id, entityLabel: q.number, summary: `見積 (下書き) を更新 (合計 ${t.total.toLocaleString("ja-JP")}円)`, storeId: q.storeId });
+      if (str(formData, "costingId")) linkCostingQuote(db, str(formData, "costingId"), q, user.id, now, "見積書 (下書き) に反映");
       if (intent === "submit") {
         const r = requestApproval(db, q, user);
         approvalIds.push(db.approvals[db.approvals.length - 1].id);
@@ -421,6 +426,7 @@ export async function updateQuote(id: string, formData: FormData) {
       db.approvals.push(amend);
       approvalIds.push(amend.id);
       addAudit(db, { userId: user.id, action: "submit", entity: "quote", entityId: id, entityLabel: q.number, summary: `確定見積の金額変更を申請 (${q.total.toLocaleString("ja-JP")}円 → ${t.total.toLocaleString("ja-JP")}円)`, storeId: q.storeId, changes: [{ field: "total", before: q.total, after: t.total }] });
+      if (str(formData, "costingId")) linkCostingQuote(db, str(formData, "costingId"), q, user.id, now, "見積書の変更を申請");
       message = settleOwnApproval(db, amend, user, `/quotes/${id}`)
         ? `${AUTO_APPROVAL_NOTE}し、変更を第${q.version}版として反映しました。`
         : `変更を申請しました。${role === "admin" ? "管理者" : "店長"}の承認後に第${q.version + 1}版として反映されます。`;

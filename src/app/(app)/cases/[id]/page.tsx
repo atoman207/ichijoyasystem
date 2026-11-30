@@ -1,10 +1,11 @@
 import Link from "@/components/ui/Link";
 import { notFound, redirect } from "next/navigation";
-import { CalendarDays, ClipboardList, FileText, FolderOpen, Inbox, MapPin, Megaphone, MessageSquarePlus, Phone, Receipt, Wrench } from "lucide-react";
+import { Calculator, CalendarDays, ClipboardList, FileText, FolderOpen, Inbox, MapPin, Megaphone, MessageSquarePlus, Phone, Receipt, Wrench } from "lucide-react";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import type { Inquiry, Order, Quote, ScheduleKind } from "@/lib/db/types";
-import { canEditCaseStore } from "@/lib/auth/permissions";
+import { canEditCaseStore, canUseCosting } from "@/lib/auth/permissions";
+import { sheetsOf } from "@/lib/costing/store";
 import { buildCaseMap, caseHref, summarizeCase } from "@/lib/case-group";
 import { caseIndex, STAGE_TONE } from "@/lib/case-status";
 import { completedCaseLock, completedLockMessage, customerAccessInfo, inquiryAccessInfo, invoiceAccessInfo, orderAccessInfo, quoteAccessInfo } from "@/lib/case-access";
@@ -122,11 +123,14 @@ export default async function CasePage({ params, searchParams }: { params: Promi
     (upcoming.length ? upcoming : [...events].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 1)).map((e) => ({ date: e.date, pickup: e.kind === "pickup" })),
     s.storeId,
   );
+  const costings = sheetsOf(db).filter((x) => x.caseId === caseId);
   const quoteNew = `/quotes/new?caseId=${caseId}${s.customerId ? `&customerId=${s.customerId}` : ""}${latestInquiry ? `&inquiryId=${latestInquiry.id}` : ""}&returnTo=${encodeURIComponent(returnTo)}`;
   const actions: { href: string; label: string; icon: typeof FileText; primary?: boolean; note?: string }[] = [];
   if (canEdit) {
     actions.push({ href: `/inquiries/reception?caseId=${caseId}${s.customerId ? `&customer=${s.customerId}` : ""}`, label: "この案件に問い合わせを追加", icon: MessageSquarePlus, note: "追加工事・クレーム・手直しのご連絡など" });
     actions.push({ href: quoteNew, label: "見積を作成 (撮影 / 手入力)", icon: FileText, primary: !quotes.length });
+    // リフォーム: 協力業者様の見積 (原価) → 粗利率 → 項目への振り分け → 見積書 (お客様のご説明 2026-11-30「見積の作成方法」。src/lib/costing/)
+    if (canUseCosting(user, s.storeId)) actions.push({ href: costings.length ? `/quotes/costing/${costings[0].id}` : `/quotes/costing/new?caseId=${caseId}`, label: costings.length ? `原価・粗利の計算を開く (${costings.length} 件)` : "協力業者の見積から作成 (原価・粗利)", icon: Calculator, note: "協力業者様の見積書を読み取り、粗利率から見積総額を決めて項目に振り分けます (社内だけ)" });
     if (pendingQuotes.length === 1 && pendingQuotes[0].status !== "draft" && pendingQuotes[0].status !== "pending_approval") actions.push({ href: `/quotes/${pendingQuotes[0].id}#to-order`, label: `受注にする (${pendingQuotes[0].number})`, icon: ClipboardList, primary: true });
     else if (pendingQuotes.length > 1) actions.push({ href: "#quotes", label: `受注にする見積を選ぶ (${pendingQuotes.length} 件)`, icon: ClipboardList, primary: true });
     if (anchor) actions.push({ href: "#case-schedule", label: "日程を登録", icon: CalendarDays });

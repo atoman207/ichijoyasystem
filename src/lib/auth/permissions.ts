@@ -127,6 +127,20 @@ export function canEditCaseStore(user: User, storeId: StoreId): boolean {
 }
 
 /**
+ * リフォームの見積の原価・粗利の計算 (src/lib/costing/。お客様のご説明 2026-11-30「見積の作成方法」) を見る・作る・見積書に反映する:
+ * その店舗の案件を変更できる人 (店舗スタッフは自店舗・店長は全店舗・本部・管理者)。原価・粗利率は社内だけ (見積書・PDF には載せない)。
+ * 閲覧の範囲の設定 (access-policy.ts) では広げない
+ */
+export function canUseCosting(user: User, storeId: StoreId): boolean {
+  return canEditCaseStore(user, storeId);
+}
+
+/** 原価・粗利の計算の設定 (粗利率のボタン・振り分けの目安・区分・単価のそろえ方): 店長・本部・管理者 */
+export function canManageCostingSettings(user: User): boolean {
+  return Boolean(user.active) && (user.role === "admin" || user.role === "store_manager" || user.role === "hq_staff");
+}
+
+/**
  * 進行中の案件 (問い合わせ → 入金完了まで) は、ほかの店舗の案件も閲覧できる: 全社員 (お客様のご要望)。
  * 閲覧だけで、登録・変更はその店舗の社員と店長 (canEditCaseStore)。入金完了・全処理完了・失注のあとは通常の権限に戻る (src/lib/case-access.ts)
  */
