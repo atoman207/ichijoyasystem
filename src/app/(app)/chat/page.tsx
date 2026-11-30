@@ -69,6 +69,7 @@ export default async function ChatPage({ searchParams }: { searchParams: Promise
     counts: state.counts,
     inbox: state.inbox,
     waiting: state.waiting,
+    done: state.done,
     prefs: prefsOf(user.id),
     view,
     channelId: view.kind === "files" ? view.id : channelId,

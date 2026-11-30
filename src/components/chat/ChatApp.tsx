@@ -3,13 +3,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import clsx from "clsx";
-import { AlertTriangle, ArrowDown, AtSign, Bell, BellOff, Bookmark, Check, ChevronDown, ChevronLeft, FolderOpen, Hash, Inbox, ListTodo, Lock, LogOut, MessageSquare, Pin, Plus, Search, Settings2, SquarePen, Star, UserMinus, UserPlus, UsersRound, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, AtSign, Bell, BellOff, Bookmark, Check, ChevronDown, CircleCheck, ChevronLeft, FolderOpen, Hash, Inbox, ListTodo, Lock, LogOut, MessageSquare, Pin, Plus, Search, Settings2, SquarePen, Star, UserMinus, UserPlus, UsersRound, X } from "lucide-react";
 import Link from "@/components/ui/Link";
 import { Badge } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
-import { ackChatMessage, addChatMembers, deleteChatMessage, editChatMessage, joinChatChannel, leaveChatChannel, markChatRead, markChatUnread, openDirect, pinChatMessage, reactChatMessage, removeChatMember, saveChatMessage, setChatChannelNotify, starChatChannel } from "@/lib/actions/chat";
+import { ackChatMessage, addChatMembers, handleChatMention, deleteChatMessage, editChatMessage, joinChatChannel, leaveChatChannel, markChatRead, markChatUnread, openDirect, pinChatMessage, reactChatMessage, removeChatMember, saveChatMessage, setChatChannelNotify, starChatChannel } from "@/lib/actions/chat";
 import { chatNavKey, decodeMentions, matchName } from "@/lib/chat/text";
-import type { ChatBootstrap, ChatChannelView, ChatCounts, ChatFile, ChatMessageView, ChatPrefs, ChatSyncResponse, ChatTaskInfo, InboxItem, WaitingItem } from "@/lib/chat/types";
+import type { ChatBootstrap, ChatChannelView, ChatCounts, ChatFile, ChatMessageView, ChatPrefs, ChatSyncResponse, ChatTaskInfo, DoneItem, InboxItem, WaitingItem } from "@/lib/chat/types";
 import { channelLabel, isPrivateChannel } from "@/lib/chat/types";
 import { CHAT_COUNTS_EVENT } from "./ChatBadge";
 import { dayKey, dayLabel, dueLabel, fileUrl, fullWhen, getJson, shortWhen, signalChatRefresh, sizeLabel, timeLabel } from "./client";
@@ -37,6 +37,7 @@ export interface ChatInitial {
   counts: ChatCounts;
   inbox: InboxItem[];
   waiting: WaitingItem[];
+  done: DoneItem[];
   prefs: ChatPrefs;
   view: ChatView;
   channelId: string;
@@ -116,6 +117,7 @@ export function ChatApp({ boot, initial }: { boot: ChatBootstrap; initial: ChatI
   const [counts, setCounts] = useState(initial.counts);
   const [inbox, setInbox] = useState(initial.inbox);
   const [waiting, setWaiting] = useState(initial.waiting);
+  const [done, setDone] = useState(initial.done);
   const [prefs, setPrefs] = useState(initial.prefs);
   const [view, setView] = useState<ChatView>(initial.view);
   const [cid, setCid] = useState(initial.channelId);
@@ -328,6 +330,7 @@ export function ChatApp({ boot, initial }: { boot: ChatBootstrap; initial: ChatI
       setTyping((prev) => (prev.channel.join() === r.typing.join() && prev.thread.join() === r.threadTyping.join() ? prev : { channel: r.typing, thread: r.threadTyping }));
       setInbox(r.inbox);
       setWaiting(r.waiting);
+      setDone(r.done ?? []);
       window.dispatchEvent(new CustomEvent(CHAT_COUNTS_EVENT, { detail: r.counts }));
       if (sent.c && sent.c === cidRef.current) {
         setMsgs((prev) => mergeMsgs(prev, r.messages, r.tasks));
@@ -589,6 +592,17 @@ export function ChatApp({ boot, initial }: { boot: ChatBootstrap; initial: ChatI
       });
     },
     onAcks: (m) => setDialog({ kind: "acks", m }),
+    onHandled: (m) => {
+      void handleChatMention(m.id).then((r) => {
+        if (!r.ok) return showToast(r.error ?? "対応済みにできませんでした。", "bad");
+        const at = new Date().toISOString();
+        patchMsg(m.id, (x) => ({ ...x, mention: { done: true }, handled: [...(x.handled ?? []).filter((h) => h.userId !== dir.me.id), { userId: dir.me.id, at }] }));
+        setInbox((list) => list.filter((i) => i.key !== `men:${m.id}`));
+        showToast(r.data?.stores.length ? "対応済みにしました。同じ店舗のメンバーの要対応からも消えます。" : "対応済みにしました。");
+        void sync();
+        signalChatRefresh();
+      });
+    },
     onCopy: (m) => {
       const url = `${window.location.origin}${msgLink(m)}`;
       void navigator.clipboard?.writeText(url).then(
@@ -1074,7 +1088,7 @@ export function ChatApp({ boot, initial }: { boot: ChatBootstrap; initial: ChatI
 
   let main: ReactNode = channelPane;
   const back = () => (setShowList(true), pushUrl("/chat"));
-  if (view.kind === "inbox") main = <InboxPane items={inbox} waiting={waiting} dir={dir} onOpen={(i) => (i.channelId && i.messageId ? void openChannel(i.channelId, { focus: i.messageId, thread: i.parentId }) : i.href ? router.push(i.href) : undefined)} onAck={(i) => i.messageId && handlers.onAck({ id: i.messageId } as ChatMessageView)} onBack={back} />;
+  if (view.kind === "inbox") main = <InboxPane items={inbox} waiting={waiting} done={done} onHandled={(i) => i.messageId && handlers.onHandled?.({ id: i.messageId } as ChatMessageView)} dir={dir} onOpen={(i) => (i.channelId && i.messageId ? void openChannel(i.channelId, { focus: i.messageId, thread: i.parentId }) : i.href ? router.push(i.href) : undefined)} onAck={(i) => i.messageId && handlers.onAck({ id: i.messageId } as ChatMessageView)} onBack={back} />;
   if (view.kind === "important") main = <ImportantPane dir={dir} h={handlers} onOpen={(m) => void openChannel(m.channelId, { focus: m.id, thread: m.parentId })} onBack={back} />;
   if (view.kind === "saved") main = <ListPane key="saved" url="/api/chat/saved" title="後で見る" sub="自分が保存したメッセージ (自分だけに見えます)" icon={<Bookmark className="h-4 w-4" />} empty="保存したメッセージはまだありません。メッセージの「…」→「後で見る」で保存できます。" dir={dir} onOpen={(m) => void openChannel(m.channelId, { focus: m.id, thread: m.parentId && !m.alsoChannel ? m.parentId : undefined })} onBack={back} onUnsave={(m) => handlers.onSave({ ...m, saved: true })} />;
   if (view.kind === "search") main = <SearchPane key={view.q} q={view.q} dir={dir} channels={channels} onOpen={(m) => void openChannel(m.channelId, { focus: m.id, thread: m.parentId && !m.alsoChannel ? m.parentId : undefined })} onBack={back} />;
@@ -1509,11 +1523,11 @@ const KIND: Record<InboxItem["kind"], { label: string; icon: ReactNode; cls: str
   thread_mention: { label: "メンション", icon: <AtSign className="h-4 w-4" />, cls: "bg-info-soft text-info-ink" },
 };
 
-function InboxPane({ items, waiting, dir, onOpen, onAck, onBack }: { items: InboxItem[]; waiting: WaitingItem[]; dir: Dir; onOpen: (i: InboxItem) => void; onAck: (i: InboxItem) => void; onBack: () => void }) {
+function InboxPane({ items, waiting, done, dir, onOpen, onAck, onHandled, onBack }: { items: InboxItem[]; waiting: WaitingItem[]; done: DoneItem[]; dir: Dir; onOpen: (i: InboxItem) => void; onAck: (i: InboxItem) => void; onHandled: (i: InboxItem) => void; onBack: () => void }) {
   const groups: { title: string; hint: string; list: InboxItem[] }[] = [
     { title: "業務依頼", hint: "「確認しました」では消えず、報告して依頼した人が完了にするまで残ります", list: items.filter((i) => i.kind === "task" || i.kind === "report") },
     { title: "重要メッセージ (未確認)", hint: "「確認しました」を押すと消えます", list: items.filter((i) => i.kind === "important") },
-    { title: "メンション", hint: "開いて読むと消えます", list: items.filter((i) => i.kind === "mention" || i.kind === "thread_mention") },
+    { title: "メンション", hint: "開いて読むか「対応済み」で消えます。店舗あてのメンションは、店舗のだれかが「対応済み」にするとメンバー全員から消えます", list: items.filter((i) => i.kind === "mention" || i.kind === "thread_mention") },
   ];
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="chat-inbox">
@@ -1558,6 +1572,12 @@ function InboxPane({ items, waiting, dir, onOpen, onAck, onBack }: { items: Inbo
                           {i.dueAt && <span className={i.overdue ? "font-medium text-critical-ink" : ""}>期限 {dueLabel(i.dueAt)}</span>}
                         </span>
                       </button>
+                      {i.kind === "mention" && (
+                        <button type="button" onClick={() => onHandled(i)} className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-accent/50 bg-panel px-2.5 text-xs font-semibold text-accent-ink hover:bg-accent-soft" title={i.viaStore ? `${i.viaStore}のメンバー全員の要対応から消えます` : "自分の要対応から消えます"} data-testid="chat-inbox-handle">
+                          <Check className="h-3.5 w-3.5" />
+                          対応済み
+                        </button>
+                      )}
                       {i.kind === "important" && (
                         <button type="button" onClick={() => onAck(i)} className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl bg-warn px-2.5 text-xs font-semibold text-white hover:brightness-95" data-testid="chat-inbox-ack">
                           <Check className="h-3.5 w-3.5" />
@@ -1570,6 +1590,31 @@ function InboxPane({ items, waiting, dir, onOpen, onAck, onBack }: { items: Inbo
               </ul>
             </section>
           ))}
+        {done.length > 0 && (
+          <details className="mb-5" data-testid="chat-inbox-done">
+            <summary className="mb-1 cursor-pointer text-sm font-semibold text-ink-2">
+              対応済みのメンション (最近 7 日) <span className="text-xs font-normal text-ink-3">{done.length} 件 · 誰が・いつ対応したかの記録です。数字には入りません</span>
+            </summary>
+            <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line">
+              {done.map((d) => (
+                <li key={d.key}>
+                  <button type="button" onClick={() => onOpen({ key: d.key, kind: "mention", title: d.title, detail: d.detail, at: d.at, channelId: d.channelId, messageId: d.messageId, parentId: d.parentId })} className="flex w-full items-start gap-3 bg-panel px-3 py-2 text-left hover:bg-subtle/60">
+                    <CircleCheck className="mt-0.5 h-4 w-4 shrink-0 text-good-ink" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm text-ink-2">{d.title}</span>
+                      <span className="block truncate text-[11px] text-ink-3">{d.detail}</span>
+                    </span>
+                    <span className="shrink-0 text-right text-[11px] text-good-ink">
+                      {d.byId === dir.me.id ? "自分" : nameOf(dir, d.byId)} が対応
+                      <br />
+                      <span className="text-ink-3">{fullWhen(d.doneAt)}</span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
         {waiting.length > 0 && (
           <section className="mb-5">
             <h3 className="mb-1 text-sm font-semibold text-ink-2">

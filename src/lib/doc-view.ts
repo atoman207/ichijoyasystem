@@ -36,7 +36,7 @@ const KIND: Record<string, PrintTarget["kind"]> = { quotes: "quote", invoices: "
 
 /** 帳票の PDF の場所か (/api/pdf/quotes|invoices|receipts|delivery/<ID> と /api/pdf/batch?docs=)。ほかの場所は開かない */
 export function isDocSrc(src: string): boolean {
-  return /^\/api\/pdf\/(quotes|invoices|receipts|delivery)\/[A-Za-z0-9_-]+(\?version=\d+)?$/.test(src) || /^\/api\/pdf\/batch\?docs=[A-Za-z0-9_:,%-]+(&date=[0-9-]*)?$/.test(src);
+  return /^\/api\/pdf\/(quotes|invoices|receipts|delivery)\/[A-Za-z0-9_-]+(\?version=\d+)?$/.test(src) || /^\/api\/pdf\/receipts\/[A-Za-z0-9_-]+\?reissue=1$/.test(src) || /^\/api\/pdf\/batch\?docs=[A-Za-z0-9_:,%-]+(&date=[0-9-]*)?$/.test(src);
 }
 
 type Loaded = { ok: true; entry: Entry } | { ok: false; status: number; error: string };
@@ -79,7 +79,7 @@ export async function loadDoc(db: Database, user: User, src: string, opts: { rec
     const inv = kind === "receipt" ? db.invoices.find((x) => x.id === id) : undefined;
     if (inv) {
       const active = activeReceipts(db, inv.id);
-      if (active.length === 1) return loadDoc(db, user, `/api/pdf/receipts/${active[0].id}`, opts);
+      if (active.length === 1) return loadDoc(db, user, `/api/pdf/receipts/${active[0].id}${url.searchParams.get("reissue") === "1" ? "?reissue=1" : ""}`, opts);
       if (!canOutputDocument(user, invoiceAccessInfo(db, user, inv).access)) return { ok: false, status: 403, error: "この請求書を表示する権限がありません。" };
       const data = receiptPdfData(db, inv);
       if (!data) return { ok: false, status: 409, error: "入金の記録がないため、領収書は出力できません。" };
@@ -88,7 +88,7 @@ export async function loadDoc(db: Database, user: User, src: string, opts: { rec
       inputs.push({ kind: "receipt", refId: inv.id, number: data.number, storeId: inv.storeId, customerId: inv.customerId, orderId: inv.orderId, via: "view" });
     } else {
       const v = url.searchParams.get("version");
-      const r = await renderTarget(db, user, { kind, id, version: v ? Number(v) : undefined }, "view");
+      const r = await renderTarget(db, user, { kind, id, version: v ? Number(v) : undefined, mark: kind === "receipt" && url.searchParams.get("reissue") === "1" }, "view");
       if (!r.ok) return r;
       bytes = r.bytes;
       fileName = r.fileName.replace(/\.pdf$/, "").replace(/_/g, " ");

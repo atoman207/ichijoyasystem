@@ -25,7 +25,7 @@ export async function GET(req: Request) {
   const state = chatState(db, user);
   const ch = c ? findChannel(db, c) : undefined;
   touchPresence(user.id);
-  const out: ChatSyncResponse = { rev, channels: state.channels, counts: state.counts, inbox: state.inbox, waiting: state.waiting, messages: [], replies: [], tasks: {}, typing: [], threadTyping: [], online: onlineUsers() };
+  const out: ChatSyncResponse = { rev, channels: state.channels, counts: state.counts, inbox: state.inbox, waiting: state.waiting, done: state.done, messages: [], replies: [], tasks: {}, typing: [], threadTyping: [], online: onlineUsers() };
   if (ch && canView(user, ch)) {
     const root = t ? getMessage(t) : undefined;
     const thread = root && root.channelId === ch.id ? root.id : undefined;

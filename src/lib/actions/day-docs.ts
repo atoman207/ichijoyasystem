@@ -81,7 +81,7 @@ export async function prepareDayDocs(formData: FormData) {
             issuedReceipts += 1;
           }
         } else {
-          // 発行済み: 再印刷 (2 回目からは「再発行」と印字)
+          // 発行済み: もう一度印刷 (「再発行」とは印字しない。お渡し済みの領収書の再発行は領収書の欄で選ぶ。お客様のご要望 2026-11-30)
           for (const r of activeReceipts(db, inv.id)) docs.push(`r:${r.id}`);
         }
       }

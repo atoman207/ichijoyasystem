@@ -34,7 +34,7 @@ export default async function SchedulePrintPage({ searchParams }: { searchParams
   return (
     <div>
       <Flash msg={sp.msg} err={sp.err} />
-      <PageHeader title="帳票をまとめて印刷" description="その日に納品・施工・現場見積の案件の納品書・請求書・領収書・見積書を 1 つの PDF にまとめて印刷します。出力の記録が残り、2 回目からの領収書は「再発行」と印字します" back={{ href: back, label: "予定表 (この日)" }} />
+      <PageHeader title="帳票をまとめて印刷" description="その日に納品・施工・現場見積の案件の納品書・請求書・領収書・見積書を 1 つの PDF にまとめて印刷します。出力の記録 (誰が・いつ) が残ります。領収書は印刷し直しても「再発行」とは印字しません" back={{ href: back, label: "予定表 (この日)" }} />
 
       {docCount > 0 && (
         <Card className="mb-4 border-accent/40 bg-accent-soft/30">
@@ -43,7 +43,7 @@ export default async function SchedulePrintPage({ searchParams }: { searchParams
               <Printer />
               まとめて印刷 (PDF {docCount} 枚)
             </PdfLink>
-            <span className="text-xs text-ink-2">PDF が開いたら、ブラウザーの印刷 (プリンターのアイコン) で印刷してください。もう一度開くと、領収書は「再発行」として記録されます。</span>
+            <span className="text-xs text-ink-2">PDF が開いたら、ブラウザーの印刷 (プリンターのアイコン) で印刷してください。開くたびに出力の記録が残ります (領収書に「再発行」とは印字しません)。</span>
           </div>
         </Card>
       )}
@@ -157,7 +157,7 @@ export default async function SchedulePrintPage({ searchParams }: { searchParams
                         <input type="hidden" name={`rwDefault:${r.key}`} value={rc.wanted.wanted ? "1" : "0"} />
                         <label className="flex items-center gap-1.5">
                           <input type="checkbox" name={`receipt:${r.key}`} value="1" defaultChecked={receiptDefault} disabled={!rc.canIssue && rc.issued.length === 0} className="h-4 w-4" />
-                          {rc.canIssue ? `発行する (${yen(rc.remaining)})` : rc.issued.length ? `発行済みを印刷 (${rc.issued.map((x) => `${x.number}${x.outputs ? ` 出力 ${x.outputs} 回 → 再発行` : ""}`).join("・")})` : "発行できません"}
+                          {rc.canIssue ? `発行する (${yen(rc.remaining)})` : rc.issued.length ? `発行済みを印刷 (${rc.issued.map((x) => `${x.number}${x.outputs ? ` 出力 ${x.outputs} 回` : ""}`).join("・")})` : "発行できません"}
                         </label>
                         {rc.canIssue && (
                           <label className="mt-1 flex items-center gap-1.5">

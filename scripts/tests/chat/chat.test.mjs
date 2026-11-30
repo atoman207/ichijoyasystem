@@ -682,6 +682,57 @@ fs.rmSync(work, { recursive: true, force: true });
   ok(/isPrivateChannel\(c\)/.test(parts) && /aria-label="非公開"/.test(parts), "ChannelIcon は非公開のチャンネルに「非公開」の鍵の印を付ける");
 }
 
+/* ================================================================== */
+section("12. 店舗あてのメンションの「対応済み」(お客様のご要望 2026-11-30「■2」)");
+{
+  const storeName = stores.find((s) => s.id === S).name;
+  const H = await imp("lib/chat/handled.ts");
+  // 純粋関数: 店舗あては同じ店舗のだれかの対応で消える / 名前で直接・@全員は本人だけ
+  const t = { userIds: ["u_d"], all: false, storeIds: ["s1"] };
+  const mark = { userId: "u_x", at: "2026-11-30T01:00:00Z", stores: ["s1"] };
+  ok(H.mentionHandled(t, { id: "u_y", stores: ["s1"] }, [mark]) === mark, "店舗あて: 同じ店舗のだれかが対応したら対応済み");
+  ok(!H.mentionHandled(t, { id: "u_d", stores: ["s1"] }, [mark]), "名前で直接メンションされた人は、本人が対応するまで残る");
+  ok(!H.mentionHandled(t, { id: "u_z", stores: ["s2"] }, [mark]), "ほかの店舗あての分は消えない");
+  ok(!H.mentionHandled({ userIds: [], all: true, storeIds: [] }, { id: "u_y", stores: ["s1"] }, [{ ...mark, stores: [] }]), "@全員 はほかの人の対応では消えない");
+  eq(H.coveredStores({ userIds: [], all: false, storeIds: ["s1", "s2"] }, ["s1"]), ["s1"], "対応した人の店舗の分だけ消す");
+
+  // 全社のチャンネルで本部から @店舗
+  const m1 = await send(hq, { channelId: "all", body: `@${storeName} 至急 在庫の確認をお願いします` });
+  ok(m1.ok, "本部から店舗あてにメンションを送る");
+  const id1 = m1.data.message.id;
+  const inA = state(a).inbox.find((i) => i.messageId === id1);
+  ok(inA?.kind === "mention" && inA.viaStore === storeName && inA.title.includes(`${storeName}あて`), "店舗のメンバーの要対応に「○○店あてのメンション」で出る");
+  ok(state(b).inbox.some((i) => i.messageId === id1) && state(mgr).inbox.some((i) => i.messageId === id1), "店舗のメンバー全員に出る");
+  const mentionsBefore = state(a).channels.find((c) => c.id === "all")?.mentions ?? 0;
+  const h = await as(b, () => A.handleChatMention(id1));
+  ok(h.ok && h.data.stores.includes(S), "メンバーの 1 人が「対応済み」にする");
+  ok(!state(a).inbox.some((i) => i.messageId === id1) && !state(mgr).inbox.some((i) => i.messageId === id1) && !state(b).inbox.some((i) => i.messageId === id1), "同じ店舗のほかのメンバーの要対応からも消える (読んでいなくても)");
+  eq((state(a).channels.find((c) => c.id === "all")?.mentions ?? 0), Math.max(0, mentionsBefore - 1), "チャンネルの一覧のメンションの数からも引く");
+  const done = state(a).done.find((d) => d.messageId === id1);
+  ok(done?.byId === b.id && done.viaStore === storeName, "「対応済みのメンション」に誰が・いつ対応したかが残る");
+  const view = R.toViews(a, [R.getMessage(id1)], db())[0];
+  ok(view.mention?.done === true && view.handled?.[0]?.userId === b.id, "メッセージにも「対応済み: (名前)」の記録が出る");
+  const again = await as(b, () => A.handleChatMention(id1));
+  ok(again.ok && R.handledOf([id1]).get(id1).length === 1, "2 回押しても記録は 1 つ");
+  const outsider = await as(x2, () => A.handleChatMention(id1));
+  ok(!outsider.ok, "メンションされていない人は対応済みにできない");
+
+  // 名前で直接 + 店舗あて: 直接の人は残る
+  const m2 = await send(hq, { channelId: "all", body: `@試験花子 @${storeName} 見積の件を確認してください` });
+  await as(b, () => A.handleChatMention(m2.data.message.id));
+  ok(state(a).inbox.some((i) => i.messageId === m2.data.message.id && !i.viaStore), "名前でメンションされた人は、ほかのメンバーが対応しても残る");
+  ok(!state(mgr).inbox.some((i) => i.messageId === m2.data.message.id), "店舗あてで届いたメンバーからは消える");
+  await as(a, () => A.handleChatMention(m2.data.message.id));
+  ok(!state(a).inbox.some((i) => i.messageId === m2.data.message.id), "本人が「対応済み」にすると消える");
+
+  // 店舗への業務依頼: だれかが報告して完了したら、ほかのメンバーのメンション (社内連絡) にも出さない
+  await store.mutate((x) => {
+    x.threads.push({ id: "th_ct_store", title: "店舗への依頼 (テスト)", kind: "request", storeId: S, createdBy: hq.id, participants: [hq.id, a.id, b.id], status: "open", createdAt: now, updatedAt: now, assigneeIds: [a.id, b.id], assigneeStoreId: S, taskStatus: "confirmed", confirmedAt: now, confirmedBy: hq.id });
+    x.messages.push({ id: "msg_ct_store", threadId: "th_ct_store", userId: hq.id, body: "@試験花子 @試験次郎 日程の打ち合わせをお願いします", at: now, mentions: [a.id, b.id] });
+  });
+  ok(!state(a).inbox.some((i) => i.key === "tm:th_ct_store"), "完了した店舗への依頼は、ほかのメンバーの要対応 (メンション) に戻らない");
+}
+
 console.log(`\n${pass} passed, ${fails.length} failed`);
 if (fails.length) {
   for (const f of fails) console.log("  ✗", f);

@@ -5,6 +5,7 @@ import { chatDb, jsonArr, nextRev, str, tx, type SqliteDb } from "./db";
 import { parseMentions } from "./text";
 import type { ChatAckInfo, ChatFile, ChatLink, ChatMessageView, ChatPrefs, ChatReaction, ChatTaskInfo, NotifyLevel, SharedMessage } from "./types";
 import type { ChannelDef } from "./channels";
+import { mentionHandled, storesOfUser, type HandledMark } from "./handled";
 
 /**
  * チャットのメッセージ・既読・リアクション・確認の読み書き (SQLite。src/lib/chat/db.ts)
@@ -189,12 +190,16 @@ export function taskInfo(db: Pick<Database, "threads">, threadId: string | undef
 const publicFile = (f: StoredFile): ChatFile => ({ id: f.id, name: f.name, type: f.type, size: f.size, photo: f.photo, video: f.video, width: f.width, height: f.height, thumb: Boolean(f.thumbKey), access: f.access });
 
 /** 画面に渡す形 (見られない資料は数だけ。確認の一覧は送った人・店長以上だけ) */
-export function toViews(user: User, rows: RawMessage[], db: Pick<Database, "threads">): ChatMessageView[] {
+export function toViews(user: User, rows: RawMessage[], db: Pick<Database, "threads" | "stores">): ChatMessageView[] {
   if (!rows.length) return [];
   const sql = chatDb();
   const ids = rows.map((r) => r.id);
   const reactions = reactionsOf(sql, ids);
   const acks = acksOf(sql, rows.filter((r) => r.important).map((r) => r.id));
+  const handled = handledOf(ids);
+  // 自分がメンションされたメッセージ (「対応済みにする」のボタン。お客様のご要望 2026-11-30「■2」)
+  const mentioned = new Set(sql.prepare(`select message_id from mentions where user_id = ? and message_id in (${ids.map(() => "?").join(",")})`).all(user.id, ...ids).map((r) => String(r.message_id)));
+  const me = { id: user.id, stores: storesOfUser(user, db.stores) };
   const ph = ids.map(() => "?").join(",");
   const pins = new Map(sql.prepare(`select message_id, user_id from pins where message_id in (${ph})`).all(...ids).map((r) => [String(r.message_id), String(r.user_id)]));
   const saved = new Set(sql.prepare(`select message_id from saves where user_id = ? and message_id in (${ph})`).all(user.id, ...ids).map((r) => String(r.message_id)));
@@ -246,6 +251,8 @@ export function toViews(user: User, rows: RawMessage[], db: Pick<Database, "thre
       alsoChannel: m.alsoChannel || undefined,
       root: m.alsoChannel && m.parentId ? roots.get(m.parentId) : undefined,
       shared: deleted ? undefined : m.shared,
+      handled: deleted ? undefined : handled.get(m.id)?.map((h) => ({ userId: h.userId, at: h.at })),
+      mention: deleted || m.userId === user.id || !mentioned.has(m.id) ? undefined : { done: Boolean(mentionHandled(mentions, me, handled.get(m.id) ?? [])) },
     };
   });
 }
@@ -344,6 +351,35 @@ export function ack(messageId: string, userId: string, at: string): void {
     db.prepare("insert or ignore into acks (message_id, user_id, at) values (?, ?, ?)").run(messageId, userId, at);
     db.prepare("update messages set rev = ? where id = ?").run(rev, messageId);
   });
+}
+
+/** メンションの「対応済み」(stores = 同じ店舗のメンバーの分も消す店舗。src/lib/chat/handled.ts) */
+export function markHandled(messageId: string, userId: string, at: string, stores: string[]): void {
+  tx((db) => {
+    const rev = nextRev(db);
+    db.prepare("insert or ignore into handled (message_id, user_id, at, stores) values (?, ?, ?, ?)").run(messageId, userId, at, JSON.stringify(stores));
+    db.prepare("update messages set rev = ? where id = ?").run(rev, messageId);
+  });
+}
+
+/** メッセージごとの「対応済み」の記録 (古い順) */
+export function handledOf(ids: string[]): Map<string, HandledMark[]> {
+  const out = new Map<string, HandledMark[]>();
+  if (!ids.length) return out;
+  const rows = chatDb()
+    .prepare(`select message_id, user_id, at, stores from handled where message_id in (${ids.map(() => "?").join(",")}) order by at`)
+    .all(...ids);
+  for (const r of rows) {
+    const list = out.get(String(r.message_id)) ?? [];
+    list.push({ userId: String(r.user_id), at: String(r.at), stores: jsonArr<string>(r.stores) });
+    out.set(String(r.message_id), list);
+  }
+  return out;
+}
+
+/** このメッセージで自分がメンションされたか (@名前・@店舗・@全員を展開した宛先) */
+export function isMentioned(messageId: string, userId: string): boolean {
+  return Boolean(chatDb().prepare("select 1 from mentions where message_id = ? and user_id = ?").get(messageId, userId));
 }
 
 export function setReminded(messageId: string, at: string): void {

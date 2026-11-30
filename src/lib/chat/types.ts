@@ -179,6 +179,10 @@ export interface ChatMessageView {
   root?: { id: string; userId: string; body: string };
   /** 共有 (転送) したメッセージ */
   shared?: SharedMessage;
+  /** メンションの「対応済み」の記録 (誰が・いつ。古い順。お客様のご要望 2026-11-30「■2」) */
+  handled?: { userId: string; at: string }[];
+  /** 自分 (自分の店舗) がメンションされた: done = 対応済み (自分か、店舗あてなら同じ店舗のだれかが対応した) */
+  mention?: { done: boolean };
 }
 
 export type InboxKind = "task" | "report" | "important" | "mention" | "thread_mention";
@@ -200,6 +204,24 @@ export interface InboxItem {
   overdue?: boolean;
   status?: TaskStatus;
   channelName?: string;
+  /** 店舗あてのメンション (@合志店 など) で届いた: 店舗の名前。だれかが「対応済み」にすると店舗のメンバー全員の要対応から消える */
+  viaStore?: string;
+}
+
+/** 最近「対応済み」になったメンション (要対応の下の記録。数字には入れない) */
+export interface DoneItem {
+  key: string;
+  title: string;
+  detail: string;
+  /** 対応した人・日時 */
+  byId: string;
+  doneAt: string;
+  /** メッセージの日時 */
+  at: string;
+  channelId: string;
+  messageId: string;
+  parentId?: string;
+  viaStore?: string;
 }
 
 /** 依頼中 (自分が報告済みで、依頼した人の確認を待っているもの。数字には入れない) */
@@ -237,6 +259,7 @@ export interface ChatSyncResponse {
   counts: ChatCounts;
   inbox: InboxItem[];
   waiting: WaitingItem[];
+  done: DoneItem[];
   /** 開いているチャンネルの変わったメッセージ (スレッドの返信を除く) */
   messages: ChatMessageView[];
   /** 開いているスレッドの変わった返信 */

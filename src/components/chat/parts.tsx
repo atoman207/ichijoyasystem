@@ -519,6 +519,8 @@ export interface MessageHandlers {
   onTask: (m: ChatMessageView) => void;
   onAck: (m: ChatMessageView) => void;
   onAcks: (m: ChatMessageView) => void;
+  /** メンションの「対応済み」(店舗あてなら同じ店舗のメンバー全員の要対応からも消える) */
+  onHandled?: (m: ChatMessageView) => void;
   onCopy: (m: ChatMessageView) => void;
   onOpenImage: (m: ChatMessageView, files: ChatFile[], index: number) => void;
   onPin: (m: ChatMessageView) => void;
@@ -573,6 +575,30 @@ function AckBar({ m, h, dir }: { m: ChatMessageView; h: MessageHandlers; dir: Di
         確認 {a.done} / {a.total} 人{all ? " (全員確認済み)" : ""}
         {a.pendingIds && !all && a.pendingIds.length <= 3 && <span className="text-ink-3">· まだ: {a.pendingIds.map((id) => nameOf(dir, id)).join("・")}</span>}
       </button>
+    </div>
+  );
+}
+
+/** メンションの「対応済み」(お客様のご要望 2026-11-30「■2」): 自分あて・自分の店舗あてのメンションのボタンと、誰が・いつ対応したかの記録 */
+function HandledBar({ m, h, dir }: { m: ChatMessageView; h: MessageHandlers; dir: Dir }) {
+  const list = m.handled ?? [];
+  const canMark = Boolean(m.mention && !m.mention.done && h.onHandled);
+  if (!list.length && !canMark) return null;
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-2" data-testid="chat-handled">
+      {canMark && (
+        <button type="button" onClick={() => h.onHandled?.(m)} className="inline-flex h-7 items-center gap-1 rounded-lg border border-accent/50 bg-panel px-2.5 text-[11px] font-semibold text-accent-ink hover:bg-accent-soft" title="自分の要対応から消します。店舗あてのメンションは、同じ店舗のメンバー全員の要対応からも消えます" data-testid="chat-handle">
+          <Check className="h-3.5 w-3.5" />
+          対応済みにする
+        </button>
+      )}
+      {list.slice(0, 3).map((x) => (
+        <span key={x.userId} className="inline-flex items-center gap-1 rounded-lg bg-good-soft px-2 py-1 text-[11px] font-medium text-good-ink">
+          <CircleCheck className="h-3.5 w-3.5" />
+          対応済み: {x.userId === dir.me.id ? "自分" : nameOf(dir, x.userId)} ({fullWhen(x.at)})
+        </span>
+      ))}
+      {list.length > 3 && <span className="text-[11px] text-ink-3">ほか {list.length - 3} 人</span>}
     </div>
   );
 }
@@ -805,6 +831,7 @@ export function MessageItem({
             <FileList m={m} onOpenImage={(files, i) => h.onOpenImage(m, files, i)} />
             {m.task && <TaskCard task={m.task} dir={dir} />}
             <AckBar m={m} h={h} dir={dir} />
+            <HandledBar m={m} h={h} dir={dir} />
             <Reactions m={m} h={h} dir={dir} onAdd={(r) => setPicker(r)} />
           </>
         )}

@@ -34,6 +34,7 @@ import { buildCaseMap } from "@/lib/case-group";
 import { caseMedia, caseOptionsForCustomer, caseOwnerId, initialCaseChoice } from "@/lib/case-choice";
 import { toDateKey } from "@/lib/format";
 import { isCommonStaff } from "@/lib/staff-choices";
+import { receptionNewCustomerChecks } from "@/lib/reception-dup";
 import { Badge, Card, CardHeader, Dl, Flash, Note, PageHeader } from "@/components/ui";
 
 const KIND_LABEL: Record<CaseCandidate["type"], string> = { inquiry: "問い合わせ", quote: "見積", order: "受注" };
@@ -80,6 +81,14 @@ export default async function ReceptionDetailPage({ params, searchParams }: { pa
       storeName: storeName(c.storeId),
     });
     const customers: ReviewCustomer[] = m.customers.map((c) => ({ id: c.customer.id, label: custLabel(c.customer), level: c.level, reason: c.reason, ...view(c.customer), ...(c.placeholder ? { placeholder: true } : {}) }));
+    // 「新規顧客として登録」で確認が要るお客様 (サーバーの確かめと同じ決め方)。上の候補にないものも出し、チェックボックスを必ず出す (お客様のご連絡 2026-11-30「■1」)
+    const checks = preset ? { matches: [], sheet: [] } : receptionNewCustomerChecks(db, user, f);
+    for (const x of checks.matches) {
+      const c = db.customers.find((y) => y.id === x.id);
+      if (c && !customers.some((y) => y.id === c.id)) customers.push({ id: c.id, label: custLabel(c), level: "check", reason: x.reasons.join("・"), ...view(c) });
+    }
+    for (const x of checks.sheet) if (!customers.some((y) => y.id === x.customer.id)) customers.push({ id: x.customer.id, label: custLabel(x.customer), level: "name", reason: x.reason, ...view(x.customer), placeholder: true });
+    const confirmRequired = checks.matches.length > 0 || checks.sheet.length > 0;
     // 紐付けたお客様・この画面で登録した新規顧客 (選んだあとは選び直さない。お客様のご要望 2026-11-25「問い合わせ登録時の顧客登録・紐付け」)
     chosen = preset ? { id: preset.id, ...view(preset), created: ex._customerCreated === preset.id, fromCustomer: !ex._customerCreated && ex._fromCustomer === true } : undefined;
     // 案件: 住所・電話で一致したお客様の案件 + お名前で一致したお客様の案件 (選んだときに出す)
@@ -140,6 +149,7 @@ export default async function ReceptionDetailPage({ params, searchParams }: { pa
         channel={meta.channel}
         suggestion={m.suggestion}
         customers={customers}
+        confirmRequired={confirmRequired}
         cases={cases}
         suppliers={suppliers}
         users={users}

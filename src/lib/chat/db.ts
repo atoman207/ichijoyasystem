@@ -18,6 +18,8 @@ import path from "node:path";
  *   channels (追加したチャンネルと DM。全社・店舗・店長のチャンネルは店舗・社員から作るので行を持たない)
  *   messages (メッセージ。parent_id = スレッドの最初のメッセージ。important = 重要 (確認のお願い)、recipients = 確認する人)
  *   mentions (メンションの宛先を展開したもの: @名前・@店舗・@全員)、reactions、acks (重要メッセージの確認)
+ *   handled (メンションの「対応済み」: 誰が・いつ・どの店舗あての分か。店舗あてのメンションは店舗のだれかが対応すると、
+ *     同じ店舗のほかのメンバーの要対応からも消える。お客様のご要望 2026-11-30「■2」。src/lib/chat/handled.ts)
  *   reads (既読: key = チャンネルの ID / t:<スレッドの最初のメッセージ> / thread:<社内連絡のスレッド>)
  *   channel_prefs (チャンネルごとの通知)、prefs (通知音・プッシュ通知を使うか)
  *   (プッシュ通知の端末の登録は src/lib/notify/push.ts の push.sqlite。試験期間と本番で同じものを使う)
@@ -125,6 +127,13 @@ const SCHEMA = `
     message_id text not null,
     user_id text not null,
     at text not null,
+    primary key (message_id, user_id)
+  );
+  create table if not exists handled (
+    message_id text not null,
+    user_id text not null,
+    at text not null,
+    stores text not null default '[]',
     primary key (message_id, user_id)
   );
   create table if not exists reads (

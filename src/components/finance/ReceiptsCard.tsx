@@ -1,5 +1,6 @@
 import type { Customer, Database, Invoice, Receipt as ReceiptRow, User } from "@/lib/db/types";
 import { PdfLink } from "@/components/features/PdfLink";
+import { ReissuePrintLink } from "@/components/finance/ReissuePrintLink";
 import { Card, CardHeader, Note, buttonClass } from "@/components/ui";
 import { canAccessStore, canCorrectPayment, canIssueReceipt, canVoidReceipt } from "@/lib/auth/permissions";
 import { invoiceAccessInfo } from "@/lib/case-access";
@@ -59,7 +60,7 @@ export function ReceiptsCard({ db, user, inv, returnTo, editId }: { db: Database
   const canIssue = canIssueReceipt(user, access) && inv.status !== "void";
   return (
     <Card id="receipts">
-      <CardHeader title="領収書" icon={<Receipt />} description={`支払方法ごとの内訳つきで発行します。2 回目の印刷から「再発行」と印字し、出力の記録を残します · ${wanted.reason}`} />
+      <CardHeader title="領収書" icon={<Receipt />} description={`支払方法ごとの内訳つきで発行します。印刷のし直し・修正では「再発行」と印字しません (お渡し済みの領収書を再発行するときだけ選べます)。発行・修正・出力の記録を残します · ${wanted.reason}`} />
       {checks.length > 0 && (
         <div className="mb-3 space-y-1.5">
           {checks.map((c) => (
@@ -85,7 +86,7 @@ export function ReceiptsCard({ db, user, inv, returnTo, editId }: { db: Database
                   {r.status === "issued" && (
                     <PdfLink href={`/api/pdf/receipts/${r.id}`} className={buttonClass(out.count ? "secondary" : "primary", "sm", "ml-auto")}>
                       <Printer />
-                      {out.count ? `再発行 (印刷 ${out.count + 1} 回目)` : "印刷 (PDF)"}
+                      {out.count ? "もう一度印刷 (PDF)" : "印刷 (PDF)"}
                     </PdfLink>
                   )}
                 </div>
@@ -95,6 +96,7 @@ export function ReceiptsCard({ db, user, inv, returnTo, editId }: { db: Database
                   {out.count > 0 && ` · 出力 ${out.count} 回 (最後 ${out.lastBy ?? "-"} ${fmtDateTime(out.last!.at)})`}
                   {r.status === "void" && ` · 取り消し ${name(r.voidedBy)} ${fmtDateTime(r.voidedAt ?? r.updatedAt)} (理由: ${r.voidReason ?? "-"})`}
                 </div>
+                {r.status === "issued" && <ReissuePrintLink receiptId={r.id} />}
                 {r.status === "issued" && (unrecorded || canVoidReceipt(user, r)) && (
                   <div className="flex flex-wrap items-start gap-3">
                     {unrecorded && canAccessStore(user, r.storeId) && (
@@ -154,7 +156,7 @@ export function ReceiptsCard({ db, user, inv, returnTo, editId }: { db: Database
           <ul className="mt-1 space-y-0.5 text-ink-2">
             {outputs.slice(0, 40).map((o) => (
               <li key={o.id}>
-                {fmtDateTime(o.at)} · {name(o.userId)} · {outputLabel(o)} {o.number} · {o.reissue ? `再発行 ${o.reissue} 回目` : "最初の出力"} · {DOC_OUTPUT_VIA_LABEL[o.via]}
+                {fmtDateTime(o.at)} · {name(o.userId)} · {outputLabel(o)} {o.number} · {o.reissue ? `${o.reissue + 1} 回目の出力` : "最初の出力"}{o.reissueMark ? " ·「再発行」と印字" : ""} · {DOC_OUTPUT_VIA_LABEL[o.via]}
               </li>
             ))}
           </ul>

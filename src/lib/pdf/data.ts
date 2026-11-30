@@ -231,9 +231,10 @@ export function receiptPdfData(db: Database, inv: Invoice): ReceiptPdfData | nul
 }
 
 /**
- * 領収書の台帳の 1 枚 (お客様のご要望 2026-11-25「⑧」: 支払方法ごとの内訳つき)。reissueNo = 再発行の何回目 (0 = 最初の出力)
+ * 領収書の台帳の 1 枚 (お客様のご要望 2026-11-25「⑧」: 支払方法ごとの内訳つき)。
+ * mark = 「再発行」と印字する (お客様にお渡しした領収書の再発行のとき、人が選んだときだけ。印刷の回数・内容の修正では付けない。お客様のご要望 2026-11-30)
  */
-export function receiptRecordPdfData(db: Database, r: Receipt, reissueNo: number): ReceiptPdfData {
+export function receiptRecordPdfData(db: Database, r: Receipt, mark: boolean): ReceiptPdfData {
   const inv = db.invoices.find((i) => i.id === r.invoiceId);
   const parts = r.parts.filter((p) => p.amount > 0).map((p) => ({ label: partLabel(p), amount: p.amount }));
   return {
@@ -249,8 +250,7 @@ export function receiptRecordPdfData(db: Database, r: Receipt, reissueNo: number
     parts,
     invoiceNumber: inv?.number,
     company: pdfCompany(db, r.storeId),
-    reissue: reissueNo > 0,
-    reissueNo: reissueNo > 0 ? reissueNo : undefined,
+    reissue: mark || undefined,
     taxExempt: r.taxExempt || undefined,
   };
 }

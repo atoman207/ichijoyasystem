@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import Link from "@/components/ui/Link";
 import clsx from "clsx";
 import { CalendarPlus, CalendarSearch, MapPin, Search, X } from "lucide-react";
@@ -12,6 +13,8 @@ import type { CandidateDay, CandidateResult, CandidateTier, FindResult } from "@
  * - 予定・案件を探す: お客様名・住所 (町名)・電話番号。押すとその予定の日の予定表へ移り、予定の小さな画面を開く
  * - 候補日を探す: 住所・町名を入れると、同じ町名・近隣に予定のある日、予定の少ない日、予定のない日を日付の近い順に出す。
  *   日を押すとその日の予定表、「この日に予定を登録」で予定の入力 (場所・案件つき)
+ * - 上のボタン (「予定・案件を探す」「場所から候補日を探す」) を押すと、すぐ下の入力欄にカーソルを移し、そのまま入力できる
+ *   (お客様のご要望 2026-11-30。スマートフォンでもキーボードが出るように、押した操作の中で欄を出してからカーソルを移す)
  */
 
 const TIER_STYLE: Record<CandidateTier, string> = {
@@ -43,14 +46,32 @@ async function getJson<T>(url: string): Promise<T> {
 export function ScheduleFinder({ stores, initialFind, findCase, defaultOpen }: { stores: { id: string; name: string }[]; initialFind?: string; findCase?: string; defaultOpen?: boolean }) {
   const [tab, setTab] = useState<"search" | "place">(initialFind ? "place" : "search");
   const [open, setOpen] = useState(Boolean(defaultOpen || initialFind));
+  const searchInput = useRef<HTMLInputElement>(null);
+  const placeInput = useRef<HTMLInputElement>(null);
+  /** タブを開いて、すぐ下の入力欄にカーソルを移す (欄を先に描いてから。押した操作の中なのでスマートフォンでもキーボードが出る) */
+  const openTab = (t: "search" | "place") => {
+    flushSync(() => {
+      setTab(t);
+      setOpen(true);
+    });
+    const el = (t === "search" ? searchInput : placeInput).current;
+    if (!el) return;
+    el.focus();
+    const end = el.value.length;
+    try {
+      el.setSelectionRange(end, end);
+    } catch {
+      // type=search で選択の位置を決められないブラウザーはそのまま
+    }
+  };
   return (
     <div className="mb-3 rounded-xl border border-line bg-panel" data-testid="schedule-finder">
       <div className="flex flex-wrap items-center gap-1.5 px-3 py-2">
-        <button type="button" onClick={() => { setTab("search"); setOpen(true); }} aria-pressed={open && tab === "search"} className={clsx("inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-sm", open && tab === "search" ? "bg-accent-soft font-medium text-accent-ink" : "text-ink-2 hover:bg-subtle")}>
+        <button type="button" onClick={() => openTab("search")} aria-pressed={open && tab === "search"} className={clsx("inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-sm", open && tab === "search" ? "bg-accent-soft font-medium text-accent-ink" : "text-ink-2 hover:bg-subtle")}>
           <Search className="h-4 w-4" aria-hidden />
           予定・案件を探す
         </button>
-        <button type="button" onClick={() => { setTab("place"); setOpen(true); }} aria-pressed={open && tab === "place"} className={clsx("inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-sm", open && tab === "place" ? "bg-accent-soft font-medium text-accent-ink" : "text-ink-2 hover:bg-subtle")} data-testid="finder-place-tab">
+        <button type="button" onClick={() => openTab("place")} aria-pressed={open && tab === "place"} className={clsx("inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-sm", open && tab === "place" ? "bg-accent-soft font-medium text-accent-ink" : "text-ink-2 hover:bg-subtle")} data-testid="finder-place-tab">
           <CalendarSearch className="h-4 w-4" aria-hidden />
           場所から候補日を探す
         </button>
@@ -60,12 +81,12 @@ export function ScheduleFinder({ stores, initialFind, findCase, defaultOpen }: {
           </button>
         )}
       </div>
-      {open && <div className="border-t border-line px-3 py-3">{tab === "search" ? <SearchTab /> : <PlaceTab stores={stores} initial={initialFind ?? ""} findCase={findCase} />}</div>}
+      {open && <div className="border-t border-line px-3 py-3">{tab === "search" ? <SearchTab inputRef={searchInput} /> : <PlaceTab stores={stores} initial={initialFind ?? ""} findCase={findCase} inputRef={placeInput} />}</div>}
     </div>
   );
 }
 
-function SearchTab() {
+function SearchTab({ inputRef }: { inputRef: RefObject<HTMLInputElement | null> }) {
   const [q, setQ] = useState("");
   const [res, setRes] = useState<FindResult | null>(null);
   const [busy, setBusy] = useState(false);
@@ -90,7 +111,7 @@ function SearchTab() {
       <label className="relative block">
         <span className="sr-only">予定・案件を探す</span>
         <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-ink-3" aria-hidden />
-        <input type="search" value={q} onChange={(e) => setQ(e.target.value)} autoFocus placeholder="お客様名・住所・町名・電話番号 (例: 山田 / 須屋 / 090-1234)" className="field pl-9" aria-busy={busy || undefined} data-testid="finder-search" />
+        <input ref={inputRef} type="search" value={q} onChange={(e) => setQ(e.target.value)} autoFocus placeholder="お客様名・住所・町名・電話番号 (例: 山田 / 須屋 / 090-1234)" className="field pl-9" aria-busy={busy || undefined} data-testid="finder-search" />
       </label>
       {error && <p className="text-xs text-critical-ink">{error}</p>}
       {shown && (
@@ -133,7 +154,7 @@ function SearchTab() {
   );
 }
 
-function PlaceTab({ stores, initial, findCase }: { stores: { id: string; name: string }[]; initial: string; findCase?: string }) {
+function PlaceTab({ stores, initial, findCase, inputRef }: { stores: { id: string; name: string }[]; initial: string; findCase?: string; inputRef: RefObject<HTMLInputElement | null> }) {
   const [address, setAddress] = useState(initial);
   const [store, setStore] = useState("");
   const [days, setDays] = useState("30");
@@ -179,7 +200,7 @@ function PlaceTab({ stores, initial, findCase }: { stores: { id: string; name: s
         <label className="relative block">
           <span className="sr-only">訪問先の住所・町名</span>
           <MapPin className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-ink-3" aria-hidden />
-          <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="訪問先の住所・町名 (例: 合志市須屋 / 植木町)" className="field pl-9" data-testid="finder-address" />
+          <input ref={inputRef} value={address} onChange={(e) => setAddress(e.target.value)} enterKeyHint="search" placeholder="訪問先の住所・町名 (例: 合志市須屋 / 植木町)" className="field pl-9" data-testid="finder-address" />
         </label>
         <select value={store} onChange={(e) => setStore(e.target.value)} className="field w-auto" aria-label="比べる店舗">
           <option value="">店舗: 住所の担当エリア</option>

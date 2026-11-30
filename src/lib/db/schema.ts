@@ -408,7 +408,7 @@ export const TABLES: TableDef[] = [
   {
     collection: "docOutputs",
     table: "doc_outputs",
-    label: "帳票の出力記録 (見積書・請求書・領収書を出力した日時・出力者・案件・何回目 = 再発行)",
+    label: "帳票の出力記録 (見積書・請求書・領収書を出力した日時・出力者・案件・何回目・「再発行」と印字したか)",
     columns: [
       ["id", "text primary key"],
       ["kind", "text not null check (kind in ('quote','invoice','receipt'))"],
@@ -424,6 +424,8 @@ export const TABLES: TableDef[] = [
       ["via", "text not null"],
       // 2026-11-25: 納品書 (kind = invoice のまま doc = delivery。refId = 受注の ID)
       ["doc", "text"],
+      // 2026-11-30: 領収書に「再発行」と印字して出力した (人が選んだときだけ。お客様のご要望「領収書の再発行の印字」)
+      ["reissueMark", "boolean"],
     ],
     orderBy: ["at"],
     indexes: [["ref_id"], ["store_id", "at"]],

@@ -2,9 +2,10 @@ import "server-only";
 import type { Database, User } from "@/lib/db/types";
 import { canViewThread } from "@/lib/auth/permissions";
 import { canAddMembers, canDelete, canEditImage, canManage, canPost, canRemoveMembers, channelImageUrl, dmName, isJoined, visibleChannels, type ChannelDef } from "./channels";
-import { channelNotify, channelStats, mentionRows, notifyFor, pendingImportant, pinCounts, readsOf, starsOf, type ChannelStat, type RawMessage } from "./repo";
-import { preview } from "./text";
-import type { ChatChannelView, ChatCounts, InboxItem, WaitingItem } from "./types";
+import { channelNotify, channelStats, handledOf, mentionRows, notifyFor, pendingImportant, pinCounts, readsOf, starsOf, type ChannelStat, type RawMessage } from "./repo";
+import { mentionHandled, storesOfUser, viaStore } from "./handled";
+import { parseMentions, preview } from "./text";
+import type { ChatChannelView, ChatCounts, DoneItem, InboxItem, WaitingItem } from "./types";
 
 /**
  * 要対応 (チャットのアイコンの赤い数字) と未読 (青い数字)
@@ -14,10 +15,16 @@ import type { ChatChannelView, ChatCounts, InboxItem, WaitingItem } from "./type
  *   未読のメンション (チャットと従来の社内連絡)。業務依頼は既読や「確認しました」では消えず、報告と依頼した人の完了の確認まで残る
  * - 未読 (青): DM と「すべて通知」にしたチャンネルの未読のメッセージ。要対応とは数字を分ける (混同しない)
  * - メンションは 30 日、重要メッセージは 90 日で数字から外す (古いものがいつまでも残らないように。記録はそのまま)
+ * - メンションは「対応済み」にすると消える。店舗あてのメンション (@合志店 など) は、店舗のメンバーのだれかが「対応済み」にすると
+ *   同じ店舗のメンバー全員の要対応から消え、最近の対応済み (done) に誰が・いつ対応したかを出す (お客様のご要望 2026-11-30「■2」。handled.ts)
+ * - 店舗への業務依頼 (店舗のメンバー全員が依頼先) は、だれかが報告・完了したら、ほかのメンバーの要対応 (依頼・メンション) から消える
  */
 
 const MENTION_DAYS = 30;
 const IMPORTANT_DAYS = 90;
+/** 最近の対応済みとして出す日数・件数 */
+const DONE_DAYS = 7;
+const DONE_MAX = 30;
 const daysAgo = (n: number) => new Date(Date.now() - n * 86400_000).toISOString();
 
 export interface ChatState {
@@ -26,6 +33,7 @@ export interface ChatState {
   counts: ChatCounts;
   inbox: InboxItem[];
   waiting: WaitingItem[];
+  done: DoneItem[];
 }
 
 /** 短い印 (新しいものが届いたかを画面で比べるだけ) */
@@ -53,8 +61,23 @@ export function chatState(db: Database, user: User, opts: { withLists?: boolean 
   const ctx = ctxOf(db);
   const today = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
 
-  // 未読のメンション・確認していない重要メッセージ (見られるチャンネルのものだけ)
-  const mentionMsgs = mentionRows(user.id, daysAgo(MENTION_DAYS)).filter((m) => byId.has(m.channelId) && m.userId !== user.id && unreadMention(m, reads));
+  // 未読のメンション・確認していない重要メッセージ (見られるチャンネルのものだけ)。「対応済み」のメンション (自分・同じ店舗のだれか) は外す
+  const allMentions = mentionRows(user.id, daysAgo(MENTION_DAYS)).filter((m) => byId.has(m.channelId) && m.userId !== user.id);
+  const marks = handledOf(allMentions.map((m) => m.id));
+  const me = { id: user.id, stores: storesOfUser(user, db.stores) };
+  const targets = new Map(allMentions.map((m) => [m.id, parseMentions(m.body)]));
+  const handledMark = (m: RawMessage) => {
+    const list = marks.get(m.id);
+    return list?.length ? mentionHandled(targets.get(m.id)!, me, list) : undefined;
+  };
+  const storeLabel = (m: RawMessage) => {
+    const ids = viaStore(targets.get(m.id)!, me);
+    return ids.length ? ids.map((s) => db.stores.find((x) => x.id === s)?.name ?? s).join("・") : undefined;
+  };
+  const mentionMsgs = allMentions.filter((m) => unreadMention(m, reads) && !handledMark(m));
+  // 読んでいないが、店舗のだれかが対応済みにしたメンション (チャンネルの一覧のメンションの数から引く)
+  const handledUnread = new Map<string, number>();
+  for (const m of allMentions) if (unreadMention(m, reads) && handledMark(m)) handledUnread.set(m.channelId, (handledUnread.get(m.channelId) ?? 0) + 1);
   const important = pendingImportant(user.id, since).filter((m) => byId.has(m.channelId) && m.userId !== user.id);
   const importantIds = new Set(important.map((m) => m.id));
   const items: InboxItem[] = [];
@@ -67,8 +90,20 @@ export function chatState(db: Database, user: User, opts: { withLists?: boolean 
   for (const m of mentionMsgs) {
     if (importantIds.has(m.id)) continue;
     const d = byId.get(m.channelId)!;
-    items.push({ key: `men:${m.id}`, kind: "mention", title: `${nameOf(m.userId)} さんからメンション`, detail: `${chName(d)}${m.parentId ? " (スレッド)" : ""} · ${preview(m.body, ctx, 80)}`, fromId: m.userId, at: m.at, channelId: m.channelId, messageId: m.id, parentId: m.parentId, channelName: chName(d) });
+    const store = storeLabel(m);
+    items.push({ key: `men:${m.id}`, kind: "mention", title: store ? `${store}あてのメンション (${nameOf(m.userId)} さんから)` : `${nameOf(m.userId)} さんからメンション`, detail: `${chName(d)}${m.parentId ? " (スレッド)" : ""} · ${preview(m.body, ctx, 80)}`, fromId: m.userId, at: m.at, channelId: m.channelId, messageId: m.id, parentId: m.parentId, channelName: chName(d), ...(store ? { viaStore: store } : {}) });
   }
+  // 最近「対応済み」になったメンション (記録。数字には入れない)
+  const doneSince = daysAgo(DONE_DAYS);
+  const done: DoneItem[] = [];
+  for (const m of allMentions) {
+    const h = handledMark(m);
+    if (!h || h.at < doneSince) continue;
+    const d = byId.get(m.channelId)!;
+    const store = storeLabel(m);
+    done.push({ key: `done:${m.id}`, title: store ? `${store}あてのメンション (${nameOf(m.userId)} さんから)` : `${nameOf(m.userId)} さんからメンション`, detail: `${chName(d)}${m.parentId ? " (スレッド)" : ""} · ${preview(m.body, ctx, 80)}`, byId: h.userId, doneAt: h.at, at: m.at, channelId: m.channelId, messageId: m.id, parentId: m.parentId, ...(store ? { viaStore: store } : {}) });
+  }
+  done.sort((a, b) => b.doneAt.localeCompare(a.doneAt));
 
   // 業務依頼 (従来の threads)。依頼された: 依頼・確認済み (対応中・差し戻しを含む)。依頼した: 報告が届いたもの
   const waiting: WaitingItem[] = [];
@@ -111,6 +146,8 @@ export function chatState(db: Database, user: User, opts: { withLists?: boolean 
     if (!t || t.status !== "open" || !canViewThread(user, t) || seenThreads.has(t.id)) continue;
     // 依頼先への最初のメンションは業務依頼として数える (二重にしない)
     if ((t.assigneeIds ?? []).includes(user.id) && t.taskStatus && t.taskStatus !== "confirmed") continue;
+    // 店舗への依頼 (店舗のメンバー全員が依頼先): だれかが報告して完了したら、ほかのメンバーのメンションにも出さない (お客様のご要望 2026-11-30「■2」)
+    if (t.assigneeStoreId && (t.assigneeIds ?? []).includes(user.id) && t.taskStatus === "confirmed") continue;
     if (m.at <= (reads.get(`thread:${t.id}`) ?? "")) continue;
     seenThreads.add(t.id);
     items.push({ key: `tm:${t.id}`, kind: "thread_mention", title: m.userId === "system" ? "業務システムからのお知らせ (社内連絡)" : `${nameOf(m.userId)} さんからメンション (社内連絡)`, detail: `${t.title} · ${m.body.replace(/\s+/g, " ").slice(0, 80)}`, fromId: m.userId, at: m.at, href: `/messages/${t.id}` });
@@ -126,7 +163,9 @@ export function chatState(db: Database, user: User, opts: { withLists?: boolean 
     .filter((d) => isJoined(user.id, d))
     .map((d) => {
       const pending = important.filter((m) => m.channelId === d.id && !m.parentId).length;
-      return channelView(db, user, d, { stat: stats.get(d.id), pending, notify: notifyFor(user.id, d, notify), starred: stars.has(d.id), pinCount: pins.get(d.id) ?? 0 });
+      const st = stats.get(d.id);
+      const off = handledUnread.get(d.id) ?? 0;
+      return channelView(db, user, d, { stat: st && off ? { ...st, mentions: Math.max(0, st.mentions - off) } : st, pending, notify: notifyFor(user.id, d, notify), starred: stars.has(d.id), pinCount: pins.get(d.id) ?? 0 });
     });
 
   const unreadChannels = channels.filter((c) => c.notify === "all" && c.unread > 0);
@@ -139,6 +178,7 @@ export function chatState(db: Database, user: User, opts: { withLists?: boolean 
     counts: { action: items.length, unread, actionKey, unreadKey: `${unread}:${latestUnread}` },
     inbox: opts.withLists === false ? [] : items,
     waiting: opts.withLists === false ? [] : waiting,
+    done: opts.withLists === false ? [] : done.slice(0, DONE_MAX),
   };
 }
 

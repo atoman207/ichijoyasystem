@@ -19,11 +19,10 @@ import { mapTablesReady, saveEventLocationMode } from "@/lib/maps/store";
 import { addChangeNotice, caseTarget } from "@/lib/change-notices";
 import { canAccessStore, canEditCaseStore, canSeeAllStores } from "@/lib/auth/permissions";
 import { createInquiryRequest } from "@/lib/inquiry-requests";
-import { candidateLabel, findDuplicateCustomers, needsConfirmation } from "@/lib/duplicates";
+import { checksLabel, receptionNewCustomerChecks } from "@/lib/reception-dup";
 import { newCaseStore } from "@/lib/store-area";
 import { addInquiryPhone, canLinkToCustomer, isPlaceholderCustomer } from "@/lib/customer-link";
 import { adoptPlaceholderCase, fillPlaceholderFromFields } from "@/lib/placeholder-customer";
-import { placeholderMatches } from "@/lib/placeholder-match";
 import { withPostal } from "@/lib/postal/lookup";
 import { isCommonStaff } from "@/lib/staff-choices";
 import { dueAtFrom } from "@/lib/inquiry-flow";
@@ -401,21 +400,27 @@ async function chooseReceptionCustomer(user: User, id: string, formData: FormDat
       message = `${c.name} 様 (${c.code}) に紐付けました。${filled ? `${filled} ` : ""}新しいご依頼か、すでにある案件のご連絡かを選んで、内容を確かめてから登録してください。`;
       return;
     }
-    // 新規顧客として登録 (この時点で顧客を保存する)
+    // 新規顧客として登録 (この時点で顧客を保存する)。
+    // 2 回続けて押したとき (お客様のご連絡 2026-11-30「■1」: 同じお客様が 2 件できた) は、この受付で登録した顧客をそのまま使う
+    const already = typeof x._customerCreated === "string" && x._customerId === x._customerCreated ? d.customers.find((c) => c.id === x._customerCreated) : undefined;
+    if (already) {
+      message = `新しいお客様 ${already.name} 様 (${already.code}) は登録済みです。内容を確かめて「問い合わせとして登録する」を押してください。`;
+      return;
+    }
     // お名前・住所・電話番号のどれか 1 つで登録できる (お名前が分からなければ「お名前未確認」。あとで顧客の画面で追記。src/lib/customer-basics.ts)
     const typedName = f.customerName || f.companyName;
     const missing = basicsMissingError({ name: typedName, phone: f.phone || f.otherPhone, address: f.address || f.siteAddress });
     if (missing) fail(back, `${missing} 入力した内容は保存しました。`);
     const name = nameOrUnknown(typedName);
-    const dup = findDuplicateCustomers(d, { name: typedName, phone: f.phone, otherPhones: [f.otherPhone].filter(Boolean), email: f.email, postalCode: f.postalCode, address: f.address });
-    if (needsConfirmation(dup) && formData.get("confirmDuplicate") !== "on") {
-      fail(back, `同じお客様の可能性がある顧客があります (${candidateLabel(dup)})。同じお客様なら候補の「このお客様に紐付ける」を、別のお客様なら「上の候補とは別のお客様です」にチェックしてから「新規顧客として登録」を押してください。`);
+    // 同じお客様の可能性 (画面の候補・チェックボックスと同じ決め方 = src/lib/reception-dup.ts。町名だけの一致は数えない。お客様のご連絡 2026-11-30「■1」)
+    const { matches: dupMatches, sheet } = receptionNewCustomerChecks(d, user, f);
+    if (dupMatches.length && formData.get("confirmDuplicate") !== "on") {
+      fail(back, `同じお客様の可能性がある顧客があります (${checksLabel(dupMatches)})。同じお客様なら候補の「このお客様に紐付ける」を、別のお客様なら「上の候補・検索のお客様とは別のお客様です」にチェックしてから「新規顧客として登録」を押してください。`);
     }
     // 予定表 (スプレッドシート) から移行した予定の仮のお客様 (名字と地区だけ) と同じ人らしいとき: 二重にしないように確かめる (お客様のご連絡 2026-11-27)
-    const sheet = placeholderMatches(d, { name: f.customerName, kana: f.kana, phones: [f.phone, f.otherPhone], addresses: [f.address, f.siteAddress], dates: f.appointments.map((a) => a.date) }, { visible: (c) => canLinkToCustomer(d, user, c) });
     if (sheet.length && formData.get("confirmDuplicate") !== "on") {
       const m = sheet[0];
-      fail(back, `予定表から移行した予定のお客様「${m.customer.name}」様 (${m.customer.code}・${m.reason}) が仮に登録されています。同じお客様なら「予定表から移行した予定のお客様」の「このお客様に紐付ける」を、別のお客様なら「上の候補とは別のお客様です」にチェックしてから「新規顧客として登録」を押してください。`);
+      fail(back, `予定表から移行した予定のお客様「${m.customer.name}」様 (${m.customer.code}・${m.reason}) が仮に登録されています。同じお客様なら「予定表から移行した予定のお客様」の「このお客様に紐付ける」を、別のお客様なら「上の候補・検索のお客様とは別のお客様です」にチェックしてから「新規顧客として登録」を押してください。`);
     }
     const now = nowIso();
     // お客様の店舗: 確認の画面の担当店舗 (手で選んだとき) > お客様の住所の担当エリア > 受付の店舗
@@ -443,7 +448,7 @@ async function chooseReceptionCustomer(user: User, id: string, formData: FormDat
     d.customers.push(c);
     x._customerId = c.id;
     x._customerCreated = c.id;
-    addAudit(d, { userId: user.id, action: "create", entity: "customer", entityId: c.id, entityLabel: `${c.code} ${c.name}`, summary: `問合せ登録 (受付) から顧客を登録${needsConfirmation(dup) ? ` · 重複候補 ${candidateLabel(dup)} を確認済み` : ""}`, storeId });
+    addAudit(d, { userId: user.id, action: "create", entity: "customer", entityId: c.id, entityLabel: `${c.code} ${c.name}`, summary: `問合せ登録 (受付) から顧客を登録${dupMatches.length ? ` · 重複候補 ${checksLabel(dupMatches)} を確認済み` : ""}`, storeId });
     message = `新しいお客様 ${c.name} 様 (${c.code}) を顧客として登録しました。内容を確かめて「問い合わせとして登録する」を押してください。`;
   });
   revalidatePath(back);

@@ -14,6 +14,7 @@ import { AttachmentGallery } from "@/components/attachments/AttachmentGallery";
 import { ReceiptForm } from "@/components/finance/ReceiptForm";
 import { QuoteToOrderForm } from "./QuoteToOrderForm";
 import { PdfLink } from "@/components/features/PdfLink";
+import { ReissuePrintLink } from "@/components/finance/ReissuePrintLink";
 import type { CasePanel, QuickWork } from "./quick-types";
 import { reopenHref } from "@/lib/maps/links";
 
@@ -131,11 +132,11 @@ function ReceiptButton({ receipt, invoice, confirmed, returnTo }: { receipt: Non
         <PdfLink href={`/api/pdf/receipts/${active.id}`} returnTo={returnTo} className={clsx(buttonClass(active.outputs ? "secondary" : "primary", "md"), "justify-center")}>
           <ReceiptIcon />
           領収書 {active.number} {yen(active.amount)}
-          {active.outputs ? " (再発行)" : ""}
         </PdfLink>
         <Link href={active.canEdit ? `${page}&edit=${active.id}#rc-${active.id}` : page} className={clsx("text-center text-[11px] hover:underline", active.nameHint ? "font-semibold text-warn-ink" : "text-accent")} data-testid="case-receipt-fix">
           {active.nameHint ? `宛名が名字だけのようです (${active.addressee}) → 直す` : active.canEdit ? "宛名・内訳・金額を直す" : "領収書の画面"}
         </Link>
+        <ReissuePrintLink receiptId={active.id} returnTo={returnTo} className="text-center" />
       </div>
     );
   return (
@@ -341,7 +342,7 @@ export function CaseWorkSection({ work, order, eventId, returnTo: listReturn, on
                         ) : (
                           <PdfLink href={`/api/pdf/receipts/${r.id}`} returnTo={returnTo} className={clsx(buttonClass(r.outputs ? "secondary" : "primary", "sm"), "ml-auto")}>
                             <Printer />
-                            {r.outputs ? `再発行 (${r.outputs + 1} 回目)` : "印刷"}
+                            {r.outputs ? "もう一度印刷" : "印刷"}
                           </PdfLink>
                         )}
                       </li>

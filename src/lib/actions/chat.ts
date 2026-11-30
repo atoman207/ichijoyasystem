@@ -5,8 +5,9 @@ import type { Database, User } from "@/lib/db/types";
 import { canCreateChatChannel, canDeleteChatMessage, canSendImportantChat, canViewThread, isChatLead } from "@/lib/auth/permissions";
 import { removeObjects } from "@/lib/storage";
 import { canAddMembers, canDelete, canManage, canPost, canRemoveMembers, canView, directId, dmName, findChannel, isSystemChannel, newChannelId, storeChannelName, viewersOf, type ChannelDef } from "@/lib/chat/channels";
-import { ack, archiveChannel, channelUsage, deleteChannelData, ensureChannel, findGroupDm, findUploads, getMessage, insertMessage, markRead, markUnreadFrom, notifyFor, prefsOf, setChannelNotify, setChannelTopic, setMemberOverrides, setMembers, setPin, setPrefs, setReminded, setSaved, setStar, setTyping, softDelete, toViews, toggleReaction, updateBody, upsertChannel, type RawMessage, channelNotify } from "@/lib/chat/repo";
+import { ack, archiveChannel, channelUsage, handledOf, isMentioned, markHandled, deleteChannelData, ensureChannel, findGroupDm, findUploads, getMessage, insertMessage, markRead, markUnreadFrom, notifyFor, prefsOf, setChannelNotify, setChannelTopic, setMemberOverrides, setMembers, setPin, setPrefs, setReminded, setSaved, setStar, setTyping, softDelete, toViews, toggleReaction, updateBody, upsertChannel, type RawMessage, channelNotify } from "@/lib/chat/repo";
 import { ALL_EMOJI } from "@/lib/chat/emoji";
+import { coveredStores, storesOfUser } from "@/lib/chat/handled";
 import { caseNumbers, encodeMentions, parseMentions, preview, type MentionCtx } from "@/lib/chat/text";
 import { createChatTask, ChatTaskError } from "@/lib/chat/tasks";
 import { CHAT_MAX_BODY, CHAT_MAX_FILES, DM_MAX_MEMBERS, type ActionResult, type ChatLink, type ChatMessageView, type ChatPrefs, type ChatTaskInput, type NotifyLevel, type SharedMessage } from "@/lib/chat/types";
@@ -239,6 +240,23 @@ export async function ackChatMessage(id: string): Promise<ActionResult> {
   ack(m.id, user.id, at);
   markRead(user.id, m.parentId ? `t:${m.parentId}` : m.channelId, m.at);
   return { ok: true };
+}
+
+/**
+ * メンションの「対応済み」(お客様のご要望 2026-11-30「■2 店舗宛てのメンション」): 自分の要対応から消す。
+ * 店舗あてのメンション (@合志店 など) は、同じ店舗のメンバー全員の要対応からも消える。誰が・いつ対応したかはメッセージに残す
+ */
+export async function handleChatMention(id: string): Promise<ActionResult<{ stores: string[] }>> {
+  const user = await requireActionUser();
+  const m = getMessage(String(id));
+  if (!m || m.deletedAt) return fail("対応済みにするメッセージが見つかりません。");
+  const db = getDb();
+  if (!canView(user, findChannel(db, m.channelId))) return fail("このメッセージを見る権限がありません。");
+  if (!isMentioned(m.id, user.id)) return fail("このメッセージで自分 (自分の店舗) はメンションされていません。");
+  if (handledOf([m.id]).get(m.id)?.some((h) => h.userId === user.id)) return { ok: true, data: { stores: [] } };
+  const stores = coveredStores(parseMentions(m.body), storesOfUser(user, db.stores));
+  markHandled(m.id, user.id, nowIso(), stores);
+  return { ok: true, data: { stores } };
 }
 
 /** 重要メッセージを、まだ確認していない人にもう一度知らせる (送った人・管理者。10 分に 1 回まで) */

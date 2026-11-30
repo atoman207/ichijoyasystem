@@ -13,7 +13,8 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 30;
 
 /**
- * 領収書 PDF: /api/pdf/receipts/<領収書ID> (領収書の台帳の 1 枚。2 回目の出力から「再発行」と印字。&download=1 で保存)。
+ * 領収書 PDF: /api/pdf/receipts/<領収書ID> (領収書の台帳の 1 枚。&download=1 で保存)。
+ * 「再発行」と印字するのは ?reissue=1 のときだけ (お客様にお渡しした領収書を再発行するとき、人が選ぶ。印刷の回数・内容の修正では付けない。お客様のご要望 2026-11-30)。
  * 請求書の ID のとき: 発行した領収書が 1 枚ならその領収書、台帳がなければ今までどおり入金の記録から作る (出力の記録は請求書の ID)
  */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -21,7 +22,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const user = await getSessionUser();
   if (!user) return new NextResponse("ログインが必要です。", { status: 401 });
   const db = await syncDb();
-  const download = new URL(req.url).searchParams.get("download") === "1";
+  const sp = new URL(req.url).searchParams;
+  const download = sp.get("download") === "1";
+  const mark = sp.get("reissue") === "1";
   const via = download ? "download" : "view";
   try {
     const inv = db.invoices.find((x) => x.id === id);
@@ -35,7 +38,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       await recordOutputs(user, [{ kind: "receipt", refId: inv.id, number: data.number, storeId: inv.storeId, customerId: inv.customerId, orderId: inv.orderId, via }]);
       return new NextResponse(Buffer.from(bytes), { status: 200, headers: pdfHeaders(`領収書_${inv.number}.pdf`, download) });
     }
-    const r = await renderTarget(db, user, { kind: "receipt", id: receiptId! }, via);
+    const r = await renderTarget(db, user, { kind: "receipt", id: receiptId!, mark }, via);
     if (!r.ok) return new NextResponse(r.error, { status: r.status });
     await recordOutputs(user, [r.input]);
     return new NextResponse(Buffer.from(r.bytes), { status: 200, headers: pdfHeaders(r.fileName, download) });

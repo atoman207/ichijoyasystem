@@ -6,7 +6,8 @@
  * 3. 施工完了の前の請求書 (src/lib/billing.ts の awaitsCompletion): 売掛・会計データは施工完了から
  * 4. 操作 (Server Actions): 領収書の発行・取り消し・入金の記録、発行する・しない、請求書の事前発行、施工完了で請求済、
  *    帳票をまとめて印刷 (請求書・領収書を発行してまとめる)、現場で受注 (見積の承認とあわせて・日程つき)、契約の承認で見積も承認
- * 5. 帳票の出力の権限 (閲覧のみの社員も出力できる・閲覧できない記録は出せない) と PDF (内訳・再発行の印字・まとめた PDF)
+ * 5. 帳票の出力の権限 (閲覧のみの社員も出力できる・閲覧できない記録は出せない) と PDF (内訳・まとめた PDF)。
+ *    「再発行」の印字は 2 回目の出力・修正では付けず、人が選んだとき (?reissue=1 = mark) だけ (お客様のご要望 2026-11-30)
  * 6. 案件の一覧 (顧客の画面) と 同じ品目を分けて納品
  * AI・外部への送信は使わない。データは一時フォルダーの JSON (サンプルデータ)。名前は架空
  */
@@ -128,7 +129,7 @@ section("1. 領収書の計算");
 }
 
 /* ================================================================== */
-section("2. 帳票の出力記録 (何回目・再発行)");
+section("2. 帳票の出力記録 (何回目)");
 {
   let n = 0;
   const id = () => `out_${++n}`;
@@ -138,8 +139,8 @@ section("2. 帳票の出力記録 (何回目・再発行)");
   eq(OUT.recordOutput(db, "u1", input, t0, id).reissue, 0, "1 回目 = 最初の出力");
   eq(OUT.recordOutput(db, "u1", input, new Date(t0.getTime() + 60_000), id).reissue, 0, "同じ人の 3 分以内 (PDF の表示の読み直し) は同じ回");
   eq(db.docOutputs.length, 1, "記録は 1 行のまま");
-  eq(OUT.recordOutput(db, "u1", input, new Date(t0.getTime() + 5 * 60_000), id).reissue, 1, "3 分を過ぎたら再発行 1 回目");
-  eq(OUT.recordOutput(db, "u2", input, new Date(t0.getTime() + 5 * 60_000 + 1000), id).reissue, 2, "ほかの人はすぐでも再発行 2 回目");
+  eq(OUT.recordOutput(db, "u1", input, new Date(t0.getTime() + 5 * 60_000), id).reissue, 1, "3 分を過ぎたら 2 回目の出力");
+  eq(OUT.recordOutput(db, "u2", input, new Date(t0.getTime() + 5 * 60_000 + 1000), id).reissue, 2, "ほかの人はすぐでも 3 回目の出力");
   eq(OUT.recordOutput(db, "u2", { ...input, via: "batch" }, new Date(t0.getTime() + 5 * 60_000 + 2000), id).reissue, 3, "まとめて印刷はいつも 1 回と数える");
   const q = { kind: "quote", refId: "q1", number: "Q-1", storeId: "s1", via: "view" };
   OUT.recordOutput(db, "u1", { ...q, version: 1 }, t0, id);
@@ -223,7 +224,7 @@ const DD = await imp("lib/day-docs.ts");
   eq(docs.split(",").map((d) => d.split(":")[0]), ["q", "i", "r"], "まとめる帳票: 見積書・請求書・領収書");
   const r2 = await act(u("u_rc_mgr"), () => DDA.prepareDayDocs(form({ date: today, store: S, case: ["o_rc1"], "orderId:o_rc1": "o_rc1", "invoice:o_rc1": "1", "receipt:o_rc1": "1", "rwDefault:o_rc1": "1" })));
   eq([(db().receipts ?? []).filter((r) => r.invoiceId === inv.id).length, db().invoices.filter((i) => i.orderId === "o_rc1").length], [1, 1], "もう一度押しても二重に発行しない (発行済みを印刷)");
-  ok((r2.sp?.get("docs") ?? "").includes(`r:${rc[0].id}`), "2 回目は発行済みの領収書を印刷 (再発行)");
+  ok((r2.sp?.get("docs") ?? "").includes(`r:${rc[0].id}`), "2 回目は発行済みの領収書をもう一度印刷");
 
   // 領収書の発行 (内訳): 残りがないので断る
   const r3 = await act(u("u_rc_staff"), () => RA.issueReceipt(form({ invoiceId: inv.id, amount: "1000", parts: JSON.stringify([{ method: "cash", amount: 1000 }]), returnTo: `/invoices/${inv.id}` })));
@@ -304,7 +305,17 @@ section("5. 帳票の出力の権限と PDF");
   ok(first.ok && first.fileName === `領収書_${rcp.number}.pdf`, "ほかの店舗のスタッフも (閲覧の範囲 = 全社員) 領収書を出力できる (最初の出力)");
   await DP.recordOutputs(u("u_rc_other"), [first.input]);
   const second = await DP.renderTarget(db(), u("u_rc_staff"), { kind: "receipt", id: rcp.id }, "view");
-  ok(second.ok && /_再発行1\.pdf$/.test(second.fileName), "2 回目の出力は「再発行」");
+  ok(second.ok && second.fileName === `領収書_${rcp.number}.pdf` && !second.input.reissueMark, "2 回目の出力も「再発行」とは印字しない (印刷のし直し)");
+  const marked = await DP.renderTarget(db(), u("u_rc_staff"), { kind: "receipt", id: rcp.id, mark: true }, "view");
+  ok(marked.ok && marked.fileName === `領収書_${rcp.number}_再発行.pdf` && marked.input.reissueMark === true, "「再発行」と印字して印刷を選んだときだけ「再発行」(出力の記録にも残す)");
+  const OUT2 = await imp("lib/doc-outputs.ts");
+  const before = OUT2.outputsOf(db(), "receipt", rcp.id).length;
+  await DP.recordOutputs(u("u_rc_staff"), [second.input]);
+  await DP.recordOutputs(u("u_rc_staff"), [marked.input]);
+  const outs = OUT2.outputsOf(db(), "receipt", rcp.id);
+  eq([outs.length - before, outs.at(-1)?.reissueMark, outs.at(-2)?.reissueMark], [2, true, undefined], "出力の記録: 同じ人の 3 分以内でも「再発行」と印字した出力は別に残す");
+  const DV = await imp("lib/doc-view.ts");
+  eq([DV.isDocSrc(`/api/pdf/receipts/${rcp.id}?reissue=1`), DV.isDocSrc(`/api/pdf/quotes/${rcp.id}?reissue=1`)], [true, false], "画面の中で見る帳票: 領収書の ?reissue=1 だけ受け付ける");
   const voided = db().receipts.find((r) => r.status === "void");
   const v = await DP.renderTarget(db(), u("u_rc_staff"), { kind: "receipt", id: voided.id }, "view");
   ok(!v.ok && v.status === 409, "取り消した領収書は出力しない");
@@ -318,8 +329,8 @@ section("5. 帳票の出力の権限と PDF");
   const pages = (await PDFDocument.load(merged)).getPageCount();
   ok(pages >= 2, `まとめて印刷: 請求書と領収書を 1 つの PDF に (${pages} ページ)`);
   const D = await imp("lib/pdf/data.ts");
-  const pd = D.receiptRecordPdfData(db(), rcp, 2);
-  eq([pd.parts.map((p) => p.label), pd.reissue, pd.reissueNo], [["現金", "商品券", "カード"], true, 2], "領収書の PDF: 支払方法ごとの内訳・再発行 2 回目");
+  const pd = D.receiptRecordPdfData(db(), rcp, true);
+  eq([pd.parts.map((p) => p.label), pd.reissue, pd.reissueNo, D.receiptRecordPdfData(db(), rcp, false).reissue], [["現金", "商品券", "カード"], true, undefined, undefined], "領収書の PDF: 支払方法ごとの内訳・「再発行」は選んだときだけ");
 }
 
 /* ================================================================== */

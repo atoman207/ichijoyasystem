@@ -10,6 +10,7 @@ import { ReceptionCustomerSearch } from "@/components/features/LinkSearch";
 import { AutoStoreSelect } from "@/components/features/AutoStoreSelect";
 import { CaseChoice } from "@/components/inquiries/CaseChoice";
 import { MemoPhoto } from "./MemoPhoto";
+import { PendingButton } from "@/components/ui/PendingButton";
 import {
   APPOINTMENT_KINDS,
   type ReceptionAppointment,
@@ -25,8 +26,8 @@ import {
 export interface ReviewCustomer {
   id: string;
   label: string;
-  /** preset = 顧客の画面から取り込んだ受付のお客様 (決まっている) */
-  level: "preset" | "phone" | "address" | "name";
+  /** preset = 顧客の画面から取り込んだ受付のお客様 (決まっている) / check = 上の ①〜③ にはないが、新規顧客として登録する前に確かめるお客様 (メールアドレス・氏名など) */
+  level: "preset" | "phone" | "address" | "name" | "check";
   reason: string;
   /** 候補のカードに出すお名前・住所・電話・顧客コード・店舗 (正しいお客様かその場で確かめる) */
   name: string;
@@ -102,6 +103,7 @@ export function ReceptionReview({
   channel,
   suggestion,
   customers,
+  confirmRequired = false,
   cases,
   suppliers,
   users,
@@ -129,6 +131,8 @@ export function ReceptionReview({
   channel: Channel;
   suggestion: { action: ReceptionAction; customerId?: string; caseKey?: string; supplierId?: string; reason: string };
   customers: ReviewCustomer[];
+  /** 新規顧客として登録するときに「別のお客様です」の確認が要る (サーバーの確かめと同じ。src/lib/reception-dup.ts) */
+  confirmRequired?: boolean;
   cases: ReviewCase[];
   suppliers: { id: string; name: string; matched: boolean }[];
   users: { id: string; label: string }[];
@@ -215,7 +219,7 @@ export function ReceptionReview({
           </div>
         </details>
       )}
-      <MatchPanel customers={customers} canCreateCustomer={canCreateCustomer} fields={fields} chosen={chosen} />
+      <MatchPanel customers={customers} confirmRequired={confirmRequired} canCreateCustomer={canCreateCustomer} fields={fields} chosen={chosen} />
       {chosen && act === "inquiry" && caseOptions && (
         <CaseChoice value={caseChoice} onChange={setCaseChoice} open={caseOptions.open} past={caseOptions.past} pastTotal={caseOptions.pastTotal} customerName={chosen.name} suggestedId={suggestedCaseId} step="②" kindText={`${fields.summary ?? ""}\n${fields.detail ?? ""}`} />
       )}
@@ -463,13 +467,15 @@ export function ReceptionReview({
  * お客様を決めたら、そのお客様の案件から「新規案件 / この案件に問い合わせを追加」を選ぶ (CaseChoice。お客様のご要望 2026-11-26「■5」)。
  * 問い合わせの登録は、お客様が決まってから (actions/reception.ts の registerReception)
  */
-function MatchPanel({ customers, fields, chosen }: { customers: ReviewCustomer[]; canCreateCustomer: boolean; fields: ReceptionFields; chosen?: ChosenCustomer }) {
+function MatchPanel({ customers, confirmRequired, fields, chosen }: { customers: ReviewCustomer[]; confirmRequired: boolean; canCreateCustomer: boolean; fields: ReceptionFields; chosen?: ChosenCustomer }) {
   // 候補の順 (お客様のご要望 2026-11-24): ① 住所の一致 → ② 電話番号の一致 → ③ 名字の一致。
   // 予定表 (スプレッドシート) から移行した予定の仮のお客様は、いちばん上に分けて出す (お客様のご連絡 2026-11-27)
   const fromSheet = customers.filter((c) => c.placeholder);
   const byAddress = customers.filter((c) => c.level === "address" && !c.placeholder);
   const byPhone = customers.filter((c) => c.level === "phone" && !c.placeholder);
   const byName = customers.filter((c) => c.level === "name" && !c.placeholder);
+  // ①〜③ にはないが、新規顧客として登録する前に確かめるお客様 (メールアドレス・氏名と郵便番号など。お客様のご連絡 2026-11-30「■1」)
+  const byCheck = customers.filter((c) => c.level === "check" && !c.placeholder);
   const strong = [...byAddress, ...byPhone];
   const btn = "inline-flex min-h-10 items-center justify-center rounded-lg px-3 py-2 text-sm font-medium";
   const LEVEL: Record<ReviewCustomer["level"], { label: string; cls: string }> = {
@@ -477,6 +483,7 @@ function MatchPanel({ customers, fields, chosen }: { customers: ReviewCustomer[]
     address: { label: "住所が一致", cls: "bg-good-soft text-good-ink" },
     phone: { label: "電話番号が一致", cls: "bg-info-soft text-info-ink" },
     name: { label: "名字が一致", cls: "bg-subtle text-ink-2" },
+    check: { label: "確認が必要", cls: "bg-warn-soft text-warn-ink" },
   };
   const card = (c: ReviewCustomer, primary: boolean) => (
     <li key={c.id} className={`rounded-lg border bg-panel p-3 ${primary ? "border-accent/60 ring-1 ring-accent/30" : "border-line"}`} data-testid="reception-candidate">
@@ -488,9 +495,9 @@ function MatchPanel({ customers, fields, chosen }: { customers: ReviewCustomer[]
       <div className="mt-1 text-sm text-ink">{c.address || <span className="text-ink-3">住所未登録</span>}</div>
       {c.phone && <div className="text-xs text-ink-2 tnum">{c.phone}</div>}
       <div className="mt-0.5 text-[11px] text-ink-3">{c.reason}</div>
-      <button type="submit" name="quick" value={`link:${c.id}`} formNoValidate className={`${btn} mt-2 w-full ${primary ? "bg-accent text-white hover:bg-accent-hover" : "border border-accent/50 bg-panel text-accent-ink hover:bg-accent-soft"}`}>
+      <PendingButton type="submit" name="quick" value={`link:${c.id}`} formNoValidate className={`${btn} mt-2 w-full ${primary ? "bg-accent text-white hover:bg-accent-hover" : "border border-accent/50 bg-panel text-accent-ink hover:bg-accent-soft"}`}>
         {c.placeholder ? "このお客様に紐付ける (メモの電話・住所で正式に登録)" : "このお客様に紐付ける"}
-      </button>
+      </PendingButton>
     </li>
   );
 
@@ -525,6 +532,8 @@ function MatchPanel({ customers, fields, chosen }: { customers: ReviewCustomer[]
         <p className="text-sm font-medium text-ink">電話番号が一致するお客様がいます。このお客様に紐付けますか？ (住所を確かめてください)</p>
       ) : byName.length ? (
         <p className="text-sm text-ink">住所・電話番号が一致するお客様は見つかりませんでした。名字が同じお客様がいます (住所を確かめて、同じお客様なら紐付けてください){fields.address ? "" : "。住所が読み取れていません。住所を直して「修正を保存」すると探し直します"}。</p>
+      ) : byCheck.length ? (
+        <p className="text-sm font-medium text-ink">同じお客様の可能性があるお客様がいます (下の「④ 確認が必要なお客様」)。同じお客様なら紐付け、別のお客様なら「別のお客様です」にチェックしてから新規顧客として登録してください。</p>
       ) : fromSheet.length ? (
         <p className="text-sm font-medium text-ink">予定表 (スプレッドシート) から移行した予定のお客様が見つかりました。同じお客様なら紐付けてください (新規顧客として登録すると、同じお客様が二重になります)。</p>
       ) : (
@@ -570,6 +579,12 @@ function MatchPanel({ customers, fields, chosen }: { customers: ReviewCustomer[]
             )}
           </div>
         ))}
+      {byCheck.length > 0 && (
+        <div data-testid="reception-check-candidates">
+          <p className="mb-1 text-xs font-semibold text-warn-ink">④ 確認が必要なお客様 (新規顧客として登録する前に確かめてください)</p>
+          <ul className="grid grid-cols-1 gap-2 @xl:grid-cols-2">{byCheck.slice(0, 6).map((c) => card(c, false))}</ul>
+        </div>
+      )}
       <details className="rounded-lg border border-line bg-panel/70 p-3" open={!strong.length}>
         <summary className="cursor-pointer text-sm font-medium text-ink">候補にないときは: 既存のお客様を検索して紐付ける</summary>
         <div className="mt-2">
@@ -577,15 +592,15 @@ function MatchPanel({ customers, fields, chosen }: { customers: ReviewCustomer[]
         </div>
       </details>
       <div className="rounded-lg border border-dashed border-line-strong bg-panel/70 p-3">
-        {customers.length > 0 && (
-          <label className="mb-2 flex items-start gap-2 text-xs text-ink">
+        {(customers.length > 0 || confirmRequired) && (
+          <label className={`mb-2 flex items-start gap-2 text-xs ${confirmRequired ? "font-medium text-warn-ink" : "text-ink"}`} data-testid="reception-confirm-different">
             <input type="checkbox" name="confirmDuplicate" className="mt-0.5 h-4 w-4" />
-            上の候補・検索のお客様とは別のお客様です
+            上の候補・検索のお客様とは別のお客様です{confirmRequired ? " (新規顧客として登録するときはチェックが必要です)" : ""}
           </label>
         )}
-        <button type="submit" name="quick" value="new" formNoValidate className={`${btn} w-full ${strong.length || fromSheet.length ? "border border-line bg-panel text-ink hover:bg-subtle" : "bg-accent text-white hover:bg-accent-hover"}`} data-testid="reception-new-customer">
+        <PendingButton type="submit" name="quick" value="new" formNoValidate className={`${btn} w-full ${strong.length || fromSheet.length || byCheck.length ? "border border-line bg-panel text-ink hover:bg-subtle" : "bg-accent text-white hover:bg-accent-hover"}`} data-testid="reception-new-customer">
           新規顧客として登録 (顧客情報を保存)
-        </button>
+        </PendingButton>
         <p className="mt-1 text-[11px] text-ink-3">下の欄のお名前・フリガナ・電話・住所で、この時点で顧客を登録します。登録したあとは、続けて問い合わせを登録します (お客様を選び直す必要はありません)。</p>
       </div>
     </section>

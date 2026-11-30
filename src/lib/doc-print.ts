@@ -7,13 +7,14 @@ import { invoiceAccessInfo, orderAccessInfo, quoteAccessInfo } from "@/lib/case-
 import { deliveryPdfData, invoicePdfData, quotePdfData, receiptRecordPdfData } from "@/lib/pdf/data";
 import { toDateKey } from "@/lib/format";
 import { renderInvoicePdf, renderQuotePdf, renderReceiptPdf } from "@/lib/pdf/render";
-import { outputsOf, recordOutput, type OutputInput } from "@/lib/doc-outputs";
+import { recordOutput, type OutputInput } from "@/lib/doc-outputs";
 import type { DocOutput, DocOutputKind } from "@/lib/db/types";
 
 /**
  * 帳票の出力 (見積書・請求書・領収書の PDF) と出力の記録 (お客様のご要望 2026-11-25「⑥」「⑦」)
  * 出力できるのは記録を見られる社員 (permissions.ts の canOutputDocument)。出力するたびに doc_outputs に 1 行 (src/lib/doc-outputs.ts)。
- * 領収書は 2 回目の出力から「再発行」と印字する。PDF の画面 (/api/pdf/*) とまとめて印刷 (/api/pdf/batch) が使う
+ * 領収書の「再発行」の印字は、人が選んだときだけ (PrintTarget.mark。印刷の回数・内容の修正では付けない。お客様のご要望 2026-11-30)。
+ * PDF の画面 (/api/pdf/*) とまとめて印刷 (/api/pdf/batch) が使う
  */
 
 export interface PrintTarget {
@@ -22,17 +23,11 @@ export interface PrintTarget {
   id: string;
   /** 見積の版 */
   version?: number;
+  /** 領収書に「再発行」と印字する (お客様にお渡しした領収書の再発行のとき、人が選んだときだけ) */
+  mark?: boolean;
 }
 
 export type Rendered = { ok: true; bytes: Uint8Array; fileName: string; input: OutputInput } | { ok: false; status: number; error: string };
-
-/** 次の出力が何回目になるか (同じ人の 3 分以内の出力は同じ回。recordOutput と同じ決め方) */
-function nextReissue(db: Database, user: User, kind: DocOutputKind, refId: string, version: number | undefined, via: DocOutput["via"], now: Date): number {
-  const past = outputsOf(db, kind, refId, kind === "quote" ? version : undefined);
-  const last = past.at(-1);
-  if (last && last.userId === user.id && now.getTime() - Date.parse(last.at) < 3 * 60 * 1000 && last.via !== "batch" && via !== "batch") return last.reissue;
-  return past.length;
-}
 
 /** 1 枚の帳票を作る (権限を確かめる。記録はまだ書かない) */
 export async function renderTarget(db: Database, user: User, t: PrintTarget, via: DocOutput["via"], now = new Date()): Promise<Rendered> {
@@ -65,9 +60,9 @@ export async function renderTarget(db: Database, user: User, t: PrintTarget, via
   const inv = db.invoices.find((x) => x.id === r.invoiceId);
   if (!inv || !canOutputDocument(user, invoiceAccessInfo(db, user, inv).access)) return { ok: false, status: 403, error: "この領収書を表示する権限がありません。" };
   if (r.status === "void") return { ok: false, status: 409, error: `この領収書 (${r.number}) は取り消し済みです${r.voidReason ? ` (理由: ${r.voidReason})` : ""}。` };
-  const reissue = nextReissue(db, user, "receipt", r.id, undefined, via, now);
-  const bytes = await renderReceiptPdf(receiptRecordPdfData(db, r, reissue));
-  return { ok: true, bytes, fileName: `領収書_${r.number}${reissue ? `_再発行${reissue}` : ""}.pdf`, input: { kind: "receipt", refId: r.id, number: r.number, storeId: r.storeId, customerId: r.customerId, orderId: r.orderId, via } };
+  const mark = Boolean(t.mark);
+  const bytes = await renderReceiptPdf(receiptRecordPdfData(db, r, mark));
+  return { ok: true, bytes, fileName: `領収書_${r.number}${mark ? "_再発行" : ""}.pdf`, input: { kind: "receipt", refId: r.id, number: r.number, storeId: r.storeId, customerId: r.customerId, orderId: r.orderId, via, ...(mark ? { reissueMark: true } : {}) } };
 }
 
 /** 出力を記録する (作った帳票の数だけ) */
