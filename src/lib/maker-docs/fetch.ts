@@ -114,6 +114,7 @@ export async function safeFetch(raw: string, opts: { maxBytes: number; timeoutMs
       u = checkUrl(new URL(r.location, u).toString());
       continue;
     }
+    if (r.status === 401 || r.status === 403 || r.status === 429) throw new FetchError(`相手のサイトがシステムからの直接の取得を受け付けていません (${r.status})。ブラウザーで開いて保存し、「ファイルを取り込む」で取り込んでください (出典の URL も入れられます)。`);
     if (r.status !== 200) throw new FetchError(`相手のサイトが ${r.status} を返しました (ページがない・公開されていない可能性があります)。`);
     return { url: u.toString(), status: r.status, contentType: r.contentType, bytes: r.bytes };
   }

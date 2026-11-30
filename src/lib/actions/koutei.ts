@@ -186,7 +186,7 @@ export async function confirmKoutei(id: string, formData: FormData) {
     s.confirmed = { at: now, by: user.id, orderId: order.id, start: r.start, end: r.end, events: r.created + r.updated };
     putKoutei(db, s, user.id, now, `確定して予定表に登録 (受注 ${order.number})`);
     addAudit(db, { userId: user.id, action: "update", entity: "quote_koutei", entityId: s.id, entityLabel: s.title, summary: `工程表を確定して予定表に登録 (受注 ${order.number}・${r.start ?? ""}〜${r.end ?? ""}・追加 ${r.created} / 変更 ${r.updated} / 削除 ${r.removed})`, storeId: order.storeId });
-    msg = `工程表を確定し、予定表に登録しました (追加 ${r.created} 件・変更 ${r.updated} 件${r.removed ? `・削除 ${r.removed} 件` : ""})。近隣挨拶文の工事予定日にもなります。`;
+    msg = r.created + r.updated + r.removed === 0 ? "予定表の予定は今の工程表と同じです (変更はありません)。" : `工程表を確定し、予定表に登録しました (追加 ${r.created} 件・変更 ${r.updated} 件${r.removed ? `・削除 ${r.removed} 件` : ""})。近隣挨拶文の工事予定日にもなります。`;
     link = r.start ? scheduleCheckLink([{ date: r.start }], order.storeId) : undefined;
   });
   revalidatePath("/schedule");
