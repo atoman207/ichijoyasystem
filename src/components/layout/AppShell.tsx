@@ -35,6 +35,7 @@ import { toast } from "@/components/ui/toast";
 import { noticeStyle, noticeStyleKey, type NoticeChannel, type NoticeKind } from "@/components/ui/notice-style";
 import type { ChatSummary } from "@/lib/chat/types";
 import { ScrollTopButton } from "./ScrollTopButton";
+import { isPcDevice } from "@/lib/device";
 
 export type NavIcon =
   | "dashboard"
@@ -270,6 +271,10 @@ export function AppShell({
 }) {
   const pathname = usePathname();
   const router = useRouter();
+  // パソコンの印 (アプリとして開いているパソコンで、印刷・PDF を開くボタンを隠さないため。globals.css の .hide-in-app)
+  useEffect(() => {
+    document.documentElement.dataset.device = isPcDevice(navigator, Boolean(window.matchMedia?.("(pointer: coarse)").matches)) ? "pc" : "mobile";
+  }, []);
   // 画面を開いたままでも、新しい承認の申請・問い合わせ・通知が届いたらヘッダーの件数とベルを新しくする
   // (1 分ごと・画面が表示されているときだけ。件数の印が変わったときだけ読み直す)
   useEffect(() => {

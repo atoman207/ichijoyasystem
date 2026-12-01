@@ -110,7 +110,8 @@ function missed(ip: string): void {
 export async function registerPunchDevice(formData: FormData) {
   await syncDb();
   const h = await headers();
-  const ip = (h.get("x-forwarded-for") ?? h.get("x-real-ip") ?? "local").split(",")[0].trim();
+  // 端末の IP: nginx が付ける X-Real-IP (= 接続元)。X-Forwarded-For の先頭は端末が自由に書けるため使わない (書き換えると回数の制限を逃れられた)
+  const ip = (h.get("x-real-ip") || h.get("x-forwarded-for")?.split(",").pop() || "local").trim();
   if (blocked(ip)) redirect(withErr("/punch", "登録番号の間違いが続いたため、しばらく登録できません。15 分ほどたってから、もう一度入れてください。"));
   let token = "";
   let name = "";

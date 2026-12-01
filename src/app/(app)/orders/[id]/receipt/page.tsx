@@ -13,6 +13,7 @@ import { yen } from "@/lib/format";
 import { Card, Note, PageHeader, StatusBadge, buttonClass } from "@/components/ui";
 import { PdfLink } from "@/components/features/PdfLink";
 import { ReceiptsCard } from "@/components/finance/ReceiptsCard";
+import { isSitePath } from "@/lib/site-path";
 
 export const metadata: Metadata = { title: "領収書" };
 
@@ -29,7 +30,7 @@ export default async function OrderReceiptPage({ params, searchParams }: { param
   const o = db.orders.find((x) => x.id === id);
   if (!o) notFound();
   if (orderAccessInfo(db, user, o).access === "none") redirect(`/orders?err=${encodeURIComponent("この案件を見る権限がありません。")}`);
-  const returnTo = sp.returnTo && sp.returnTo.startsWith("/") && !sp.returnTo.startsWith("//") ? sp.returnTo : undefined;
+  const returnTo = isSitePath(sp.returnTo) ? sp.returnTo : undefined;
   const back = returnTo ?? `/orders/${o.id}`;
   const self = `/orders/${o.id}/receipt${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ""}`;
   const customer = db.customers.find((c) => c.id === o.customerId);

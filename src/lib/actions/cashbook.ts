@@ -26,7 +26,8 @@ function readEntry(formData: FormData, back: string, opening: boolean, master: C
   const date = str(formData, "date") || toDateKey(new Date());
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) fail(back, "日付を正しく入力してください。");
   const amount = Math.round(numField(formData, "amount"));
-  if (amount <= 0) fail(back, "金額を入力してください。");
+  // 繰越は 0 円でもよい (手元の現金がない日から帳簿を始める店舗)
+  if (amount < 0 || (amount === 0 && !opening)) fail(back, "金額を入力してください。");
   const account = opening ? "前期繰越" : str(formData, direction === "in" ? "accountIn" : "accountOut") || str(formData, "account");
   if (!validAccount(master, direction, account, opening, current?.direction === direction ? current.account : undefined)) fail(back, "科目を選んでください。");
   return { opening, direction, date, amount, account, counterparty: str(formData, "counterparty").slice(0, 100) || undefined, description: str(formData, "description").slice(0, 200) };

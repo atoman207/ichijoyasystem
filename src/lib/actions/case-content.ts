@@ -28,8 +28,9 @@ export async function saveInquiryContent(formData: FormData) {
   const user = await requireActionUser();
   const id = str(formData, "id");
   const back = safeReturn(str(formData, "returnTo"), `/inquiries/${id}`);
-  const summary = str(formData, "summary").slice(0, 100);
-  if (!summary) fail(back, "要件 (要約) を入力してください。");
+  // 長さの上限は新しく入れた値だけに当てる (触っていない欄を保存のたびに切らない。手入力の問い合わせ・予定表からの新しい案件は 100 文字を超える要件がある)
+  const summaryTyped = str(formData, "summary");
+  if (!summaryTyped) fail(back, "要件 (要約) を入力してください。");
   let changed = 0;
   await mutate((db) => {
     const inq = db.inquiries.find((x) => x.id === id);
@@ -41,11 +42,15 @@ export async function saveInquiryContent(formData: FormData) {
     if (lock?.locked) fail(back, completedLockMessage(lock.reason));
     const before = { ...inq, intake: inq.intake ? { ...inq.intake } : undefined };
     const siteEvents = caseSiteEvents(db, [inq.id]);
-    inq.summary = summary;
-    inq.detail = str(formData, "detail").slice(0, 8000);
+    if (summaryTyped !== inq.summary) inq.summary = summaryTyped.slice(0, 200);
+    const detailTyped = str(formData, "detail");
+    if (detailTyped !== (inq.detail ?? "")) inq.detail = detailTyped.slice(0, 8000);
     inq.category = choice(formData, "category", CATEGORY_LABEL, inq.category);
     if (formData.has("siteAddress")) {
       const typed = str(formData, "siteAddress");
+      // 見積・受注のある案件は受注・見積の施工場所が現場 (問い合わせの欄だけ直しても画面・地図・帳票は変わらない) → 「現場住所」で直す
+      const chain = caseChainOf(db, inq.id);
+      if ((chain?.quote || chain?.order) && typed !== (inq.siteAddress ?? "")) fail(back, "見積・受注のある案件の施工現場の住所は、画面の上の「現場住所を登録」「現場住所を変更」のボタンで直してください (見積・受注・予定表の場所もそろいます)。");
       if (typed !== (inq.siteAddress ?? "")) inq.siteAddress = placeForSave(db, typed, { storeId: inq.storeId }) || undefined;
       if (before.siteAddress !== inq.siteAddress) refreshSiteEvents(db, user, siteEvents);
     }
@@ -86,8 +91,10 @@ export async function saveOrderContent(formData: FormData) {
     const lock = completedCaseLock(db, user, o);
     if (lock.locked) fail(back, completedLockMessage(lock.reason));
     const before = { ...o };
-    o.title = (str(formData, "title") || titleFromItems(db.quotes.find((q) => q.id === o.quoteId)?.items) || o.title).slice(0, 120);
-    o.workDetails = str(formData, "workDetails").slice(0, 2000) || undefined;
+    const titleTyped = str(formData, "title");
+    if (titleTyped !== o.title) o.title = (titleTyped || titleFromItems(db.quotes.find((q) => q.id === o.quoteId)?.items) || o.title).slice(0, 120);
+    const workTyped = str(formData, "workDetails");
+    if (workTyped !== (o.workDetails ?? "")) o.workDetails = workTyped.slice(0, 8000) || undefined;
     const changes = diffChanges(before, o, ["title", "workDetails"]);
     changed = changes.length;
     if (!changed) return;

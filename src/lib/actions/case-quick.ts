@@ -131,10 +131,16 @@ export async function setCaseSite(caseId: string, formData: FormData) {
     const orders = [...new Map([chain.order, ...(members?.orders ?? [])].filter((x): x is Order => Boolean(x && !x.deleted)).map((x) => [x.id, x])).values()];
     const follow = caseSiteEvents(db, [...inquiries, ...quotes, ...orders].map((x) => x.id));
     const sameAsCurrent = (t?: string) => (reg(t) ? Boolean(current) && sameAddressText(t, current) : !current);
+    // ほかの記録の受注が終わっている (施工完了・請求済・入金済・キャンセル・入金完了のロック) ときは、その問い合わせ・見積も変えない
+    // (追加の問い合わせから直したとき、終わった元の案件の見積の施工場所が受注と食い違っていた)
+    const finished = (id: string) => {
+      const o = caseChainOf(db, id)?.order;
+      return Boolean(o && o !== chain.order && (["completed", "invoiced", "paid", "cancelled"].includes(o.status) || completedCaseLock(db, user, o).locked));
+    };
     let changed = 0;
     for (const inq of inquiries) {
       // ほかの問い合わせ・見積は、書かれた現場が同じときだけ (空のものは案件の現場住所を使うので、そのまま)
-      if (inq !== chain.inquiry && !(reg(inq.siteAddress) && sameAsCurrent(inq.siteAddress))) continue;
+      if (inq !== chain.inquiry && (!(reg(inq.siteAddress) && sameAsCurrent(inq.siteAddress)) || finished(inq.id))) continue;
       if ((inq.siteAddress ?? "") === next || !canEditCaseStore(user, inq.storeId)) continue;
       const b = inq.siteAddress;
       inq.siteAddress = next || undefined;
@@ -143,7 +149,7 @@ export async function setCaseSite(caseId: string, formData: FormData) {
       addAudit(db, { userId: user.id, action: "update", entity: "inquiry", entityId: inq.id, entityLabel: inq.number, summary: "現場住所を変更", storeId: inq.storeId, changes: [{ field: "siteAddress", before: b ?? null, after: next || null }] });
     }
     for (const q of quotes) {
-      if (q !== chain.quote && (["rejected", "expired"].includes(q.status) || !(reg(q.siteAddress) && sameAsCurrent(q.siteAddress)))) continue;
+      if (q !== chain.quote && (["rejected", "expired"].includes(q.status) || !(reg(q.siteAddress) && sameAsCurrent(q.siteAddress)) || finished(q.id))) continue;
       if ((q.siteAddress ?? "") === next || !canEditCaseStore(user, q.storeId)) continue;
       const b = q.siteAddress;
       q.siteAddress = next || undefined;
@@ -153,7 +159,8 @@ export async function setCaseSite(caseId: string, formData: FormData) {
     }
     for (const o of orders) {
       // ほかの受注は、まだ終わっていない同じ現場 (登録なしどうしを含む) だけ
-      if (o !== chain.order && (["completed", "invoiced", "paid", "cancelled"].includes(o.status) || !sameAsCurrent(o.siteAddress) || !canEditCaseStore(user, o.storeId) || completedCaseLock(db, user, o).locked)) continue;
+      if (o.status === "cancelled") continue;
+      if (o !== chain.order && (["completed", "invoiced", "paid"].includes(o.status) || !sameAsCurrent(o.siteAddress) || !canEditCaseStore(user, o.storeId) || completedCaseLock(db, user, o).locked)) continue;
       const b = o.siteAddress;
       const after = next || own;
       if ((b ?? "") === after) continue;

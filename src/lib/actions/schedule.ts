@@ -35,7 +35,7 @@ import { caseValue, createCaseResolver, orderEditable, type CaseRef } from "@/li
 import { suggestScheduleDates, type SuggestResult, type SuggestSlot } from "@/lib/schedule-suggest";
 import { readCapacitySettings, SCHEDULE_CAPACITY_ID, SUGGEST_KINDS, type CapacitySettings } from "@/lib/schedule-capacity";
 import { basePlaceOfEvent } from "@/lib/maps/resolve";
-import { currentEventMode, mapTablesReady, propagateOrderSite, saveEventLocationMode } from "@/lib/maps/store";
+import { caseSiteEvents, currentEventMode, mapTablesReady, propagateOrderSite, refreshSiteEvents, saveEventLocationMode } from "@/lib/maps/store";
 import { changeImpacts, moveBookingsWithEvent } from "@/lib/scheduling/impact";
 import { replanProductionForPickup } from "@/lib/scheduling/production";
 import { prefetchForStore } from "@/lib/scheduling/prefetch";
@@ -53,6 +53,7 @@ import { sendAndRecord } from "@/lib/notify/send";
 import { addChangeNotice, eventTarget } from "@/lib/change-notices";
 import { fail, requireActionUser, resolveStoreId, str, withMsg } from "./guards";
 import { scheduleCheckLink, scheduleWeekHref } from "@/lib/msg-link";
+import { isSitePath } from "@/lib/site-path";
 
 /**
  * 予定表 (全社カレンダー) の業務ロジック
@@ -98,7 +99,7 @@ const FIELD_LABEL: Record<string, string> = {
 
 /** 自サイト内のパスだけを戻り先に使う */
 function safePath(p: string): string | undefined {
-  return p.startsWith("/") && !p.startsWith("//") && !p.includes("\\") ? p : undefined;
+  return isSitePath(p) ? p : undefined;
 }
 
 function names(db: Database, ids: string[]): string {
@@ -371,6 +372,7 @@ function applyToOrder(db: Database, ev: ScheduleEvent, user: User) {
   const o = db.orders.find((x) => x.id === ev.orderId);
   if (!o) return;
   const before = { start: o.scheduledStart, end: o.scheduledEnd, workers: [...o.workerIds], site: o.siteAddress };
+  const siteEvents = ev.location && ev.location !== o.siteAddress ? caseSiteEvents(db, [o.quoteId, db.quotes.find((q) => q.id === o.quoteId)?.inquiryId]) : [];
   o.scheduledStart = ev.date;
   o.scheduledEnd = lastDay(ev);
   o.workerIds = [...ev.assigneeIds];
@@ -378,7 +380,10 @@ function applyToOrder(db: Database, ev: ScheduleEvent, user: User) {
   const changed = before.start !== o.scheduledStart || before.end !== o.scheduledEnd || before.workers.join() !== o.workerIds.join() || before.site !== o.siteAddress;
   if (!changed) return;
   // 予定表から施工場所を変えたときは、案件の場所に合わせているほかの今後の予定 (納品・訪問など) も合わせる
-  if (before.site !== o.siteAddress) propagateOrderSite(db, user, o, before.site);
+  if (before.site !== o.siteAddress) {
+    propagateOrderSite(db, user, o, before.site);
+    refreshSiteEvents(db, user, siteEvents);
+  }
   if (o.status === "confirmed") o.status = "scheduled";
   const now = nowIso();
   o.updatedAt = now;

@@ -38,6 +38,7 @@ import { StaffOptions } from "@/components/features/StaffOptions";
 import { Button, Card, CardHeader, Field, Flash, FormActions, Input, LinkButton, Note, PageHeader, Select, Textarea } from "@/components/ui";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { sampleAllowed } from "@/lib/ai/sample";
+import { isSitePath } from "@/lib/site-path";
 
 /** 手書きの見積書の撮影から開くとき、AI の読み取り (最大 50 秒・行が足りなければ読み直し) を待つ */
 export const maxDuration = 60;
@@ -111,7 +112,7 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
   const quoteStore = contextStore ?? customer?.storeId ?? user.storeId;
   const docCategoryValue = sp.category ? category : (docCategory ?? category);
   // ほかの画面 (予定表の小さな画面・案件の画面) から開いたとき: 保存のあとその画面に戻る (お客様のご要望 2026-11-25「②」)
-  const returnTo = sp.returnTo && sp.returnTo.startsWith("/") && !sp.returnTo.startsWith("//") ? sp.returnTo : undefined;
+  const returnTo = isSitePath(sp.returnTo) ? sp.returnTo : undefined;
   const original = doc ? attachmentsOf(db, "document", doc.id)[0] : undefined;
   const warnings = Array.isArray(ex._warnings) ? (ex._warnings as string[]).slice(0, 6) : [];
 

@@ -24,7 +24,7 @@ import type { OrderPosting } from "@/lib/db/types";
 import { sameWorkStaff, workStaffFromForm } from "@/lib/work-staff";
 import { safeReturn } from "./guards";
 import { postingFromForm, postingNeeded, roleLabels, salesReadinessOf, undecidedRoles, workStaffNoneFromForm } from "@/lib/sales-ready";
-import { applyPosting, applyStaffAndPosting, applyWorkStaff } from "@/lib/order-staff-save";
+import { applyPosting, applyStaffAndPosting, applyWorkStaff, staffIdsForOrder } from "@/lib/order-staff-save";
 import { amendBlockedByInvoice } from "@/lib/invoice-sync";
 import { placeTextOrEmpty } from "@/lib/maps/address";
 import { followTitle } from "@/lib/doc-title-sync";
@@ -46,7 +46,7 @@ export async function saveWorkStaff(id: string, formData: FormData) {
     if (o.status === "cancelled") fail(ret, "キャンセルした受注の担当は変えられません。");
     const lock = completedCaseLock(db, user, o);
     if (lock.locked) fail(ret, completedLockMessage(lock.reason));
-    const active = new Set(db.users.filter((u) => u.active).map((u) => u.id));
+    const active = staffIdsForOrder(db, o);
     const base = workStaffFromForm(formData, active);
     const next = { ...base, none: workStaffNoneFromForm(formData).filter((r) => !base[r].length) };
     const gaps = undecidedRoles(next);

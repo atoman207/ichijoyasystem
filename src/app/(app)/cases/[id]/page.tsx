@@ -4,7 +4,7 @@ import { Calculator, CalendarDays, CalendarRange, ClipboardList, FileText, Folde
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import type { Inquiry, Order, Quote, ScheduleKind } from "@/lib/db/types";
-import { canEditCaseStore, canUseCosting } from "@/lib/auth/permissions";
+import { canAccessStore, canConfirmSales, canEditCaseStore, canUseCosting } from "@/lib/auth/permissions";
 import { sheetsOf } from "@/lib/costing/store";
 import { kouteisFor } from "@/lib/costing/koutei-store";
 import { buildCaseMap, caseHref, summarizeCase } from "@/lib/case-group";
@@ -255,7 +255,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
                       <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                         <span className="mr-1 text-sm font-semibold text-ink tnum">{yen(o.total)}</span>
                         <Link href={`/orders/${o.id}#handover`} className={buttonClass("ghost", "sm")}>日程</Link>
-                        {canEdit && ["confirmed", "scheduled", "in_progress"].includes(o.status) && <Link href={`/orders/${o.id}#complete`} className={buttonClass("secondary", "sm")}>施工完了</Link>}
+                        {canConfirmSales(user, o.storeId) && ["confirmed", "scheduled", "in_progress"].includes(o.status) && <Link href={`/orders/${o.id}#complete`} className={buttonClass("secondary", "sm")}>施工完了</Link>}
                         {o.status !== "cancelled" && <PdfLink href={`/api/pdf/delivery/${o.id}`} returnTo={returnTo} className={buttonClass("ghost", "sm")}>納品書</PdfLink>}
                       </div>
                     </li>
@@ -328,7 +328,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
                         {receipts.map((r) => (
                           <PdfLink key={r.id} href={`/api/pdf/receipts/${r.id}`} returnTo={returnTo} className={buttonClass("ghost", "sm")}>領収書 {r.number}</PdfLink>
                         ))}
-                        {inv.status !== "void" && inv.paidAmount < inv.total && canEdit && <Link href={`/invoices/${inv.id}#payment`} className={buttonClass("secondary", "sm")}>入金を登録</Link>}
+                        {inv.status !== "void" && inv.paidAmount < inv.total && canAccessStore(user, inv.storeId) && <Link href={`/invoices/${inv.id}#payment`} className={buttonClass("secondary", "sm")}>入金を登録</Link>}
                         <Link href={`/invoices/${inv.id}#receipts`} className={buttonClass("ghost", "sm")}>領収書の発行</Link>
                       </div>
                     </li>

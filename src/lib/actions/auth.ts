@@ -202,7 +202,8 @@ export async function signup(_prev: SignupState, formData: FormData): Promise<Si
   // ロボットよけ (人には見えない欄)
   if (str(formData, "website")) return { error: "送信できませんでした。" };
   const h = await headers();
-  const ip = (h.get("x-forwarded-for")?.split(",")[0] || h.get("x-real-ip") || "unknown").trim();
+  // 接続元: nginx が付ける X-Real-IP (X-Forwarded-For の先頭は送る側が自由に書ける)
+  const ip = (h.get("x-real-ip") || h.get("x-forwarded-for")?.split(",").pop() || "unknown").trim();
   const now = Date.now();
   const recent = (signups.get(ip) ?? []).filter((t: number) => now - t < SIGNUP_WINDOW_MS);
   if (recent.length >= SIGNUP_PER_IP) return { error: "短時間に申請が続いたため、受け付けを止めています。1 時間ほどしてから再度お試しください。" };

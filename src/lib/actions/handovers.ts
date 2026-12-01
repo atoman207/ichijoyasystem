@@ -6,7 +6,7 @@ import { revalidatePath } from "next/cache";
 import { getDb, mutate } from "@/lib/db/store";
 import { orderEditable } from "@/lib/db/schedule";
 import { completedCaseLock, completedLockMessage } from "@/lib/case-access";
-import { propagateOrderSite } from "@/lib/maps/store";
+import { caseSiteEvents, propagateOrderSite, refreshSiteEvents } from "@/lib/maps/store";
 import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { AUTO_APPROVAL_NOTE } from "@/lib/approval-decide";
 import { cleanHandovers } from "@/lib/handover";
@@ -57,8 +57,11 @@ export async function saveOrderHandovers(id: string, formData: FormData) {
     if (!o) fail("/orders", "受注が見つかりません。");
     if (siteAddress && siteAddress !== o.siteAddress) {
       const before = o.siteAddress;
+      // 見積・問い合わせの予定のうち案件の場所に合わせているもの (受注の予定は propagateOrderSite・syncOrderEvent が直す)
+      const siteEvents = caseSiteEvents(db, [o.quoteId, db.quotes.find((q) => q.id === o.quoteId)?.inquiryId]);
       o.siteAddress = siteAddress.slice(0, 200);
       propagateOrderSite(db, user, o, before);
+      refreshSiteEvents(db, user, siteEvents);
       siteChanged = true;
     }
     const adoptedBefore = new Set(db.schedule.filter((e) => e.orderId === o.id && isAdoptedVisit(e)).map((e) => e.id));

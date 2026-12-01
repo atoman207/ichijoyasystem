@@ -4,6 +4,7 @@ import { createCustomer } from "@/lib/actions/customers";
 import { CustomerForm } from "@/components/features/CustomerForm";
 import { Card, Flash, LinkButton, Note, PageHeader } from "@/components/ui";
 import { userCanCreateCustomer } from "@/lib/ops-settings";
+import { isSitePath } from "@/lib/site-path";
 
 export default async function NewCustomerPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
@@ -13,7 +14,7 @@ export default async function NewCustomerPage({ searchParams }: { searchParams: 
   const allowed = userCanCreateCustomer(db, user);
   // 書類取込 (手書き見積書) などからの初期値
   const prefill = { name: sp.name, kana: sp.kana, phone: sp.phone, address: sp.address };
-  const returnTo = sp.returnTo && sp.returnTo.startsWith("/") && !sp.returnTo.startsWith("//") ? sp.returnTo : undefined;
+  const returnTo = isSitePath(sp.returnTo) ? sp.returnTo : undefined;
   return (
     <div className="max-w-3xl">
       <Flash err={err} />

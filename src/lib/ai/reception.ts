@@ -112,8 +112,10 @@ export function finishReception(db: Pick<Database, "customers">, f: ReceptionFie
   const notes: string[] = [];
   const out: ReceptionFields = { ...f, summary: expandMemoMarks(f.summary).slice(0, 100), detail: expandMemoMarks(f.detail).slice(0, 4000) };
   if (!out.category) {
-    const label = memoMarkLabels(f.memoText)[0] ?? memoMarkLabels(f.detail)[0];
-    if (label && CATEGORIES.includes(label)) out.category = label;
+    // 略称の名前 (カーテン・クロス) は種別の名前 (カーテン・ブラインド・クロス張替え) の頭。最初に種別に当たる略称を使う
+    const toCategory = (label: string) => CATEGORIES.find((c) => c === label || c.startsWith(label));
+    const hit = [...memoMarkLabels(f.memoText), ...memoMarkLabels(f.detail)].map(toCategory).find(Boolean);
+    if (hit) out.category = hit;
   }
   const fix = (key: "address" | "siteAddress", name: string) => {
     const before = out[key];

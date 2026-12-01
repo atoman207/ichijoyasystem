@@ -6,6 +6,7 @@ import { invoiceAccessInfo } from "@/lib/case-access";
 import { RECEIPT_TO_PAYMENT, activeReceipts, canFixReceiptPayments, partLabel, receiptError, receiptHeading, receiptLinkedPayments, receiptRevisionChanges, receiptTax, type ReceiptRevision } from "@/lib/receipts";
 import { outputsOf } from "@/lib/doc-outputs";
 import { applyPayment, voidPayment } from "@/lib/payments";
+import { bookStartOf, inBook } from "@/lib/cashbook";
 
 const yen = (n: number) => `¥${n.toLocaleString("ja-JP")}`;
 
@@ -134,7 +135,9 @@ export function reviseReceipt(db: Database, user: User, id: string, next: Receip
   let payments: ReviseResult["payments"];
   if (fix) {
     const voided = links.reduce((a, p) => a + p.amount, 0);
-    const posted = links.some((p) => db.cashEntries.some((c) => c.source === "payment" && c.sourceId === p.id));
+    const postedLines = links.flatMap((p) => db.cashEntries.filter((c) => c.source === "payment" && c.sourceId === p.id));
+    // 繰越 (帳簿の起点) より前に記帳した現金は、打ち消しも記録し直しも元の日付 (帳簿の外) にする (voidPayment と同じ)
+    const posted = postedLines.some((c) => inBook(c, bookStartOf(db.cashEntries, c.storeId)));
     const date = links.map((p) => p.date).sort()[0] ?? opts.today;
     const held = links.find((p) => p.method === "cash" && p.heldBy && !p.depositedAt)?.heldBy;
     const voucher = links.find((p) => p.method === "voucher")?.voucher;

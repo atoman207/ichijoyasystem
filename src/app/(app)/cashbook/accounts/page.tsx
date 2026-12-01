@@ -4,6 +4,7 @@ import { canManageCashAccounts } from "@/lib/auth/permissions";
 import { cashAccountsOf } from "@/lib/cash-accounts";
 import { CashAccountEditor } from "@/components/finance/CashAccountEditor";
 import { Card, Flash, Note, PageHeader } from "@/components/ui";
+import { isSitePath } from "@/lib/site-path";
 
 /**
  * 現金出納帳の勘定科目・摘要の登録 (お客様のご要望 2026-12-01「■2」)。
@@ -15,7 +16,7 @@ export default async function CashAccountsPage({ searchParams }: { searchParams:
   const db = getDb();
   const master = cashAccountsOf(db.settings);
   const canEdit = canManageCashAccounts(user);
-  const back = sp.returnTo && sp.returnTo.startsWith("/cashbook") && !sp.returnTo.startsWith("//") ? sp.returnTo : "/cashbook";
+  const back = isSitePath(sp.returnTo) && sp.returnTo.startsWith("/cashbook") ? sp.returnTo : "/cashbook";
   const self = `/cashbook/accounts?returnTo=${encodeURIComponent(back)}`;
   // 科目ごとの記帳の件数 (全店舗。削除するときの確認に出す)
   const usage: Record<string, number> = {};

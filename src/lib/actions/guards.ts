@@ -5,6 +5,7 @@ import { canAccessStore, canEditCaseStore, canSeeAllStores } from "@/lib/auth/pe
 import type { StoreId, User } from "@/lib/db/types";
 import { getDb } from "@/lib/db/store";
 import { msgWithLink } from "@/lib/msg-link";
+import { isSitePath } from "@/lib/site-path";
 
 /** サーバーアクション共通: ログインユーザー必須 */
 export async function requireActionUser(): Promise<User> {
@@ -53,7 +54,8 @@ export function resolveStoreId(user: User, requested: string | null | undefined,
 
 /** フォームから受け取った戻り先: アプリ内のパスだけを許可 (外部サイトへの転送を防ぐ) */
 export function safeReturn(value: string, fallback: string): string {
-  if (!value || !value.startsWith("/") || value.startsWith("//") || /[\\\r\n]/.test(value)) return fallback;
+  // 制御文字 (タブなど)・\ も拒否 (src/lib/site-path.ts)
+  if (!isSitePath(value)) return fallback;
   return value;
 }
 

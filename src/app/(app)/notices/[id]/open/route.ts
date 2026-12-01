@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
 import { mutate, syncDb } from "@/lib/db/store";
 import { canViewNotice, isUnread } from "@/lib/change-notices";
+import { isSitePath } from "@/lib/site-path";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -25,6 +26,6 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
       if (x && isUnread(user, x)) x.readBy = [...x.readBy, user.id];
     });
   }
-  const href = n.href.startsWith("/") && !n.href.startsWith("//") ? n.href : "/notices";
+  const href = isSitePath(n.href) ? n.href : "/notices";
   return seeOther(href);
 }

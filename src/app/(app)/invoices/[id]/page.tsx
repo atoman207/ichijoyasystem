@@ -6,7 +6,7 @@ import { logRecordView } from "@/lib/record-views";
 import { notFound, redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canCorrectPayment, canManageFinance, isManagerOrAbove } from "@/lib/auth/permissions";
+import { canCorrectPayment, canManageFinance, canSettlePayments, isManagerOrAbove } from "@/lib/auth/permissions";
 import { customerName, userName } from "@/lib/db/queries";
 import { ReceiptsCard } from "@/components/finance/ReceiptsCard";
 import { logInvoiceContact, recordPayment, updateExpectedPayment, updateInvoiceInfo, voidInvoice } from "@/lib/actions/invoices";
@@ -145,7 +145,7 @@ export default async function InvoiceDetailPage({ params, searchParams }: { para
                     {p.settleNote && <span className="block text-[11px] text-ink-3">{p.settleNote}</span>}
                   </span>
                   <span className="flex items-center gap-2">
-                    {awaitsSettlement(p) && (
+                    {awaitsSettlement(p) && canSettlePayments(user, inv.storeId) && (
                       <form action={settlePayment.bind(null, p.id)} className="flex items-center gap-1">
                         <input type="hidden" name="returnTo" value={returnTo} />
                         <input type="date" name="settledOn" defaultValue={today} className="field h-7 w-36 py-0.5 text-xs" aria-label="入金を確認した日" />

@@ -27,6 +27,8 @@ ExecStart=/bin/sh -c 'exec /srv/ichijoya/current/node_modules/.bin/next start -p
 # 止まったら (異常終了・メモリ不足で止められた・手で止めた以外) 3 秒後に起動し直す。VPS の起動時にも自動で起動する (WantedBy)
 Restart=always
 RestartSec=3
+# 止めたとき (デプロイ・再起動の SIGTERM) の終了コード 143 は正常な停止として扱う (ログに「Failed」と出さない)
+SuccessExitStatus=143
 # 起動時に全データ (約 6 万行) を読み込むため、待ち時間を長めにする
 TimeoutStartSec=180
 # メモリが不足したときにほかのサービスを巻き込まないよう上限を決める (VPS のメモリに合わせて調整)

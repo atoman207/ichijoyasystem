@@ -203,8 +203,12 @@ function approveIn(db: Database, actor: User, req: AttendanceRequest, comment: s
   let warning: string | undefined;
   const fix = (field: "clockIn" | "clockOut", hm?: string) => {
     if (!hm || !rec) return;
+    const at = isoOnDay(req.date, toMin(hm));
+    // 当日の朝に出した休日出勤の申請の時刻は予定の時刻: まだ来ていない時刻は打刻にしない (その時刻に本人が押す。
+    // 先に入れると、本当の退勤が「打刻済み」と断られ、勤務表に予定の時刻が残っていた)
+    if (req.kind === "holiday_work" && at > now) return;
     const before = hmOf(rec[field], rec.date);
-    rec[field] = isoOnDay(req.date, toMin(hm));
+    rec[field] = at;
     rec.log.push({ at: now, kind: "fix", value: `${field === "clockIn" ? "出勤" : "退勤"} ${hm}`, before: before ? `${field === "clockIn" ? "出勤" : "退勤"} ${before}` : undefined, by: actor.id, via: "request", requestId: req.id, note: req.reason });
   };
   fix("clockIn", req.clockIn);
@@ -283,14 +287,17 @@ export function cancelAttendanceRequest(db: Database, actor: User, id: string, r
     if (rec) {
       const later = db.attendanceRequests.some((r) => r.id !== req!.id && r.userId === req!.userId && r.date === req!.date && r.status === "approved" && (r.decidedAt ?? "") > (req!.decidedAt ?? ""));
       if (later) err(`${md(req!.date)} はこの申請のあとにも打刻を直しています。新しい申請から取り消してください。`);
+      // この申請の承認で実際に直した項目だけを戻す (先に出した休日出勤の申請の時刻は予定で、打刻を直していない。
+      // 申請の時刻があるだけで戻すと、その日に本人が押した本当の打刻を消していた)
+      const changedByReq = (kind: "fix" | "breaks", label?: string) => rec.log.some((l) => l.requestId === req!.id && l.via === "request" && l.kind === kind && (!label || (l.value ?? "").startsWith(label)));
       const restore = (field: "clockIn" | "clockOut", prev?: string, changed?: string) => {
-        if (!changed) return;
+        if (!changed || !changedByReq("fix", field === "clockIn" ? "出勤" : "退勤")) return;
         rec[field] = prev ? isoOnDay(rec.date, toMin(prev)) : undefined;
         rec.log.push({ at: now, kind: prev ? "fix" : "clear", value: prev ? `${field === "clockIn" ? "出勤" : "退勤"} ${prev}` : `${field === "clockIn" ? "出勤" : "退勤"} なし`, by: actor.id, via: "admin", requestId: req!.id, note: `申請 ${req!.number} の取消し${reason ? `: ${reason}` : ""}` });
       };
       restore("clockIn", req!.previous?.clockIn, req!.clockIn);
       restore("clockOut", req!.previous?.clockOut, req!.clockOut);
-      if (req!.skipBreaks) rec.skipBreaks = req!.previous?.skipBreaks;
+      if (req!.skipBreaks && changedByReq("breaks")) rec.skipBreaks = req!.previous?.skipBreaks;
       rec.updatedAt = now;
     }
     // 一緒に決めた振休: まだ取っていなければ取り消す。取り終わっている (前取り) ときは、その日の扱いを先に決めてもらう

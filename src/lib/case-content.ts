@@ -12,6 +12,8 @@ export interface InquiryContentEdit {
   detail: string;
   category: Inquiry["category"];
   siteAddress: string;
+  /** 見積・受注のある案件: 施工現場は受注・見積の施工場所が決めるので、この欄では直さない (画面の上の「現場住所」= setCaseSite で直す) */
+  siteLocked?: boolean;
   /** お客様が未登録のとき: 聞いたお名前・電話・住所も直せる */
   contact?: { name: string; phone: string; address: string };
   /** 登録済みのお客様の情報を直す画面 */
@@ -30,7 +32,8 @@ export type ContentEdit = InquiryContentEdit | OrderContentEdit;
 
 export function inquiryContentEdit(db: Database, user: User, inq: Inquiry): InquiryContentEdit | undefined {
   if (inq.deleted || !canEditCaseStore(user, inq.storeId) || inquiryAccessInfo(db, user, inq).access !== "edit") return undefined;
-  const order = caseChainOf(db, inq.id)?.order;
+  const chain = caseChainOf(db, inq.id);
+  const order = chain?.order;
   if (order && completedCaseLock(db, user, order).locked) return undefined;
   const customer = inq.customerId ? db.customers.find((c) => c.id === inq.customerId) : undefined;
   return {
@@ -41,6 +44,7 @@ export function inquiryContentEdit(db: Database, user: User, inq: Inquiry): Inqu
     detail: inq.detail ?? "",
     category: inq.category,
     siteAddress: inq.siteAddress ?? "",
+    ...(chain?.quote || chain?.order ? { siteLocked: true } : {}),
     contact: inq.customerId ? undefined : { name: inq.contactName, phone: inq.contactPhone ?? inq.intake?.phone ?? "", address: inq.intake?.address ?? "" },
     customerId: customer && canEditCaseStore(user, customer.storeId) ? customer.id : undefined,
   };

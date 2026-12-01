@@ -190,7 +190,7 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
                 <input type="hidden" name="returnTo" value={returnTo} />
                 <div className="grid grid-cols-2 gap-2">
                   <Field label="日付"><Input type="date" name="date" defaultValue={`${month}-01`} required /></Field>
-                  <Field label="金額"><Input type="number" name="amount" min={1} required /></Field>
+                  <Field label="金額"><Input type="number" name="amount" min={0} required /></Field>
                 </div>
                 <Field label="摘要"><Input name="description" defaultValue="帳簿の開始時の手元現金" /></Field>
                 <Button type="submit" size="sm" variant="secondary">繰越を登録</Button>

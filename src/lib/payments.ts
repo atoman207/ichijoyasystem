@@ -2,7 +2,7 @@ import "server-only";
 import type { Database, Invoice, Payment, PaymentMethod, PaymentVoucher } from "@/lib/db/types";
 import { addAudit, newId, nowIso } from "@/lib/db/store";
 import { PAYMENT_METHOD_LABEL } from "@/lib/constants";
-import { postCash } from "@/lib/cashbook";
+import { bookStartOf, inBook, postCash } from "@/lib/cashbook";
 import { allocatePaid, invoiceOrderIds, isBatchInvoice, settleInvoiceOrders } from "@/lib/billing";
 import { awaitsDeposit, awaitsSettlement } from "@/lib/payment-status";
 
@@ -115,7 +115,10 @@ export function voidPayment(db: Database, userId: string, paymentId: string, rea
   // 現金出納帳: 記帳した行があれば逆の行で打ち消す (同じ入金から 2 回は打ち消さない)
   const posted = db.cashEntries.find((c) => c.source === "payment" && c.sourceId === p.id);
   if (posted && !db.cashEntries.some((c) => c.source === "payment_void" && c.sourceId === p.id)) {
-    postCash(db, { storeId: posted.storeId, date, direction: "out", amount: posted.amount, account: "入金の取消し", counterparty: posted.counterparty, description: `${inv.number} の入金 (${posted.date} 記帳) を取消し: ${reason}`.slice(0, 200), source: "payment_void", sourceId: p.id, userId });
+    // 繰越 (帳簿の起点) より前の記帳は繰越の額に入っていて残高に数えない。打ち消しの行も同じ日付にして帳簿の外に置く
+    // (今日の日付にすると、元の行は数えずに打ち消しだけを数え、残高が足りなくなっていた)
+    const voidOn = inBook(posted, bookStartOf(db.cashEntries, posted.storeId)) ? date : posted.date;
+    postCash(db, { storeId: posted.storeId, date: voidOn, direction: "out", amount: posted.amount, account: "入金の取消し", counterparty: posted.counterparty, description: `${inv.number} の入金 (${posted.date} 記帳) を取消し: ${reason}`.slice(0, 200), source: "payment_void", sourceId: p.id, userId });
   }
   db.payments.splice(idx, 1);
   inv.paidAmount = Math.max(0, inv.paidAmount - p.amount);

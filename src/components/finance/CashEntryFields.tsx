@@ -59,7 +59,7 @@ export function CashEntryFields({
         </label>
         <label className="block">
           <span className="label">金額</span>
-          <input type="number" name="amount" min={1} defaultValue={values?.amount} required className="field" />
+          <input type="number" name="amount" min={opening ? 0 : 1} defaultValue={values?.amount} required className="field" />
         </label>
       </div>
       {!opening && (

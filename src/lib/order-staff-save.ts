@@ -12,6 +12,17 @@ import { fail, str } from "@/lib/actions/guards";
  */
 
 /**
+ * フォームで選べる社員: 有効な社員 + この受注にすでに記録した社員 (あとで退職・無効になった社員も、記録のまま保存・売上確定できる。
+ * 画面は「今の担当 (選択肢にない人)」として選んだまま送るので、有効な社員だけにすると黙って外す・「配った人を選んで」と断っていた)
+ */
+export function staffIdsForOrder(db: Pick<Database, "users">, o: Pick<Order, "posting" | "workStaff">): Set<string> {
+  const ids = new Set(db.users.filter((u) => u.active).map((u) => u.id));
+  for (const e of o.posting?.entries ?? []) ids.add(e.userId);
+  for (const r of WORK_ROLES) for (const id of o.workStaff?.[r] ?? []) ids.add(id);
+  return ids;
+}
+
+/**
  * 作業の担当 (実績) を受注に保存する (mutate の中)。施工完了・売上確定の後なら確かめた日時を残す (confirmed)。
  * 案件にひも付いたアンケート (はがき) の ②③ の担当もこの値にそろえる (移行したはがきは変えない)。変わった役割の数を返す
  */
@@ -76,7 +87,7 @@ export function applyPosting(db: Database, user: User, o: Order, next: OrderPost
  * (お客様のご要望 2026-11-27「■3」。src/lib/sales-ready.ts)。ポスティングは個人のお客様の案件だけ (法人の案件は送られても保存しない)
  */
 export function applyStaffAndPosting(db: Database, user: User, o: Order, fd: FormData, back: string, opts: { require: boolean; confirm: boolean; note?: string }) {
-  const active = new Set(db.users.filter((u) => u.active).map((u) => u.id));
+  const active = staffIdsForOrder(db, o);
   if (str(fd, "workStaffSent") === "1") {
     const base = workStaffFromForm(fd, active);
     const next = { ...base, none: workStaffNoneFromForm(fd).filter((r) => !base[r].length) };

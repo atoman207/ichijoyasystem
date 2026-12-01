@@ -413,8 +413,10 @@ export function eventLocationMode(db: Database, e: ScheduleEvent, idx = mapIndex
   const ref = idx.refs.get(`event:${e.id}`);
   // 地区だけの場所 (場所を選んで結び付けたものを除く) は、案件・お客様の番地までの住所の地区なら合わせる
   if (base && !(ref?.mode === "custom" && ref.locationId) && eventAreaOfBase(e, base)) return "follow";
-  // この予定だけの場所として入れた文字が案件の場所と同じなら、案件の場所 (問い合わせの現場住所を予定に写していたころの予定を含む)
-  if (base && ref?.mode === "custom" && !ref.locationId && e.location?.trim() && sameAddressText(e.location, base.addressText)) return "follow";
+  // この予定だけの場所として入れた文字が案件の現場と同じなら、案件の場所 (問い合わせの現場住所を予定に写していたころの予定を含む)。
+  // 案件の場所がお客様の住所 (現場の登録なし) のときは除く: 事務所での鍵の受け取りなど、お客様の住所を選んで残した予定が、
+  // あとで現場住所を登録したときに現場へ動いていた
+  if (base && base.role !== "customer" && !base.sameAsCustomer && ref?.mode === "custom" && !ref.locationId && e.location?.trim() && sameAddressText(e.location, base.addressText)) return "follow";
   if (ref?.mode === "follow" || ref?.mode === "custom") return base ? ref.mode : "custom";
   if (!base) return "custom";
   if (!e.location?.trim()) return "follow";

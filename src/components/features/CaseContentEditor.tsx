@@ -25,7 +25,7 @@ export function CaseContentEditor({ edit, returnTo, open }: { edit: ContentEdit;
           <>
             <div className="grid grid-cols-1 gap-2 @xl:grid-cols-[minmax(0,1fr)_10rem]">
               <Field label="要件 (要約)" required>
-                <Input name="summary" defaultValue={edit.summary} required maxLength={100} />
+                <Input name="summary" defaultValue={edit.summary} required maxLength={200} />
               </Field>
               <Field label="種別">
                 <Select name="category" defaultValue={edit.category}>
@@ -40,9 +40,13 @@ export function CaseContentEditor({ edit, returnTo, open }: { edit: ContentEdit;
             <Field label="内容">
               <Textarea name="detail" defaultValue={edit.detail} rows={Math.min(14, Math.max(5, edit.detail.split("\n").length + 1))} />
             </Field>
-            <Field label="施工現場の住所 (依頼主の住所と違うとき)" hint="町名から書いても、市・郡を補って保存します">
-              <Input name="siteAddress" defaultValue={edit.siteAddress} />
-            </Field>
+            {edit.siteLocked ? (
+              <p className="text-xs text-ink-3">見積・受注のある案件の施工現場の住所は、画面の上の「現場住所を登録」「現場住所を変更」のボタンで直します (見積・受注・予定表の場所もそろいます)。</p>
+            ) : (
+              <Field label="施工現場の住所 (依頼主の住所と違うとき)" hint="町名から書いても、市・郡を補って保存します">
+                <Input name="siteAddress" defaultValue={edit.siteAddress} />
+              </Field>
+            )}
             {edit.contact && (
               <div className="grid grid-cols-1 gap-2 @xl:grid-cols-3">
                 <Field label="お名前">

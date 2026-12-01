@@ -241,7 +241,8 @@ function importCustomers(db: Database, user: User, body: string[][], idx: Record
       if (!c) return add({ row, status: "error", label, message: `顧客コード ${code} の顧客が見つかりません (新規に登録する行は顧客コードを空欄にしてください)。` });
       const next: Partial<Customer> = {};
       for (const f of CUSTOMER_FIELDS) {
-        const v = get(f);
+        // 住所は新規の行と同じく市・郡から (県外は県名から) の書き方にそろえてから比べる (古い CSV で整えた住所を戻さない)
+        const v = f === "address" && get(f) ? addressForSave(db, get(f), { storeId: c.storeId, postalCode: get("postalCode") || c.postalCode }) : get(f);
         const cur = (c[f] ?? "") as string;
         if (!v || v === cur) continue;
         if (opts.mode === "fill" && cur) continue;

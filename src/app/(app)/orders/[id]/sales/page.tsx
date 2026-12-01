@@ -26,6 +26,7 @@ import { SalesLinesEditor } from "@/components/orders/SalesLinesEditor";
 import { DocTitleInput } from "@/components/features/DocTitleInput";
 import { invoiceTitleOf } from "@/lib/doc-title-sync";
 import { activeReceipts } from "@/lib/receipts";
+import { isSitePath } from "@/lib/site-path";
 
 export const metadata: Metadata = { title: "売上確定・請求書発行" };
 
@@ -43,7 +44,7 @@ export default async function SalesClosePage({ params, searchParams }: { params:
   if (!o) notFound();
   const info = orderAccessInfo(db, user, o);
   if (info.access === "none") redirect(`/orders?err=${encodeURIComponent("この案件を見る権限がありません。")}`);
-  const returnTo = sp.returnTo && sp.returnTo.startsWith("/") && !sp.returnTo.startsWith("//") ? sp.returnTo : undefined;
+  const returnTo = isSitePath(sp.returnTo) ? sp.returnTo : undefined;
   const back = returnTo ?? `/orders/${o.id}`;
   const self = `/orders/${o.id}/sales${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ""}`;
   const customer = db.customers.find((c) => c.id === o.customerId);

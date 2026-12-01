@@ -6,8 +6,9 @@
  * - ログイン済みの人がブックマーク・アドレスバー・ほかのアプリのリンクから / を開いたときも予定表 (`opensHomeFromOutside`)
  * - ホーム (/ = ダッシュボード) はメニューの「ホーム」・ロゴからこれまでどおり開く (画面の中の移動は文書の読み込みではない)。
  *   ホームで読み込み直したとき・システムの中のリンクを新しいタブで開いたときもホームのまま
- * import なし (proxy.ts・session.ts・テストで共通)
+ * import は site-path.ts だけ (proxy.ts・session.ts・テストで共通)
  */
+import { isSitePath } from "./site-path";
 
 /** 最初の画面 = 予定表 (表示の店舗・週は予定表の初期表示 schedule-default.ts のまま) */
 export const LANDING_PATH = "/schedule";
@@ -18,7 +19,8 @@ export const LANDING_PATH = "/schedule";
  */
 export function nextAfterLogin(next: string | undefined | null): string {
   const v = String(next ?? "");
-  if (!v.startsWith("/") || v.startsWith("//") || v.startsWith("/\\") || /[\r\n]/.test(v) || v.startsWith("/login")) return LANDING_PATH;
+  // 制御文字 (タブ・改行など)・\ も拒否 (src/lib/site-path.ts。「/<タブ>/evil.example」はブラウザーが //evil.example と読む)
+  if (!isSitePath(v) || v.startsWith("/login")) return LANDING_PATH;
   if (v === "/") return LANDING_PATH;
   return v;
 }

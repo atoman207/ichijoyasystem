@@ -207,8 +207,10 @@ export interface FollowingEvent {
 export function caseSiteEvents(db: Database, ids: (string | undefined)[]): FollowingEvent[] {
   const set = new Set(ids.filter((x): x is string => Boolean(x)));
   if (!set.size) return [];
+  // 過去の予定は変えない (その日に行った場所の記録。refreshFollowingEvents と同じ)
+  const today = todayKey();
   return db.schedule
-    .filter((e) => e.source !== "order" && [e.orderId, e.quoteId, e.inquiryId].some((id) => id && set.has(id)) && eventLocationMode(db, e) === "follow")
+    .filter((e) => e.date >= today && e.source !== "order" && [e.orderId, e.quoteId, e.inquiryId].some((id) => id && set.has(id)) && eventLocationMode(db, e) === "follow")
     .map((event) => ({ event, base: basePlaceOfEvent(db, event)?.addressText ?? "" }));
 }
 

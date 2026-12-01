@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { addAudit, mutate, newId, nextNumber, nowIso } from "@/lib/db/store";
 import type { Order, PaymentMethod, Quote, SiteInfo } from "@/lib/db/types";
 import { syncHandoverMemo } from "@/lib/db/schedule";
-import { approverRole, canManageFinance, isManagerOrAbove } from "@/lib/auth/permissions";
+import { approverRole, canManageFinance, canSettlePayments, isManagerOrAbove } from "@/lib/auth/permissions";
 import { applyCaseDelete, caseChangeRule, caseDeletePlan, pendingCaseDelete } from "@/lib/case-delete";
 import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { PAYMENT_METHOD_LABEL } from "@/lib/constants";
@@ -15,6 +15,7 @@ import { SITE_FIELDS, SITE_PANEL_KEYS, siteInfoFromForm, siteInfoLines, toSiteIn
 import { caseSiteInfo, caseSiteRecords, siteTarget } from "@/lib/case-panel";
 import { PLANNED_PAYMENT_LABEL, caseIndex, orderCase } from "@/lib/case-status";
 import { postCash } from "@/lib/cashbook";
+import { awaitsSettlement } from "@/lib/payment-status";
 import { completedCaseLock, completedLockMessage, quoteCompletedLock } from "@/lib/case-access";
 import { assertCaseStore, assertStore, choice, fail, numField, requireActionUser, safeReturn, str, withMsg } from "./guards";
 import { isBatchInvoice } from "@/lib/billing";
@@ -319,8 +320,13 @@ export async function settlePayment(paymentId: string, formData: FormData) {
     const inv = db.invoices.find((i) => i.id === p.invoiceId);
     if (!inv) fail(back, "請求書が見つかりません。");
     assertStore(user, inv.storeId, back);
+    // まとめての消込 (finance の settlePaymentsBulk) と同じ: 決済会社・商品券の入金の確認は店長・本部・管理者
+    if (!canSettlePayments(user, inv.storeId)) fail(back, "決済会社からの入金・商品券の換金の確認は、店長・本部・管理者が行います。");
     if (p.settledOn) fail(back, "すでに入金を確認しています。");
-    p.settledOn = str(formData, "settledOn") || toDateKey(new Date());
+    if (!awaitsSettlement(p)) fail(back, "この入金は、決済会社からの入金・換金を待つ入金ではありません。");
+    const on = str(formData, "settledOn");
+    if (on && !/^\d{4}-\d{2}-\d{2}$/.test(on)) fail(back, "入金を確認した日を正しく入れてください。");
+    p.settledOn = on || toDateKey(new Date());
     voucher = p.method === "voucher";
     addAudit(db, { userId: user.id, action: "update", entity: "payment", entityId: inv.id, entityLabel: inv.number, summary: `${voucher ? "商品券の換金" : `${PAYMENT_METHOD_LABEL[p.method]} の入金`}を確認 (¥${p.amount.toLocaleString("ja-JP")} / ${p.settledOn})`, storeId: inv.storeId });
   });

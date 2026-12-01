@@ -13,13 +13,14 @@ import { SCHEDULE_KIND, SCHEDULE_KINDS } from "@/lib/constants";
 import { Flash, PageHeader } from "@/components/ui";
 import { EventForm } from "@/components/schedule/EventForm";
 import { formCases, formCustomers, formStores, formUsers, toFormCase } from "@/components/schedule/form-data";
+import { isSitePath } from "@/lib/site-path";
 
 export const metadata: Metadata = { title: "予定を追加" };
 
 type SP = Record<string, string | undefined>;
 
 function safePath(p?: string): string | undefined {
-  return p && p.startsWith("/") && !p.startsWith("//") && !p.includes("\\") ? p : undefined;
+  return isSitePath(p) ? p : undefined;
 }
 
 export default async function NewEventPage({ searchParams }: { searchParams: Promise<SP> }) {

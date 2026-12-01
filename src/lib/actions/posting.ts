@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { mutate, nowIso } from "@/lib/db/store";
 import { completedCaseLock, completedLockMessage } from "@/lib/case-access";
 import { postingFromForm, postingLabel, postingNeeded } from "@/lib/sales-ready";
-import { applyPosting } from "@/lib/order-staff-save";
+import { applyPosting, staffIdsForOrder } from "@/lib/order-staff-save";
 import { assertCaseStore, fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
 
 /**
@@ -28,7 +28,7 @@ export async function saveOrderPosting(orderId: string, formData: FormData) {
     const lock = completedCaseLock(db, user, o);
     if (lock.locked) fail(ret, completedLockMessage(lock.reason));
     if (!postingNeeded(db, o)) fail(ret, "法人のお客様の案件はポスティングを入力しません。");
-    const active = new Set(db.users.filter((u) => u.active).map((u) => u.id));
+    const active = staffIdsForOrder(db, o);
     const pr = postingFromForm(formData, active, user.id, nowIso());
     if (pr.error) fail(ret, pr.error);
     if (!pr.posting) fail(ret, "ポスティングの枚数を入力するか「配れてない」を選んでください。");

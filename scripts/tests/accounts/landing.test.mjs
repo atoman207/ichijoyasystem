@@ -37,6 +37,25 @@ eq(L.nextAfterLogin("https://evil.example/"), "/schedule", "外のサイト (htt
 eq(L.nextAfterLogin("/login"), "/schedule", "ログインに戻さない");
 eq(L.nextAfterLogin("/login?next=/x"), "/schedule", "ログインに戻さない (検索の文字つき)");
 eq(L.nextAfterLogin("/x\r\nSet-Cookie: a=b"), "/schedule", "改行");
+// 2026-12-02 の点検: ブラウザーはタブ・改行を消し、\ を / として読むので、途中のタブ・\ でも外のサイトになる
+eq(L.nextAfterLogin("/\t/evil.example"), "/schedule", "外のサイト (/<タブ>/)");
+eq(L.nextAfterLogin("/%09/evil.example".replace("%09", "\t")), "/schedule", "外のサイト (%09 を読んだ形)");
+eq(L.nextAfterLogin("/\x00/evil.example"), "/schedule", "制御文字");
+{
+  const SP = await jiti.import(path.join(root, "src/lib/site-path.ts"));
+  const ML = await jiti.import(path.join(root, "src/lib/msg-link.ts"));
+  eq(SP.isSitePath("/schedule?view=week&date=2026-12-02&store=koshi#x"), true, "同じサイトの場所 (検索の文字・#)");
+  for (const bad of ["//evil", "/\\evil", "/\t/evil", "/\n/evil", "https://evil", "evil", "", undefined]) eq(SP.isSitePath(bad), false, `同じサイトの場所でない: ${JSON.stringify(bad)}`);
+  eq(ML.splitMsgLink("保存しました [[予定表で確認]](/\\evil.example)").link, undefined, "知らせのボタンは外のサイトにしない (\\)");
+  eq(ML.splitMsgLink("保存しました [[予定表で確認]](/schedule?view=week)").link?.href, "/schedule?view=week", "知らせのボタン (同じサイト)");
+  // 戻り先を確かめるところは、すべて同じ判定 (isSitePath) を使う
+  const uses = ["src/lib/actions/guards.ts", "src/lib/landing.ts", "src/lib/msg-link.ts", "src/lib/actions/schedule.ts", "src/app/(app)/schedule/new/page.tsx", "src/app/(app)/notices/[id]/open/route.ts"];
+  for (const f of uses) ok(fs.readFileSync(path.join(root, f), "utf8").includes("isSitePath("), `${f} は isSitePath で確かめる`);
+  const loose = [];
+  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (/\.(ts|tsx)$/.test(e.name) && /returnTo\.startsWith\("\/"\) && !sp\.returnTo\.startsWith\("\/\/"\)/.test(fs.readFileSync(p, "utf8"))) loose.push(path.relative(root, p)); } };
+  walk(path.join(root, "src"));
+  eq(loose.join(", "), "", "returnTo を // だけで確かめている画面がない");
+}
 
 console.log("3. ログイン済みで / を開いたとき");
 const H = (o) => ({ get: (k) => o[k.toLowerCase()] ?? null });

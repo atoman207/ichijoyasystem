@@ -12,8 +12,8 @@ export const dynamic = "force-dynamic";
 
 /**
  * 帳票 (見積書・納品書・請求書・領収書・まとめて印刷) をシステムの画面の中で見る (お客様のご要望 2026-11-26
- * 「スマートフォンで PDF を開いたあと元の画面に簡単に戻れるように」)。スマートフォン・タブレット・ホーム画面のアプリでは、帳票のボタンがこの画面を開く
- * (src/components/features/PdfLink.tsx)。上と下に「元の画面に戻る」。印刷・保存は「PDF を開く」(ホーム画面のアプリでは隠す: 戻れなくなるため)
+ * 「スマートフォンで PDF を開いたあと元の画面に簡単に戻れるように」)。スマートフォン・タブレットでは、帳票のボタンがこの画面を開く
+ * (src/components/features/PdfLink.tsx)。上と下に「元の画面に戻る」。印刷・保存は「PDF を開く」(スマートフォン・タブレットのホーム画面のアプリでは隠す: 戻れなくなるため。パソコンはアプリでも出す)
  */
 export default async function DocViewPage({ searchParams }: { searchParams: Promise<{ src?: string; returnTo?: string }> }) {
   const sp = await searchParams;
@@ -53,7 +53,7 @@ export default async function DocViewPage({ searchParams }: { searchParams: Prom
           <Card>
             <div className="space-y-5" data-testid="doc-view">
               {Array.from({ length: pages }, (_, i) => i + 1).map((p) => (
-                <MapPageImage key={p} src={`/api/pdf/view-page?src=${encodeURIComponent(src)}&p=${p}`} pdfSrc={src} alt={`${r.entry.fileName} (${p} ページ)`} page={p} pages={pages} failNote="帳票を画像にできなかったため、PDF を表示しています。" />
+                <MapPageImage key={p} src={`/api/pdf/view-page?src=${encodeURIComponent(src)}&p=${p}`} pdfSrc={src} alt={`${r.entry.fileName} (${p} ページ)`} page={p} pages={pages} noun="帳票" failNote="帳票を画像にできなかったため、PDF を表示しています。" />
               ))}
               {r.entry.pages > MAX_VIEW_PAGES && <p className="text-xs text-ink-3">{MAX_VIEW_PAGES} ページまで表示しています。残りは「PDF を開く」で見てください。</p>}
             </div>

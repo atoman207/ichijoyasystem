@@ -336,7 +336,11 @@ export function planLeaveImport(db: Pick<Database, "users" | "stores" | "setting
       if (hit) {
         hit.v.carry = c.v.paid ?? "0";
         hit.raw = `${hit.raw} / 繰越分の表 ${c.line} 行目: ${c.raw}`.slice(0, 200);
-      } else inputs.push({ ...c, year: true, v: { ...c.v, current: "0", carry: c.v.paid ?? "0", paid: undefined }, raw: `繰越分の表: ${c.raw}` });
+      } else {
+        // 時点は当年度分の表の期間の終わり (繰越分の表の期間のままだと時点が 1 年早くなり、繰越分がその時点で時効になっていた)
+        const curIx = [...role].find(([, r]) => r === "current")?.[0];
+        inputs.push({ ...c, period: curIx !== undefined ? periods[curIx] : c.period, year: true, v: { ...c.v, current: "0", carry: c.v.paid ?? "0", paid: undefined }, raw: `繰越分の表: ${c.raw}` });
+      }
     }
   }
   // 当年度分の表にだけいる社員 (入社して 1 年たたない社員など) は繰越分 0 日

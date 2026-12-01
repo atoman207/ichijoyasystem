@@ -12,7 +12,7 @@ import { canEditLocation, canEditMapDocument, canEditRecordMap, canViewLocation,
 import { fmtCoord, inJapan, parseCoordinates, validPlaceId } from "@/lib/maps/google";
 import { geocode, requestResidentialMap } from "@/lib/maps/providers";
 import { basePlaceOfEvent, mapIndex, placeOf, touchMapIndex } from "@/lib/maps/resolve";
-import { docLabel, ensureLocation, linkDocument, mapTablesMissing, propagateOrderSite, setRef, unlinkDocument } from "@/lib/maps/store";
+import { caseSiteEvents, docLabel, ensureLocation, linkDocument, mapTablesMissing, propagateOrderSite, refreshSiteEvents, setRef, unlinkDocument } from "@/lib/maps/store";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
 import { isMapUsePurpose } from "@/lib/maps/purpose";
 
@@ -304,12 +304,13 @@ export async function applyCustomerAddressToSite(orderId: string, formData: Form
     const c = db.customers.find((x) => x.id === o.customerId);
     if (!c?.address) fail(back, "お客様の住所が登録されていません。");
     const prev = o.siteAddress;
+    const siteEvents = caseSiteEvents(db, [o.quoteId, db.quotes.find((q) => q.id === o.quoteId)?.inquiryId]);
     o.siteAddress = c.address;
     o.updatedAt = nowIso();
     o.progressNotes.push({ id: `pn_${Date.now()}`, at: nowIso(), userId: user.id, kind: "change", body: `施工場所をお客様の住所に変更: ${prev || "(なし)"} → ${c.address}` });
     if (db.schedule.some((e) => e.orderId === o.id && e.source === "order")) syncOrderEvent(db, o, user.id);
     addAudit(db, { userId: user.id, action: "update", entity: "order", entityId: o.id, entityLabel: o.number, summary: "施工場所をお客様の住所に変更", storeId: o.storeId, changes: [{ field: "siteAddress", before: prev, after: o.siteAddress }] });
-    n = propagateOrderSite(db, user, o, prev);
+    n = propagateOrderSite(db, user, o, prev) + refreshSiteEvents(db, user, siteEvents);
   });
   revalidatePath("/", "layout");
   redirect(withMsg(back, `施工場所をお客様の住所にしました。${n ? `今後の予定 ${n} 件の場所も合わせました。` : ""}`));

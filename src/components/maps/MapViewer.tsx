@@ -15,7 +15,7 @@ import { buttonClass } from "@/components/ui";
 
 const SCALES = [1, 1.5, 2, 3, 4];
 
-export function MapPageImage({ src, pdfSrc, alt, page, pages, failNote }: { src: string; pdfSrc: string; alt: string; page: number; pages: number; failNote?: string }) {
+export function MapPageImage({ src, pdfSrc, alt, page, pages, failNote, noun = "地図" }: { src: string; pdfSrc: string; alt: string; page: number; pages: number; failNote?: string; /** 画面の文に出す名前 (帳票の画面は「帳票」) */ noun?: string }) {
   const [scale, setScale] = useState(1);
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -74,7 +74,7 @@ export function MapPageImage({ src, pdfSrc, alt, page, pages, failNote }: { src:
         )}
       </div>
       <div ref={box} className={`relative rounded-lg border border-line bg-white ${scale === 1 ? "" : "max-h-[78vh] overflow-auto overscroll-contain"}`}>
-        {!loaded && <div className="flex h-48 items-center justify-center text-xs text-ink-3">地図を読み込んでいます…</div>}
+        {!loaded && <div className="flex h-48 items-center justify-center text-xs text-ink-3">{noun}を読み込んでいます…</div>}
         {/* eslint-disable-next-line @next/next/no-img-element -- 権限を確かめて返す画像 (/api/maps/documents/<ID>/page) */}
         <img
           src={src}
@@ -86,7 +86,7 @@ export function MapPageImage({ src, pdfSrc, alt, page, pages, failNote }: { src:
           className={`block h-auto ${scale === 1 ? "w-full cursor-zoom-in" : "cursor-zoom-out"} ${loaded ? "" : "absolute h-px w-px opacity-0"}`}
         />
       </div>
-      <figcaption className="text-[11px] text-ink-3">地図を押すと拡大します (押した場所が中央)。もう一度押すと元の大きさに戻ります。{scale !== 1 ? "拡大中は指・マウスで動かせます。" : ""}</figcaption>
+      <figcaption className="text-[11px] text-ink-3">{noun}を押すと拡大します (押した場所が中央)。もう一度押すと元の大きさに戻ります。{scale !== 1 ? "拡大中は指・マウスで動かせます。" : ""}</figcaption>
     </figure>
   );
 }

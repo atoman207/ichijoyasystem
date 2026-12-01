@@ -43,5 +43,6 @@ export function missingBasics(c: Pick<Customer, "name" | "address" | "phone" | "
 export function isFillingBlank(field: string, before: unknown): boolean {
   if (field === "name") return isUnknownName(typeof before === "string" ? before : "");
   if (field === "type") return false;
-  return before === undefined || before === null || (typeof before === "string" && !before.trim());
+  // 空の一覧 (ほかの電話番号がまだない) への追加も追記
+  return before === undefined || before === null || (typeof before === "string" && !before.trim()) || (Array.isArray(before) && before.length === 0);
 }
