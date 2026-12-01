@@ -4,6 +4,7 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { syncDb } from "@/lib/db/store";
 import type { User } from "@/lib/db/types";
+import { nextAfterLogin } from "@/lib/landing";
 
 /**
  * セッション管理
@@ -102,9 +103,10 @@ export async function clearSessionCookie() {
   store.delete(SESSION_COOKIE);
 }
 
-/** ログイン後の移動先。同じサイト内のパスだけを許可する (//example.com などの外部 URL は拒否) */
+/**
+ * ログイン後の移動先。同じサイト内のパスだけを許可する (//example.com などの外部 URL は拒否)。
+ * 指定がない・/ (ホーム)・使えない値は最初の画面 = 予定表 (src/lib/landing.ts の LANDING_PATH)
+ */
 export function safeNext(next: string | undefined | null): string {
-  const v = String(next ?? "");
-  if (!v.startsWith("/") || v.startsWith("//") || v.startsWith("/\\") || /[\r\n]/.test(v) || v.startsWith("/login")) return "/";
-  return v;
+  return nextAfterLogin(next);
 }

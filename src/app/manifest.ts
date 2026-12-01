@@ -17,7 +17,7 @@ export default function manifest(): MetadataRoute.Manifest {
     description: "株式会社一畳屋 社内の業務システム (顧客・問い合わせ・見積・受注・施工・請求・承認)",
     lang: "ja",
     dir: "ltr",
-    // ログインの画面から開く: ログイン済みならそのまま / (ダッシュボード) へ移り、未ログインならログインの欄が出る
+    // ログインの画面から開く: ログイン済みならそのまま最初の画面 (予定表。src/lib/landing.ts) へ移り、未ログインならログインの欄が出る
     // (/ のままだと、未ログインのときは公開ホーム /home に回される)
     start_url: "/login",
     scope: "/",

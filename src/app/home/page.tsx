@@ -40,6 +40,7 @@ import {
 import { redirect } from "next/navigation";
 import { syncDb } from "@/lib/db/store";
 import { getSessionUser } from "@/lib/auth/session";
+import { LANDING_PATH } from "@/lib/landing";
 import { ROLE_DESCRIPTION, ROLE_LABEL } from "@/lib/constants";
 import type { Role } from "@/lib/db/types";
 import { PublicShell } from "@/components/brand/PublicShell";
@@ -164,9 +165,9 @@ const STORE_PHOTO: Record<string, string> = {
   hq: "/brand/stores/hq.webp",
 };
 
-/** ログイン前の公開ホーム。ログインは /login、業務画面はログイン後の / */
+/** ログイン前の公開ホーム。ログインは /login、ログイン済みなら最初の画面 (予定表。src/lib/landing.ts) へ */
 export default async function HomePage() {
-  if (await getSessionUser()) redirect("/");
+  if (await getSessionUser()) redirect(LANDING_PATH);
   const db = await syncDb();
   const shops = db.stores.filter((s) => s.kind === "store");
   const hq = db.stores.find((s) => s.kind === "hq");

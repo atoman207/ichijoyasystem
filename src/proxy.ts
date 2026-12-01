@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import { LANDING_PATH, opensHomeFromOutside } from "@/lib/landing";
 
 /**
  * 認証ガード (楽観的チェック)
@@ -40,6 +41,12 @@ export function proxy(request: NextRequest) {
     const url = new URL("/login", request.url);
     url.searchParams.set("next", pathname);
     return NextResponse.redirect(url);
+  }
+  // ログイン済みでブックマーク・アドレスバーなどから / を開いたら、最初の画面 = 予定表へ (src/lib/landing.ts)。
+  // メニューの「ホーム」・ロゴ (画面の中の移動)・ホームでの読み込み直しはホームのまま。
+  // 同じホストへの転送は Next.js が相対パスの Location に直す (上の /home・/login と同じ)
+  if (pathname === "/" && !request.nextUrl.search && opensHomeFromOutside(request.headers)) {
+    return NextResponse.redirect(new URL(LANDING_PATH, request.url));
   }
   return NextResponse.next();
 }

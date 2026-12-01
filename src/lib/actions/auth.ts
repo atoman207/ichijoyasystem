@@ -15,6 +15,7 @@ import type { Role, StoreId, User } from "@/lib/db/types";
 import crypto from "node:crypto";
 import { fail, isKeyOf, requireActionUser, str, withMsg } from "./guards";
 import { kanaForSave } from "@/lib/kana";
+import { LANDING_PATH } from "@/lib/landing";
 
 export interface LoginState {
   error?: string;
@@ -47,7 +48,7 @@ function recordFailure(key: string, now = Date.now()) {
 export async function login(_prev: LoginState, formData: FormData): Promise<LoginState> {
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
   const password = String(formData.get("password") ?? "");
-  const next = safeNext(String(formData.get("next") ?? "/"));
+  const next = safeNext(String(formData.get("next") ?? ""));
   const min = lockedMinutes(email);
   if (min) {
     return { error: `ログインの失敗が続いたため、一時的にロックしています。${min} 分ほどしてから再度お試しください。` };
@@ -96,7 +97,7 @@ export async function reviewLogin(accountId: string) {
     addAudit(d, { userId: u.id, action: "login", entity: "session", entityId: u.id, entityLabel: u.name, summary: "確認用リンクからログイン" });
   });
   await setSessionCookie(user!);
-  redirect("/");
+  redirect(LANDING_PATH);
 }
 
 export async function logout() {

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { syncDb } from "@/lib/db/store";
 import { getSessionUser } from "@/lib/auth/session";
+import { LANDING_PATH } from "@/lib/landing";
 import { PublicShell } from "@/components/brand/PublicShell";
 import { SignupForm } from "@/components/features/SignupForm";
 import { UserPlus } from "lucide-react";
@@ -12,7 +13,7 @@ export const dynamic = "force-dynamic";
 
 /** 社員の新規登録 (申請)。管理者が承認するまでログインできない */
 export default async function SignupPage() {
-  if (await getSessionUser()) redirect("/");
+  if (await getSessionUser()) redirect(LANDING_PATH);
   const db = await syncDb();
   const stores = db.stores.map((s) => ({ id: s.id, name: s.name, color: s.color }));
   return (
