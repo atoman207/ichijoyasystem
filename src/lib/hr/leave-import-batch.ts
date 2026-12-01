@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { putObject, readObject, removeObjects } from "@/lib/storage";
 import { decodeCsv, parseCsv } from "@/lib/csv";
 import { readXlsx } from "@/lib/xlsx";
-import type { ImportTable } from "./leave-import";
+import type { BalanceEdit, ImportTable } from "./leave-import";
 
 /** 勤怠のデータの取込の、読み込んだ表の一時保存 (確認の画面 → 取り込む。storage.ts の imports/leave/)。取り込むか、やめると消す */
 
@@ -15,6 +15,8 @@ export interface LeaveBatch {
   by: string;
   at: string;
   tables: ImportTable[];
+  /** 確認の画面で直した行 (balanceRowKey → 直した内容) */
+  edits?: Record<string, BalanceEdit>;
 }
 
 /** ファイル (CSV・TSV・xlsx) を表にする。xlsx はシートごと */
@@ -60,10 +62,17 @@ export async function readLeaveBatch(id: string | undefined): Promise<LeaveBatch
   if (!buf) return null;
   try {
     const v = JSON.parse(buf.toString("utf8")) as LeaveBatch;
-    return v && Array.isArray(v.tables) ? v : null;
+    if (!v || !Array.isArray(v.tables)) return null;
+    return { ...v, edits: v.edits && typeof v.edits === "object" ? v.edits : {} };
   } catch {
     return null;
   }
+}
+
+/** 直した行を保存する (読み込んだファイルはそのまま) */
+export async function saveLeaveBatchEdits(batch: LeaveBatch, edits: Record<string, BalanceEdit>): Promise<void> {
+  if (!LEAVE_BATCH_RE.test(batch.id)) return;
+  await putObject(key(batch.id), Buffer.from(JSON.stringify({ ...batch, edits } satisfies LeaveBatch)));
 }
 
 export async function removeLeaveBatch(id: string): Promise<void> {

@@ -1,7 +1,8 @@
 import { canManageLeaveGrants, canManageLeaveSettings } from "@/lib/auth/permissions";
+import { fmtDate } from "@/lib/format";
 import { fmtDays, OPENING_COLUMNS } from "@/lib/hr/leave";
-import { applyLeaveImportBatch, importLeaveBalances, saveLeaveRules, uploadLeaveImport } from "@/lib/actions/leave";
-import { balancePlanText, leavePlanText, planLeaveImport } from "@/lib/hr/leave-import";
+import { applyLeaveImportBatch, editLeaveImportRow, importLeaveBalances, saveLeaveRules, uploadLeaveImport } from "@/lib/actions/leave";
+import { balancePlanText, leavePlanText, planLeaveImport, type BalancePlanRow } from "@/lib/hr/leave-import";
 import { readLeaveBatch } from "@/lib/hr/leave-import-batch";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { Badge, Button, Card, CardHeader, Field, Input, Note, Select, Textarea } from "@/components/ui";
@@ -102,13 +103,15 @@ export async function SetupTab({ ctx }: { ctx: Ctx }) {
 async function ImportCard({ ctx }: { ctx: Ctx }) {
   const { db, sp, today } = ctx;
   const batch = await readLeaveBatch(sp.imp);
-  const plan = batch ? planLeaveImport(db, batch.tables, today) : undefined;
-  const okBalances = plan?.balances.filter((b) => b.user && !b.errors.length).length ?? 0;
+  const plan = batch ? planLeaveImport(db, batch.tables, today, batch.edits) : undefined;
+  const okBalances = plan?.balances.filter((b) => b.user && !b.errors.length && !b.skipped).length ?? 0;
   const okLeaves = plan?.leaves.filter((l) => l.status === "new").length ?? 0;
-  const badCount = (plan?.balances.filter((b) => b.errors.length).length ?? 0) + (plan?.leaves.filter((l) => l.status === "error").length ?? 0);
+  const outside = plan?.balances.filter((b) => b.skipped).length ?? 0;
+  const badCount = (plan?.balances.filter((b) => b.errors.length && !b.skipped).length ?? 0) + (plan?.leaves.filter((l) => l.status === "error").length ?? 0);
+  const periods = [...new Map((plan?.balances ?? []).filter((b) => b.period).map((b) => [`${b.file}`, b])).values()];
   return (
     <Card id="import">
-      <CardHeader title="勤怠システムからの引き継ぎ (CSV・Excel)" description="入社日・有給の基準日 (付与日)・有給の残日数 (当年度分・繰越分)・振休の残日数と、切り替えのあとの承認済みの休暇を、ファイルからまとめて登録します。列の順番は自由です (見出しの言葉で見分けます)" />
+      <CardHeader title="勤怠システムからの引き継ぎ (CSV・Excel)" description="入社日・有給の基準日 (付与日)・有給の残日数 (当年度分・繰越分)・振休の残日数と、切り替えのあとの承認済みの休暇を、ファイルからまとめて登録します。列の順番は自由です (見出しの言葉で見分けます)。キャスタイムの「休暇残数」の CSV もそのまま読めます" />
       {!plan ? (
         <form action={uploadLeaveImport} className="space-y-2" encType="multipart/form-data">
           <Field label="CSV・Excel (.xlsx) のファイル (残日数の表と休暇の一覧を一緒に選べます)">
@@ -126,18 +129,34 @@ async function ImportCard({ ctx }: { ctx: Ctx }) {
       ) : (
         <div className="space-y-3" data-testid="leave-import-plan">
           <Note tone={badCount ? "warn" : "accent"}>
-            まだ登録していません。登録できる行: 残日数など {okBalances} 人・休暇 {okLeaves} 件{badCount ? `、登録できない行 ${badCount} 件 (そのまま取り込むと、登録できる行だけ登録します)` : ""}。
+            まだ登録していません。登録できる行: 残日数など {okBalances} 人・休暇 {okLeaves} 件{outside ? `、対象外 ${outside} 行` : ""}{badCount ? `、登録できない行 ${badCount} 件 (そのまま取り込むと、登録できる行だけ登録します。「直す」で入社日や内訳を入れると登録できます)` : ""}。
           </Note>
+          {periods.map((b) => (
+            <Note key={b.file}>
+              {b.file}: キャスタイムの残数 (付与日 {fmtDate(b.period!.from)}〜{fmtDate(b.period!.to)} の付与の残り)。時点は {fmtDate(b.period!.to)} (この日までの休暇は残数に入っているものとして扱います)
+            </Note>
+          ))}
           {plan.problems.map((p) => <Note key={p} tone="warn">{p}</Note>)}
           {plan.balances.length > 0 && (
             <div>
               <div className="mb-1 text-sm font-medium text-ink">入社日・基準日・残日数 ({plan.balances.length} 行)</div>
               <ul className="divide-y divide-line text-sm">
                 {plan.balances.map((b) => (
-                  <li key={`${b.file}:${b.line}`} className="py-1.5">
-                    <Badge tone={b.errors.length ? "critical" : "good"} dot={false}>{b.errors.length ? "登録できない" : "登録する"}</Badge> <span className="font-medium text-ink">{b.user?.name ?? b.raw.slice(0, 40)}</span> <span className="text-ink-2">{balancePlanText(b)}</span>
-                    {b.errors.map((e) => <div key={e} className="text-xs text-critical-ink">{b.line} 行目: {e}</div>)}
-                    {b.warnings.map((w) => <div key={w} className="text-xs text-warn-ink">{w}</div>)}
+                  <li key={`${b.file}:${b.line}`} id={`row-${encodeURIComponent(b.key)}`} className="scroll-mt-24 py-1.5">
+                    <Badge tone={b.skipped ? "neutral" : b.errors.length ? "critical" : "good"} dot={false}>{b.skipped ? "対象外" : b.errors.length ? "登録できない" : "登録する"}</Badge> <span className="font-medium text-ink">{b.user?.name ?? b.raw.slice(0, 40)}</span> <span className="text-ink-2">{b.skipped ?? balancePlanText(b)}</span>
+                    {!b.skipped && b.errors.map((e) => <div key={e} className="text-xs text-critical-ink">{b.line} 行目: {e}</div>)}
+                    {!b.skipped && b.warnings.map((w) => <div key={w} className="text-xs text-warn-ink">{w}</div>)}
+                    {b.edit && (
+                      <div className="mt-0.5 text-xs text-accent-ink">
+                        直した理由: {b.edit.reason} · 直す前: {b.edit.before} · {ctx.db.users.find((u) => u.id === b.edit!.by)?.name ?? ""}
+                        <form action={editLeaveImportRow} className="ml-2 inline">
+                          <input type="hidden" name="batch" value={batch!.id} />
+                          <input type="hidden" name="row" value={b.key} />
+                          <button type="submit" name="op" value="clear" className="text-accent hover:underline">直しを取り消す</button>
+                        </form>
+                      </div>
+                    )}
+                    {b.user && <RowEditForm b={b} batchId={batch!.id} />}
                   </li>
                 ))}
               </ul>
@@ -164,5 +183,32 @@ async function ImportCard({ ctx }: { ctx: Ctx }) {
         </div>
       )}
     </Card>
+  );
+}
+
+/** 1 行を直す (入れた項目だけ。空欄 = 読み取ったまま)。理由は必須で、取り込むと変更履歴に残る */
+function RowEditForm({ b, batchId }: { b: BalancePlanRow; batchId: string }) {
+  const o = b.opening;
+  return (
+    <details className="mt-1 text-xs" open={false}>
+      <summary className="cursor-pointer text-accent hover:underline">直す・取り込まない</summary>
+      <form action={editLeaveImportRow} className="mt-2 max-w-3xl space-y-2 rounded-lg border border-line bg-subtle/40 p-3">
+        <input type="hidden" name="batch" value={batchId} />
+        <input type="hidden" name="row" value={b.key} />
+        <p className="text-ink-3">入れた項目だけを直します (空欄は読み取ったまま)。当年度分か繰越分の片方だけを入れると、もう片方は合計との差にします。</p>
+        <div className="grid grid-cols-2 gap-2 @xl:grid-cols-5">
+          <Field label="入社日"><Input name="hired" placeholder={b.hiredOn ? b.hiredOn.replace(/-/g, "/") : "2015/4/1"} /></Field>
+          <Field label="本年基準日"><Input name="base" placeholder={o?.baseDate ? o.baseDate.replace(/-/g, "/") : "直近の付与日"} /></Field>
+          <Field label="当年度分 (日)"><Input name="current" inputMode="decimal" placeholder={o ? String(o.current) : ""} /></Field>
+          <Field label="繰越分 (日)"><Input name="carry" inputMode="decimal" placeholder={o ? String(o.carry) : ""} /></Field>
+          <Field label="振休 (日)"><Input name="comp" inputMode="decimal" placeholder={o?.comp !== undefined ? String(o.comp) : "空 = 取り込まない"} /></Field>
+        </div>
+        <label className="flex items-center gap-2 text-ink-2">
+          <input type="checkbox" name="skip" value="1" /> この行は取り込まない
+        </label>
+        <Field label="理由 (必須。変更履歴に残ります)"><Input name="reason" required placeholder="例: 出勤日数が足りず有給の付与の対象外のため 0 日" /></Field>
+        <PendingButton type="submit" className="inline-flex h-8 items-center rounded-lg bg-accent px-3 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-50">直す (まだ登録しません)</PendingButton>
+      </form>
+    </details>
   );
 }

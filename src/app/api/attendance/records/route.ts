@@ -66,7 +66,7 @@ export async function GET(req: Request) {
           [d.absent ? "欠勤" : "", d.missing ? "打刻漏れ" : "", d.pending.length ? "申請中" : ""].filter(Boolean).join(" "),
           log.findLast((l) => l.kind === "in")?.device ?? "",
           log.findLast((l) => l.kind === "out")?.device ?? "",
-          log.filter((l) => l.kind !== "in" && l.kind !== "out").map((l) => `${at(l.at)} ${l.value ?? ""}${l.before ? ` (前: ${l.before})` : ""} ${db.users.find((x) => x.id === l.by)?.name ?? ""}${l.note ? ` ${l.note}` : ""}`).join(" / "),
+          log.filter((l) => l.kind !== "in" && l.kind !== "out").map((l) => `${at(l.at)} ${l.value ?? ""}${l.before ? ` (前: ${l.before})` : ""}${l.device ? ` [${l.device}]` : ""} ${db.users.find((x) => x.id === l.by)?.name ?? ""}${l.note ? ` ${l.note}` : ""}`).join(" / "),
         ]);
       }
     }

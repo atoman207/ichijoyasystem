@@ -260,7 +260,8 @@ export interface LeaveImportResult {
 export function applyLeaveImport(db: Database, actor: User, plan: LeaveImportPlan, today: string = todayKey()): LeaveImportResult {
   if (!canManageLeaveGrants(actor)) err("勤怠のデータの取込は本部スタッフ (事務)・管理者が行います。");
   const res: LeaveImportResult = { profiles: 0, balances: 0, leaves: 0, failed: [] };
-  const rows = plan.balances.filter((b) => b.user && !b.errors.length);
+  // 対象外 (退職した社員・アカウントのない社員・「取り込まない」にした行) と登録できない行は登録しない
+  const rows = plan.balances.filter((b) => b.user && !b.errors.length && !b.skipped);
   for (const b of rows) {
     const base = baseDateOf(b);
     if (!b.hiredOn && !base && !b.weeklyDays) continue;
@@ -278,7 +279,16 @@ export function applyLeaveImport(db: Database, actor: User, plan: LeaveImportPla
       res.failed.push(`${l.user!.name} さん ${md(l.date!)}: ${e.message}`);
     }
   }
-  addAudit(db, { userId: actor.id, action: "import", entity: "leave", entityId: `import:${today}`, entityLabel: "勤怠のデータの引き継ぎ", summary: `勤怠のデータを取込: 入社日・基準日 ${res.profiles} 人・残日数 ${res.balances} 人・承認済みの休暇 ${res.leaves} 件${res.failed.length ? `・登録できない休暇 ${res.failed.length} 件` : ""}` });
+  const edited = plan.balances.filter((b) => b.edit && b.user && !b.errors.length);
+  const outside = plan.balances.filter((b) => b.skipped);
+  addAudit(db, {
+    userId: actor.id,
+    action: "import",
+    entity: "leave",
+    entityId: `import:${today}`,
+    entityLabel: "勤怠のデータの引き継ぎ",
+    summary: `勤怠のデータを取込: 入社日・基準日 ${res.profiles} 人・残日数 ${res.balances} 人・承認済みの休暇 ${res.leaves} 件${res.failed.length ? `・登録できない休暇 ${res.failed.length} 件` : ""}${edited.length ? `・取込の画面で直した行 ${edited.length} 件 (${edited.map((b) => `${b.user!.name}: ${b.edit!.skip ? "取り込まない" : b.edit!.reason}`).join(" / ")})` : ""}${outside.length ? `・対象外 ${outside.length} 行` : ""}`.slice(0, 1000),
+  });
   return res;
 }
 
@@ -466,8 +476,9 @@ export function applyOpeningImport(db: Database, actor: User, rows: OpeningRow[]
       if (work) res.works += 1;
       compNote = ` / 振休 ${fmtDays(row.comp)}`;
     }
-    // 基準日の設定がなければ、本年基準日を社員の基準日にする (次の付与の目安に使う)
-    if (row.baseDate && !hrSettings(db).profiles[u.id]?.baseDate) writeProfile(db, actor, u.id, (p) => ({ ...p, baseDate: row.baseDate }), false);
+    // 基準日の設定がなければ、本年基準日を社員の基準日にする (次の付与の目安に使う)。
+    // 取込で数えた付与日と時点も残す (残が 0 日で付与の記録ができなくても、その付与は済んだものとして次の付与の目安を出す)
+    writeProfile(db, actor, u.id, (p) => ({ ...p, baseDate: p.baseDate ?? row.baseDate, openingBase: row.baseDate ?? p.openingBase, openingAsOf: row.asOf }), false);
     const total = fresh.reduce((s, g) => s + g.days, 0);
     res.users += 1;
     res.lines.push(`${u.name} 有給 ${fmtDays(total)}${compNote}`);
@@ -477,7 +488,7 @@ export function applyOpeningImport(db: Database, actor: User, rows: OpeningRow[]
       entity: "leave_grant",
       entityId: u.id,
       entityLabel: `${u.name} 切り替え時点の残日数 (${row.asOf})`,
-      summary: `切り替え時点の残日数を取込: 当年度分 ${fmtDays(row.current)}・繰越分 ${fmtDays(row.carry)} (本年基準日 ${row.baseDate ?? "-"})${compNote}${oldGrants.length ? " (前回の取込を置き換え)" : ""}`,
+      summary: `切り替え時点の残日数を取込: 当年度分 ${fmtDays(row.current)}・繰越分 ${fmtDays(row.carry)} (本年基準日 ${row.baseDate ?? "-"})${compNote}${oldGrants.length ? " (前回の取込を置き換え)" : ""}${row.note ? ` (取込の画面で直した理由: ${row.note})` : ""}`,
       storeId: u.storeId,
       changes: [{ field: "days", before: oldGrants.reduce((s, g) => s + g.days, 0) || undefined, after: total }],
     });
@@ -515,7 +526,7 @@ export function saveProfile(db: Database, actor: User, userId: string, input: Le
   if (input.hiredOn && !isDateKey(input.hiredOn)) err("雇い入れ日を正しく入力してください。");
   if (input.baseDate && !isDateKey(input.baseDate)) err("基準日を正しく入力してください。");
   if (input.weeklyDays !== undefined && !(input.weeklyDays >= 1 && input.weeklyDays <= 5)) err("週の所定労働日数は 1〜5 日にしてください (5 = 通常)。");
-  writeProfile(db, actor, userId, () => ({ hiredOn: input.hiredOn || undefined, baseDate: input.baseDate || undefined, weeklyDays: input.weeklyDays === 5 ? undefined : input.weeklyDays }));
+  writeProfile(db, actor, userId, (p) => ({ ...p, hiredOn: input.hiredOn || undefined, baseDate: input.baseDate || undefined, weeklyDays: input.weeklyDays === 5 ? undefined : input.weeklyDays }));
 }
 
 export type RuleInput = Omit<HrSettings, "profiles">;

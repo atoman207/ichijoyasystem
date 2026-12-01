@@ -1,10 +1,11 @@
 import Link from "@/components/ui/Link";
 import { Printer } from "lucide-react";
-import { canApproveAttendance, canExceptLeave, canRequestAttendanceFor, canViewLeaveBalanceOf } from "@/lib/auth/permissions";
+import { canApproveAttendance, canExceptLeave, canRequestAttendanceFor, canViewAttendance, canViewLeaveBalanceOf } from "@/lib/auth/permissions";
 import { noteFor } from "@/lib/hr/attendance-build";
 import { incentiveNote, monthIncentives } from "@/lib/hr/incentive-month";
 import { requestAttendance } from "@/lib/actions/timecard";
 import { fmtDays, LEAVE_SLOT, LEAVE_TYPE } from "@/lib/hr/leave";
+import { PUNCH_LOG_LABEL, jstStamp, punchLogText } from "@/lib/hr/punch-log";
 import { KIND_LABEL, attendancePeriod, clock, fmtHm, periodSummary, STAFF_CATEGORY, type DayCalc } from "@/lib/hr/timecard";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { Badge, Card, CardHeader, Field, Input, Select, Stat, buttonClass } from "@/components/ui";
@@ -239,12 +240,17 @@ function DayRow({ d, ctx, targetId, canAsk, settles, back, full, except }: { d: 
                   <ul className="space-y-0.5">
                     {d.record.log.slice(-8).map((l, i) => (
                       <li key={i}>
-                        {l.at.slice(5, 16).replace("T", " ")} {l.device ? `[${l.device}] ` : ""}{l.kind === "in" ? "出勤" : l.kind === "out" ? "退勤" : l.kind === "breaks" ? "休憩" : l.kind === "clear" ? "取消" : "修正"} {l.value ?? ""}
-                        {l.before ? ` (前: ${l.before})` : ""} · {ctx.db.users.find((u) => u.id === l.by)?.name ?? ""}
+                        {jstStamp(l.at).slice(5, 16)} {l.device ? `[${l.device}] ` : ""}{PUNCH_LOG_LABEL[l.kind] ?? l.kind} {l.kind === "in" || l.kind === "out" ? (l.value ?? "") : punchLogText({ kind: l.kind, label: "", value: l.value, before: l.before })}
+                        {l.before && (l.kind === "in" || l.kind === "out") ? ` (前: ${l.before})` : ""} · {ctx.db.users.find((u) => u.id === l.by)?.name ?? ""}
                         {l.note ? ` · ${l.note}` : ""}
                       </li>
                     ))}
                   </ul>
+                  {canViewAttendance(ctx.user) ? (
+                    <Link href={`/attendance?tab=log&from=${d.date}&to=${d.date}&user=${targetId}`} className="mt-1 inline-block text-accent hover:underline">
+                      この日の打刻の記録をすべて見る{d.record.log.length > 8 ? ` (${d.record.log.length} 件)` : ""}
+                    </Link>
+                  ) : null}
                 </div>
               ) : null}
             </div>

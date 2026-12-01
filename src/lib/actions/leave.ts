@@ -7,8 +7,8 @@ import type { LeaveRequest, LeaveSlot, LeaveType, User } from "@/lib/db/types";
 import { canManageLeaveGrants, canManageLeaveSettings, canRegisterHolidayWork, canRequestLeaveFor } from "@/lib/auth/permissions";
 import { toDateKey } from "@/lib/format";
 import { LEAVE_SLOT, LEAVE_TYPE, fmtDays, parseOpeningImport } from "@/lib/hr/leave";
-import { planLeaveImport, type ImportTable } from "@/lib/hr/leave-import";
-import { readLeaveBatch, removeLeaveBatch, rowsOfText, saveLeaveBatch, tablesOfFile } from "@/lib/hr/leave-import-batch";
+import { balancePlanText, parseImportDate, planLeaveImport, type BalanceEdit, type ImportTable } from "@/lib/hr/leave-import";
+import { readLeaveBatch, removeLeaveBatch, rowsOfText, saveLeaveBatch, saveLeaveBatchEdits, tablesOfFile } from "@/lib/hr/leave-import-batch";
 import { LeaveError, addGrant, addHolidayWork, applyLeaveImport, applyOpeningImport, cancelLeave, createLeave, decideLeave, removeGrant, removeHolidayWork, saveProfile, saveRules, updateGrant, type LeaveResult } from "@/lib/hr/apply";
 import { hrTablesMissing } from "@/lib/hr/tables";
 import { leaveRequestNotices, leaveResultNotices } from "@/lib/notify/events";
@@ -238,10 +238,59 @@ export async function applyLeaveImportBatch(formData: FormData) {
   }
   await ready(back);
   const today = toDateKey(new Date());
-  const res = await mutate((db) => run(back, () => applyLeaveImport(db, user, planLeaveImport(db, batch!.tables, today), today)));
+  const res = await mutate((db) => run(back, () => applyLeaveImport(db, user, planLeaveImport(db, batch!.tables, today, batch!.edits), today)));
   await removeLeaveBatch(id);
   revalidate();
   redirect(withMsg(`${BACK}?tab=staff`, `勤怠のデータを取り込みました: 入社日・基準日 ${res.profiles} 人、残日数 ${res.balances} 人、承認済みの休暇 ${res.leaves} 件。${res.failed.length ? ` 登録できない休暇 ${res.failed.length} 件: ${res.failed.slice(0, 3).join(" / ")}` : ""}`));
+}
+
+/**
+ * 確認の画面で 1 行を直す (入社日・本年基準日・当年度分・繰越分・振休・取り込まない。理由は必須で、取り込むと変更履歴に残る)。
+ * 読み込んだファイルは変えず、直した内容を一時保存に足す。op = clear で元に戻す
+ */
+export async function editLeaveImportRow(formData: FormData) {
+  const user = await requireActionUser();
+  const id = str(formData, "batch");
+  const rowKey = str(formData, "row");
+  const back = `${BACK}?tab=setup&imp=${id}#row-${encodeURIComponent(rowKey)}`;
+  if (!canManageLeaveGrants(user)) fail(back, "勤怠のデータの取込は本部スタッフ (事務)・管理者が行います。");
+  const batch = await readLeaveBatch(id);
+  if (!batch) fail(`${BACK}?tab=setup`, "読み込んだファイルが見つかりません。もう一度選んでください。");
+  const today = toDateKey(new Date());
+  const db = getDb();
+  const original = planLeaveImport(db, batch!.tables, today).balances.find((b) => b.key === rowKey);
+  if (!original) fail(back, "直す行が見つかりません。もう一度読み込んでください。");
+  const edits = { ...(batch!.edits ?? {}) };
+  if (str(formData, "op") === "clear") {
+    delete edits[rowKey];
+    await saveLeaveBatchEdits(batch!, edits);
+    redirect(withMsg(back, `${original!.user?.name ?? `${original!.line} 行目`} の直しを取り消しました (読み取ったままに戻しました)。`));
+  }
+  const reason = str(formData, "reason").trim().slice(0, 200);
+  if (!reason) fail(back, "直す理由を入れてください (変更履歴に残ります。例: 出勤日数が足りず付与の対象外のため 0 日)。");
+  const o = original!;
+  const edit: BalanceEdit = { reason, before: balancePlanText(o) || o.raw, by: user.id, at: new Date().toISOString() };
+  if (str(formData, "skip") === "1") edit.skip = true;
+  else {
+    // 入れた項目だけを直す (空欄 = 読み取ったまま)
+    for (const k of ["hired", "base"] as const) {
+      const v = str(formData, k).trim();
+      if (!v) continue;
+      if (!parseImportDate(v, today)) fail(back, `${k === "hired" ? "入社日" : "本年基準日"}「${v}」が日付として読めません。`);
+      edit[k] = v;
+    }
+    for (const k of ["current", "carry", "comp"] as const) {
+      const v = str(formData, k).trim().normalize("NFKC");
+      if (!v) continue;
+      const n = Number(v);
+      if (!Number.isFinite(n) || n < 0 || n > 400 || !Number.isInteger(n * 2)) fail(back, `日数「${v}」は 0.5 日単位の数字で入れてください。`);
+      edit[k] = String(n);
+    }
+    if (!edit.hired && !edit.base && edit.current === undefined && edit.carry === undefined && edit.comp === undefined) fail(back, "直す項目を入れてください (取り込まないときは「この行は取り込まない」に印を付けます)。");
+  }
+  edits[rowKey] = edit;
+  await saveLeaveBatchEdits(batch!, edits);
+  redirect(withMsg(back, `${o.user?.name ?? `${o.line} 行目`} を直しました。まだ登録していません。内容を確かめて「この内容で取り込む」を押してください。`));
 }
 
 export async function saveLeaveProfile(formData: FormData) {

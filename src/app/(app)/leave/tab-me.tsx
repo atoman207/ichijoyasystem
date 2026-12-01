@@ -356,6 +356,7 @@ export function MeTab({ ctx }: { ctx: Ctx }) {
                   <Field label="付与日 (基準日)"><Input type="date" name="grantDate" defaultValue={suggestion?.date} required /></Field>
                   <Field label="日数"><Input type="number" name="days" step="0.5" min="0.5" max="40" defaultValue={suggestion?.days || undefined} required /></Field>
                 </div>
+                <p className="text-[11px] text-ink-3">前の 1 年 (はじめは 6 か月) の出勤率が 8 割未満のときは、その回の有給は付与されません (法定)。その場合は付与を登録しないでください。</p>
                 <Field label="有効期限 (空 = 付与から 2 年)" hint={suggestion ? `空のときは ${fmtDate(grantExpiry(suggestion.date))} まで` : undefined}><Input type="date" name="expiresOn" /></Field>
                 <Field label="備考 (任意)"><Input name="note" /></Field>
                 <Button type="submit" size="sm" variant="secondary">付与を登録</Button>

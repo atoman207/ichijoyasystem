@@ -18,6 +18,7 @@ const LB = await imp("lib/hr/leave-import-batch.ts");
 const P = await imp("lib/auth/permissions.ts");
 const SCHEMA = await imp("lib/db/schema.ts");
 const XW = await imp("lib/xlsx-write.ts");
+const PL = await imp("lib/hr/punch-log.ts");
 
 const db = store.getDb();
 for (const k of ["attendanceDays", "attendanceRequests", "attendanceMonths", "attendanceLines", "leaveRequests", "leaveGrants", "holidayWorks"]) db[k] = [];
@@ -172,7 +173,38 @@ section("■5 店舗の打刻端末");
   const gone = D.revokePunchDevice(db, admin, b.device.id);
   ok(gone && !D.deviceOfToken(db, b.token) && D.activePunchDevices(db).length === 1, "登録を外した端末は、すぐに打刻できなくなる");
   eq(T.attendanceSettings({ settings: [] }).stampPolicy, "devices", "既定は「店舗の打刻端末だけ」(個人のスマートフォンからは打刻できない)");
+
+  // 打刻の記録 (お客様のご質問 2026-12-01「誰が・いつ・どの端末で打刻したのか、取り消しの履歴も管理者側で確認できるのか」)
+  const fix = TA.createAttendanceRequest(db, mgrK, { userId: staff.id, kind: "correction", date: "2031-02-03", clockOut: "17:30", reason: "退勤の押し忘れ" }, "2031-02-04");
+  ok(fix.approved, "店長の打刻修正 (自店舗の社員) はそのまま承認");
+  const all = PL.punchLogUsers(db, "2031-02-03", "2031-02-03", (x) => P.canViewAttendanceOf(hq, x));
+  const log = PL.punchLogRows(db, { from: "2031-02-03", to: "2031-02-03", users: all });
+  const who = (r) => (r.userId === staff.id ? "staff" : r.userId === chuo.id ? "chuo" : "?");
+  // 打刻修正の承認の時刻は実際の時刻 (2031 年の打刻より前) なので、端末の打刻だけで並びを確かめる
+  eq(
+    log.filter((r) => r.via === "device").map((r) => [who(r), r.label, r.device]),
+    [
+      ["staff", "退勤", "中央店 デスクトップ"],
+      ["chuo", "取消し", "合志店 事務所のタブレット"],
+      ["chuo", "出勤", "合志店 事務所のタブレット"],
+      ["staff", "出勤", "合志店 事務所のタブレット"],
+    ],
+    "本部・管理者: 全員の打刻・取消しが、端末の名前つきで新しい順に並ぶ (取り消した打刻も残る)",
+  );
+  eq(log.filter((r) => r.via !== "device").map((r) => [who(r), r.label, r.viaLabel]), [["staff", "修正", "申請の承認"]], "打刻修正 (申請の承認) も同じ一覧に出る");
+  const undoRow = log.find((r) => r.kind === "clear");
+  eq([PL.jstStamp(undoRow.at), PL.punchLogText(undoRow), PL.punchLogActor(undoRow), undoRow.note], ["2031/02/03 08:03:00", "出勤 なし (前: 出勤 08:00)", "本人の名前で打刻 (端末)", "押し間違いの取消し (打刻端末)"], "取消しの日時 (日本時間)・内容・端末での操作");
+  const fixRow = log.find((r) => r.kind === "fix");
+  ok(PL.punchLogText(fixRow) === "退勤 17:30 (前: 退勤 17:25)" && PL.punchLogActor(fixRow).includes(`承認: ${mgrK.name}`) && PL.punchLogActor(fixRow).includes(fix.request.number) && fixRow.note === "退勤の押し忘れ", "打刻修正は 直す前・直した時刻・承認した人・申請番号・理由");
+  eq(PL.punchLogRows(db, { from: "2031-02-03", to: "2031-02-03", users: all, kind: "changes" }).map((r) => r.label).sort(), ["修正", "取消し"].sort(), "取消し・修正だけに絞れる");
+  eq(PL.punchLogRows(db, { from: "2031-02-03", to: "2031-02-03", users: all, device: b.device.id }).map((r) => r.label), ["退勤"], "端末で絞れる (登録を外した端末の記録も残る)");
+  eq(PL.punchLogRows(db, { from: "2031-02-03", to: "2031-02-03", users: all, device: "approval" }).map((r) => r.label), ["修正"], "申請の承認だけに絞れる");
+  const mine = PL.punchLogUsers(db, "2031-02-03", "2031-02-03", (x) => P.canViewAttendanceOf(mgrK, x));
+  ok(PL.punchLogRows(db, { from: "2031-02-03", to: "2031-02-03", users: mine }).every((r) => r.storeId === "koshi") && mine.every((x) => x.storeId === "koshi" || x.id === mgrK.id), "店長は自店舗の社員の記録だけ");
+  ok(P.canViewAttendance(hq) && P.canViewAttendance(mgrK) && !P.canViewAttendance(staff), "打刻の記録の画面は 店長・本部・管理者");
+  eq(PL.punchLogText({ kind: "breaks", label: "休憩の変更", value: "0,2", before: "なし" }), "とらなかった休憩: 1・3 番目 (前: なし)", "休憩の変更は何番目の休憩か");
   db.attendanceDays = [];
+  db.attendanceRequests = [];
 }
 
 section("■7・■8 休日出勤の申請 (事前) と振休の前取り");
@@ -280,6 +312,76 @@ section("■4 キャスタイムなどからの引き継ぎ (CSV・Excel)");
   eq(LI.planLeaveImport(now, xt, today).leaves.map((l) => [l.date, l.slot, l.status]), [["2032-01-20", "am", "new"]], ".xlsx も読める");
   eq(LI.planLeaveImport(now, [{ name: "x", rows: [["a", "b"], ["1", "2"]] }], today).problems.length, 1, "見出しの分からない表は知らせる");
   eq([LI.parseImportDate("12/28(日)", today), LI.parseImportDate("令和13年12月28日", today), LI.parseImportDate("2031/12/28 00:00", today)], ["2031-12-28", "2031-12-28", "2031-12-28"], "日付の書き方のゆれを読む");
+}
+
+section("キャスタイムの「休暇残数」の CSV (お客様から 2026-12-01 にお預かりした形)");
+{
+  const today = "2031-12-21";
+  const a = db.users.find((u) => u.id === staff.id);
+  const c = db.users.find((u) => u.id === chuo.id);
+  const z = db.users.find((u) => u.id === hq.id);
+  // 退職した社員 (無効のアカウント) と、アカウントのない社員 (勤務表だけ)
+  const goneUser = { ...a, id: "u_test_gone", name: "退職 次郎", email: "gone@example.invalid", active: false };
+  await store.mutate((d) => {
+    d.users.push(goneUser);
+    d.leaveRequests = [];
+    d.leaveGrants = [];
+    d.holidayWorks = [];
+    d.settings = d.settings.filter((s) => s.id !== T.ATTENDANCE_SETTINGS_ID && s.id !== L.HR_SETTINGS_ID);
+    d.settings.push({ id: T.ATTENDANCE_SETTINGS_ID, value: { extraStaff: [{ name: "勤務表 花子", kind: "staff", employeeNo: "56", until: "2031-11" }] }, updatedAt: "" });
+  });
+  const csv = (from, to, rows) => [`${from}~${to}に付与された残数`, "ユーザー名,有休残り日数,独自休暇残り日数", ...rows].join("\r\n");
+  const two = csv("2029-12-22", "2031-12-21", [`${a.name.replace(" ", "")},25.0,0.0`, `${c.name},8.0,1.5`, `${z.name},40.0,0.0`, "勤務表　花子,0.0,0.0", "退職次郎,3.0,0.0", "いない 三郎,1.0,0.0"]);
+  const t = { name: "holiday.csv", rows: LB.rowsOfText(two) };
+  eq([LI.findHead(t)?.kind, LI.grantPeriodOf(t, LI.findHead(t).row)], ["balance", { from: "2029-12-22", to: "2031-12-21" }], "1 行目の付与日の期間を読む");
+  let plan = LI.planLeaveImport(store.getDb(), [t], today);
+  const row = (p, u) => p.balances.find((b) => b.user?.id === u.id);
+  ok(plan.balances.every((b) => b.skipped || b.errors.length), "入社日も基準日もないと、どの行も登録できない");
+  ok(row(plan, a).errors.some((e) => e.includes("入社日 (雇い入れ日) か本年基準日")), "足りないのは入社日か本年基準日 (キャスタイムの残数の CSV には入っていない)");
+  eq(plan.balances.filter((b) => b.skipped).map((b) => b.skipped.slice(0, 8)), ["勤務表 花子 さ", "退職 次郎 さん"], "アカウントのない社員・退職した社員は「対象外」(エラーにしない)");
+  ok(plan.balances.find((b) => b.raw.startsWith("いない")).errors.length === 1, "分からない名前はエラー");
+  ok(row(plan, c).warnings.some((w) => w.includes("独自休暇の残り 1.5 日")), "独自休暇の残りは取り込まないと知らせる");
+  // 入社日を社員の設定に登録したあと
+  await store.mutate((d) => {
+    LA.saveProfile(d, hq, a.id, { hiredOn: "2020-06-21" });
+    LA.saveProfile(d, hq, c.id, { hiredOn: "2030-06-21" });
+    LA.saveProfile(d, hq, z.id, { hiredOn: "2015-06-21" });
+  });
+  plan = LI.planLeaveImport(store.getDb(), [t], today);
+  eq([row(plan, a).opening.baseDate, row(plan, a).opening.asOf], ["2031-12-21", "2031-12-21"], "本年基準日 = 入社日の 6 か月後の記念日・時点 = 期間の終わりの日");
+  ok(row(plan, a).errors.some((e) => e.includes("25 日は 1 回の付与 (20 日) より多く")), "合計が 1 回の付与より多いと、内訳 (当年度分・繰越分) が要る");
+  ok(!row(plan, c).errors.length && row(plan, c).warnings.some((w) => w.includes("すべて当年度分")), "1 回の付与以下の合計は当年度分として登録できる (注意つき)");
+  // 付与日の期間を 1 年ずつにした 2 つの CSV (順番は問わない)
+  const cur = { name: "当年度.csv", rows: LB.rowsOfText(csv("2030-12-22", "2031-12-21", [`${a.name},15.0,0.0`, `${c.name},8.0,0.0`, `${z.name},20.0,0.0`, "勤務表 花子,0.0,0.0"])) };
+  const prev = { name: "繰越.csv", rows: LB.rowsOfText(csv("2029-12-22", "2030-12-21", [`${a.name},10.0,0.0`, `${z.name},20.0,0.0`, "勤務表 花子,0.0,0.0"])) };
+  plan = LI.planLeaveImport(store.getDb(), [prev, cur], today);
+  eq([a, c, z].map((u) => [row(plan, u).opening.current, row(plan, u).opening.carry, row(plan, u).errors.length]), [[15, 10, 0], [8, 0, 0], [20, 20, 0]], "1 年ずつの 2 つの表: 新しい期間 = 当年度分・前の期間 = 繰越分 (前の期間にいない社員は繰越分 0)");
+  eq([plan.problems.length, plan.balances.filter((b) => b.skipped).length], [0, 1], "期間が続いていれば注意なし・対象外は 1 行だけ");
+  ok(LI.planLeaveImport(store.getDb(), [cur], today).problems.some((p) => p.includes("繰越分 (その前の 1 年")), "1 年の表だけでは繰越分の表を求める");
+  // 確認の画面で直す (内訳・0 日・取り込まない)
+  const edits = {
+    [row(LI.planLeaveImport(store.getDb(), [t], today), a).key]: { current: "20", reason: "内訳はキャスタイムの画面で確認", by: hq.id, at: "" },
+    [row(LI.planLeaveImport(store.getDb(), [t], today), z).key]: { current: "0", carry: "0", reason: "出勤日数が足りず付与の対象外", by: hq.id, at: "" },
+    [row(LI.planLeaveImport(store.getDb(), [t], today), c).key]: { skip: true, reason: "あとで確認", by: hq.id, at: "" },
+  };
+  plan = LI.planLeaveImport(store.getDb(), [t], today, edits);
+  eq([row(plan, a).opening.current, row(plan, a).opening.carry, row(plan, a).errors.length], [20, 5, 0], "当年度分だけ直すと、繰越分は合計との差 (25 − 20 = 5)");
+  eq([row(plan, z).opening.current, row(plan, z).opening.carry, row(plan, z).errors.length], [0, 0, 0], "0 日に直せる");
+  ok(row(plan, c).skipped?.includes("取り込まない"), "「取り込まない」にした行は対象外");
+  const res = await store.mutate((d) => LA.applyLeaveImport(d, hq, LI.planLeaveImport(d, [t], today, edits), today));
+  eq([res.balances, res.failed.length], [2, 0], "直した 2 人を登録し、対象外・エラーの行は登録しない");
+  const now = store.getDb();
+  eq([L.paidBalance(now, a.id, today).remaining, L.paidBalance(now, z.id, today).remaining, now.leaveGrants.filter((g) => g.userId === c.id).length], [25, 0, 0], "残日数: 25 日・0 日、取り込まない行は何も登録しない");
+  ok(now.auditLogs.some((l) => l.entity === "leave_grant" && l.entityId === z.id && l.summary.includes("出勤日数が足りず付与の対象外")), "直した理由は変更履歴に残る");
+  const next = L.suggestGrant(now, z, today);
+  ok(next && next.date > "2031-12-21" && !next.due, "0 日で取り込んだ社員も、取り込んだ付与は済んだものとして次の付与日を出す (付与日を過ぎたことにしない)");
+  eq(L.staffLeaveRows(now, [z], today)[0].opening, { asOf: "2031-12-21", days: 0 }, "社員ごとの一覧でも 0 日の取込が分かる");
+  // 期間の終わりの日の休暇は残数に入っている (二重に引かない)
+  const lv = { name: "休暇.csv", rows: LB.rowsOfText(["氏名,休暇の種類,日付,範囲,状態", `${a.name},有休,2031/12/21,全日,承認済み`, `${a.name},有休,2031/12/24,全日,承認済み`, "勤務表 花子,有休,2031/12/24,全日,承認済み"].join("\n")) };
+  eq(LI.planLeaveImport(now, [t, lv], today, edits).leaves.map((l) => l.status), ["skip", "new", "skip"], "期間の終わりの日の休暇は登録しない・アカウントのない社員の休暇は対象外");
+  await store.mutate((d) => {
+    d.users = d.users.filter((u) => u.id !== goneUser.id);
+  });
 }
 
 section("表の列・権限");

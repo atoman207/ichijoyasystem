@@ -9,6 +9,7 @@ import { buildAttendanceMonth, mailDraft } from "@/lib/hr/attendance-build";
 import { attendanceFileName } from "@/lib/hr/attendance-xlsx";
 import { fmtDays } from "@/lib/hr/leave";
 import { attendanceMonthOf, fmtHm } from "@/lib/hr/timecard";
+import { jstStamp } from "@/lib/hr/punch-log";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { Button, Card, CardHeader, Field, Input, Note, Select, Textarea, buttonClass } from "@/components/ui";
 import { monthChoices, ymLabel, type Ctx } from "./parts";
@@ -118,7 +119,7 @@ export function MonthlyTab({ ctx }: { ctx: Ctx }) {
             <Card>
               <CardHeader
                 title={attendanceMonthLabel(selected.yearMonth)}
-                description={[selected.payLabel, selected.sourceLabel, attendanceStatusLabel(selected.status), selected.sentAt ? `送信 ${selected.sentAt.slice(0, 16).replace("T", " ")} → ${selected.sentTo ?? ""}` : ""].filter(Boolean).join(" · ")}
+                description={[selected.payLabel, selected.sourceLabel, attendanceStatusLabel(selected.status), selected.sentAt ? `送信 ${jstStamp(selected.sentAt).slice(0, 16)} → ${selected.sentTo ?? ""}` : ""].filter(Boolean).join(" · ")}
               />
               <div className="mb-3 flex flex-wrap gap-2">
                 {manage && ready && draft && (

@@ -79,7 +79,7 @@ export function SetupTab({ ctx }: { ctx: Ctx }) {
                   <input type="checkbox" name="auto_send" value="1" defaultChecked={s.auto.send} className="mt-1" />
                   <span>確かめること (打刻漏れ・承認待ちなど) が 1 件もなければ、自動で確定して労務士へメールで送る</span>
                 </label>
-                <p className="text-xs text-ink-3">自動で作った勤務表は、手で直すまで毎日作り直します。確かめることがあるときは送らずに、本部・管理者にお知らせします</p>
+                <p className="text-xs text-ink-3">自動で作った勤務表は下書きです。手で直すまで毎日作り直します。2 つ目のチェックを外しているあいだは、自動では確定も送信もしません (本部・管理者が「労務士へ送る勤務表」で内容を確かめてから「確定」「送る」を押します)。チェックを入れても、確かめることがあるときは送らずに、本部・管理者にお知らせします</p>
               </fieldset>
             </div>
 

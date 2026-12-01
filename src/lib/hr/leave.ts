@@ -62,6 +62,10 @@ export interface LeaveProfile {
   baseDate?: string;
   /** 週の所定労働日数 (5 = 通常。4 以下は比例付与の表) */
   weeklyDays?: number;
+  /** 切り替え時点の残日数の取込で数えた最後の付与日 (本年基準日)。残が 0 日で付与の記録がなくても、この付与は済んだものとして次の付与の目安を出す */
+  openingBase?: string;
+  /** 切り替え時点の残日数の取込の時点 */
+  openingAsOf?: string;
 }
 
 export interface HrSettings {
@@ -114,6 +118,8 @@ export function hrSettings(db: Pick<Database, "settings">): HrSettings {
       hiredOn: isKey(p.hiredOn) ? p.hiredOn : undefined,
       baseDate: isKey(p.baseDate) ? p.baseDate : undefined,
       weeklyDays: typeof p.weeklyDays === "number" && p.weeklyDays >= 1 && p.weeklyDays <= 5 ? Math.round(p.weeklyDays) : undefined,
+      openingBase: isKey(p.openingBase) ? p.openingBase : undefined,
+      openingAsOf: isKey(p.openingAsOf) ? p.openingAsOf : undefined,
     };
   }
   return {
@@ -257,6 +263,13 @@ function anniversaryAfter(anchor: string, after: string): string {
   return addYearsKey(anchor, k);
 }
 
+/** その日の時点の本年基準日 (基準日 anchor の記念日のうち on 以前の最後の日。anchor がまだ来ていなければ undefined) */
+export function currentBaseOn(anchor: string, on: string): string | undefined {
+  if (anchor > on) return undefined;
+  const last = addYearsKey(anniversaryAfter(anchor, on), -1);
+  return last >= anchor ? last : anchor;
+}
+
 export interface GrantSuggestion {
   date: string;
   /** 法定の付与日数の目安 (雇い入れ日が分からないときは undefined) */
@@ -270,9 +283,8 @@ export interface GrantSuggestion {
 export function suggestGrant(db: Pick<Database, "settings" | "leaveGrants">, user: Pick<User, "id" | "hiredOn">, today: string): GrantSuggestion | undefined {
   const prof = leaveProfile(db, user);
   if (!prof.baseDate) return undefined;
-  const last = db.leaveGrants
-    .filter((g) => g.userId === user.id)
-    .map((g) => (g.kind === "grant" ? g.grantDate : (g.baseDate ?? g.grantDate)))
+  const opened = hrSettings(db).profiles[user.id]?.openingBase;
+  const last = [...db.leaveGrants.filter((g) => g.userId === user.id).map((g) => (g.kind === "grant" ? g.grantDate : (g.baseDate ?? g.grantDate))), ...(opened ? [opened] : [])]
     .sort()
     .at(-1);
   let date: string;
@@ -758,6 +770,8 @@ export interface OpeningRow {
   asOf: string;
   /** 振休の残 (空 = 取り込まない) */
   comp?: number;
+  /** 取込の確認の画面で直したときの理由 (変更履歴に残す) */
+  note?: string;
   errors: string[];
   warnings: string[];
 }
@@ -822,9 +836,7 @@ export function parseOpeningImport(db: Pick<Database, "settings" | "users" | "st
       // 基準日の列が空: 社員の設定 (基準日) から時点以前の最後の基準日
       const prof = leaveProfile(db, row.user);
       if (prof.baseDate) {
-        const next = anniversaryAfter(prof.baseDate, row.asOf);
-        const last = addYearsKey(next, -1);
-        row.baseDate = last >= prof.baseDate ? last : prof.baseDate <= row.asOf ? prof.baseDate : undefined;
+        row.baseDate = currentBaseOn(prof.baseDate, row.asOf);
         if (row.baseDate) row.warnings.push(`本年基準日は社員の設定から ${row.baseDate.replace(/-/g, "/")} としました`);
       }
     }
@@ -873,6 +885,8 @@ export interface StaffLeaveRow {
   opening?: { asOf: string; days: number };
 }
 
+const prof = (db: Pick<Database, "settings">, id: string) => hrSettings(db).profiles[id];
+
 export function staffLeaveRows(db: Database, users: User[], today: string): StaffLeaveRow[] {
   return users.map((u) => {
     const openings = db.leaveGrants.filter((g) => g.userId === u.id && g.kind === "opening");
@@ -883,7 +897,7 @@ export function staffLeaveRows(db: Database, users: User[], today: string): Staf
       obligation: annualObligation(db, u.id, today),
       next: suggestGrant(db, u, today),
       pendingCount: db.leaveRequests.filter((r) => r.userId === u.id && r.status === "pending").length,
-      opening: openings.length ? { asOf: openings[0].grantDate, days: openings.reduce((s, g) => s + g.days, 0) } : undefined,
+      opening: openings.length ? { asOf: openings[0].grantDate, days: openings.reduce((s, g) => s + g.days, 0) } : prof(db, u.id)?.openingAsOf ? { asOf: prof(db, u.id)!.openingAsOf!, days: 0 } : undefined,
     };
   });
 }
