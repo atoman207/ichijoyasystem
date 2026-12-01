@@ -364,6 +364,13 @@ section("キャスタイムの「休暇残数」の CSV (お客様から 2026-12
     [row(LI.planLeaveImport(store.getDb(), [t], today), z).key]: { current: "0", carry: "0", reason: "出勤日数が足りず付与の対象外", by: hq.id, at: "" },
     [row(LI.planLeaveImport(store.getDb(), [t], today), c).key]: { skip: true, reason: "あとで確認", by: hq.id, at: "" },
   };
+  // 直した内容は読み込んだファイルの一時保存に足す (何回直しても保存できる。ストレージは上書きを断るため消してから書く)
+  const batchId = await LB.saveLeaveBatch(hq.id, [t]);
+  await LB.saveLeaveBatchEdits(await LB.readLeaveBatch(batchId), { x: { reason: "1 回目", by: hq.id, at: "" } });
+  await LB.saveLeaveBatchEdits(await LB.readLeaveBatch(batchId), edits);
+  const saved = await LB.readLeaveBatch(batchId);
+  eq([Object.keys(saved.edits).length, saved.tables.length], [3, 1], "行を直した内容を 2 回目も保存できる (読み込んだ表はそのまま)");
+  await LB.removeLeaveBatch(batchId);
   plan = LI.planLeaveImport(store.getDb(), [t], today, edits);
   eq([row(plan, a).opening.current, row(plan, a).opening.carry, row(plan, a).errors.length], [20, 5, 0], "当年度分だけ直すと、繰越分は合計との差 (25 − 20 = 5)");
   eq([row(plan, z).opening.current, row(plan, z).opening.carry, row(plan, z).errors.length], [0, 0, 0], "0 日に直せる");

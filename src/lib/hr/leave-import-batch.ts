@@ -72,7 +72,10 @@ export async function readLeaveBatch(id: string | undefined): Promise<LeaveBatch
 /** 直した行を保存する (読み込んだファイルはそのまま) */
 export async function saveLeaveBatchEdits(batch: LeaveBatch, edits: Record<string, BalanceEdit>): Promise<void> {
   if (!LEAVE_BATCH_RE.test(batch.id)) return;
-  await putObject(key(batch.id), Buffer.from(JSON.stringify({ ...batch, edits } satisfies LeaveBatch)));
+  // ストレージは同じキーへの上書きを断るため、前のものを消してから書く (kpi-check.ts と同じ)
+  const body = Buffer.from(JSON.stringify({ ...batch, edits } satisfies LeaveBatch));
+  await removeObjects([key(batch.id)]);
+  await putObject(key(batch.id), body);
 }
 
 export async function removeLeaveBatch(id: string): Promise<void> {
