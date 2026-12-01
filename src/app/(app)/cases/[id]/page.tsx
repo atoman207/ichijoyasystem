@@ -28,6 +28,7 @@ import { AttachmentsCard } from "@/components/attachments/AttachmentsCard";
 import { CaseScheduleCard } from "@/components/schedule/CaseSchedule";
 import { MaterialOrdersCard } from "@/components/material-orders/MaterialOrdersCard";
 import { CasePaymentCard } from "@/components/finance/CasePaymentCard";
+import { OrderPostingCard } from "@/components/orders/OrderPostingCard";
 import { formStores, formUsers } from "@/components/schedule/form-data";
 import { CaseCustomerSearch } from "@/components/features/LinkSearch";
 import { relinkCase } from "@/lib/actions/case-quick";
@@ -265,6 +266,8 @@ export default async function CasePage({ params, searchParams }: { params: Promi
           </Card>
           {/* 支払予定方法・実際の支払方法・入金の状況 (受注ごと。お客様のご要望 2026-11-29「■1」) */}
           {liveOrders.map((o) => <CasePaymentCard key={`pay-${o.id}`} db={db} order={o} editHref={`/orders/${o.id}#site-info`} />)}
+          {/* ポスティング (お客様のご要望 2026-12-01「■2」: 配った現場の担当者が案件の画面から入れる。売上確定の画面にそのまま入る) */}
+          {liveOrders.map((o) => <OrderPostingCard key={`post-${o.id}`} db={db} user={user} order={o} returnTo={returnTo} multi={liveOrders.length > 1} />)}
 
           {/* 材料の発注 (お客様のご要望 2026-11-27「■5」「■6」。材料発注の一覧と同じデータ・同じ操作) */}
           <MaterialOrdersCard db={db} user={user} orderIds={liveOrders.map((o) => o.id)} returnTo={returnTo} />

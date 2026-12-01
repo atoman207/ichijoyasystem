@@ -6,6 +6,7 @@ import type { FormStore, FormUser } from "./form-parts";
 import type { ReceiptCheck } from "@/lib/receipts";
 import type { CasePanel } from "@/lib/case-panel";
 import type { PlacesView } from "@/lib/maps/place-view-types";
+import type { PostingEntry } from "@/lib/posting-entry";
 
 /** 予定表で予定を押したときの小さな画面の中身 (/api/schedule/events/[id] → EventQuickDialog) */
 export type { CasePanel };
@@ -220,6 +221,8 @@ export interface QuickWork {
   files?: { parentType: "inquiry" | "quote" | "order"; parentId: string; parentLabel: string; canAdd: boolean; accept: string; items: AttachmentView[]; more: number };
   /** ⑥⑦⑧ 帳票 */
   docs?: QuickDocs;
+  /** ポスティングの枚数 (現場の担当者がその場で入れる。個人のお客様の受注だけ。お客様のご要望 2026-12-01「■2」) */
+  posting?: PostingEntry;
 }
 
 export interface QuickDocs {

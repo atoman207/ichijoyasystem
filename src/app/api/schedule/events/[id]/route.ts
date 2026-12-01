@@ -30,6 +30,7 @@ import { canLinkToCustomer, isPlaceholderCustomer, wholeCaseOf, wholeCaseRelinkB
 import { liveInvoicesOfOrder, usesBatchBilling } from "@/lib/billing";
 import { taxModeOf } from "@/lib/quote-calc";
 import { WORK_ROLES, WORK_ROLE_LABEL, workStaffOf } from "@/lib/work-staff";
+import { postingEntryOf } from "@/lib/posting-entry";
 import type { QuickWork } from "@/components/schedule/quick-types";
 import { ATTACHMENT_ACCEPT, canAddToParent, canViewAttachment, resolveParent, toView } from "@/lib/attachments";
 import { canConfirmSales, canIssueReceipt, canOutputDocument, canVoidReceipt } from "@/lib/auth/permissions";
@@ -355,6 +356,12 @@ function quickWork(db: Database, user: User, e: ScheduleEvent): QuickWork | unde
     }
   }
   if (docs.quote || docs.invoice || docs.sales || docs.delivery) out.docs = docs;
+  // ポスティング (お客様のご要望 2026-12-01「■2」: 配った現場の担当者が予定表から入れる。売上確定の画面にそのまま入る)
+  if (o) {
+    const prefer = [...e.assigneeIds].sort((a, b) => Number(b === user.id) - Number(a === user.id));
+    const posting = postingEntryOf(db, user, o, { date: e.date, preferIds: prefer });
+    if (posting) out.posting = posting;
+  }
   return out;
 }
 

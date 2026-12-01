@@ -3,7 +3,7 @@
 import { useRef, useState, useTransition, type ReactNode } from "react";
 import clsx from "clsx";
 import Link from "@/components/ui/Link";
-import { Camera, CircleAlert, CircleCheck, ClipboardCheck, FileImage, FileText, ImagePlus, Keyboard, LoaderCircle, Printer, Receipt as ReceiptIcon } from "lucide-react";
+import { Camera, CircleAlert, CircleCheck, ClipboardCheck, FileImage, FileText, ImagePlus, Keyboard, LoaderCircle, Newspaper, Printer, Receipt as ReceiptIcon } from "lucide-react";
 import { buttonClass } from "@/components/ui";
 import { captureCaseQuote } from "@/lib/actions/capture";
 import { setReceiptWanted } from "@/lib/actions/receipts";
@@ -14,6 +14,7 @@ import { AttachmentGallery } from "@/components/attachments/AttachmentGallery";
 import { ReceiptForm } from "@/components/finance/ReceiptForm";
 import { QuoteToOrderForm } from "./QuoteToOrderForm";
 import { PdfLink } from "@/components/features/PdfLink";
+import { PostingEntryForm } from "@/components/orders/PostingEntryForm";
 import { ReissuePrintLink } from "@/components/finance/ReissuePrintLink";
 import type { CasePanel, QuickWork } from "./quick-types";
 import { reopenHref } from "@/lib/maps/links";
@@ -147,6 +148,23 @@ function ReceiptButton({ receipt, invoice, confirmed, returnTo }: { receipt: Non
   );
 }
 
+/** ポスティングの今の内容 (入れた人・日時。売上確定の画面にこの内容が入る) */
+function PostingStatus({ entry }: { entry: NonNullable<QuickWork["posting"]> }) {
+  return entry.done ? (
+    <p className="mb-2 text-xs text-ink">
+      {entry.label}
+      {entry.area ? ` · ${entry.area}` : ""}
+      {entry.date ? ` · ${entry.date.slice(5).replace("-", "/")}` : ""}
+      <span className="ml-1 text-[11px] text-ink-3">
+        (入力: {entry.by}
+        {entry.at ? ` ${new Date(entry.at).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}` : ""})
+      </span>
+    </p>
+  ) : (
+    <p className="mb-2 text-[11px] text-ink-2">配った人が枚数を入れておくと、売上確定・請求書発行のときにそのまま入ります (電話での確認は不要です)。配っていなければ「配れてない」を選んでください。</p>
+  );
+}
+
 export function CaseWorkSection({ work, order, eventId, returnTo: listReturn, onReload }: { work: QuickWork; order?: CasePanel["order"]; eventId: string; returnTo: string; onReload: () => void }) {
   // 保存のあとは同じ予定の小さな画面を開き直す (結果 = 受注・領収書の印刷などをその場で続けられるように)
   const returnTo = reopenHref(listReturn, eventId);
@@ -255,6 +273,31 @@ export function CaseWorkSection({ work, order, eventId, returnTo: listReturn, on
             </p>
           ) : null}
         </div>
+      )}
+
+      {/* ポスティング (お客様のご要望 2026-12-01「■2」: 実際に配った現場の担当者がその場で入れる。売上確定・請求書発行の画面にそのまま入る) */}
+      {work.posting && (
+        <Block
+          id="case-posting"
+          title="ポスティング (チラシの配布)"
+          icon={<Newspaper className="h-3.5 w-3.5 text-accent" aria-hidden />}
+          testId="case-posting"
+          defaultOpen={!work.posting.done && work.posting.canEdit}
+          badge={
+            work.posting.done ? (
+              <span className="rounded bg-good-soft px-1.5 py-0.5 text-[11px] font-normal text-good-ink">入力済み</span>
+            ) : (
+              <span className="rounded bg-warn-soft px-1.5 py-0.5 text-[11px] font-normal text-warn-ink">未入力</span>
+            )
+          }
+        >
+          <PostingStatus entry={work.posting} />
+          {work.posting.canEdit ? (
+            <PostingEntryForm entry={work.posting} returnTo={returnTo} via="schedule" />
+          ) : (
+            work.posting.reason && <p className="text-[11px] text-ink-3">{work.posting.reason}</p>
+          )}
+        </Block>
       )}
 
       {work.capture &&

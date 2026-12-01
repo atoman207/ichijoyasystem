@@ -5,6 +5,7 @@ import { Plus, Trash2 } from "lucide-react";
 import type { OrderPosting } from "@/lib/db/types";
 import type { StaffChoiceGroup } from "@/lib/staff-choices";
 import { StaffOptions } from "./StaffOptions";
+import { postingCountText } from "@/lib/sales-ready";
 
 /**
  * ポスティング (チラシの配布) の実績を入れる欄 (お客様のご要望 2026-11-27「■3」)。
@@ -18,7 +19,8 @@ export function PostingFields({ groups, value, defaultDate, defaultUserIds = [] 
       ? value.entries.map((e, i) => ({ key: i, userId: e.userId, count: String(e.count) }))
       : (defaultUserIds.length ? defaultUserIds : [""]).map((id, i) => ({ key: i, userId: id, count: "" })),
   );
-  const total = rows.reduce((a, r) => a + (Number(r.count.replace(/[,，]/g, "")) || 0), 0);
+  // 全角の数字・カンマ・「枚」も数える (サーバーの postingFromForm と同じ読み方。お客様のご連絡 2026-12-01「■1」)
+  const total = rows.reduce((a, r) => a + (Number(postingCountText(r.count)) || 0), 0);
   const set = (key: number, patch: Partial<{ userId: string; count: string }>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
   return (
     <fieldset className={status ? "" : "rounded-lg border border-warn/40 bg-warn-soft/30 p-2"} data-testid="posting-fields">
@@ -47,7 +49,21 @@ export function PostingFields({ groups, value, defaultDate, defaultUserIds = [] 
                 <option value="">配った人を選ぶ</option>
                 <StaffOptions groups={groups} noneLabel={false} />
               </select>
-              <input name="posting.count" value={r.count} onChange={(e) => set(r.key, { count: e.target.value })} inputMode="numeric" placeholder="枚数" className="field h-9 w-24 py-1 text-sm" aria-label="配った枚数" />
+              <input
+                name="posting.count"
+                value={r.count}
+                onChange={(e) => set(r.key, { count: e.target.value })}
+                onBlur={(e) => {
+                  // 全角の「５０」は半角の「50」に直して見せる (数でない文字はそのまま。保存のときに知らせる)
+                  const t = postingCountText(e.target.value);
+                  if (/^\d+$/.test(t) && t !== e.target.value) set(r.key, { count: String(Number(t)) });
+                }}
+                inputMode="numeric"
+                autoComplete="off"
+                placeholder="枚数"
+                className="field h-9 w-24 py-1 text-sm"
+                aria-label="配った枚数"
+              />
               <span className="text-xs text-ink-3">枚</span>
               {rows.length > 1 && (
                 <button type="button" onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))} className="rounded p-1 text-critical hover:bg-critical-soft" aria-label="この人を外す">
@@ -63,6 +79,7 @@ export function PostingFields({ groups, value, defaultDate, defaultUserIds = [] 
             </button>
             <span className="text-xs text-ink-2">合計 {total.toLocaleString("ja-JP")} 枚</span>
           </div>
+          <p className="text-[11px] text-ink-3">枚数を空のままにした人は、配っていない人として扱います。</p>
         </div>
       )}
       {status && (

@@ -62,10 +62,11 @@ export function applyPosting(db: Database, user: User, o: Order, next: OrderPost
   const name = (id: string) => db.users.find((u) => u.id === id)?.name ?? "-";
   const before = postingLabel(o.posting, name);
   const after = postingLabel(next, name);
-  const same = before === after && (o.posting?.date ?? "") === (next.date ?? "") && (o.posting?.area ?? "") === (next.area ?? "");
+  const same = before === after && (o.posting?.status ?? "") === next.status && (o.posting?.date ?? "") === (next.date ?? "") && (o.posting?.area ?? "") === (next.area ?? "");
+  // 同じ内容 (現場で入れた枚数のまま売上確定した など) は入れた人・日時を残す (お客様のご要望 2026-12-01「■2」)
+  if (same) return;
   o.posting = next;
   o.updatedAt = next.updatedAt;
-  if (same) return;
   addAudit(db, { userId: user.id, action: "update", entity: "order", entityId: o.id, entityLabel: o.number, summary: `ポスティングを登録: ${after}${next.area ? ` (${next.area})` : ""}${note ? ` ${note}` : ""}`, storeId: o.storeId, changes: [{ field: "posting", before, after }] });
 }
 

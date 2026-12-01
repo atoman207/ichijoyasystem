@@ -7,7 +7,7 @@ import { getDb } from "@/lib/db/store";
 import { canConfirmSales, skipsApproval } from "@/lib/auth/permissions";
 import { orderAccessInfo, completedCaseLock, completedLockMessage } from "@/lib/case-access";
 import { liveInvoicesOfOrder, usesBatchBilling } from "@/lib/billing";
-import { salesReadinessOf } from "@/lib/sales-ready";
+import { postingLabel, salesReadinessOf } from "@/lib/sales-ready";
 import { salesConfirmed } from "@/lib/sales-lines";
 import { amendBlockedByInvoice } from "@/lib/invoice-sync";
 import { staffChoiceGroups } from "@/lib/staff-choices";
@@ -15,7 +15,7 @@ import { WORK_ROLES, deliveryStaffOf, workStaffOf } from "@/lib/work-staff";
 import { taxModeOf } from "@/lib/quote-calc";
 import { CHANNEL_LABEL, ORDER_STATUS } from "@/lib/constants";
 import { documentSettings } from "@/lib/doc-settings";
-import { fmtDate, toDateKey, yen } from "@/lib/format";
+import { fmtDate, fmtDateTime, toDateKey, yen } from "@/lib/format";
 import { saveSales } from "@/lib/actions/sales";
 import { Badge, Button, Card, CardHeader, Field, Flash, Input, Note, PageHeader, Select, StatusBadge, Textarea, buttonClass } from "@/components/ui";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
@@ -164,6 +164,12 @@ export default async function SalesClosePage({ params, searchParams }: { params:
           {withPosting && (
             <Card>
               <CardHeader title="④ ポスティング実績" description="誰が何枚配ったか (配っていなければ「配れてない」)。作業日報に出ます" />
+              {/* 現場の担当者が予定表・案件の画面で先に入れた枚数はそのまま入る (お客様のご要望 2026-12-01「■2」) */}
+              {o.posting && (
+                <p className="mb-2 rounded-lg bg-good-soft/60 px-2 py-1 text-xs text-good-ink" data-testid="sales-posting-entered">
+                  入力済み: {postingLabel(o.posting, (id) => db.users.find((u) => u.id === id)?.name ?? "-")} (入力: {db.users.find((u) => u.id === o.posting?.updatedBy)?.name ?? "-"} {fmtDateTime(o.posting.updatedAt)})。このまま確定できます。
+                </p>
+              )}
               <PostingFields groups={groups} value={o.posting} defaultDate={o.posting?.date ?? o.salesDate ?? toDateKey(new Date())} defaultUserIds={o.posting ? [] : deliveryStaffOf(workStaff).slice(0, 3)} />
             </Card>
           )}
