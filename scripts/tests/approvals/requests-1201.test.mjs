@@ -270,7 +270,8 @@ section("■3 予定表の日付は選んだらすぐ表示 (「表示」を押�
   const page = src("src/app/(app)/schedule/page.tsx");
   const comp = src("src/components/schedule/AutoApplyForm.tsx");
   ok(page.includes('<AutoApplyForm action="/schedule"') && page.includes('<button type="submit" className="sr-only">'), "予定表の絞り込みは選んだらすぐ表示 (「表示」のボタンは画面に出さない)");
-  ok(comp.includes("router.push") && comp.includes("setTimeout(go, 900)") && comp.includes(">= 2000"), "カレンダーで選んだらすぐ・キーボードで打っているあいだは打ち終わってから・2000 年より前の途中の日付では移らない");
+  ok(comp.includes("router.push") && comp.includes("setTimeout(go, 1200)") && comp.includes(">= 2000") && comp.includes("<= 2099"), "カレンダーで選んだらすぐ・キーボードで打っているあいだは打ち終わってから・2000〜2099 年の日付だけ");
+  ok(/if \(day && day\.value && !okDate\(day\.value\)\) return;/.test(comp) && /clearTimeout\(timer\.current\);\s*timer\.current = undefined;\s*if \(!okDate\(el\.value\)\) return;/.test(comp), "打っている途中の日付 (「202701-08-21」など) では移らず、待っていた移動も取りやめる (ブラウザーで確かめた不具合の再発防止)");
 }
 
 console.log(`\n${pass} passed, ${fails.length} failed`);

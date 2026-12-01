@@ -5,8 +5,9 @@ import { useRouter } from "next/navigation";
 
 /**
  * 予定表の絞り込みのフォーム (お客様のご要望 2026-12-01「■3」: カレンダーから日付を選んだら「表示」を押さずに、すぐその日の予定表へ)。
- * - 日付: カレンダー (日付の選択の画面) で選んだらすぐ移る。キーボードで打っているあいだは、打ち終わってから (0.9 秒) 移る
- *   (年の 4 桁を 1 文字ずつ打つと途中で「0002 年」などの日付になるため。2000〜2099 年の日付だけ)。欄から離れたらすぐ
+ * - 日付: カレンダー (日付の選択の画面) で選んだらすぐ移る。キーボードで打っているあいだは、打ち終わってから (1.2 秒) 移る
+ *   (年の 4 桁を 1 文字ずつ打つと途中で「0002 年」「202701 年」などの日付になるため。移るのは 2000〜2099 年の正しい日付だけで、
+ *   打っている途中の日付になったら待っていた移動も取りやめる)。欄から離れたら・Enter ですぐ
  * - 担当者・種別・重複のみ: 選んだらすぐ移る
  * - Enter・「表示」(画面には出さない。読み上げとキーボードのため残す) でも移る
  * 移るのは画面の中の移動 (router.push)。空の値は URL に入れない (予定表の link() と同じ形)
@@ -20,11 +21,20 @@ export function AutoApplyForm({ action, className, label, children }: { action: 
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
+  const isDate = (el: EventTarget | null): el is HTMLInputElement => el instanceof HTMLInputElement && el.type === "date";
+  const okDate = (v: string) => {
+    const m = v.match(/^(\d{4})-\d{2}-\d{2}$/);
+    return Boolean(m && Number(m[1]) >= 2000 && Number(m[1]) <= 2099);
+  };
+
   const go = () => {
     window.clearTimeout(timer.current);
     timer.current = undefined;
     const f = ref.current;
     if (!f) return;
+    // 打っている途中の日付 (「202701-08-21」など) では移らない
+    const day = f.querySelector<HTMLInputElement>('input[type="date"]');
+    if (day && day.value && !okDate(day.value)) return;
     const q = new URLSearchParams();
     for (const [k, v] of new FormData(f)) if (typeof v === "string" && v) q.set(k, v);
     const url = `${action}?${q.toString()}`;
@@ -32,21 +42,16 @@ export function AutoApplyForm({ action, className, label, children }: { action: 
     startTransition(() => router.push(url));
   };
 
-  const isDate = (el: EventTarget | null): el is HTMLInputElement => el instanceof HTMLInputElement && el.type === "date";
-  const okDate = (v: string) => {
-    const m = v.match(/^(\d{4})-\d{2}-\d{2}$/);
-    return Boolean(m && Number(m[1]) >= 2000 && Number(m[1]) <= 2099);
-  };
-
   const onChange = (e: FormEvent<HTMLFormElement>) => {
     const el = e.target;
     if (isDate(el)) {
+      // 待っていた移動は取りやめ、今の値で決め直す (途中の日付の古い移動が遅れて動かないように)
+      window.clearTimeout(timer.current);
+      timer.current = undefined;
       if (!okDate(el.value)) return;
       // キーボードで打っている (直前にキーを押した) ときは打ち終わるのを待つ。カレンダーで選んだときはすぐ
-      if (Date.now() - typedAt.current < 1500) {
-        window.clearTimeout(timer.current);
-        timer.current = window.setTimeout(go, 900);
-      } else go();
+      if (Date.now() - typedAt.current < 1500) timer.current = window.setTimeout(go, 1200);
+      else go();
       return;
     }
     if (el instanceof HTMLSelectElement || (el instanceof HTMLInputElement && el.type === "checkbox")) go();
