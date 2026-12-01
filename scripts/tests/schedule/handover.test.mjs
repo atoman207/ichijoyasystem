@@ -395,11 +395,11 @@ const oa = await imp("lib/actions/orders.ts");
 r = await act(staff, () => oa.updateOrderSchedule("o_hvtest", form({ scheduledStart: D("12-10"), allDay: "1" })));
 ok(r.err?.includes("引取・納品の日程"), "日程のある受注は「施工予定・担当」から変えられない");
 
-// m) ほかの店舗のスタッフは保存できない
+// m) ほかの店舗のスタッフも保存できる (お客様の決定 2026-12-01: 全社員が全店舗の受注を扱える。変更は変更履歴に残る)
 const other = db().users.find((u) => u.active && u.role === "store_staff" && u.storeId !== "koshi");
 if (other) {
   r = await act(other, () => hvActions.saveOrderHandovers("o_hvtest", form({ handovers: JSON.stringify(order().handovers) })));
-  ok(Boolean(r.err), "ほかの店舗のスタッフは保存できない");
+  ok(!/権限/.test(r.err ?? ""), `ほかの店舗のスタッフも保存できる (${r.msg ?? r.err})`);
 }
 
 // n) 見積から受注にする: 入れた日が引取日、表替えは当日納品、襖は後日

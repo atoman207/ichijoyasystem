@@ -158,7 +158,8 @@ section("「発注済み」(押した人が発注者)・状況・数量・権限
   const rec = db().materialOrders.find((m) => m.key === key);
   eq([rec?.status, rec?.orderedBy, Boolean(rec?.orderedAt), rec?.qtyAuto], ["ordered", staffK.id, true, 8], "発注者 = 押した人・発注日時・発注したときの必要数量");
   const r2 = await act(staffO, () => A.setMaterialStatus(form({ key: "auto:o_mo:l2:0", status: "ordered", returnTo: "/material-orders" })));
-  ok(Boolean(r2.err) && !db().materialOrders.some((m) => m.key === "auto:o_mo:l2:0"), "ほかの店舗の店舗スタッフは変えられない");
+  // ほかの店舗の店舗スタッフも変えられる (お客様の決定 2026-12-01: 全社員が全店舗の受注を扱える。押した人が発注者として残る)
+  ok(!r2.err && db().materialOrders.find((m) => m.key === "auto:o_mo:l2:0")?.orderedBy === staffO.id, `ほかの店舗の店舗スタッフも変えられる (${r2.msg ?? r2.err})`);
   ok(PERM.canViewMaterialOrders(staffO), "見るのは全社員");
   const r3 = await act(hq, () => A.saveMaterialRow(form({ key: "auto:o_mo:l2:0", status: "stock", qty: "2", note: "在庫あり", returnTo: "/material-orders" })));
   ok(!r3.err, `本部は全店舗の材料を変えられる (${r3.msg ?? r3.err})`);

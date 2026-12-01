@@ -11,15 +11,15 @@ import { invoiceOrderIds } from "@/lib/billing";
  * 1. 進行中の案件 (問い合わせ → 見積 → 受注・施工 → 請求 → 入金完了 まで) は、全社員がほかの店舗の案件も閲覧できる
  *    (お客様が別の店舗に電話したときなどに、どの店舗でも状況を確かめられるように。お客様のご要望)。
  *    入金が完了した・全処理完了にした・失注・キャンセルした案件は、通常の権限 (自店舗。全店舗ロールは全店舗) に戻る。
- *    ほかの店舗の案件は「閲覧のみ」: 登録・変更・削除はその店舗の社員 (サーバーの操作は assertStore・assertCaseStore で断る)。
- *    ただし店長は、顧客・問い合わせ・見積・受注をすべての店舗で変更できる (お客様の決定 2026-11-23。permissions.ts の canEditCaseStore)。
- *    請求書はこれまでどおりその店舗の社員だけ (canAccessStore)
+ *    顧客・問い合わせ・見積・受注は、全社員がすべての店舗で登録・変更できる (お客様の決定 2026-12-01「顧客検索・登録・変更に関する権限」:
+ *    操作を制限せず変更履歴で管理する。permissions.ts の canEditCaseStore。以前は店長だけ = 2026-11-23)。
+ *    請求書はこれまでどおりその店舗の社員だけ (canAccessStore)。ほかの店舗の請求書は「閲覧のみ」
  *    進行中かどうかは「案件の進捗」(src/lib/case-status.ts) と同じ判定: 失注・キャンセル・全処理完了・移行データの完了ではなく、入金が済んでいない
  * 2. 入金が完了した案件・全処理完了の案件は、内容 (案件情報・契約内容・現場の情報・状態・見積) を変更できない。変更できるのは管理者だけ
  *    (canEditCompletedCase。変更は変更履歴に残る)。進捗・やりとりの記録・写真の追加は続けられる
  * 3. 閲覧の範囲の設定 (src/lib/access-policy.ts) で、ほかの店舗の完了した案件も見られるようにできる:
  *    all = 全社員 (既定) / approval = 店長以上は全店舗、店舗スタッフは上司が承認した顧客 (承認の type = record_view、承認から grantDays 日) / open = 1. だけ。
- *    どの場合も、ほかの店舗の記録は閲覧のみ (edit にはならない。店長の顧客・問い合わせ・見積・受注だけは 1. の例外)。閲覧は自店舗の記録も含めて変更履歴に記録する (src/lib/record-views.ts)
+ *    顧客・問い合わせ・見積・受注は全社員が変更できる (edit) ため、この設定で狭まるのは請求書の閲覧だけ。閲覧は自店舗の記録も含めて変更履歴に記録する (src/lib/record-views.ts)
  */
 
 export type RecordAccess = "edit" | "view" | "none";
@@ -105,7 +105,7 @@ export function openCaseCustomerIds(db: Database): Set<string> {
 /** 記録の種類 (変えられる店舗の判定が違う: 請求書は自店舗だけ) */
 export type RecordKind = "customer" | "inquiry" | "quote" | "order" | "invoice";
 
-/** 記録の店舗で変更できるか: 顧客・問い合わせ・見積・受注は canEditCaseStore (店長は全店舗)、請求書は canAccessStore (自店舗) */
+/** 記録の店舗で変更できるか: 顧客・問い合わせ・見積・受注は canEditCaseStore (全社員が全店舗)、請求書は canAccessStore (自店舗) */
 export function canEditRecordStore(user: User, kind: RecordKind, storeId: StoreId): boolean {
   return kind === "invoice" ? canAccessStore(user, storeId) : canEditCaseStore(user, storeId);
 }
@@ -158,7 +158,7 @@ export function pendingViewRequest(db: Pick<Database, "approvals">, user: Pick<U
 
 /**
  * 閲覧の範囲の設定 (access_policy) を含めて、記録を見られるか・その理由
- * 変更できる店舗 (canEditRecordStore: 自店舗、店長は顧客・問い合わせ・見積・受注なら全店舗) → edit /
+ * 変更できる店舗 (canEditRecordStore: 顧客・問い合わせ・見積・受注は全社員が全店舗、請求書は自店舗) → edit /
  * 全社員に公開 (canReadStoreRecords) → view (all) / 進行中の案件 → view (open) /
  * 承認制で閲覧の申請が承認済み → view (grant) / それ以外 → none (承認制なら申請できる)
  */

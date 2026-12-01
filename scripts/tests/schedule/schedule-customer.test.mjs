@@ -194,8 +194,11 @@ r = await act(admin, () => A.linkInquiryFromForm(form({ inquiryId: "inq_quoted",
 eq([r.err, db().inquiries.find((i) => i.id === "inq_quoted").customerId, db().quotes.find((q) => q.id === "q_cl_quoted").customerId], [null, real.id, real.id], "見積を作った案件も、問い合わせと見積をまとめて付け替える");
 ok(/付け替えました/.test(r.msg ?? "") && db().quotes.find((q) => q.id === "q_cl_quoted").items.length === 1, "見積の内容はそのまま");
 if (other) {
+  // ほかの店舗のスタッフも付け替えられる (お客様の決定 2026-12-01: 全社員が全店舗の案件を扱える)。問い合わせだけの案件の付け替えは、一般社員なら店長の承認
   r = await act(other, () => A.linkInquiryFromForm(form({ inquiryId: "inq_free", customerId: real.id, returnTo: "/inquiries/inq_free" })));
-  ok(Boolean(r.err), "ほかの店舗のスタッフは紐づけを変えられない");
+  const apOther = db().approvals.find((a) => a.type === "case_relink" && a.targetId === "inq_free" && a.status === "pending" && a.requestedBy === other.id);
+  ok(!r.err && apOther?.storeId === "koshi", `ほかの店舗のスタッフも付け替えを申請できる (承認は案件の店舗の店長。${r.msg ?? r.err})`);
+  await store.mutate((x) => { x.approvals = x.approvals.filter((a) => a.id !== apOther?.id); });
 }
 
 /* ================================================================== */
@@ -209,7 +212,7 @@ ok(S.searchCustomers(db(), staff, sei).some((c) => c.id === real.id), `お名前
 const anyStore = (list) => new Set(list.map((c) => db().customers.find((x) => x.id === c.id).storeId));
 ok(anyStore(S.searchCustomers(db(), staff, sei, 200)).size > 1 || db().customers.every((c) => !c.name.startsWith(sei) || c.storeId === "koshi"), "店舗スタッフもほかの店舗のお客様を探せる (閲覧の範囲の初期設定)");
 await store.mutate((d) => d.settings.push({ id: "access_policy", value: { figures: "all", customers: "open", grantDays: 7 }, updatedAt: "2026-01-01T00:00:00Z" }));
-ok(S.searchCustomers(db(), staff, sei).every((c) => db().customers.find((x) => x.id === c.id).storeId === "koshi"), "閲覧の範囲を「進行中の案件だけ」にすると、店舗スタッフは自店舗のお客様だけ");
+ok(anyStore(S.searchCustomers(db(), staff, sei, 200)).size > 1 || db().customers.every((c) => !c.name.startsWith(sei) || c.storeId === "koshi"), "閲覧の範囲を「進行中の案件だけ」にしても、店舗スタッフはほかの店舗のお客様を探せる (2026-12-01: 全社員が全店舗のお客様を扱える)");
 await store.mutate((d) => (d.settings = d.settings.filter((x) => x.id !== "access_policy")));
 eq(S.searchCustomers(db(), staff, ""), [], "空の検索は候補なし");
 await store.mutate((x) => {

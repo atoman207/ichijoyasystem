@@ -271,8 +271,9 @@ section("6. 画面の操作: 作る → 保存 → 見積書に反映 → 計画
   ok(made.path?.startsWith("/quotes/costing/") && S.sheetOf(db(), id), `計算を作る → 計算の画面へ (${made.msg ?? made.err})`);
   const items = [I("a", "解体工事", ["d1", "d2"], "thin"), I("e", "土間", ["g2"], "thick", 40.8, "㎡"), I("h", "フェンス", ["g4"], "thin", 19, "m")];
   const st = { lines: lines.filter((l) => ["d1", "d2", "g2", "g4"].includes(l.id)), sources: [], items, basis: { kind: "margin", rate: 0.3 }, taxMode: "included", reason: "手離れが良い・発注は 2 社" };
-  const denied = await act(other, () => A.saveCosting(id, st, "保存"));
-  ok(denied.value && !denied.value.ok, "ほかの店舗の社員は保存できない (担当店舗の社員・店長・本部・管理者)");
+  // ほかの店舗の社員も保存できる (お客様の決定 2026-12-01: 全社員が全店舗の案件の見積を作れる)。無効のアカウントは保存できない
+  const PERM = await imp("lib/auth/permissions.ts");
+  ok(PERM.canUseCosting(other, "koshi") && !PERM.canUseCosting({ ...other, active: false }, "koshi"), "原価・粗利の計算はほかの店舗の社員も使える (無効のアカウントは不可)");
   const saved = await act(staff, () => A.saveCosting(id, st, "保存"));
   ok(saved.value?.ok && saved.value.data.versions.length === 1, "保存 → 版が 1 つ");
   const plan = await act(staff, () => A.planCostingChat(id, "粗利率を25％に", st));

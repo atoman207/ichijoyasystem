@@ -1,6 +1,6 @@
 import type { Database, StoreId, User } from "@/lib/db/types";
 import { matchArea } from "@/lib/mgmt/areas";
-import { canAccessStore, canSeeAllStores } from "@/lib/auth/permissions";
+import { canEditCaseStore } from "@/lib/auth/permissions";
 import { toDateKey } from "@/lib/format";
 
 /**
@@ -31,7 +31,7 @@ export function areaStoreOf(db: Pick<Database, "salesAreas" | "stores">, address
 /**
  * 新しい問い合わせ (案件) の担当店舗
  *   手で選んだ店舗 (選べる店舗のとき) > 住所の担当エリア > お客様の店舗 > 受け付けた人の店舗
- * 選べる店舗: 全店舗のロールはすべて。ほかの人は自店舗と、住所の担当エリアの店舗 (エリアの店舗に回す = その店舗に知らせる)
+ * 選べる店舗: 案件を登録・変更できる店舗 (canEditCaseStore = 全社員がすべての店舗。お客様の決定 2026-12-01) と、住所の担当エリアの店舗
  */
 export function newCaseStore(
   db: Pick<Database, "salesAreas" | "stores">,
@@ -40,7 +40,7 @@ export function newCaseStore(
 ): { storeId: StoreId; area?: AreaStore; byArea: boolean } {
   const area = areaStoreOf(db, p.address || p.customer?.address);
   const exists = (id: string | undefined): id is StoreId => Boolean(id && db.stores.some((s) => s.id === id));
-  const allowed = (id: StoreId) => canSeeAllStores(user) || canAccessStore(user, id) || id === area?.storeId;
+  const allowed = (id: StoreId) => canEditCaseStore(user, id) || id === area?.storeId;
   if (!p.auto && exists(p.requested) && allowed(p.requested)) return { storeId: p.requested, area, byArea: p.requested === area?.storeId };
   if (area) return { storeId: area.storeId, area, byArea: true };
   if (p.customer && allowed(p.customer.storeId)) return { storeId: p.customer.storeId, byArea: false };

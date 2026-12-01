@@ -147,7 +147,8 @@ section("3. 名前の変更・削除ができる人");
   const can = (uid, id) => [A.canEditAttachmentInfo(u(uid), db(), a(id)), A.canRemoveAttachment(u(uid), db(), a(id))];
   eq(can("u_at_staff", "att_at_1"), [true, true], "登録した本人: 名前の変更・削除");
   eq(can("u_at_staff_b", "att_at_1"), [true, false], "同じ店舗の社員 (登録した人ではない): 名前の変更だけ");
-  eq(can("u_at_other", "att_at_1"), [false, false], "ほかの店舗の店舗スタッフ: どちらもできない (閲覧だけ)");
+  eq(can("u_at_other", "att_at_1"), [true, false], "ほかの店舗の店舗スタッフ: 名前の変更だけ (2026-12-01: 全社員が全店舗の案件を変更できる。削除は登録した本人・店長・管理者)");
+  eq(A.canEditAttachmentInfo({ ...u("u_at_other"), active: false }, db(), a("att_at_1")), false, "無効のアカウントは変更できない");
   eq(can("u_at_mgr2", "att_at_1"), [true, true], "ほかの店舗の店長: 案件を変更できるので両方 (2026-11-23 の決定)");
   eq(can("u_at_admin", "att_at_1"), [true, true], "管理者: 両方");
   const view = A.toView(db(), u("u_at_staff_b"), a("att_at_1"));
@@ -174,8 +175,8 @@ section("4. ファイル名・メモの変更 (updateAttachmentInfo)");
   const r4 = await act(u("u_at_staff"), () => ACT.updateAttachmentInfo("att_at_2", { fileName: "  ", caption: "" }));
   ok(!r4.value.ok && /入力/.test(r4.value.error) && a("att_at_2").fileName === "現場図面.pdf", "空の名前は断る");
 
-  const r5 = await act(u("u_at_other"), () => ACT.updateAttachmentInfo("att_at_2", { fileName: "勝手に変更" }));
-  ok(!r5.value.ok && a("att_at_2").fileName === "現場図面.pdf", "変更できない人は断る (名前はそのまま)");
+  const r5 = await act(u("u_at_other"), () => ACT.updateAttachmentInfo("att_at_2", { fileName: "2階 現場図面" }));
+  ok(r5.value.ok && a("att_at_2").fileName === "2階 現場図面.pdf" && db().auditLogs.at(-1).userId === "u_at_other", "ほかの店舗の店舗スタッフも変更できる (変更履歴に変えた人が残る)");
 
   const r6 = await act(u("u_at_staff"), () => ACT.updateAttachmentInfo("att_none", { fileName: "x" }));
   ok(!r6.value.ok && /見つかりません/.test(r6.value.error), "削除されたファイルは知らせる");

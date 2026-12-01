@@ -140,8 +140,11 @@ section("2. 見積・受注のある問い合わせは削除できない");
 
 section("3. 店舗スタッフ: 所属店舗の店長の承認で削除");
 {
+  // ほかの店舗の店舗スタッフも申請できる (お客様の決定 2026-12-01: 全社員が全店舗の案件を扱える)。承認するのは問い合わせの店舗の店長
   const r0 = await act(u("u_del_other"), () => IA.deleteInquiry("inq_del_b", form({ reasonChoice: "二重に登録" })));
-  ok(/権限/.test(r0.err ?? ""), "ほかの店舗のスタッフは削除も申請もできない");
+  const a0 = db().approvals.find((x) => x.type === "inquiry_delete" && x.targetId === "inq_del_b" && x.requestedBy === "u_del_other");
+  ok(/店長へ申請/.test(r0.msg ?? "") && a0?.status === "pending" && a0?.storeId === S && !inq("inq_del_b").deleted, `ほかの店舗のスタッフも削除を申請できる (直接は削除しない。${r0.msg ?? r0.err})`);
+  await store.mutate((x) => { x.approvals = x.approvals.filter((y) => y.id !== a0?.id); });
   const r = await act(u("u_del_staff"), () => IA.deleteInquiry("inq_del_b", form({ reasonChoice: "二重に登録", reason: "INQ-2026-xxx と同じ" })));
   const a = db().approvals.find((x) => x.type === "inquiry_delete" && x.targetId === "inq_del_b");
   eq([inq("inq_del_b").deleted, a?.status, a?.requiredRole, a?.storeId], [undefined, "pending", "store_manager", S], "申請: まだ削除しない・所属店舗の店長の承認待ち");

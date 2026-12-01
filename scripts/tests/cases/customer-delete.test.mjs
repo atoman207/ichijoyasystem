@@ -191,8 +191,13 @@ section("3. 二重登録: 記録を残すほうのお客様に移して削除");
 section("4. 店舗スタッフ: 所属店舗の店長の承認で削除");
 {
   ok(!P.canDeleteCustomerDirect(u("u_cd_staff"), S) && P.canRequestCustomerDelete(u("u_cd_staff"), S), "店舗スタッフは申請");
+  // ほかの店舗の店舗スタッフも申請できる (お客様の決定 2026-12-01: 全社員が全店舗のお客様を扱える)。承認するのはお客様の店舗の店長
   const r0 = await act(u("u_cd_other"), () => CA.deleteCustomer("c_cd_dup2", form({ reasonChoice: "二重に登録", targetId: "c_cd_keep2" })));
-  ok(/権限/.test(r0.err ?? ""), "ほかの店舗のスタッフは削除も申請もできない");
+  const a0 = db().approvals.find((x) => x.type === "customer_delete" && x.targetId === "c_cd_dup2" && x.requestedBy === "u_cd_other");
+  ok(/店長へ申請/.test(r0.msg ?? "") && a0?.status === "pending" && a0?.storeId === S && Boolean(c("c_cd_dup2")), `ほかの店舗のスタッフも削除を申請できる (直接は削除しない。${r0.msg ?? r0.err})`);
+  await store.mutate((x) => {
+    x.approvals = x.approvals.filter((y) => y.id !== a0?.id);
+  });
   const r = await act(u("u_cd_staff"), () => CA.deleteCustomer("c_cd_dup2", form({ reasonChoice: "二重に登録", targetId: "c_cd_keep2" })));
   const a = db().approvals.find((x) => x.type === "customer_delete" && x.targetId === "c_cd_dup2");
   eq([Boolean(c("c_cd_dup2")), a?.status, a?.requiredRole, CD.approvalMergeTarget(a)], [true, "pending", "store_manager", "c_cd_keep2"], "申請: まだ削除しない・店長の承認待ち・統合先を残す");

@@ -197,20 +197,22 @@ const setPolicy = async (value) => {
 await setPolicy({ figures: "store", customers: "open", grantDays: 7 });
 ok(AC.canViewRecordMap(koshiStaff, db, "customer", C1.id), "own-store staff can view customer map");
 ok(AC.canViewRecordMap(chuoStaff, db, "customer", C1.id) && AC.canViewRecordMap(chuoStaff, db, "order", "ord_same"), "other-store staff can view the map of an open case (same as the record page: view only)");
-ok(!AC.canEditRecordMap(chuoStaff, db, "customer", C1.id) && !AC.canEditRecordMap(chuoStaff, db, "order", "ord_same"), "other-store staff cannot register / replace maps (view only)");
+// お客様の決定 2026-12-01: 全社員が全店舗の顧客・案件を変更できる → 地図の登録・差し替えも (記録を変更できる人)
+ok(AC.canEditRecordMap(chuoStaff, db, "customer", C1.id) && AC.canEditRecordMap(chuoStaff, db, "order", "ord_same"), "other-store staff can register / replace maps too (all staff edit every case, 2026-12-01)");
+ok(!AC.canEditRecordMap({ ...chuoStaff, active: false }, db, "customer", C1.id), "inactive accounts cannot register maps");
 ok(AC.canEditRecordMap(koshiStaff, db, "order", "ord_same"), "own-store staff can still register maps");
 const nishiStaff = db.users.find((u) => u.role === "store_staff" && u.storeId === "nishi" && u.active);
 const doc2 = () => db.mapDocuments.find((d) => d.id === r2.document.id);
 // 進行中の案件のお客様: 記録の画面で地図の欄が出る人は、その地図 (PDF・場所の画面) も開ける (欄に出した地図を開けないことがないように)
 ok(AC.canViewRecordMap(nishiStaff, db, "customer", C1.id) && AC.canViewMapDocument(nishiStaff, db, doc2()), "policy open: other-store staff who can see the open case's customer can also open its PDF");
-ok(AC.canViewLocation(nishiStaff, db, R.placeOf(db, "customer", C1.id).location) && !AC.canEditLocation(nishiStaff, db, R.placeOf(db, "customer", C1.id).location), "…can open the location page but cannot change it (view only)");
+ok(AC.canViewLocation(nishiStaff, db, R.placeOf(db, "customer", C1.id).location) && AC.canEditLocation(nishiStaff, db, R.placeOf(db, "customer", C1.id).location), "…can open the location page and change it (all staff edit every case)");
 // 完了した案件だけのお客様: 進行中の案件の公開の対象外 → 記録も地図も見られない
 const C3 = { ...C1, id: "cust_t3", code: "C-90003", name: "地図 三郎", address: "熊本県合志市幾久富1700-10", storeId: "koshi" };
 await store.mutate((d) => { d.customers.push(C3); d.orders.push({ ...mkOrder("ord_c3", "O-2099-0008", C3.id, C3.address, "paid"), closedAt: now }); }); // 全処理完了 = 進行中の案件ではない
 const r3 = await D.registerMapDocument({ user: koshiStaff, target: { type: "customer", id: C3.id }, file: { name: "幾久富.pdf", bytes: await makePdf("kikutomi map") }, meta: { provider: "zenrin", kind: "residential", licenseConfirmed: true }, source: "upload" });
 db = store.getDb();
 // お客様のご要望 2026-11-27「■1」: 地図は所属店舗・担当・閲覧の範囲の設定に関係なく全社員が見られる (変更はできない)
-ok(AC.canViewRecordMap(nishiStaff, db, "customer", C3.id) && AC.canViewMapDocument(nishiStaff, db, r3.document) && !AC.canEditMapDocument(nishiStaff, db, r3.document), "all staff can open the map of any case (even finished, other store; view only)");
+ok(AC.canViewRecordMap(nishiStaff, db, "customer", C3.id) && AC.canViewMapDocument(nishiStaff, db, r3.document) && AC.canEditMapDocument(nishiStaff, db, r3.document), "all staff can open and edit the map of any case (even finished, other store)");
 ok(AC.canViewMapDocument(koshiStaff, db, r3.document) && AC.canEditMapDocument(koshiStaff, db, r3.document), "own-store staff can open and edit that PDF");
 ok(AC.canViewRecordMap(chuoStaff, db, "event", "ev_chuo"), "assigned staff of another store can view the event map");
 ok(AC.canViewMapDocument(chuoStaff, db, db.mapDocuments.find((d) => d.id === r2.document.id)), "…and open that PDF while assigned to an upcoming event there");
@@ -229,17 +231,18 @@ db = store.getDb();
 ok(AC.canViewMapDocument(chuoStaff, db, r3.document) && AC.canEditLocation(chuoStaff, db, R.placeOf(db, "customer", C3.id).location), "assigned to an upcoming appointment at a finished customer's house → can open and update that map");
 await store.mutate((d) => { d.schedule.find((e) => e.id === "ev_c3").date = past; });
 db = store.getDb();
-ok(AC.canViewMapDocument(chuoStaff, db, r3.document) && !AC.canEditLocation(chuoStaff, db, R.placeOf(db, "customer", C3.id).location), "after the appointment date: still viewable (all staff) but no longer editable via the assignment");
+ok(AC.canViewMapDocument(chuoStaff, db, r3.document) && AC.canEditLocation(chuoStaff, db, R.placeOf(db, "customer", C3.id).location), "after the appointment date: still viewable and editable (all staff edit every case)");
 await store.mutate((d) => { d.schedule = d.schedule.filter((e) => e.id !== "ev_c3"); });
 db = store.getDb();
 // 閲覧の範囲 = 全社員 (初期設定): 全店舗の地図を閲覧のみで見られる
 await setPolicy(null);
 ok(AC.canViewMapDocument(nishiStaff, db, db.mapDocuments.find((d) => d.id === r2.document.id)), "policy all (default): other-store staff can open the customer PDF (view only)");
-ok(!AC.canEditRecordMap(nishiStaff, db, "customer", C1.id), "policy all: still cannot register / replace maps of another store");
+ok(AC.canEditRecordMap(nishiStaff, db, "customer", C1.id), "policy all: other-store staff can register / replace maps");
 // 閲覧の範囲の設定は見る範囲だけを広げる: 場所の画面の変更 (位置・メモ・登録・差し替え・共用・PDF の情報) はできない
 const loc1 = R.placeOf(db, "customer", C1.id).location;
-ok(AC.canViewLocation(nishiStaff, db, loc1) && !AC.canEditLocation(nishiStaff, db, loc1), "policy all: other-store staff can view the location but cannot change it");
-ok(!AC.canEditMapDocument(nishiStaff, db, doc2()) && !AC.canEditMapDocument(nishiStaff, db, r3.document), "policy all: other-store staff cannot edit PDF info (title, license, sharing)");
+ok(AC.canViewLocation(nishiStaff, db, loc1) && AC.canEditLocation(nishiStaff, db, loc1), "policy all: other-store staff can view and change the location");
+ok(AC.canEditMapDocument(nishiStaff, db, doc2()) && AC.canEditMapDocument(nishiStaff, db, r3.document), "policy all: other-store staff can edit PDF info (title, license, sharing)");
+ok(!AC.canEditLocation({ ...nishiStaff, active: false }, db, loc1) && !AC.canEditMapDocument({ ...nishiStaff, active: false }, db, doc2()), "inactive accounts cannot change the location or PDF info");
 ok(AC.canEditLocation(koshiStaff, db, loc1) && AC.canEditMapDocument(koshiStaff, db, doc2()), "own-store staff can change the location and PDF info");
 ok(AC.canEditLocation(chuoStaff, db, loc1), "assignee of an upcoming appointment there can change the location (as before)");
 ok(AC.canEditLocation(admin, db, loc1) && AC.canEditMapDocument(admin, db, doc2()), "admin can change everything");

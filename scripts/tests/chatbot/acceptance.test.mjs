@@ -65,7 +65,15 @@ section("根拠のリンク: 閲覧範囲・必要な根拠・出してはいけ
     db.customers.push(otherCust);
   }
   const ownCust = db.customers.find((c) => c.storeId === staff.storeId);
-  eq(SC.scopeViolations(db, staff, [`/customers/${otherCust.id}`, `/customers/${ownCust.id}`]), [`/customers/${otherCust.id}`], "ほかの店舗のお客様へのリンクは閲覧範囲の外 (閲覧の範囲 = 進行中の案件だけ)");
+  // 顧客・問い合わせ・見積・受注は全社員が全店舗で扱える (お客様の決定 2026-12-01) ので、閲覧の範囲に関わらず範囲の内。狭まるのはほかの店舗の請求書だけ
+  eq(SC.scopeViolations(db, staff, [`/customers/${otherCust.id}`, `/customers/${ownCust.id}`]), [], "ほかの店舗のお客様へのリンクも範囲の内 (閲覧の範囲 = 進行中の案件だけでも)");
+  const PAID = new Set(["paid"]);
+  let otherInv = db.invoices.find((i) => i.storeId === otherStore.id && PAID.has(i.status) && !CA.isOpenInvoice(db, i));
+  if (!otherInv) {
+    otherInv = { id: "inv_acc_paid_other", number: "INV-ACC", customerId: otherCust.id, storeId: otherStore.id, status: "paid", total: 1000, paidAmount: 1000, issueDate: "2026-01-10", dueDate: "2026-01-31" };
+    db.invoices.push(otherInv);
+  }
+  eq(SC.scopeViolations(db, staff, [`/invoices/${otherInv.id}`]), [`/invoices/${otherInv.id}`], "ほかの店舗の入金済みの請求書へのリンクは閲覧範囲の外 (閲覧の範囲 = 進行中の案件だけ)");
   // 閲覧の範囲 = 全社員 (初期設定): 画面で閲覧のみで開けるので範囲の内
   setPolicy(null);
   eq(SC.scopeViolations(db, staff, [`/customers/${otherCust.id}`]), [], "初期設定 (顧客情報は全社員) では、ほかの店舗のお客様へのリンクも範囲の内");

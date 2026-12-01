@@ -27,7 +27,7 @@ export default async function NewInquiryPage({ searchParams }: { searchParams: P
   // 案件の画面から開いたとき: 案件のお客様
   const presetCase = caseId ? caseSummary(db, caseId, today) : undefined;
   const customerId = qCustomer ?? presetCase?.customerId;
-  // 選べるお客様: 自店舗 (全店舗ロールは全店舗)、店長は全店舗 (permissions.ts の canEditCaseStore)。受付店舗は自店舗のまま
+  // 選べるお客様: 問い合わせを登録できるお客様 = 全社員が全店舗のお客様 (permissions.ts の canEditCaseStore。お客様の決定 2026-12-01)
   const choices = customerOptions(db.customers.filter((c) => canEditCaseStore(user, c.storeId)), cq, customerId);
   const customers: InquiryFormCustomer[] = choices.options.map((c) => ({
     id: c.id,
@@ -36,7 +36,7 @@ export default async function NewInquiryPage({ searchParams }: { searchParams: P
     code: c.code,
     address: c.address || "",
     phone: [c.phone, ...(c.contacts ?? []).map((x) => x.phone)].filter(Boolean).slice(0, 2).join(" / "),
-    fallbackStoreId: allStores || canAccessStore(user, c.storeId) ? c.storeId : user.storeId,
+    fallbackStoreId: canEditCaseStore(user, c.storeId) ? c.storeId : user.storeId,
   }));
   const preset = customerId ? customers.find((c) => c.id === customerId) : undefined;
   const initialCases = preset ? caseOptionsForCustomer(db, user, preset.id, today, { placeholders: true }) : undefined;
@@ -67,7 +67,7 @@ export default async function NewInquiryPage({ searchParams }: { searchParams: P
           initialCaseChoice={initialChoice}
           stores={db.stores.map((s) => ({ id: s.id, name: s.name }))}
           userStoreId={user.storeId}
-          canChooseAny={allStores}
+          canChooseAny={allStores || db.stores.every((s) => canEditCaseStore(user, s.id))}
           users={users}
           defaultAssigneeId={user.id}
           promotions={promotions}

@@ -209,8 +209,9 @@ section("3. 画面の操作: 工程表を作る → 保存 → 受注で確定 �
   const kid = k.path?.split("/").pop();
   const sheet = KS.kouteiOf(db(), kid);
   ok(k.path?.startsWith("/quotes/koutei/") && sheet?.via === "rules" && sheet.state.tasks.length === 3, `計算の項目から工程表を作る (AI なし = 区分の目安。${k.msg ?? k.err})`);
-  const denied = await act(other, () => A.saveKoutei(kid, sheet.state, "保存", {}));
-  ok(denied.value && !denied.value.ok, "ほかの店舗の社員は直せない");
+  // ほかの店舗の社員も直せる (お客様の決定 2026-12-01: 全社員が全店舗の案件を扱える)。無効のアカウントは直せない
+  const PERMS = await imp("lib/auth/permissions.ts");
+  ok(PERMS.canEditCaseStore(other, staff.storeId) && !PERMS.canEditCaseStore({ ...other, active: false }, staff.storeId), "ほかの店舗の社員も工程表を直せる (無効のアカウントは不可)");
   const st = { ...sheet.state, start: "2031-12-01", tasks: sheet.state.tasks.map((t, i) => (i === 0 ? { ...t, days: 2 } : t)) };
   const saved = await act(staff, () => A.saveKoutei(kid, st, "着工日を 12/1 に", { site: "合志市須屋1-2-3" }));
   ok(saved.value?.ok && saved.value.data.versions.length === 2 && saved.value.data.site === "合志市須屋1-2-3", "保存 → 版が増える・工事場所");
@@ -288,7 +289,7 @@ section("4. 届いた見積書: 見分け方・案件の候補・見る人・画
   const inId = (up.hash ?? "").replace("#", "");
   const item = IB.inboxItem(db(), inId);
   ok(item && item.via === "upload" && item.files.length === 1 && item.candidates[0]?.score >= 95, `画面から追加 → PDF の文字の受注番号で候補 (${up.msg ?? up.err})`);
-  ok(IB.canSeeInboxItem(staff, db(), item) && !IB.canSeeInboxItem(other, db(), item) && IB.canSeeInboxItem(admin, db(), item), "見る人: 候補の案件の店舗の社員・管理者 (ほかの店舗の社員は見ない)");
+  ok(IB.canSeeInboxItem(staff, db(), item) && IB.canSeeInboxItem(other, db(), item) && IB.canSeeInboxItem(admin, db(), item) && !IB.canSeeInboxItem({ ...other, active: false }, db(), item), "見る人: 全社員 (2026-12-01: 全社員が全店舗の案件の見積を作れる。無効のアカウントは見ない)");
   const evil = new FormData();
   evil.append("files", new File([Buffer.from("%PDF-1.4\n1 0 obj << /OpenAction << /S /JavaScript /JS (app.alert(1)) >> >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF")], "bad.pdf", { type: "application/pdf" }));
   const ev = await act(staff, () => A.uploadInboxFiles(evil));
@@ -313,8 +314,7 @@ section("4. 届いた見積書: 見分け方・案件の候補・見る人・画
   ok(saveBack.value?.ok && S.sheetOf(db(), globalThis.__costingId).state.sources.find((x) => x.id === src.id)?.confirmedAt, "確かめた記録は画面の保存では消せない (サーバーの記録を使う)");
   const okNow = await act(staff, () => AC2.reflectCosting(globalThis.__costingId, fd({ title: "外構工事", intent: "save", mode: "update" })));
   ok(!okNow.err?.includes("確かめ"), `確かめたあとは反映できる (${okNow.msg ?? okNow.err})`);
-  const deny2 = await act(other, () => AC2.confirmCostingSource(globalThis.__costingId, src.id));
-  ok(!deny2.value?.ok, "ほかの店舗の社員は確かめられない");
+  ok((await imp("lib/auth/permissions.ts")).canUseCosting(other, staff.storeId), "ほかの店舗の社員も確かめられる (2026-12-01)");
 
   // 差出人の記録: 同じ差出人 (画面から追加の業者名) から次に届いた見積書は、前に読み取った案件を候補にする
   const p2 = await PDFDocument.create();

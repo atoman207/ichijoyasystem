@@ -54,7 +54,7 @@ import {
   type ReceptionSource,
 } from "@/lib/reception";
 import { newReceptionDoc, providerLabel, pushReceptionDoc, receptionExtracted } from "@/lib/reception-docs";
-import { assertStore, choice, fail, requireActionUser, resolveStoreId, str, withErr, withMsg } from "./guards";
+import { assertCaseStore, assertStore, choice, fail, requireActionUser, resolveStoreId, str, withErr, withMsg } from "./guards";
 import { isPlaceText, placeTextOrEmpty } from "@/lib/maps/address";
 import { guessAddKind, parseAddKind } from "@/lib/case-additions";
 import { sampleAllowed } from "@/lib/ai/sample";
@@ -297,6 +297,16 @@ function resolveCase(db: Database, key: string, ref: string): { type: "inquiry" 
     return { type: "order", id: o.id, number: o.number, storeId: o.storeId, customerId: o.customerId, title: o.title, href: `/orders/${o.id}`, ownerId: quote?.estimatorId ?? quote?.createdBy ?? o.createdBy };
   }
   return null;
+}
+
+/** お客様に、いま登録している問い合わせ (exceptInquiryId) のほかの記録 (問い合わせ・見積・受注・請求書) があるか */
+function customerHasOtherRecords(d: Database, customerId: string, exceptInquiryId: string): boolean {
+  return (
+    d.inquiries.some((i) => i.customerId === customerId && i.id !== exceptInquiryId) ||
+    d.quotes.some((q) => q.customerId === customerId) ||
+    d.orders.some((o) => o.customerId === customerId) ||
+    d.invoices.some((inv) => inv.customerId === customerId)
+  );
 }
 
 function decision(doc: CapturedDocument, d: ReceptionMeta["decision"]) {
@@ -668,6 +678,13 @@ export async function registerReception(formData: FormData) {
       if (Object.keys(cleanIntake).length) inq.intake = cleanIntake;
       d.inquiries.push(inq);
       addAudit(d, { userId: user.id, action: "create", entity: "inquiry", entityId: inqId, entityLabel: inq.number, summary: `受付から問い合わせを登録 (${contactName} / ${summary} / ${CHANNEL_LABEL[channel]} / 媒体: ${MEDIA_LABEL[media]}${add ? ` / 既存の案件 ${add.number} に追加` : ""})`, storeId });
+      // この受付で登録したお客様 (ほかの記録がまだない) は、問い合わせの担当店舗のお客様にそろえる。
+      // 2026-12-01: 新規顧客の登録の時点の店舗 (登録した人の店舗) のまま、問い合わせだけ担当店舗になり、店舗をまたいだお客様になっていた
+      if (createdCustomer && customer.storeId !== storeId && !customerHasOtherRecords(d, customer.id, inqId)) {
+        const before = customer.storeId;
+        customer.storeId = storeId;
+        addAudit(d, { userId: user.id, action: "update", entity: "customer", entityId: customer.id, entityLabel: `${customer.code} ${customer.name}`, summary: `問合せ登録で登録したお客様の担当店舗を、問い合わせ ${inq.number} の担当店舗にそろえました`, storeId, changes: [{ field: "storeId", before, after: storeId }] });
+      }
       // やりとりの記録 (問い合わせの記録。お客様の履歴・案件の画面にも出る)
       const log: CommLog = { id: newId("cl"), customerId: customer.id, storeId, channel, direction: meta0.call?.direction === "outbound" ? "outbound" : "inbound", subject: `受付: ${summary}`.slice(0, 120), body: logBody(f, meta0), at: receivedAt, userId: user.id, relatedType: "inquiry", relatedId: inqId, contactName };
       d.commLogs.push(log);
@@ -729,7 +746,8 @@ export async function registerReception(formData: FormData) {
       if (supplierId && !supplier) fail(back, "仕入先・協力業者が見つかりません。");
       if (customerId && !customer) fail(back, "お客様が見つかりません。");
       if (!supplier && !customer) fail(back, "やりとりの相手 (仕入先・協力業者、またはお客様) を選んでください。相手を記録しないときは「記録しない」を選びます。");
-      if (customer) assertStore(user, customer.storeId, back);
+      // お客様とのやりとりの記録はお客様の記録の変更と同じ (全社員がどの店舗のお客様にも。permissions.ts の canEditCaseStore)
+      if (customer) assertCaseStore(user, customer.storeId, back);
       applyFields(doc, f, user, channel);
       const now = nowIso();
       const storeId = customer?.storeId ?? doc.storeId;

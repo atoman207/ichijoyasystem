@@ -159,8 +159,11 @@ r = await act(manager, () => SA.changeEventStore(evStId, form({ storeId: M, retu
 eq([db().orders.find((o) => o.id === oSt.id).storeId, lastApproval().status, lastApproval().decisionComment], [M, "approved", "店長の申請のため承認を省略"], `店長 (ほかの店舗の案件でも) はその場で変わる (${r.msg ?? r.err})`);
 r = await act(admin, () => SA.changeEventStore(evStId, form({ storeId: third.id, returnTo: ret })));
 eq([db().orders.find((o) => o.id === oSt.id).storeId, lastApproval().decisionComment], [third.id, "管理者の申請のため承認を省略"], "管理者もその場で変わる");
+// 店舗スタッフもほかの店舗の案件の施工店舗の変更を申請できる (お客様の決定 2026-12-01: 全社員が全店舗の案件を扱える。承認までは変わらない)
 r = await act(staffUser, () => SA.changeEventStore(evStId, form({ storeId: M, returnTo: ret })));
-ok(Boolean(r.err) && db().orders.find((o) => o.id === oSt.id).storeId === third.id, "店舗スタッフはほかの店舗の案件の施工店舗を変えられない");
+const apStaff = lastApproval();
+ok(!r.err && apStaff.type === "store_change" && apStaff.status === "pending" && apStaff.requestedBy === staffUser.id && db().orders.find((o) => o.id === oSt.id).storeId === third.id, `店舗スタッフもほかの店舗の案件の施工店舗の変更を申請できる (承認までは変わらない。${r.msg ?? r.err})`);
+await store.mutate((x) => { x.approvals = x.approvals.filter((a) => a.id !== apStaff.id); });
 await act(admin, () => SA.changeEventStore(evStId, form({ storeId: M, returnTo: ret })));
 
 section("施工店舗の変更 (請求書・確定した売上)");

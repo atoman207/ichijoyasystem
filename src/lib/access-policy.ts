@@ -5,7 +5,8 @@ import { readWideningFor, withReadWidening } from "@/lib/auth/permissions";
  * 閲覧の範囲の設定 (設定 → ユーザーと権限 の「閲覧の範囲」。settings の id = access_policy。変更は管理者)
  * ------------------------------------------------------------
  * お客様のご要望 (2026-11-22「■8. 権限設定について」): 経営の数字は店舗間の制限なし、顧客情報もできるだけ全社員が見られるように。
- * 編集の範囲は変えない (登録・変更は従来どおりその店舗の社員。入金完了・全処理完了の案件は管理者だけ = src/lib/case-access.ts)
+ * 編集の範囲は変えない (顧客・問い合わせ・見積・受注の登録・変更は全社員が全店舗 = お客様の決定 2026-12-01、permissions.ts の canEditCaseStore。
+ * そのため customers の approval・open で狭まるのはほかの店舗の請求書の閲覧と AI の読み取りだけ。入金完了・全処理完了の案件は管理者だけ = src/lib/case-access.ts)
  *
  * - figures (経営の数字 = 経営ダッシュボード・管理会計・KPI の店舗の集計・販促の分析・AI アシスタントの集計):
  *     all   = 全社員が全店舗の数字を見られる (既定)
@@ -40,9 +41,9 @@ export const FIGURE_POLICY_LABEL: Record<FigurePolicy, string> = {
 };
 
 export const CUSTOMER_POLICY_LABEL: Record<CustomerPolicy, string> = {
-  all: "全社員が全店舗の顧客情報を見られる (ほかの店舗は閲覧のみ・閲覧を記録)",
-  approval: "店長以上は全店舗。店舗スタッフは進行中の案件と、上司が承認した顧客",
-  open: "進行中の案件 (入金完了まで) だけ、ほかの店舗も見られる",
+  all: "全社員が全店舗の顧客情報を見られる (ほかの店舗の請求書は閲覧のみ・閲覧を記録)",
+  approval: "ほかの店舗の請求書: 店長以上は全店舗。店舗スタッフは進行中の案件と、上司が承認した顧客 (顧客・問い合わせ・見積・受注は全社員が全店舗)",
+  open: "ほかの店舗の請求書は進行中の案件 (入金完了まで) だけ (顧客・問い合わせ・見積・受注は全社員が全店舗)",
 };
 
 export const GRANT_DAYS_MIN = 1;

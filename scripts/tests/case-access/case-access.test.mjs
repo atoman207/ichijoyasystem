@@ -107,21 +107,23 @@ section("進行中の案件の判定");
 /* ------------------------------------------------------------------ */
 section("閲覧の範囲 (edit / view / none)");
 {
+  // 顧客・問い合わせ・見積・受注は全社員がすべての店舗で登録・変更できる (お客様の決定 2026-12-01「顧客検索・登録・変更に関する権限」)。
+  // 進行中の案件だけ・承認制の閲覧の範囲で狭まるのは、ほかの店舗の請求書だけ
   const db = sampleDb();
   const o = (id) => db.orders.find((x) => x.id === id);
   eq(A.orderAccess(db, koshiStaff, o("o_paid")), "edit", "自店舗の社員は完了した案件も見られる (従来どおり)");
-  eq(A.orderAccess(db, nishiStaff, o("o_open")), "view", "ほかの店舗の社員: 進行中の受注は閲覧のみ");
-  eq(A.orderAccess(db, nishiManager, o("o_billed")), "edit", "ほかの店舗の店長: 受注も変更できる (お客様の決定 2026-11-23。請求書は下の「店長の変更の範囲」)");
-  eq(A.orderAccess(db, nishiStaff, o("o_paid")), "none", "ほかの店舗の社員: 入金済みの受注は見られない (通常の権限に戻る)");
-  eq(A.orderAccess(db, nishiStaff, o("o_closed")), "none", "ほかの店舗の社員: 全処理完了の受注は見られない");
+  eq(A.orderAccess(db, nishiStaff, o("o_open")), "edit", "ほかの店舗の社員: 進行中の受注も変更できる (2026-12-01)");
+  eq(A.orderAccess(db, nishiManager, o("o_billed")), "edit", "ほかの店舗の店長: 受注も変更できる");
+  eq(A.orderAccess(db, nishiStaff, o("o_paid")), "edit", "ほかの店舗の社員: 入金済みの受注も開ける (内容の変更は下の完了の制限 = 管理者だけ)");
+  eq(A.orderAccess(db, nishiStaff, o("o_closed")), "edit", "ほかの店舗の社員: 全処理完了の受注も開ける");
   eq(A.orderAccess(db, hq, o("o_paid")), "edit", "本部スタッフは全店舗 (従来どおり)");
-  eq(A.quoteAccess(db, nishiStaff, db.quotes.find((x) => x.id === "q_sent")), "view", "ほかの店舗の見積 (回答待ち) は閲覧のみ");
-  eq(A.quoteAccess(db, nishiStaff, db.quotes.find((x) => x.id === "q_lost")), "none", "ほかの店舗の失注の見積は見られない");
-  eq(A.inquiryAccess(db, nishiStaff, db.inquiries.find((x) => x.id === "i_new")), "view", "ほかの店舗の新しい問い合わせは閲覧のみ");
-  eq(A.invoiceAccess(db, nishiStaff, db.invoices.find((x) => x.id === "inv_open")), "view", "ほかの店舗の未入金の請求書は閲覧のみ");
-  eq(A.invoiceAccess(db, nishiStaff, db.invoices.find((x) => x.id === "inv_paid")), "none", "ほかの店舗の入金済みの請求書は見られない");
-  eq(A.customerAccess(db, nishiStaff, db.customers.find((x) => x.id === "c_open")), "view", "進行中の案件があるほかの店舗のお客様は閲覧のみ");
-  eq(A.customerAccess(db, nishiStaff, db.customers.find((x) => x.id === "c_paid")), "none", "入金済みの案件だけのほかの店舗のお客様は見られない");
+  eq(A.quoteAccess(db, nishiStaff, db.quotes.find((x) => x.id === "q_sent")), "edit", "ほかの店舗の見積 (回答待ち) も変更できる");
+  eq(A.quoteAccess(db, nishiStaff, db.quotes.find((x) => x.id === "q_lost")), "edit", "ほかの店舗の失注の見積も開ける");
+  eq(A.inquiryAccess(db, nishiStaff, db.inquiries.find((x) => x.id === "i_new")), "edit", "ほかの店舗の新しい問い合わせも変更できる");
+  eq(A.invoiceAccess(db, nishiStaff, db.invoices.find((x) => x.id === "inv_open")), "view", "ほかの店舗の未入金の請求書は閲覧のみ (請求書は自店舗のまま)");
+  eq(A.invoiceAccess(db, nishiStaff, db.invoices.find((x) => x.id === "inv_paid")), "none", "閲覧の範囲 = 進行中だけ: ほかの店舗の入金済みの請求書は見られない");
+  eq(A.customerAccess(db, nishiStaff, db.customers.find((x) => x.id === "c_open")), "edit", "ほかの店舗のお客様も変更できる (検索・見積の作成で選べる)");
+  eq(A.customerAccess(db, nishiStaff, db.customers.find((x) => x.id === "c_paid")), "edit", "入金済みの案件だけのほかの店舗のお客様も変更できる");
   eq(A.orderAccess(db, { ...nishiStaff, active: false }, o("o_open")), "none", "無効のアカウントは見られない");
 }
 
@@ -175,8 +177,8 @@ section("写真・資料 (添付ファイル)");
   const db = sampleDb();
   const parent = (type, id) => ATT.resolveParent(db, type, id);
   ok(ATT.canViewParent(nishiStaff, db, parent("order", "o_open")), "ほかの店舗の進行中の案件の写真は見られる");
-  ok(!ATT.canAddToParent(nishiStaff, db, parent("order", "o_open")), "ほかの店舗の案件には写真を追加できない");
-  ok(!ATT.canViewParent(nishiStaff, db, parent("order", "o_paid")), "ほかの店舗の入金済みの案件の写真は見られない");
+  ok(ATT.canAddToParent(nishiStaff, db, parent("order", "o_open")), "ほかの店舗の案件にも写真を追加できる (2026-12-01)");
+  ok(ATT.canViewParent(nishiStaff, db, parent("order", "o_paid")), "ほかの店舗の入金済みの案件の写真も見られる");
   ok(ATT.canAddToParent(koshiStaff, db, parent("order", "o_paid")), "自店舗の社員は完了後も写真を追加できる");
   ok(ATT.canViewParent(nishiStaff, db, parent("customer", "c_open")), "進行中の案件があるお客様の資料は見られる");
 }
@@ -210,15 +212,16 @@ section("閲覧の範囲 = 全社員 (初期設定)");
   const db = withPolicy(undefined);
   const o = (id) => db.orders.find((x) => x.id === id);
   const c = (id) => db.customers.find((x) => x.id === id);
-  eq(A.orderAccessInfo(db, nishiStaff, o("o_paid")), { access: "view", basis: "all", customerId: "c_paid" }, "ほかの店舗の入金済みの受注も閲覧のみで見られる (理由 = 全社員)");
-  eq(A.customerAccess(db, nishiStaff, c("c_none")), "view", "進行中の案件のないお客様も見られる");
+  eq(A.orderAccessInfo(db, nishiStaff, o("o_paid")), { access: "edit", customerId: "c_paid" }, "ほかの店舗の入金済みの受注も開ける (顧客・案件は全社員が変更できる)");
+  eq(A.invoiceAccessInfo(db, nishiStaff, db.invoices.find((x) => x.id === "inv_paid")), { access: "view", basis: "all", customerId: "c_paid" }, "ほかの店舗の入金済みの請求書は閲覧のみ (理由 = 全社員)");
+  eq(A.customerAccess(db, nishiStaff, c("c_none")), "edit", "進行中の案件のないお客様も変更できる");
   eq(A.orderAccess(db, koshiStaff, o("o_paid")), "edit", "自店舗は今までどおり変更できる");
-  eq(A.quoteAccess(db, nishiStaff, db.quotes.find((x) => x.id === "q_lost")), "view", "失注の見積も見られる");
+  eq(A.quoteAccess(db, nishiStaff, db.quotes.find((x) => x.id === "q_lost")), "edit", "失注の見積も開ける");
   eq(A.invoiceAccess(db, nishiStaff, db.invoices.find((x) => x.id === "inv_full")), "view", "入金済みの請求書も見られる");
   eq(A.orderAccess(db, { ...nishiStaff, active: false }, o("o_open")), "none", "無効のアカウントは見られない");
-  ok(!P.canAccessStore(nishiStaff, "koshi"), "変更の権限 (canAccessStore) は広がらない");
+  ok(!P.canAccessStore(nishiStaff, "koshi"), "請求書・入金・予定表などの権限 (canAccessStore) は広がらない");
   ok(ATT.canViewParent(nishiStaff, db, { type: "order", id: "o_paid", storeId: "koshi" }), "ほかの店舗の完了した案件の写真も見られる");
-  ok(!ATT.canAddToParent(nishiStaff, db, { type: "order", id: "o_paid", storeId: "koshi" }), "写真の追加はできない (閲覧のみ)");
+  ok(ATT.canAddToParent(nishiStaff, db, { type: "order", id: "o_paid", storeId: "koshi" }), "写真の追加もできる (2026-12-01)");
   const lock = A.completedCaseLock(db, nishiManager, o("o_paid"));
   ok(lock.locked, "入金済みの案件の変更の制限は変わらない");
 }
@@ -228,35 +231,40 @@ section("閲覧の範囲 = 承認制");
   const db = withPolicy({ figures: "all", customers: "approval", grantDays: 7 });
   const o = (id) => db.orders.find((x) => x.id === id);
   const c = (id) => db.customers.find((x) => x.id === id);
+  const inv = (id) => db.invoices.find((x) => x.id === id);
   eq(A.customerAccessInfo(db, nishiManager, c("c_paid")).access, "edit", "店長はほかの店舗の完了した案件のお客様も見られる (変更もできる)");
-  eq(A.orderAccess(db, nishiStaff, o("o_open")), "view", "店舗スタッフも進行中の案件は見られる");
-  const info = A.customerAccessInfo(db, nishiStaff, c("c_paid"));
-  eq([info.access, info.canRequest, Boolean(info.pending)], ["none", true, false], "店舗スタッフは完了した案件のお客様は見られず、閲覧の申請ができる");
-  eq(A.deniedHref(A.orderAccessInfo(db, nishiStaff, o("o_paid")), "/orders", "案件"), "/customers/c_paid", "見られない受注を開くと、お客様の画面の閲覧の申請へ");
+  eq(A.customerAccessInfo(db, nishiStaff, c("c_paid")).access, "edit", "店舗スタッフもほかの店舗の完了した案件のお客様を変更できる (承認制でも。2026-12-01)");
+  eq(A.orderAccess(db, nishiStaff, o("o_paid")), "edit", "店舗スタッフもほかの店舗の入金済みの受注を開ける");
+  // 承認制で狭まるのは、ほかの店舗の請求書だけ
+  const info = A.invoiceAccessInfo(db, nishiStaff, inv("inv_paid"));
+  eq([info.access, info.canRequest, Boolean(info.pending)], ["none", true, false], "店舗スタッフはほかの店舗の入金済みの請求書は見られず、閲覧の申請ができる");
+  eq(A.deniedHref(info, "/invoices", "請求書"), "/customers/c_paid", "見られない請求書を開くと、お客様の画面の閲覧の申請へ");
   ok(P.canRequestRecordView(nishiStaff, AP.accessPolicy(db)) && !P.canRequestRecordView(nishiManager, AP.accessPolicy(db)) && !P.canRequestRecordView(hq, AP.accessPolicy(db)), "申請できるのは店舗スタッフだけ (店長・本部・管理者はもともと見られる)");
   const now = new Date("2030-07-01T09:00:00+09:00");
   db.approvals.push({ id: "ap_p", type: "record_view", targetId: "c_paid", title: "顧客", amount: 0, storeId: "nishi", requestedBy: "u_n", requiredRole: "store_manager", status: "pending", createdAt: "2030-07-01T00:00:00.000Z" });
-  eq(A.customerAccessInfo(db, nishiStaff, c("c_paid"), now).pending?.id, "ap_p", "申請中は「承認待ち」");
+  eq(A.invoiceAccessInfo(db, nishiStaff, inv("inv_paid"), now).pending?.id, "ap_p", "申請中は「承認待ち」");
   ok(P.canApprove(nishiManager, db.approvals[0]) && !P.canApprove(user("u_km", "store_manager", "koshi"), db.approvals[0]), "承認できるのは申請者の所属店舗の店長 (お客様の店舗の店長ではない)");
   Object.assign(db.approvals[0], { status: "approved", decidedBy: "u_nm", decidedAt: "2030-07-01T00:00:00.000Z" });
-  const g = A.customerAccessInfo(db, nishiStaff, c("c_paid"), now);
+  const g = A.invoiceAccessInfo(db, nishiStaff, inv("inv_paid"), now);
   eq([g.access, g.basis], ["view", "grant"], "承認されると閲覧のみで見られる (理由 = 承認)");
   eq(g.grantUntil, "2030-07-08T00:00:00.000Z", "見られるのは承認から 7 日");
-  eq(A.orderAccessInfo(db, nishiStaff, o("o_paid"), now).access, "view", "同じお客様の受注も見られる");
-  eq(A.customerAccessInfo(db, nishiStaff, c("c_paid"), new Date("2030-07-08T09:00:01+09:00")).access, "none", "期限を過ぎると見られない");
+  eq(A.invoiceAccessInfo(db, nishiStaff, inv("inv_full"), now).access, "view", "同じお客様のほかの請求書も見られる");
+  eq(A.invoiceAccessInfo(db, nishiStaff, inv("inv_paid"), new Date("2030-07-08T09:00:01+09:00")).access, "none", "期限を過ぎると見られない");
   eq(A.customerAccessInfo(db, koshiStaff, c("c_paid"), now).access, "edit", "自店舗は今までどおり");
-  eq(A.customerAccessInfo(db, user("u_x", "store_staff", "chuo"), c("c_paid"), now).access, "none", "ほかの人の承認では見られない");
+  eq(A.invoiceAccessInfo(db, user("u_x", "store_staff", "chuo"), inv("inv_paid"), now).access, "none", "ほかの人の承認では見られない");
   Object.assign(db.approvals[0], { status: "rejected" });
-  eq(A.customerAccessInfo(db, nishiStaff, c("c_paid"), now).access, "none", "却下されたら見られない");
+  eq(A.invoiceAccessInfo(db, nishiStaff, inv("inv_paid"), now).access, "none", "却下されたら見られない");
 }
 
 section("閲覧の範囲 = 進行中の案件だけ");
 {
   const db = withPolicy({ figures: "store", customers: "open", grantDays: 7 });
   const c = (id) => db.customers.find((x) => x.id === id);
-  eq(A.customerAccessInfo(db, nishiStaff, c("c_paid")), { access: "none", customerId: "c_paid" }, "店舗スタッフはほかの店舗の完了した案件は見られない (申請もない)");
-  eq(A.customerAccessInfo(db, nishiManager, c("c_paid")), { access: "edit", customerId: "c_paid" }, "店長は閲覧の範囲に関わらずほかの店舗のお客様を変更できる (お客様の決定 2026-11-23)");
-  eq(A.customerAccessInfo(db, nishiStaff, c("c_open")).basis, "open", "進行中の案件は見られる (理由 = 進行中)");
+  const inv = (id) => db.invoices.find((x) => x.id === id);
+  eq(A.customerAccessInfo(db, nishiStaff, c("c_paid")), { access: "edit", customerId: "c_paid" }, "店舗スタッフも閲覧の範囲に関わらずほかの店舗のお客様を変更できる (2026-12-01)");
+  eq(A.customerAccessInfo(db, nishiManager, c("c_paid")), { access: "edit", customerId: "c_paid" }, "店長も閲覧の範囲に関わらずほかの店舗のお客様を変更できる");
+  eq(A.invoiceAccessInfo(db, nishiStaff, inv("inv_paid")), { access: "none", customerId: "c_paid" }, "ほかの店舗の入金済みの請求書は見られない (申請もない)");
+  eq(A.invoiceAccessInfo(db, nishiStaff, inv("inv_open")).basis, "open", "ほかの店舗の進行中の請求書は見られる (理由 = 進行中)");
 }
 
 section("経営の数字の閲覧の範囲");
@@ -280,8 +288,8 @@ section("権限一覧 (設定どおりの表)");
 {
   const row = (p, key) => PT.permissionTable(p).find((r) => r.key === key);
   eq([row(AP.DEFAULT_ACCESS_POLICY, "customers").staff, row(AP.DEFAULT_ACCESS_POLICY, "reports").staff], ["○", "○"], "初期設定: 店舗スタッフも顧客情報・経営の数字は全店舗");
-  eq(row({ figures: "store", customers: "approval", grantDays: 5 }, "closedCases").staff, "本人", "承認制: 店舗スタッフは閲覧の申請");
-  ok(row({ figures: "store", customers: "approval", grantDays: 5 }, "closedCases").action.includes("5 日"), "承認のあとの日数を表に書く");
+  eq(row({ figures: "store", customers: "approval", grantDays: 5 }, "closedCases").staff, "○", "承認制でも店舗スタッフはほかの店舗の完了した案件のお客様を扱える (2026-12-01)");
+  ok(row({ figures: "store", customers: "approval", grantDays: 5 }, "closedCases").action.includes("全社員"), "表の文に全社員が扱えることを書く");
   eq(row({ figures: "store", customers: "open", grantDays: 7 }, "reports").staff, "−", "経営の数字 = 自店舗: 店舗スタッフは経営ダッシュボードを見ない");
   eq(PT.PERMISSION_TABLE.length, PT.permissionTable(AP.DEFAULT_ACCESS_POLICY).length, "チャットボットの資料の表 = 初期設定の表");
 }
@@ -301,8 +309,8 @@ section("閲覧の記録 (自店舗の記録も。1 人・1 件・1 日に 1 回
 }
 
 /* ------------------------------------------------------------------ */
-// 店長は全店舗の顧客・問い合わせ・見積・受注を変更できる。承認は管理者 (お客様の決定 2026-11-23)
-section("店長の変更の範囲 (全店舗の顧客・問い合わせ・見積・受注。請求書は自店舗)");
+// 顧客・問い合わせ・見積・受注は全社員が全店舗で変更できる (店長は 2026-11-23、全社員は 2026-12-01 のお客様の決定)。請求書は自店舗
+section("変更の範囲 (全社員が全店舗の顧客・問い合わせ・見積・受注。請求書は自店舗)");
 {
   const koshiManager = user("u_km", "store_manager", "koshi");
   const tamanaManager = user("u_tm", "store_manager", "tamana");
@@ -331,7 +339,11 @@ section("店長の変更の範囲 (全店舗の顧客・問い合わせ・見積
   const find = (db, kind, id) => db[kind].find((x) => x.id === id);
 
   ok(P.canEditCaseStore(koshiManager, "tamana") && P.canEditCaseStore(koshiManager, "hq"), "店長はほかの店舗 (本部を含む) の顧客・案件を変更できる");
-  ok(!P.canEditCaseStore(koshiStaff, "tamana") && P.canEditCaseStore(koshiStaff, "koshi"), "店舗スタッフは自店舗だけ");
+  ok(P.canEditCaseStore(koshiStaff, "tamana") && P.canEditCaseStore(koshiStaff, "hq") && P.canEditCaseStore(koshiStaff, "koshi"), "店舗スタッフもほかの店舗 (本部を含む) の顧客・案件を変更できる (2026-12-01)");
+  // 2026-12-01 の事例: 社長が問合せ登録で登録したお客様が合志店、問い合わせは玉名店 → 玉名店の店舗スタッフが見積を作れなかった
+  ok(P.canEditCaseStore(tamanaStaff, "koshi"), "玉名店の店舗スタッフが合志店のお客様の見積を作れる (見積の作成の画面の選択肢・createQuote の assertCaseStore)");
+  ok(!P.canEditCaseStore({ ...koshiStaff, active: false }, "tamana"), "無効の店舗スタッフはほかの店舗を変更できない");
+  ok(!P.canAccessStore(koshiStaff, "tamana"), "店舗スタッフの canAccessStore (請求書・入金・経費・予定表など) は広がらない");
   ok(P.canEditCaseStore(hq, "tamana") && P.canEditCaseStore(admin, "tamana"), "本部スタッフ・管理者は今までどおり全店舗");
   ok(!P.canEditCaseStore({ ...koshiManager, active: false }, "tamana"), "無効の店長は変更できない");
   ok(!P.canAccessStore(koshiManager, "tamana"), "店長の canAccessStore (請求書・入金・経費・予定表など) は広がらない");
@@ -345,14 +357,17 @@ section("店長の変更の範囲 (全店舗の顧客・問い合わせ・見積
     eq(A.customerAccess(db, koshiManager, find(db, "customers", "c_t_paid")), "edit", `${label}: 玉名店の完了した案件だけのお客様も変更できる`);
     eq(A.inquiryAccess(db, koshiManager, find(db, "inquiries", "i_t")), "edit", `${label}: 玉名店の問い合わせ = 変更できる`);
     eq(A.inquiryAccess(db, koshiManager, find(db, "inquiries", "i_t_lost")), "edit", `${label}: 玉名店の失注の問い合わせも変更できる`);
-    eq(A.orderAccess(db, koshiStaff, find(db, "orders", "o_t")), "view", `${label}: 合志店の店舗スタッフ → 玉名店の進行中の受注 = 閲覧のみ`);
-    eq(A.quoteAccess(db, koshiStaff, find(db, "quotes", "q_t")), "view", `${label}: 店舗スタッフ → 玉名店の見積 = 閲覧のみ`);
-    eq(A.customerAccess(db, koshiStaff, find(db, "customers", "c_t")), "view", `${label}: 店舗スタッフ → 玉名店のお客様 = 閲覧のみ`);
-    eq(A.inquiryAccess(db, koshiStaff, find(db, "inquiries", "i_t")), "view", `${label}: 店舗スタッフ → 玉名店の問い合わせ = 閲覧のみ`);
+    eq(A.orderAccess(db, koshiStaff, find(db, "orders", "o_t")), "edit", `${label}: 合志店の店舗スタッフ → 玉名店の進行中の受注 = 変更できる`);
+    eq(A.quoteAccess(db, koshiStaff, find(db, "quotes", "q_t")), "edit", `${label}: 店舗スタッフ → 玉名店の見積 = 変更できる`);
+    eq(A.customerAccess(db, koshiStaff, find(db, "customers", "c_t")), "edit", `${label}: 店舗スタッフ → 玉名店のお客様 = 変更できる`);
+    eq(A.customerAccess(db, koshiStaff, find(db, "customers", "c_t_paid")), "edit", `${label}: 店舗スタッフ → 玉名店の完了した案件だけのお客様 = 変更できる`);
+    eq(A.inquiryAccess(db, koshiStaff, find(db, "inquiries", "i_t")), "edit", `${label}: 店舗スタッフ → 玉名店の問い合わせ = 変更できる`);
+    eq(A.invoiceAccess(db, koshiStaff, find(db, "invoices", "inv_t")), "view", `${label}: 店舗スタッフ → 玉名店の未入金の請求書 = 閲覧のみ`);
     eq(A.invoiceAccess(db, koshiManager, find(db, "invoices", "inv_t")), "view", `${label}: 玉名店の未入金の請求書は店長でも閲覧のみ`);
     eq(A.invoiceAccess(db, tamanaManager, find(db, "invoices", "inv_t")), "edit", `${label}: 玉名店の請求書は玉名店の店長が変更する`);
   }
-  eq(A.orderAccess(open, koshiStaff, find(open, "orders", "o_t_paid")), "none", "進行中だけ: 店舗スタッフはほかの店舗の入金済みの受注は見られない");
+  eq(A.orderAccess(open, koshiStaff, find(open, "orders", "o_t_paid")), "edit", "進行中だけ: 店舗スタッフもほかの店舗の入金済みの受注を開ける (内容の変更は管理者だけ = 下の完了の制限)");
+  ok(A.completedCaseLock(open, koshiStaff, find(open, "orders", "o_t_paid")).locked, "ほかの店舗の入金済みの受注の内容は店舗スタッフも変更できない");
   eq(A.invoiceAccess(open, koshiManager, find(open, "invoices", "inv_t_paid")), "none", "進行中だけ: ほかの店舗の入金済みの請求書は店長も見られない (請求書は閲覧の範囲のまま)");
   eq(A.invoiceAccess(all, koshiManager, find(all, "invoices", "inv_t_paid")), "view", "全社員: ほかの店舗の入金済みの請求書は閲覧のみ (edit にならない)");
   ok(!A.canEditRecordStore(koshiManager, "invoice", "tamana") && A.canEditRecordStore(koshiManager, "order", "tamana") && A.canEditRecordStore(koshiManager, "invoice", "koshi"), "記録の種類ごとの判定: 請求書だけ自店舗");
@@ -369,7 +384,7 @@ section("店長の変更の範囲 (全店舗の顧客・問い合わせ・見積
   const parent = (type, id) => ATT.resolveParent(open, type, id);
   ok(ATT.canAddToParent(koshiManager, open, parent("order", "o_t")), "店長はほかの店舗の受注に写真を追加できる");
   ok(ATT.canAddToParent(koshiManager, open, parent("customer", "c_t_paid")) && ATT.canViewParent(koshiManager, open, parent("customer", "c_t_paid")), "店長はほかの店舗のお客様の資料を見て追加できる");
-  ok(!ATT.canAddToParent(koshiStaff, open, parent("order", "o_t")), "店舗スタッフはほかの店舗の受注に写真を追加できない");
+  ok(ATT.canAddToParent(koshiStaff, open, parent("order", "o_t")), "店舗スタッフもほかの店舗の受注に写真を追加できる (2026-12-01)");
 
   // 承認: 店長の申請は管理者 (自店舗・ほかの店舗とも)。店長の承認の権限は変わらない
   const users = [koshiManager, user("u_km2", "store_manager", "koshi"), koshiStaff, tamanaManager, tamanaStaff, admin, hq];
@@ -390,9 +405,11 @@ section("店長の変更の範囲 (全店舗の顧客・問い合わせ・見積
   // 権限一覧 (設定 → ユーザーと権限)
   const row = (key) => PT.permissionTable({ figures: "store", customers: "open", grantDays: 7 }).find((r) => r.key === key);
   eq([row("customers").manager, row("openCases").manager, row("closedCases").manager], ["○", "○", "○"], "権限一覧: 店長は閲覧の範囲に関わらず全店舗の顧客・案件");
-  eq([row("customers").staff, row("closedCases").staff], ["自店", "−"], "権限一覧: 店舗スタッフは設定どおり");
+  eq([row("customers").staff, row("closedCases").staff], ["○", "○"], "権限一覧: 店舗スタッフも閲覧の範囲に関わらず全店舗の顧客・案件 (2026-12-01)");
   const quoteRow = PT.PERMISSION_TABLE.find((r) => r.action.startsWith("見積の作成"));
-  eq([quoteRow.manager, quoteRow.staff], ["○", "自店"], "権限一覧: 見積の作成・編集は店長 ○ / 店舗スタッフ 自店");
+  eq([quoteRow.manager, quoteRow.staff], ["○", "○"], "権限一覧: 見積の作成・編集は店長・店舗スタッフとも ○ (全店舗)");
+  const customerRow = PT.PERMISSION_TABLE.find((r) => r.action.startsWith("顧客の編集"));
+  eq([customerRow.manager, customerRow.staff], ["○", "○"], "権限一覧: 顧客の編集は店舗スタッフも ○ (全店舗)");
   const invoiceRow = PT.PERMISSION_TABLE.find((r) => r.action.startsWith("請求書の発行"));
   eq(invoiceRow.manager, "自店", "権限一覧: 請求書の発行は店長も自店舗");
 }

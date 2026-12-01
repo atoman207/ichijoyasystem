@@ -3,7 +3,7 @@ import Link from "@/components/ui/Link";
 import { notFound, redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canAccessStore, canSeeAllStores } from "@/lib/auth/permissions";
+import { canAccessStore, canEditCaseStore, canSeeAllStores } from "@/lib/auth/permissions";
 import { userName } from "@/lib/db/queries";
 import { attachmentsOf } from "@/lib/attachments";
 import { registerReception, rereadReception } from "@/lib/actions/reception";
@@ -93,8 +93,9 @@ export default async function ReceptionDetailPage({ params, searchParams }: { pa
     chosen = preset ? { id: preset.id, ...view(preset), created: ex._customerCreated === preset.id, fromCustomer: !ex._customerCreated && ex._fromCustomer === true } : undefined;
     // 案件: 住所・電話で一致したお客様の案件 + お名前で一致したお客様の案件 (選んだときに出す)
     const list: CaseCandidate[] = [...m.cases];
-    if (preset) for (const k of customerCases(db, preset.id)) if (!list.some((x) => caseKey(x) === caseKey(k)) && canAccessStore(user, k.storeId)) list.unshift(k);
-    for (const c of m.customers.filter((x) => x.level === "name").slice(0, 3)) for (const k of customerCases(db, c.customer.id)) if (!list.some((x) => caseKey(x) === caseKey(k)) && canAccessStore(user, k.storeId)) list.push(k);
+    // 案件に問い合わせを追加できるのは、その案件を変更できる人 (canEditCaseStore = 全社員がすべての店舗の案件。お客様の決定 2026-12-01)
+    if (preset) for (const k of customerCases(db, preset.id)) if (!list.some((x) => caseKey(x) === caseKey(k)) && canEditCaseStore(user, k.storeId)) list.unshift(k);
+    for (const c of m.customers.filter((x) => x.level === "name").slice(0, 3)) for (const k of customerCases(db, c.customer.id)) if (!list.some((x) => caseKey(x) === caseKey(k)) && canEditCaseStore(user, k.storeId)) list.push(k);
     const custName = (cid?: string) => (cid ? db.customers.find((c) => c.id === cid)?.name : undefined);
     const storeOf = (sid: string) => db.stores.find((s) => s.id === sid);
     const caseMap = buildCaseMap(db);
@@ -119,7 +120,7 @@ export default async function ReceptionDetailPage({ params, searchParams }: { pa
     const suggested = preset ?? m.customers.find((c) => c.customer.id === m.suggestion.customerId)?.customer;
     const initialAddress = f.siteAddress || f.address;
     const area = areaStoreOf(db, initialAddress || suggested?.address) ?? null;
-    const custStore = suggested && (allStores || canAccessStore(user, suggested.storeId)) ? suggested.storeId : undefined;
+    const custStore = suggested && (allStores || canEditCaseStore(user, suggested.storeId)) ? suggested.storeId : undefined;
     const fallbackStoreId = custStore ?? doc.storeId;
     const target = area?.storeId ?? fallbackStoreId;
     const caseStores = [...(caseOptions?.open ?? []), ...(caseOptions?.past ?? [])].filter((c) => c.canAdd).map((c) => c.storeId);
@@ -154,7 +155,7 @@ export default async function ReceptionDetailPage({ params, searchParams }: { pa
         suppliers={suppliers}
         users={users}
         stores={db.stores.map((s) => ({ id: s.id, name: s.name }))}
-        canChooseStore={allStores}
+        canChooseStore={allStores || db.stores.every((s) => canEditCaseStore(user, s.id))}
         store={{ fallbackStoreId, choices: storeChoices, initialAddress, initialArea: area, fallbackAddress: suggested?.address ?? "", pickedStoreId: picked }}
         currentUserId={user.id}
         userStoreId={user.storeId}

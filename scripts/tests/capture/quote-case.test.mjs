@@ -186,7 +186,7 @@ if (staff) {
   const otherStore = db().inquiries.find((i) => i.storeId !== staff.storeId && i.storeId !== "hq" && !i.deleted && i.customerId);
   if (otherStore) {
     const p6 = await act(staff, () => capture.captureCaseQuote(form({ inquiryId: otherStore.id, back: "/quotes/new?method=photo" })));
-    ok(Boolean(p6.err?.includes("権限がありません")), "店舗の社員はほかの店舗の案件の見積を撮影から作れない");
+    ok(!p6.err?.includes("権限がありません"), `店舗の社員もほかの店舗の案件の見積を撮影から作れる (お客様の決定 2026-12-01: 全社員が全店舗の案件を扱える。${p6.err ?? p6.msg ?? ""})`);
   }
 }
 

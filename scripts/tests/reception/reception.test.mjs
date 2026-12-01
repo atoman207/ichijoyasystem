@@ -189,10 +189,10 @@ section("2. 照合と登録先の提案");
 
   const m6 = R.matchReception(db(), koshiStaff, f({ phone: "090-8102-0002" }));
   eq(m6.customers[0]?.customer.id, "cust_rc2", "ほかの店舗のお客様も候補に出す (顧客の一覧で見られるお客様。閲覧の範囲の初期設定 = 全社員)");
-  // 閲覧の範囲を「進行中の案件だけ」にしたときは、ほかの店舗のお客様は候補に出さず、店舗名だけ知らせる
+  // 閲覧の範囲を「進行中の案件だけ」にしても、ほかの店舗のお客様は候補に出す (お客様の決定 2026-12-01: 全社員が全店舗のお客様を扱える)
   await store.mutate((d) => d.settings.push({ id: "access_policy", value: { figures: "all", customers: "open", grantDays: 7 }, updatedAt: "2026-01-01T00:00:00Z" }));
   const m6c = R.matchReception(db(), koshiStaff, f({ phone: "090-8102-0002" }));
-  ok(m6c.customers.length === 0 && m6c.otherStores[0]?.storeId === "nishi" && m6c.warnings.some((w) => w.includes("西")), "閲覧の範囲の外のお客様は候補に出さず、店舗名だけ知らせる");
+  eq(m6c.customers[0]?.customer.id, "cust_rc2", "閲覧の範囲が進行中だけでも、ほかの店舗のお客様を候補に出す (2026-12-01)");
   await store.mutate((d) => (d.settings = d.settings.filter((x) => x.id !== "access_policy")));
   const m6b = R.matchReception(db(), admin, f({ phone: "090-8102-0002" }));
   eq(m6b.customers[0]?.customer.id, "cust_rc2", "全店舗を見られる人には候補に出す");

@@ -38,7 +38,7 @@ export function assertStore(user: User, storeId: StoreId, backPath: string) {
   if (!canAccessStore(user, storeId)) fail(backPath, "この店舗の情報を操作する権限がありません。");
 }
 
-/** 顧客・問い合わせ・見積・受注の登録・変更: 自店舗 (全店舗ロールは全店舗)、店長は全店舗 (permissions.ts の canEditCaseStore) */
+/** 顧客・問い合わせ・見積・受注の登録・変更: 全社員がすべての店舗 (permissions.ts の canEditCaseStore。お客様の決定 2026-12-01) */
 export function assertCaseStore(user: User, storeId: StoreId, backPath: string) {
   if (!canEditCaseStore(user, storeId)) fail(backPath, "この店舗の情報を操作する権限がありません。");
 }

@@ -164,13 +164,13 @@ eq([m1.length, [...m1[0].mentions].sort()], [1, [...koshiMembers].sort()], "依�
 ok(/訪問日程の打ち合わせ/.test(m1[0].body), "依頼の内容が空なら定型文 (訪問日程の打ち合わせをお願いします)");
 eq([db().inquiries.find((i) => i.id === "inq_f1").storeId, db().inquiries.find((i) => i.id === "inq_f1").status], ["koshi", "in_progress"], "ほかの店舗へ依頼したら担当店舗も移す・未対応 → 対応中");
 ok(/合志店/.test(r.msg ?? "") && /自動で再通知/.test(r.msg ?? ""), "メッセージ: 依頼先と自動の再通知");
-r = await act(koshiStaff, () => IA.requestInquiry("inq_f2", form({ storeId: "chuo", purpose: "contact", due: "today", returnTo: "/inquiries/inq_f2" })));
-ok(/本部・店長/.test(r.err ?? ""), "店舗スタッフはほかの店舗へ依頼できない");
+// 店舗スタッフもほかの店舗へ依頼できる (お客様の決定 2026-12-01: 全社員が全店舗の案件を扱える。依頼すると担当店舗も移るので、ここでは権限だけ確かめる)
+const PERM = await imp("lib/auth/permissions.ts");
+ok(PERM.canEditCaseStore(koshiStaff, "chuo") && !PERM.canEditCaseStore({ ...koshiStaff, active: false }, "chuo"), "店舗スタッフもほかの店舗へ依頼できる (無効のアカウントは不可)");
 r = await act(koshiStaff, () => IA.requestInquiry("inq_f2", form({ storeId: "koshi", purpose: "schedule", due: "custom", dueCustom: `${d(-1)}T10:00` })));
 ok(/過去/.test(r.err ?? ""), "期限に過去の日時は指定できない");
 if (chuoStaff) {
-  r = await act(chuoStaff, () => IA.requestInquiry("inq_f2", form({ storeId: "koshi", purpose: "schedule", due: "today" })));
-  ok(Boolean(r.err), "ほかの店舗の問い合わせには依頼できない (店舗スタッフ)");
+  ok(PERM.canEditCaseStore(chuoStaff, "koshi"), "ほかの店舗の問い合わせにも依頼できる (店舗スタッフ。2026-12-01)");
 }
 r = await act(hq, () => IA.requestInquiry("inq_f2", form({ storeId: "koshi", assigneeId: koshiStaff.id, purpose: "contact", note: "折返しお願いします", due: "tomorrow" })));
 const t2 = db().threads.filter((t) => t.relatedId === "inq_f2").at(-1);

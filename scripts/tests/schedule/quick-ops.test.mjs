@@ -139,7 +139,8 @@ eq([SA.areaStoreOf(db(), "熊本市北区椿5丁目")?.storeId, SA.areaStoreOf(d
 const pickA = SA.newCaseStore(db(), staffUser, { auto: true, address: "テスト郡ためし町1", requested: staffUser.storeId });
 eq([pickA.storeId, pickA.byArea], [other.id, true], "店舗スタッフでも、住所の担当エリアの店舗にできる (自動)");
 eq(SA.newCaseStore(db(), staffUser, { auto: false, address: "テスト郡ためし町1", requested: staffUser.storeId }).storeId, staffUser.storeId, "手で選んだ自店舗はそのまま");
-eq(SA.newCaseStore(db(), staffUser, { auto: false, address: "テスト郡ためし町1", requested: third.id }).storeId, other.id, "店舗スタッフは担当エリア・自店舗以外を選べない (担当エリアにする)");
+eq(SA.newCaseStore(db(), staffUser, { auto: false, address: "テスト郡ためし町1", requested: third.id }).storeId, third.id, "店舗スタッフも手で選んだ店舗にできる (お客様の決定 2026-12-01: 全社員が全店舗の案件を扱える)");
+eq(SA.newCaseStore(db(), { ...staffUser, active: false }, { auto: false, address: "テスト郡ためし町1", requested: third.id }).storeId, other.id, "無効のアカウントは担当エリア・自店舗以外を選べない (担当エリアにする)");
 eq(SA.newCaseStore(db(), admin, { auto: false, address: "テスト郡ためし町1", requested: third.id }).storeId, third.id, "全店舗のロールは手で選んだ店舗");
 eq(SA.newCaseStore(db(), staffUser, { auto: true, address: "どこか町" }).storeId, staffUser.storeId, "決まらないときは自店舗");
 const IA = await imp("lib/actions/inquiries.ts");

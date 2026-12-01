@@ -156,7 +156,7 @@ eq(v.sides.map((s) => s.target), [{ type: "order", id: "o_p2" }, { type: "custom
 v = PV.casePlacesView(db(), staff, "inq_p1");
 eq([v.state, v.sides.length, v.sides[0].label, v.sides[0].address, v.edit.text], ["unregistered", 1, "顧客住所 (現場住所の登録なし)", OFFICE, ""], "登録なし: 顧客住所の 1 行だけ");
 v = PV.casePlacesView(db(), otherStaff, "o_p2");
-eq([v.sides.length, v.edit.canEdit, v.sides.some((s) => s.canEdit)], [2, false, false], "ほかの店舗の社員: 両方の住所と地図を見られる (登録・変更はできない)");
+eq([v.sides.length, v.edit.canEdit, v.sides.some((s) => s.canEdit)], [2, true, true], "ほかの店舗の社員も両方の住所と地図を見て登録・変更できる (お客様の決定 2026-12-01: 全社員が全店舗の案件を扱える)");
 v = PV.casePlacesView(db(), staff, "o_p2", { memberIds: ["o_p2", "o_p2c", "q_p2d"] });
 eq(v.sides.map((s) => [s.key, s.address]), [["site", SITE], ["customer", OFFICE], ["other", "熊本市西区春日5-6"]], "同じ案件の別の現場 (追加工事など) も出す");
 v = PV.casePlacesView(db(), staff, "inq_p7");
@@ -185,7 +185,7 @@ eq([ev.sides.map((s) => [s.key, s.address]), ev.edit], [[["event", "菊池市隈
 /* ================================================================== */
 section("案件の画面から現場住所の登録・変更");
 let r = await act(otherStaff, () => CQ.setCaseSite("inq_p1", form({ siteAddress: "熊本市東区保田窪5-6", returnTo: "/cases/inq_p1" })));
-ok(/権限/.test(r.err ?? ""), "ほかの店舗の社員は変えられない");
+ok(!r.err && /保田窪5-6/.test(get("inquiries", "inq_p1").siteAddress ?? ""), `ほかの店舗の社員も変えられる (2026-12-01。${r.msg ?? r.err})`);
 r = await act(staff, () => CQ.setCaseSite("inq_p1", form({ siteAddress: "熊本県熊本市東区保田窪5丁目6-7", returnTo: "/cases/inq_p1#places" })));
 eq([r.err, r.path, get("inquiries", "inq_p1").siteAddress, get("schedule", "ev_p1").location, label("ev_p1").area, place("ev_p1")], [null, "/cases/inq_p1", "熊本市東区保田窪5丁目6-7", "熊本市東区保田窪5丁目6-7", "保田窪", "熊本市東区保田窪5丁目6-7"], `問い合わせの段階で登録: 予定の場所・町名・地図も現場に (${r.msg ?? r.err})`);
 eq([st("inq_p1"), get("customers", "c_p_corp").address, db().mapLocationRefs.find((x) => x.recordId === "ev_p1")?.mode], ["differs", OFFICE, "follow"], "顧客住所は変えない・予定は案件の場所に合わせたまま");
@@ -263,7 +263,9 @@ ok(r4.location.id === "loc_inq_p6_2" || db().mapLocationRefs.some((x) => x.recor
 eq(PV.casePlacesView(db(), staff, "inq_p6").sides[0].docs.map((d) => d.id), [r4.document.id], "新しい現場の地図だけを出す");
 const AC = await imp("lib/maps/access.ts");
 await store.mutate((x) => { const o = x.orders.find((y) => y.id === "o_p2c"); o.storeId = "chuo"; x.quotes.find((q) => q.id === "q_p2c").storeId = "chuo"; });
-eq([AC.canEditCustomerMapVia(otherStaff, db(), "c_p_corp", "o_p2c"), AC.canEditCustomerMapVia(otherStaff, db(), "c_p_corp", "o_p2"), AC.canEditCustomerMapVia(otherStaff, db(), "c_p_ind", "o_p2c"), AC.canEditCustomerMapVia(otherStaff, db(), "c_p_corp", "")], [true, false, false, false], "案件を変更できる社員は、その案件のお客様の住所の地図も登録できる (ほかのお客様・ほかの案件は不可)");
+// 全社員が全店舗のお客様・案件を変更できる (お客様の決定 2026-12-01) ので、どの案件・お客様の住所の地図も登録できる。無効のアカウントは不可
+eq([AC.canEditCustomerMapVia(otherStaff, db(), "c_p_corp", "o_p2c"), AC.canEditCustomerMapVia(otherStaff, db(), "c_p_corp", "o_p2"), AC.canEditCustomerMapVia(otherStaff, db(), "c_p_ind", "o_p2c"), AC.canEditCustomerMapVia(otherStaff, db(), "c_p_corp", "")], [true, true, true, true], "全社員がどの案件・お客様の住所の地図も登録できる");
+eq(AC.canEditCustomerMapVia({ ...otherStaff, active: false }, db(), "c_p_corp", "o_p2"), false, "無効のアカウントは登録できない");
 ok(RS.locationReferences(db(), db().mapLocations.find((l) => l.id === r1.location.id)).some((x) => x.type === "inquiry" || x.type === "order"), "場所の画面の「この場所の記録」に案件が出る");
 const thread = { id: "th_p", kind: "request", taskStatus: "requested", relatedType: "order", relatedId: "o_p2", title: "依頼", storeId: "koshi", createdBy: admin.id, participants: [], createdAt: now };
 eq(RC.requestContext(db(), staff, thread, now.slice(0, 10)).places.sides.map((s) => s.address), [SITE, OFFICE], "チャットの依頼の画面にも両方の住所と地図");

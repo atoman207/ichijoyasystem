@@ -28,7 +28,7 @@ export function AccessPolicyCard({ db, user }: { db: Database; user: User }) {
       <CardHeader
         title="閲覧の範囲 (経営の数字・顧客情報)"
         icon={<Eye />}
-        description="見られる範囲だけを決めます。登録・変更は今までどおり、その店舗の社員だけです。入金完了・全処理完了の案件の内容を変更できるのは管理者だけです。社員ごとの評価・インセンティブの金額・経費・有給・社内連絡・慶弔リストは、この設定では変わりません。"
+        description="見られる範囲だけを決めます。顧客・問い合わせ・見積・受注は、全社員がすべての店舗で見る・登録・変更できます (誰が・いつ・何を変えたかは変更履歴に残ります)。請求書・入金はその店舗の社員だけです。入金完了・全処理完了の案件の内容を変更できるのは管理者だけです。社員ごとの評価・インセンティブの金額・経費・有給・社内連絡・慶弔リストは、この設定では変わりません。"
         action={p.updatedAt ? <span className="text-[11px] text-ink-3">更新 {fmtDateTime(p.updatedAt)} {userName(p.updatedBy)}</span> : <Badge tone="neutral" dot={false}>初期設定</Badge>}
       />
       <form action={saveAccessPolicy} className="space-y-4 text-sm">
