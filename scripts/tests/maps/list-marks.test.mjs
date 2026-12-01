@@ -52,6 +52,47 @@ ok(L.inquiryMapMark(db, inq("i3", undefined, { intake: { address: SITE } }))?.do
 ok(L.inquiryMapMark(db, inq("i4", "c_home", { siteAddress: "熊本県合志市須屋1234番地5" }))?.doc.id === "md_home", "書き方が違っても同じ番地ならお客様の住所の地図");
 ok(L.inquiryMapMark(db, inq("i5", "c_none", { siteAddress: "合志市須屋" })) === undefined, "番地のない住所は地図を当てない");
 
+console.log("\n■ 問い合わせの画面と同じ場所 (お客様のご連絡 2026-12-01「■1」)");
+// 問い合わせで聞いた住所が、お客様の住所を省いて書いたもの (市・番地なし) でも、問い合わせの画面と同じくお客様の住所の地図
+ok(L.inquiryMapMark(db, inq("i6", "c_home", { intake: { address: "須屋 1234-5" } }))?.doc.id === "md_home", "聞いた住所が市を省いた書き方でも、お客様の住所の地図");
+ok(L.inquiryMapMark(db, inq("i7", "c_home", { intake: { address: "須屋" } }))?.where === "customer", "聞いた住所が地区だけでも、お客様の住所の地図");
+const m8 = L.inquiryMapMark(db, inq("i8", "c_home", { siteAddress: "熊本県菊池郡菊陽町津久礼555" }));
+ok(m8?.where === "customer_only" && m8.doc.id === "md_home", "現場が別の場所で現場の地図がなければ、お客様の住所の地図を「顧客」として出す");
+ok(L.inquiryMapMark(db, inq("i9", "c_none", { siteAddress: "熊本県菊池郡菊陽町津久礼555" })) === undefined, "どちらの地図もなければ印なし");
+
+console.log("\n■ 地図を登録したあとで住所を書き直したとき");
+const R = await imp("lib/maps/resolve.ts");
+const db2 = Object.fromEntries(TABLES.map((t) => [t.collection, []]));
+const loc2 = (id, address, createdAt = at) => {
+  const n = A.normalizeAddress(address);
+  return { id, status: "active", precision: n.precision, addressKey: n.key, address: n.display, createdAt, updatedAt: createdAt };
+};
+// 市を書かずに登録した場所 (番地まであるが precision = area) と、字の違う場所 (冨)
+db2.mapLocations = [loc2("ml_nocity", "幾久富1758-49"), loc2("ml_variant", "合志市幾久冨971-1"), loc2("ml_other", "合志市須屋100")];
+db2.mapDocuments = [
+  { id: "md_nocity", status: "active", uploadedAt: "2031-02-01T00:00:00.000Z" },
+  { id: "md_variant", status: "active", uploadedAt: "2031-02-02T00:00:00.000Z" },
+  { id: "md_other", status: "active", uploadedAt: "2031-02-03T00:00:00.000Z" },
+];
+db2.mapDocumentLinks = [
+  { id: "l1", documentId: "md_nocity", locationId: "ml_nocity" },
+  { id: "l2", documentId: "md_variant", locationId: "ml_variant" },
+  { id: "l3", documentId: "md_other", locationId: "ml_other" },
+];
+db2.customers = [
+  cust("c_formal", "合志市幾久富1758-49　ポレスター光の森301"),
+  cust("c_fixed", "合志市幾久富971-1"),
+  cust("c_near", "合志市幾久富1758-50"),
+  cust("c_room", "合志市須屋100 2F"),
+];
+ok(L.customerMapMark(db2, db2.customers[0])?.doc.id === "md_nocity", "市を補った住所 (建物名つき) でも、市を書かずに登録した場所の地図");
+ok(L.customerMapMark(db2, db2.customers[1])?.doc.id === "md_variant", "「冨」→「富」と字を直しても、同じ場所の地図");
+ok(L.customerMapMark(db2, db2.customers[2]) === undefined, "番地が違えば地図を当てない");
+ok(L.customerMapMark(db2, db2.customers[3])?.doc.id === "md_other", "同じ番地の建物の階・部屋の違いは同じ場所 (今までどおり)");
+ok(R.looseAddressKey("幾久冨1758-49") === R.looseAddressKey("熊本県合志市幾久富1758-49"), "ゆるいキー: 市の省略と異体字をそろえる");
+ok(R.looseAddressKey("清水1-2") === "" || !R.looseAddressKey("清水1-2").includes("美里"), "町名だけで市が決まらない住所は、遠くの市町村の同じ町名にしない");
+ok(R.looseAddressKey("合志市須屋") === "", "番地のない住所はゆるいキーを作らない");
+
 console.log(`\n${pass} passed, ${fails.length} failed`);
 if (fails.length) {
   console.log("FAILED:\n - " + fails.join("\n - "));

@@ -1,14 +1,16 @@
 import Link from "@/components/ui/Link";
 import { CashExtras } from "@/components/finance/CashExtras";
+import { CashEntryFields, type CashAccountChoice } from "@/components/finance/CashEntryFields";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canEditCashEntry, canExportAccounting, canSeeAllStores } from "@/lib/auth/permissions";
+import { canEditCashEntry, canExportAccounting, canManageCashAccounts, canSeeAllStores } from "@/lib/auth/permissions";
 import { userName } from "@/lib/db/queries";
 import { fmtDate, fmtMonth, toDateKey, yen } from "@/lib/format";
-import { CASH_IN_ACCOUNTS, CASH_OUT_ACCOUNTS, CASH_SOURCE_LABEL, EXPENSE_ACCOUNTS } from "@/lib/constants";
+import { CASH_SOURCE_LABEL } from "@/lib/constants";
+import { accountChoices, cashAccountsOf, recentDescriptions, type CashAccountMaster, type CashDirection } from "@/lib/cash-accounts";
 import { cashBalance, cashMonth } from "@/lib/cashbook";
 import { createCashEntry, deleteCashEntry, updateCashEntry } from "@/lib/actions/cashbook";
-import type { StoreId } from "@/lib/db/types";
+import type { CashEntry, StoreId } from "@/lib/db/types";
 import { Badge, Button, Card, CardHeader, EmptyRow, Field, Flash, Input, LinkButton, Note, PageHeader, Select, Stat, Table, Td, Th, Tr } from "@/components/ui";
 
 function shiftMonth(month: string, n: number): string {
@@ -30,7 +32,9 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
   const hasOpening = db.cashEntries.some((c) => c.storeId === storeId && c.source === "opening");
   const editId = sp.edit;
   const returnTo = `/cashbook?store=${storeId}&month=${month}`;
-  const accountsOut = [...CASH_OUT_ACCOUNTS, ...EXPENSE_ACCOUNTS];
+  // 勘定科目・摘要のマスター (お客様のご要望 2026-12-01「■2」): 科目を選ぶと摘要の候補が出る
+  const master = cashAccountsOf(db.settings);
+  const choicesOf = (d: CashDirection, current?: string) => accountOptions(master, db.cashEntries, storeId, d, current);
 
   return (
     <div>
@@ -38,7 +42,14 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
       <PageHeader
         title="現金出納帳"
         description="店舗の手元現金の入出金。現金の入金 (請求・集金。現場で受け取った現金は店舗で確認したとき)、現金の経費の精算、仕入の現金払いは自動で記帳されます。銀行への預け入れ・小口現金の補充などはここで記帳します"
-        actions={canExportAccounting(user) ? <LinkButton href={`/api/accounting?kind=cashbook&store=${storeId}&from=${month}-01&to=${month}-31`} variant="secondary" size="sm" download>この月の出納帳 (CSV)</LinkButton> : undefined}
+        actions={
+          <>
+            <LinkButton href={`/cashbook/accounts?returnTo=${encodeURIComponent(returnTo)}`} variant="secondary" size="sm">
+              {canManageCashAccounts(user) ? "勘定科目・摘要の登録" : "勘定科目・摘要の一覧"}
+            </LinkButton>
+            {canExportAccounting(user) && <LinkButton href={`/api/accounting?kind=cashbook&store=${storeId}&from=${month}-01&to=${month}-31`} variant="secondary" size="sm" download>この月の出納帳 (CSV)</LinkButton>}
+          </>
+        }
       />
       <form method="get" className="mb-4 flex flex-wrap items-end gap-2">
         {all && (
@@ -142,7 +153,7 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
                   <CardHeader title={`${editing.number} を修正`} action={<Link href={returnTo} className="text-xs text-ink-3 hover:underline">閉じる</Link>} />
                   <form action={updateCashEntry.bind(null, editing.id)} className="space-y-2">
                     <input type="hidden" name="returnTo" value={returnTo} />
-                    <CashFields direction={editing.direction} opening={editing.source === "opening"} values={editing} accountsOut={accountsOut} />
+                    <CashEntryFields direction={editing.direction} opening={editing.source === "opening"} editing values={editing} accounts={choicesOf(editing.direction, editing.account)} today={today} />
                     <Button type="submit" size="sm">修正する</Button>
                   </form>
                 </Card>
@@ -156,7 +167,7 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
               <input type="hidden" name="storeId" value={storeId} />
               <input type="hidden" name="direction" value="in" />
               <input type="hidden" name="returnTo" value={returnTo} />
-              <CashFields direction="in" accountsOut={accountsOut} />
+              <CashEntryFields direction="in" accounts={choicesOf("in")} today={today} placeholder="例: 本部から小口現金を補充" />
               <Button type="submit" size="sm">入金を記帳</Button>
             </form>
           </Card>
@@ -166,7 +177,7 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
               <input type="hidden" name="storeId" value={storeId} />
               <input type="hidden" name="direction" value="out" />
               <input type="hidden" name="returnTo" value={returnTo} />
-              <CashFields direction="out" accountsOut={accountsOut} />
+              <CashEntryFields direction="out" accounts={choicesOf("out")} today={today} placeholder="例: 売上金を銀行へ預け入れ" />
               <Button type="submit" size="sm" variant="secondary">出金を記帳</Button>
             </form>
           </Card>
@@ -192,24 +203,8 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
   );
 }
 
-function CashFields({ direction, opening = false, values, accountsOut }: { direction: "in" | "out"; opening?: boolean; values?: { date: string; amount: number; account: string; counterparty?: string; description: string }; accountsOut: readonly string[] }) {
-  const today = toDateKey(new Date());
-  return (
-    <>
-      {values && !opening && <input type="hidden" name="direction" value={direction} />}
-      <div className="grid grid-cols-2 gap-2">
-        <Field label="日付"><Input type="date" name="date" defaultValue={values?.date ?? today} required /></Field>
-        <Field label="金額"><Input type="number" name="amount" min={1} defaultValue={values?.amount} required /></Field>
-      </div>
-      {!opening && (
-        <Field label="科目">
-          <Select name={direction === "in" ? "accountIn" : "accountOut"} defaultValue={values?.account ?? (direction === "in" ? CASH_IN_ACCOUNTS[1] : CASH_OUT_ACCOUNTS[0])}>
-            {(direction === "in" ? CASH_IN_ACCOUNTS : accountsOut).map((a) => <option key={a} value={a}>{a}</option>)}
-          </Select>
-        </Field>
-      )}
-      <Field label="相手 (任意)"><Input name="counterparty" defaultValue={values?.counterparty} /></Field>
-      <Field label="摘要"><Input name="description" defaultValue={values?.description} placeholder={direction === "in" ? "例: 本部から小口現金を補充" : "例: 肥後銀行 合志支店へ預け入れ"} /></Field>
-    </>
-  );
+/** 記帳の科目の選択肢と、科目ごとの摘要の候補 (マスター + この店舗で最近使った摘要) */
+function accountOptions(master: CashAccountMaster, entries: CashEntry[], storeId: StoreId, d: CashDirection, current?: string): CashAccountChoice[] {
+  const recent = recentDescriptions(entries, storeId, d, master);
+  return accountChoices(master, d, current).map((a) => ({ name: a.name, descriptions: a.descriptions, recent: recent[a.name] ?? [] }));
 }

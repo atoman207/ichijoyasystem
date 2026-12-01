@@ -16,6 +16,31 @@ export type Denomination = (typeof DENOMINATIONS)[number];
 
 export const denominationLabel = (d: number) => (d >= 1000 ? `${d.toLocaleString("ja-JP")}円札` : `${d}円玉`);
 
+/**
+ * 金種表の入力欄の並び (お客様のご要望 2026-12-01「■2」: 2,000円札はほとんど使わないので一番右下 = 最後)。
+ * 5 列 (広い画面) でも 2 列 (狭い画面) でも最後の欄が右下になる。Enter キーで次の欄へ移る順番もこの並び
+ */
+export const DENOMINATION_INPUT_ORDER: readonly Denomination[] = [10000, 5000, 1000, 500, 100, 50, 10, 5, 1, 2000];
+
+/** 入力欄の文字 (全角数字・「枚」・カンマも可) から枚数。読めない・負の値は 0 */
+export function countOf(text: string | undefined | null): number {
+  const n = Math.floor(Number(String(text ?? "").normalize("NFKC").replace(/[,，枚\s]/g, "") || "0"));
+  return Number.isFinite(n) && n > 0 ? Math.min(n, 1_000_000) : 0;
+}
+
+/** 数えた現金と帳簿の残高の比べ方 (diff = 数えた現金 − 帳簿。+ = 現金が多い / − = 現金が少ない) */
+export function countVerdict(total: number, book: number): { state: "match" | "over" | "short"; diff: number } {
+  const diff = total - book;
+  return { state: diff === 0 ? "match" : diff > 0 ? "over" : "short", diff };
+}
+
+/** 日ごとの出納の増減 ([日付, その日の入金 − 出金]、日付順) から、その日までの帳簿の残高 */
+export function bookOn(deltas: readonly (readonly [string, number])[], date: string): number {
+  let sum = 0;
+  for (const [d, v] of deltas) if (d <= date) sum += v;
+  return sum;
+}
+
 export interface CashCount {
   date: string;
   /** 金種 → 枚数 */
@@ -39,8 +64,8 @@ export function countTotal(counts: Partial<Record<Denomination, number>>): numbe
 export function parseCounts(get: (name: string) => string): Partial<Record<Denomination, number>> {
   const out: Partial<Record<Denomination, number>> = {};
   for (const d of DENOMINATIONS) {
-    const n = Math.floor(Number(get(`d${d}`).normalize("NFKC").replace(/[,，枚\s]/g, "") || "0"));
-    if (Number.isFinite(n) && n > 0) out[d] = Math.min(n, 1_000_000);
+    const n = countOf(get(`d${d}`));
+    if (n > 0) out[d] = n;
   }
   return out;
 }

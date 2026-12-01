@@ -201,6 +201,34 @@ export function normalizeAddress(text: string | undefined | null, defaultPrefect
   return { original, display, postalCode, prefecture, prefectureWritten: Boolean(pref), town, core, houseNumber, building, room, key, precision, notes };
 }
 
+/**
+ * 住所の異体字をそろえる (照合用。元の住所の文字は変えない)。
+ * 住宅地図を登録したあとで住所の字を直しても (「幾久冨」→「幾久富」。お客様のご連絡 2026-12-01「■1」)、同じ場所の地図を探せるように
+ */
+const ADDRESS_VARIANTS: [RegExp, string][] = [
+  [/冨/g, "富"],
+  [/[﨑嵜]/g, "崎"],
+  [/髙/g, "高"],
+  [/[濵濱]/g, "浜"],
+  [/澤/g, "沢"],
+  [/[邊邉]/g, "辺"],
+  [/[齋齊]/g, "斎"],
+  [/嶋/g, "島"],
+  [/龍/g, "竜"],
+  [/德/g, "徳"],
+  [/瀨/g, "瀬"],
+  [/曾/g, "曽"],
+  [/條/g, "条"],
+  [/舘/g, "館"],
+  [/檜/g, "桧"],
+  [/槇/g, "槙"],
+];
+export function foldAddressVariants(text: string): string {
+  let s = text;
+  for (const [re, to] of ADDRESS_VARIANTS) s = s.replace(re, to);
+  return s;
+}
+
 /** 2 つの住所が同じ場所 (番地まで同じ) か。番地のない住所どうしは同じとみなさない */
 export function sameHouse(a: string | undefined | null, b: string | undefined | null, defaultPrefecture = DEFAULT_PREFECTURE): boolean {
   const x = normalizeAddress(a, defaultPrefecture);

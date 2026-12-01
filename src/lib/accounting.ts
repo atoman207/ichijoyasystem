@@ -4,6 +4,7 @@ import { CASH_IN_ACCOUNTS, CASH_OUT_ACCOUNTS, EXPENSE_ACCOUNTS, EXPENSE_METHOD_L
 import { encodeShiftJis } from "@/lib/sjis";
 import { awaitsCompletion, invoiceOrderIds, isRecognizedSale, liveInvoicesOfOrder, orderTaxIndex } from "@/lib/billing";
 import { purchaseMethodOf } from "@/lib/ar-ap";
+import { cashAccountsOf, isCustomAccount, type CashAccountMaster } from "@/lib/cash-accounts";
 
 /**
  * 会計処理用のデータ (仕訳・明細) の出力
@@ -290,9 +291,10 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
     }
   }
   if (want("cash")) {
+    const cashMaster = cashAccountsOf(db.settings);
     for (const c of db.cashEntries) {
       if (c.source !== "manual" || !storeOk(c.storeId) || !inRange(c.date, q)) continue;
-      const [dr, cr, tax] = cashAccounts(c, s);
+      const [dr, cr, tax] = cashAccounts(c, s, cashMaster);
       rows.push({ date: c.date, kind: "cash", ref: c.number, partner: c.counterparty, memo: `${c.number} ${c.account}${c.description ? ` ${c.description}` : ""}`, debit: side(dr, c.direction === "out" ? tax : s.taxNone, c.amount, c.storeId), credit: side(cr, c.direction === "in" ? tax : s.taxNone, c.amount, c.storeId) });
     }
   }
@@ -300,8 +302,13 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
   return rows.sort((a, b) => a.date.localeCompare(b.date) || order[a.kind] - order[b.kind] || a.ref.localeCompare(b.ref));
 }
 
-/** 手入力の現金出納の [借方, 貸方, 税区分] */
-function cashAccounts(c: CashEntry, s: AccountingSettings): [string, string, string] {
+/**
+ * 手入力の現金出納の [借方, 貸方, 税区分]。
+ * 現金出納帳の画面で追加した科目 (src/lib/cash-accounts.ts。お客様のご要望 2026-12-01「■2」) は科目名をそのまま勘定科目にする
+ * (入金 = 貸方・対象外 / 出金 = 借方・課税仕入。経費の科目と同じ扱い)。既定の科目はこれまでどおり
+ */
+function cashAccounts(c: CashEntry, s: AccountingSettings, master?: CashAccountMaster): [string, string, string] {
+  if (master && isCustomAccount(master, c.direction, c.account)) return c.direction === "in" ? [s.cash, c.account, s.taxNone] : [c.account, s.cash, s.taxPurchase];
   const ins = CASH_IN_ACCOUNTS as readonly string[];
   const outs = CASH_OUT_ACCOUNTS as readonly string[];
   if (c.direction === "in") {

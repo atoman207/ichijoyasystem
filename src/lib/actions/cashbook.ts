@@ -2,31 +2,33 @@
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { addAudit, diffChanges, mutate, newId, nextNumber, nowIso } from "@/lib/db/store";
+import { addAudit, diffChanges, getDb, mutate, newId, nextNumber, nowIso } from "@/lib/db/store";
 import type { CashEntry, StoreId } from "@/lib/db/types";
 import { toDateKey } from "@/lib/format";
-import { CASH_IN_ACCOUNTS, CASH_OUT_ACCOUNTS, EXPENSE_ACCOUNTS } from "@/lib/constants";
-import { canEditCashEntry, canViewCashbook } from "@/lib/auth/permissions";
+import { canEditCashEntry, canManageCashAccounts, canViewCashbook } from "@/lib/auth/permissions";
 import { fieldLabel } from "@/lib/field-labels";
 import { fail, numField, requireActionUser, resolveStoreId, safeReturn, str, withMsg } from "./guards";
 import { cashBalance } from "@/lib/cashbook";
 import { CASH_COUNT_ID, cashCountsOf, countTotal, parseCounts, withCount } from "@/lib/cash-count";
+import { CASH_ACCOUNTS_ID, cashAccountsOf, cleanCashAccounts, describeMasterChange, isSelectableAccount, type CashAccountMaster } from "@/lib/cash-accounts";
 
-/** 科目の選択肢 (入金 / 出金)。出金は経費の勘定科目も使える */
-function validAccount(direction: "in" | "out", account: string, opening: boolean): boolean {
+/**
+ * 科目の選択肢 (入金 / 出金)。勘定科目・摘要のマスター (src/lib/cash-accounts.ts。お客様のご要望 2026-12-01「■2」) の表示する科目。
+ * 修正する行は今の科目のままでもよい (表示しない・消した科目の過去の行)
+ */
+function validAccount(master: CashAccountMaster, direction: "in" | "out", account: string, opening: boolean, current?: string): boolean {
   if (opening) return true;
-  if (direction === "in") return (CASH_IN_ACCOUNTS as readonly string[]).includes(account);
-  return (CASH_OUT_ACCOUNTS as readonly string[]).includes(account) || (EXPENSE_ACCOUNTS as readonly string[]).includes(account);
+  return isSelectableAccount(master, direction, account, current);
 }
 
-function readEntry(formData: FormData, back: string, opening: boolean) {
+function readEntry(formData: FormData, back: string, opening: boolean, master: CashAccountMaster, current?: { direction: "in" | "out"; account: string }) {
   const direction: "in" | "out" = opening ? "in" : str(formData, "direction") === "out" ? "out" : "in";
   const date = str(formData, "date") || toDateKey(new Date());
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) fail(back, "日付を正しく入力してください。");
   const amount = Math.round(numField(formData, "amount"));
   if (amount <= 0) fail(back, "金額を入力してください。");
   const account = opening ? "前期繰越" : str(formData, direction === "in" ? "accountIn" : "accountOut") || str(formData, "account");
-  if (!validAccount(direction, account, opening)) fail(back, "科目を選んでください。");
+  if (!validAccount(master, direction, account, opening, current?.direction === direction ? current.account : undefined)) fail(back, "科目を選んでください。");
   return { opening, direction, date, amount, account, counterparty: str(formData, "counterparty").slice(0, 100) || undefined, description: str(formData, "description").slice(0, 200) };
 }
 
@@ -35,7 +37,7 @@ export async function createCashEntry(formData: FormData) {
   const storeId = resolveStoreId(user, str(formData, "storeId"));
   const back = safeReturn(str(formData, "returnTo"), `/cashbook?store=${storeId}`);
   if (!canViewCashbook(user, storeId)) fail(back, "この店舗の現金出納帳に記帳する権限がありません。");
-  const f = readEntry(formData, back, str(formData, "kind") === "opening");
+  const f = readEntry(formData, back, str(formData, "kind") === "opening", cashAccountsOf(getDb().settings));
   await mutate((db) => {
     if (f.opening && db.cashEntries.some((c) => c.storeId === storeId && c.source === "opening")) fail(back, "この店舗の繰越 (残高の起点) はすでに登録されています。金額を直すときは、その行を修正してください。");
     const now = nowIso();
@@ -68,7 +70,7 @@ export async function updateCashEntry(id: string, formData: FormData) {
     const e = db.cashEntries.find((x) => x.id === id);
     if (!e) fail(back, "記帳が見つかりません。");
     if (!canEditCashEntry(user, e) || (e.source !== "manual" && e.source !== "opening")) fail(back, "この記帳は修正できません (自動で記帳した行は、元の入金・経費・仕入の記録が正です)。");
-    const f = readEntry(formData, back, e.source === "opening");
+    const f = readEntry(formData, back, e.source === "opening", cashAccountsOf(db.settings), { direction: e.direction, account: e.account });
     const before = { ...e };
     e.date = f.date;
     e.direction = e.source === "opening" ? "in" : f.direction;
@@ -134,4 +136,46 @@ export async function saveCashCount(formData: FormData) {
   });
   revalidatePath("/cashbook");
   redirect(withMsg(back, diff === 0 ? `金種表を記録しました。数えた現金 ¥${total.toLocaleString("ja-JP")} は帳簿の残高と一致しています。` : `金種表を記録しました。数えた現金 ¥${total.toLocaleString("ja-JP")} と帳簿の残高に ${diff > 0 ? "+" : "−"}¥${Math.abs(diff).toLocaleString("ja-JP")} の差があります (記帳漏れ・店舗での確認待ちの現金がないか確かめてください)。`));
+}
+
+/**
+ * 勘定科目・摘要のマスターの保存 (お客様のご要望 2026-12-01「■2」: 勘定科目を選ぶと摘要が候補に出る。マスターの登録・追加・変更)。
+ * 画面 (/cashbook/accounts) から JSON (入金・出金の科目と摘要の並び) を受け取る。既定の科目は名前を変えず・消さない。
+ * 記帳済みの行の科目は書き換えない
+ */
+export async function saveCashAccounts(formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), "/cashbook/accounts");
+  if (!canManageCashAccounts(user)) fail(back, "勘定科目・摘要の登録・変更は、店長・本部スタッフ・管理者が行います。");
+  let input: unknown;
+  try {
+    input = JSON.parse(str(formData, "master") || "{}");
+  } catch {
+    fail(back, "入力を読み取れませんでした。画面を開き直してください。");
+  }
+  let lines: string[] = [];
+  await mutate((db) => {
+    const before = cashAccountsOf(db.settings);
+    const { master, errors } = cleanCashAccounts(input, { prev: before, newId: () => newId("acc") });
+    if (errors.length) fail(back, errors.slice(0, 3).join(" "));
+    lines = describeMasterChange(before, master);
+    if (!lines.length) fail(back, "変更はありませんでした。");
+    const now = nowIso();
+    const value = master as unknown as Record<string, unknown>;
+    const row = db.settings.find((s) => s.id === CASH_ACCOUNTS_ID);
+    if (row) Object.assign(row, { value, updatedBy: user.id, updatedAt: now });
+    else db.settings.push({ id: CASH_ACCOUNTS_ID, value, updatedBy: user.id, updatedAt: now });
+    addAudit(db, {
+      userId: user.id,
+      action: "update",
+      entity: "settings",
+      entityId: CASH_ACCOUNTS_ID,
+      entityLabel: "現金出納帳の勘定科目・摘要",
+      summary: `現金出納帳の勘定科目・摘要を変更 (${lines.slice(0, 6).join("・")}${lines.length > 6 ? ` ほか ${lines.length - 6} 件` : ""})`,
+      changes: [{ field: "accounts", before: `入金 ${before.in.length}・出金 ${before.out.length}`, after: `入金 ${master.in.length}・出金 ${master.out.length}` }],
+    });
+  });
+  revalidatePath("/cashbook");
+  revalidatePath("/cashbook/accounts");
+  redirect(withMsg(back, `勘定科目・摘要を保存しました (${lines.length} 件の変更)。`));
 }

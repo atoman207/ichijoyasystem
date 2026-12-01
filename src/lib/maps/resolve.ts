@@ -1,6 +1,7 @@
 import type { Customer, Database, Inquiry, MapDocument, MapLocation, MapLocationRef, MapRefType, Order, Quote, ScheduleEvent, StoreId } from "@/lib/db/types";
 import { orderById, registeredSiteOf, siteChainOf, type SiteChain } from "./case-site";
-import { areaMatches, areaWithin, isPlaceText, normalizeAddress, sameAddressText, type NormalizedAddress } from "./address";
+import { areaMatches, areaWithin, foldAddressVariants, isPlaceText, normalizeAddress, sameAddressText, type NormalizedAddress } from "./address";
+import { formalAddress } from "@/lib/postal/formal";
 import { mapLinkBasis, mapsDirectionsUrl, mapsSearchUrl, type MapLinkBasis, type MapTarget } from "./google";
 import { mapSearchAddress } from "./query";
 
@@ -20,7 +21,10 @@ import { mapSearchAddress } from "./query";
  * - Google マップの検索と「住所をコピー」は searchText (都道府県 + 市区町村 + 町名 + 番地。src/lib/maps/query.ts)
  *
  * 場所 (MapLocation) の見つけ方: 記録ごとの結び付け (MapLocationRef。住所の文字が変わっていないときだけ) →
- * 住所のキー (番地まであるときだけ) で登録済みの場所を探す。見つからなければ「未登録の場所」(住所の文字だけ)
+ * 住所のキー (番地まであるときだけ) で登録済みの場所を探す → ゆるいキー (looseAddressKey: 市・郡を補い、異体字をそろえたキー) で探す。
+ * 見つからなければ「未登録の場所」(住所の文字だけ)。
+ * ゆるいキーは、住宅地図を登録したあとで住所を書き直したとき (市・郡を補った・「冨」を「富」に直した) にも地図を見失わないため
+ * (お客様のご連絡 2026-12-01「■1 地図が登録されているのに地図のアイコンが出ない」)
  * このファイルは画面・API・テストから使う (サーバー専用の import をしない)
  */
 
@@ -89,7 +93,37 @@ export interface MapIndex {
   /** PDF → 結び付いた場所の ID */
   locationsByDoc: Map<string, string[]>;
   documents: Map<string, MapDocument>;
+  /** ゆるいキー (looseAddressKey) → 場所 (同じキーが複数あれば古いもの)。番地まである住所のキーで見つからないときに使う */
+  byLoose: Map<string, MapLocation>;
+  /** byLoose の番地の一覧 (ゆるいキーを作る前の絞り込み) */
+  looseHouses: Set<string>;
 }
+
+const looseMemo = new Map<string, string>();
+/**
+ * 照合のゆるいキー: 住所の正式な書き方 (市・郡を補う。src/lib/postal/formal.ts。決まらないときは書かれたまま) にして、
+ * 異体字をそろえた「都道府県 + 市区町村・町名 + 番地」。番地まで決まらなければ ""。
+ * 例: 「幾久富1758-49」「合志市幾久冨1758-49 ○○301」→ 熊本県合志市幾久富1758-49
+ */
+export function looseAddressKey(text: string | undefined | null): string {
+  const t = (text ?? "").trim();
+  if (!t) return "";
+  const hit = looseMemo.get(t);
+  if (hit !== undefined) return hit;
+  let key = "";
+  if (isPlaceText(t)) {
+    const folded = foldAddressVariants(t);
+    const f = formalAddress(folded);
+    const n = normalizeAddress(f.status === "ok" ? f.text : folded);
+    if (n.precision === "house") key = foldAddressVariants(n.key);
+  }
+  if (looseMemo.size > 20000) looseMemo.clear();
+  looseMemo.set(t, key);
+  return key;
+}
+
+/** ゆるいキーの番地 (キーの最後の数字のまとまり) */
+const houseOfKey = (key: string) => /[\d-]+$/.exec(key)?.[0] ?? "";
 
 let version = 0;
 /** 地図の表をこのプロセスの中で書き換えたときに呼ぶ (索引を作り直す) */
@@ -129,7 +163,17 @@ export function mapIndex(db: Database): MapIndex {
     docsByLocation.set(link.locationId, [...(docsByLocation.get(link.locationId) ?? []), d]);
   }
   for (const list of docsByLocation.values()) list.sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
-  const index = { locations, byKey, duplicateKeys, refs, docsByLocation, locationsByDoc, documents };
+  // ゆるいキー: 番地のない場所 (地区だけ) は入らない。市・郡のない住所・異体字の住所で登録した場所も番地まで決まれば入る
+  const byLoose = new Map<string, MapLocation>();
+  const looseHouses = new Set<string>();
+  for (const l of [...db.mapLocations].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))) {
+    if (l.status !== "active") continue;
+    const k = looseAddressKey(l.address) || (l.precision === "house" && l.addressKey ? foldAddressVariants(l.addressKey) : "");
+    if (!k || byLoose.has(k)) continue;
+    byLoose.set(k, l);
+    looseHouses.add(houseOfKey(k));
+  }
+  const index = { locations, byKey, duplicateKeys, refs, docsByLocation, locationsByDoc, documents, byLoose, looseHouses };
   cache.set(holder, { sig, index });
   cache.set(db.mapDocumentLinks as unknown as object, { sig, index });
   return index;
@@ -156,16 +200,22 @@ function inquiryLocation(idx: MapIndex, inquiryId: string, text: string): MapLoc
   return undefined;
 }
 
-/** 記録の住所の文字から登録済みの場所を探す (結び付け → 住所のキー) */
+/** ゆるいキーで登録済みの場所を探す (番地のある住所だけ。番地が索引になければキーを作らない) */
+function looseLocation(idx: MapIndex, text: string, norm: NormalizedAddress): MapLocation | undefined {
+  if (!idx.byLoose?.size || !norm.houseNumber || !idx.looseHouses.has(norm.houseNumber)) return undefined;
+  const k = looseAddressKey(text);
+  return k ? liveLocation(idx, idx.byLoose.get(k)) : undefined;
+}
+
+/** 記録の住所の文字から登録済みの場所を探す (結び付け → 住所のキー → ゆるいキー) */
 export function findLocation(idx: MapIndex, recordType: MapRecordType, recordId: string, text: string, norm: NormalizedAddress): MapLocation | undefined {
-  if (recordType === "inquiry") return norm.precision === "house" ? idx.byKey.get(norm.key) : inquiryLocation(idx, recordId, text);
+  if (recordType === "inquiry") return (norm.precision === "house" ? idx.byKey.get(norm.key) : inquiryLocation(idx, recordId, text)) ?? looseLocation(idx, text, norm);
   const ref = idx.refs.get(`${recordType}:${recordId}`);
   if (ref?.locationId && (ref.mode === "manual" || ref.mode === "custom") && sameAddressText(ref.addressSnapshot ?? "", text)) {
     const loc = liveLocation(idx, idx.locations.get(ref.locationId));
     if (loc) return loc;
   }
-  if (norm.precision === "house") return idx.byKey.get(norm.key);
-  return undefined;
+  return (norm.precision === "house" ? idx.byKey.get(norm.key) : undefined) ?? looseLocation(idx, text, norm);
 }
 
 /* ---------------- 場所を決める ---------------- */

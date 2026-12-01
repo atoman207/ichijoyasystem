@@ -630,6 +630,11 @@ export function canEditCashEntry(user: User, c: Pick<CashEntry, "storeId" | "rec
   return (c.recordedBy === user.id && canAccessStore(user, c.storeId)) || (user.role === "store_manager" && user.storeId === c.storeId);
 }
 
+/** 現金出納帳の勘定科目・摘要のマスター (全店舗で共通) の登録・変更: 店長・本部スタッフ・管理者 (src/lib/cash-accounts.ts) */
+export function canManageCashAccounts(user: User): boolean {
+  return Boolean(user.active) && (canManageFinance(user) || isManagerOrAbove(user));
+}
+
 /** 会計データ (仕訳・明細) の出力と、会計の設定: 本部スタッフ・管理者 */
 export function canExportAccounting(user: User): boolean {
   return canManageFinance(user);
