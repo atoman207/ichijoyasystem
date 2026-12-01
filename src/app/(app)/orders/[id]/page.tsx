@@ -27,6 +27,7 @@ import { APPROVAL_TYPE_LABEL, CATEGORY_LABEL, CHANNEL_LABEL, INVOICE_STATUS, ORD
 import { customerPhonesText } from "@/lib/customer-contacts";
 import { ApprovalDecision, ApprovalHistoryCard, HistoryCard, RecordStamp } from "@/components/features/History";
 import { ContactList, ContactLogForm } from "@/components/features/Contacts";
+import { receiptWaitIndex } from "@/lib/receipt-wait";
 import { Badge, Button, Card, CardHeader, Dl, Field, Flash, Input, LinkButton, Note, PageHeader, Select, StatusBadge, StoreTag, Textarea, buttonClass } from "@/components/ui";
 import { OrderScheduleForm } from "@/components/schedule/OrderScheduleForm";
 import { HandoverEditor } from "@/components/schedule/HandoverEditor";
@@ -198,7 +199,11 @@ export default async function OrderDetailPage({ params, searchParams }: { params
       <Flash msg={msg} err={err} />
       <PageHeader
         title={`${o.number} ${customer?.name} 様 · ${o.title}`}
-        badge={<StatusBadge value={o.status} map={ORDER_STATUS} />}
+        badge={(() => {
+          // 入金済のうち、決済会社からの入金などがまだ (お客様のご連絡 2026-12-01「■2」。src/lib/receipt-wait.ts)
+          const wait = receiptWaitIndex(db).order(o);
+          return wait ? <Badge tone="warn">{wait.label}</Badge> : <StatusBadge value={o.status} map={ORDER_STATUS} />;
+        })()}
         description={<span className="inline-flex flex-wrap items-center gap-2">{CATEGORY_LABEL[o.category]} · <StoreTag store={store} /> · 契約日 {fmtDate(o.contractDate)} · 金額 {yen(o.total)} (税込){o.salesDate ? ` · 売上計上日 ${fmtDate(o.salesDate)}` : ""}{chain.invoice && chain.invoice.status !== "void" ? ` · 請求書の発行日 ${fmtDate(chain.invoice.issueDate)}` : ""}</span>}
         back={{ href: "/orders", label: "受注・施工一覧" }}
         actions={

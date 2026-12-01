@@ -438,10 +438,11 @@ export const VIEWS: ViewDef[] = [
   {
     name: "v_cashbook",
     label: "現金出納帳 (店舗の手元現金の入出金)",
-    description: "1 件 = 1 行。number・date・store_id・store_name・direction と direction_label (入金/出金)・amount・account (科目)・counterparty (相手)・description (摘要)・source と source_label (手入力・入金・経費の精算など)・recorded_by",
+    description: "1 件 = 1 行。number・date・store_id・store_name・direction と direction_label (入金/出金)・amount・account (科目)・counterparty (相手)・description (摘要)・source と source_label (手入力・繰越・入金・経費の精算など)・recorded_by・before_opening (1 = 店舗の繰越 (帳簿の起点) の日より前の記帳。繰越の額に含まれるので残高に数えない。残高 = before_opening = 0 の行の 入金 − 出金)",
     sql: `
       select x.id cash_id, x.number, x.date, x.store_id, s.name store_name, x.direction, ${L("cash_direction", "x", "direction")} direction_label, x.amount, x.account, x.counterparty, x.description,
-             x.source, ${L("cash_source", "x", "source")} source_label, u.name recorded_by
+             x.source, ${L("cash_source", "x", "source")} source_label, u.name recorded_by,
+             case when x.date < (select min(o.date) from cash_entries o where o.store_id = x.store_id and o.source = 'opening') then 1 else 0 end before_opening
       from cash_entries x
       left join stores s on s.id = x.store_id
       left join users u on u.id = x.recorded_by`,

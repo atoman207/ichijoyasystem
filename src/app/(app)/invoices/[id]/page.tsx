@@ -11,12 +11,12 @@ import { customerName, userName } from "@/lib/db/queries";
 import { ReceiptsCard } from "@/components/finance/ReceiptsCard";
 import { logInvoiceContact, recordPayment, updateExpectedPayment, updateInvoiceInfo, voidInvoice } from "@/lib/actions/invoices";
 import { cancelPayment } from "@/lib/actions/payments";
-import { PAYMENT_STATE, awaitsSettlement, paymentState } from "@/lib/payment-status";
+import { PAYMENT_STATE, awaitsSettlement, paymentState, receiptWait } from "@/lib/payment-status";
 import { PaymentMethodFields } from "@/components/invoices/PaymentFields";
 import { settlePayment } from "@/lib/actions/cases";
 import { fmtDate, toDateKey, yen } from "@/lib/format";
 import { CHANNEL_LABEL, INVOICE_STATUS, PAYMENT_METHOD_LABEL } from "@/lib/constants";
-import { Button, Card, CardHeader, Dl, Field, Flash, Input, LinkButton, Note, PageHeader, Select, StatusBadge, StoreTag, Textarea, buttonClass } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, Dl, Field, Flash, Input, LinkButton, Note, PageHeader, Select, StatusBadge, StoreTag, Textarea, buttonClass } from "@/components/ui";
 import { HistoryCard, RecordStamp } from "@/components/features/History";
 import { ContactList } from "@/components/features/Contacts";
 import { SendDocumentCard } from "@/components/features/SendDocument";
@@ -58,7 +58,11 @@ export default async function InvoiceDetailPage({ params, searchParams }: { para
       <Flash msg={msg} err={err} />
       <PageHeader
         title={`${inv.number} ${customerName(inv.customerId)} 様`}
-        badge={<StatusBadge value={status} map={INVOICE_STATUS} />}
+        badge={(() => {
+          // お客様の支払いは済んだが、決済会社からの入金・商品券の換金・現場の現金の店舗での確認がまだ (お客様のご連絡 2026-12-01「■2」)
+          const wait = status === "paid" ? receiptWait(payments) : undefined;
+          return wait ? <Badge tone="warn">{wait.label}</Badge> : <StatusBadge value={status} map={INVOICE_STATUS} />;
+        })()}
         description={<span className="inline-flex flex-wrap items-center gap-2"><StoreTag store={db.stores.find((s) => s.id === inv.storeId)} /> · 発行 {fmtDate(inv.issueDate)} · 支払期限 {fmtDate(inv.dueDate)}{batch ? ` · まとめ請求 (${inv.periodFrom ? `${fmtDate(inv.periodFrom)}〜` : ""}${fmtDate(inv.periodTo)} 締め)` : order?.salesDate ? ` · 売上計上日 ${fmtDate(order.salesDate)} (施工完了日)` : ""} · 発行者 {userName(inv.createdBy)}</span>}
         back={{ href: "/invoices", label: "請求・入金一覧" }}
         actions={

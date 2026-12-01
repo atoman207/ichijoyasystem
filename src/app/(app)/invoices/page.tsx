@@ -6,7 +6,8 @@ import { customerName } from "@/lib/db/queries";
 import { fmtDate, toDateKey, yen } from "@/lib/format";
 import { CHANNEL_LABEL, INVOICE_STATUS } from "@/lib/constants";
 import type { Invoice } from "@/lib/db/types";
-import { Button, EmptyRow, Flash, Input, LinkButton, LinkTabs, PageHeader, Select, Stat, StatusBadge, StoreTag, Table, Td, Th, Tr, Pager, paginate } from "@/components/ui";
+import { receiptWaitIndex } from "@/lib/receipt-wait";
+import { Badge, Button, EmptyRow, Flash, Input, LinkButton, LinkTabs, Note, PageHeader, Select, Stat, StatusBadge, StoreTag, Table, Td, Th, Tr, Pager, paginate } from "@/components/ui";
 
 function effectiveStatus(i: Invoice, today: string) {
   if ((i.status === "issued" || i.status === "partially_paid") && i.dueDate < today) return "overdue" as const;
@@ -20,11 +21,16 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
   const today = toDateKey(new Date());
   const allStores = canSeeAllStores(user);
   const scoped = scopeByStore(user, db.invoices).map((i) => ({ ...i, status: effectiveStatus(i, today) }));
+  // お客様の支払いは済んだが、決済会社からの入金・商品券の換金・現場の現金の店舗での確認がまだの請求書 (src/lib/receipt-wait.ts)
+  const waits = receiptWaitIndex(db);
+  const waitOf = new Map(scoped.map((i) => [i.id, waits.invoice(i)]));
   const view = sp.view === "customers" ? "customers" : "list";
   const status = sp.status ?? "unpaid";
   let rows = scoped;
   if (status === "unpaid") rows = rows.filter((i) => ["issued", "partially_paid", "overdue"].includes(i.status));
   else if (status === "expected") rows = rows.filter((i) => i.expectedDate && ["issued", "partially_paid", "overdue"].includes(i.status));
+  else if (status === "waiting") rows = rows.filter((i) => waitOf.get(i.id));
+  else if (status === "paid") rows = rows.filter((i) => i.status === "paid" && !waitOf.get(i.id));
   else if (status !== "all") rows = rows.filter((i) => i.status === status);
   if (allStores && sp.store) rows = rows.filter((i) => i.storeId === sp.store);
   const q = (sp.q ?? "").trim().toLowerCase();
@@ -87,10 +93,20 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
               { href: `${base}?status=overdue`, label: "期日超過", count: scoped.filter((i) => i.status === "overdue").length },
               { href: `${base}?status=expected`, label: "入金予定あり", count: unpaid.filter((i) => i.expectedDate).length },
               { href: `${base}?status=partially_paid`, label: "一部入金", count: scoped.filter((i) => i.status === "partially_paid").length },
-              { href: `${base}?status=paid`, label: "入金済", count: scoped.filter((i) => i.status === "paid").length },
+              { href: `${base}?status=waiting`, label: "決済会社などからの入金待ち", count: scoped.filter((i) => waitOf.get(i.id)).length },
+              { href: `${base}?status=paid`, label: "入金済", count: scoped.filter((i) => i.status === "paid" && !waitOf.get(i.id)).length },
               { href: `${base}?status=all`, label: "すべて", count: scoped.length },
             ]}
           />
+          {status === "waiting" && (
+            <div className="mb-4"><Note>
+              お客様の支払いは済み、お金がまだ会社の口座・店舗に届いていない請求書です。カード・電子決済 (PayPay など) は決済会社から口座に入金されたら、商品券は換金したら{" "}
+              <Link href="/finance?tab=settlement" className="text-accent hover:underline">入出金の予定 →「決済会社・商品券の入金待ち (消込)」</Link>
+              で消し込みます。現場で受け取った現金は{" "}
+              <Link href="/cashbook#held-cash" className="text-accent hover:underline">現金出納帳 →「店舗での確認待ちの現金」</Link>
+              で確認します。済むと「入金済」に移ります。
+            </Note></div>
+          )}
           <form method="get" className="mb-4 flex flex-wrap items-end gap-2">
             <input type="hidden" name="status" value={status} />
             <div className="w-full @xl:w-64"><Input name="q" defaultValue={sp.q} placeholder="請求番号・お客様名で検索" /></div>
@@ -129,7 +145,7 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
                   <Td className="text-xs tnum">{i.expectedDate ? <>{fmtDate(i.expectedDate)}{i.expectedAmount ? <div className="text-[10px] text-ink-3">{yen(i.expectedAmount)}</div> : null}</> : <span className="text-ink-3">-</span>}</Td>
                   <Td align="right">{yen(i.total)}</Td>
                   <Td align="right" className="font-medium">{yen(i.total - i.paidAmount)}</Td>
-                  <Td><StatusBadge value={i.status} map={INVOICE_STATUS} /></Td>
+                  <Td>{waitOf.get(i.id) ? <Badge tone="warn">{waitOf.get(i.id)!.label}</Badge> : <StatusBadge value={i.status} map={INVOICE_STATUS} />}</Td>
                   <Td className="text-xs text-ink-2">{i.sentVia ? CHANNEL_LABEL[i.sentVia] : "-"}</Td>
                 </Tr>
               ))}

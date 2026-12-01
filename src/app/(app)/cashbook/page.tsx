@@ -56,6 +56,9 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
         </span>
       </form>
       {!hasOpening && <Note tone="warn">{store?.name} の残高の起点 (繰越) が未登録です。帳簿を始める日の手元現金の額を「繰越」で登録すると、残高が実際の現金と合います。</Note>}
+      {book.start && book.rows.some((r) => r.beforeStart) && (
+        <Note>{store?.name} の帳簿は {fmtDate(book.start)} の繰越から始まります。それより前の日付の記帳 (灰色の行) は繰越の額に含まれているため、残高・合計に数えていません。</Note>
+      )}
       <div className="my-4 grid grid-cols-2 gap-3 @3xl:grid-cols-5">
         <Stat label="前月からの繰越" value={yen(book.opening)} />
         <Stat label={`${fmtMonth(month)}の入金`} value={yen(book.totalIn)} />
@@ -88,16 +91,16 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
                 <Td />
               </Tr>
               {book.rows.length === 0 && <EmptyRow colSpan={6}>この月の記帳はありません</EmptyRow>}
-              {book.rows.map(({ entry: c, balance }) => (
-                <Tr key={c.id}>
+              {book.rows.map(({ entry: c, balance, beforeStart }) => (
+                <Tr key={c.id} className={beforeStart ? "bg-subtle text-ink-3" : undefined}>
                   <Td className="text-xs tnum">{fmtDate(c.date)}<div className="font-mono text-[10px] text-ink-3">{c.number}</div></Td>
                   <Td>
-                    <div className="text-sm text-ink">{c.account}{c.counterparty ? <span className="text-xs text-ink-3"> · {c.counterparty}</span> : null}</div>
+                    <div className={`text-sm ${beforeStart ? "text-ink-3" : "text-ink"}`}>{c.account}{c.counterparty ? <span className="text-xs text-ink-3"> · {c.counterparty}</span> : null}</div>
                     <div className="text-xs text-ink-3">{c.description}</div>
                   </Td>
-                  <Td align="right" className="text-good-ink">{c.direction === "in" ? yen(c.amount) : ""}</Td>
-                  <Td align="right" className="text-critical-ink">{c.direction === "out" ? yen(c.amount) : ""}</Td>
-                  <Td align="right" className={`font-medium ${balance < 0 ? "text-critical" : ""}`}>{yen(balance)}</Td>
+                  <Td align="right" className={beforeStart ? "text-ink-3" : "text-good-ink"}>{c.direction === "in" ? yen(c.amount) : ""}</Td>
+                  <Td align="right" className={beforeStart ? "text-ink-3" : "text-critical-ink"}>{c.direction === "out" ? yen(c.amount) : ""}</Td>
+                  <Td align="right" className={beforeStart ? "text-xs text-ink-3" : `font-medium ${balance < 0 ? "text-critical" : ""}`}>{beforeStart ? "繰越より前 (数えない)" : yen(balance)}</Td>
                   <Td className="text-xs">
                     <Badge tone={c.source === "manual" ? "neutral" : c.source === "opening" ? "accent" : "info"} dot={false}>{CASH_SOURCE_LABEL[c.source]}</Badge>
                     <div className="text-[11px] text-ink-3">{userName(c.recordedBy)}</div>
@@ -169,7 +172,7 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
           </Card>
           {!hasOpening && (
             <Card>
-              <CardHeader title="繰越 (残高の起点) を登録" description="帳簿を始める日の手元現金の額 (店舗ごとに 1 回)" />
+              <CardHeader title="繰越 (残高の起点) を登録" description="帳簿を始める日の朝の手元現金の額 (店舗ごとに 1 回)。この日より前の日付の記帳は繰越の額に含まれるものとして、残高に数えません" />
               <form action={createCashEntry} className="space-y-2">
                 <input type="hidden" name="storeId" value={storeId} />
                 <input type="hidden" name="kind" value="opening" />

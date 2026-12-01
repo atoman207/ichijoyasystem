@@ -43,6 +43,19 @@ export const awaitsSettlement = (p: Pick<Payment, "method" | "voucher" | "settle
 /** 現場で受け取り、まだ店舗で確認していない現金 */
 export const awaitsDeposit = (p: Pick<Payment, "method" | "heldBy" | "depositedAt">): boolean => p.method === "cash" && Boolean(p.heldBy) && !p.depositedAt;
 
+/**
+ * お客様の支払いは済んだが、お金がまだ会社の口座・店舗の手元に届いていない入金のまとめ (請求書・受注の状態の表示)。
+ * 請求書・受注の状態「入金済」は「お客様からの支払いが済んだ」(売掛金がなくなった) という意味のため、カード・電子決済の決済会社からの入金・
+ * 自治体などの商品券の換金・現場で受け取った現金の店舗での確認が済むまでは「カード決済済・入金待ち」などと出す
+ * (お客様のご連絡 2026-12-01「■2」: カード払いの案件が入金管理の画面で「入金済み」と出ていた)。待っている入金がなければ undefined
+ */
+export function receiptWait(payments: Pick<Payment, "method" | "voucher" | "settledOn" | "heldBy" | "depositedAt">[]): { label: string; tone: "warn" } | undefined {
+  const p = payments.find((x) => awaitsSettlement(x) || awaitsDeposit(x));
+  if (!p) return undefined;
+  const label = p.method === "card" ? "カード決済済・入金待ち" : p.method === "paypay" ? "電子決済済・入金待ち" : p.method === "voucher" ? "商品券受領・換金待ち" : "現金受領・店舗確認待ち";
+  return { label, tone: "warn" };
+}
+
 export function paymentState(p: Pick<Payment, "method" | "voucher" | "settledOn" | "heldBy" | "depositedAt">): PaymentStateKey {
   switch (p.method) {
     case "cash":

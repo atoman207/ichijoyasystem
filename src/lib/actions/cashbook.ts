@@ -94,7 +94,14 @@ export async function deleteCashEntry(id: string, formData: FormData) {
     const e = db.cashEntries[idx];
     if (!canEditCashEntry(user, e)) fail(back, "この記帳を削除する権限がありません。");
     db.cashEntries.splice(idx, 1);
-    addAudit(db, { userId: user.id, action: "delete", entity: "cash", entityId: e.id, entityLabel: e.number, summary: `現金出納の記帳を削除 (${e.direction === "in" ? "入金" : "出金"} ¥${e.amount.toLocaleString("ja-JP")} / ${e.account} / ${e.date})`, storeId: e.storeId });
+    // 現場で受け取った現金の記帳 (店舗で確認したときの行) を消したら、その入金を「店舗での確認待ち」に戻す
+    // (入金は確認済みのまま現金出納帳に行がない、という食い違いを残さない。もう一度「確認して記帳」できる)
+    const held = e.source === "payment" ? db.payments.find((p) => p.id === e.sourceId && p.method === "cash" && p.heldBy && p.depositedAt) : undefined;
+    if (held) {
+      held.depositedAt = undefined;
+      held.depositedBy = undefined;
+    }
+    addAudit(db, { userId: user.id, action: "delete", entity: "cash", entityId: e.id, entityLabel: e.number, summary: `現金出納の記帳を削除 (${e.direction === "in" ? "入金" : "出金"} ¥${e.amount.toLocaleString("ja-JP")} / ${e.account} / ${e.date})${held ? " · 現場で受け取った現金を「店舗での確認待ち」に戻しました" : ""}`, storeId: e.storeId });
   });
   revalidatePath("/cashbook");
   redirect(withMsg(back, "記帳を削除しました。"));

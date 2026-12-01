@@ -4,7 +4,7 @@ import { addAudit, mutate, syncDb } from "@/lib/db/store";
 import { canExportAccounting } from "@/lib/auth/permissions";
 import { toCsv } from "@/lib/csv";
 import { buildJournal, genericRows, plainCsv, yayoiRows, type JournalKind } from "@/lib/accounting";
-import { signed, sortCash } from "@/lib/cashbook";
+import { bookStartOf, inBook, signed, sortCash } from "@/lib/cashbook";
 import { invoiceOfOrder, invoiceOrderIds } from "@/lib/billing";
 import { CASH_SOURCE_LABEL, EXPENSE_METHOD_LABEL, EXPENSE_STATUS, INVOICE_STATUS, PAYMENT_METHOD_LABEL, PURCHASE_PAY_METHOD_LABEL, PURCHASE_STATUS } from "@/lib/constants";
 import type { StoreId } from "@/lib/db/types";
@@ -124,13 +124,16 @@ export async function GET(req: Request) {
   for (const s of db.stores) {
     if (!storeOk(s.id)) continue;
     const entries = sortCash(db.cashEntries.filter((c) => c.storeId === s.id));
-    let balance = entries.filter((c) => c.date < from!).reduce((a, c) => a + signed(c), 0);
+    // 繰越の日より前の記帳は繰越の額に含まれるので残高に数えない (src/lib/cashbook.ts)
+    const start = bookStartOf(entries, s.id);
+    let balance = entries.filter((c) => c.date < from! && inBook(c, start)).reduce((a, c) => a + signed(c), 0);
     const inside = entries.filter((c) => inRange(c.date));
     if (!inside.length && !balance) continue;
     rows.push([from, "", s.name, "前期からの繰越", "", "", "", "", balance, "", ""]);
     for (const c of inside) {
-      balance += signed(c);
-      rows.push([c.date, c.number, s.name, c.account, c.counterparty ?? "", c.description, c.direction === "in" ? c.amount : "", c.direction === "out" ? c.amount : "", balance, CASH_SOURCE_LABEL[c.source], user_(c.recordedBy)]);
+      const counted = inBook(c, start);
+      if (counted) balance += signed(c);
+      rows.push([c.date, c.number, s.name, c.account, c.counterparty ?? "", c.description, c.direction === "in" ? c.amount : "", c.direction === "out" ? c.amount : "", counted ? balance : "", counted ? CASH_SOURCE_LABEL[c.source] : `${CASH_SOURCE_LABEL[c.source]} (繰越より前・残高に数えない)`, user_(c.recordedBy)]);
     }
   }
   return file(toCsv(rows), `現金出納帳_${stamp}.csv`, "utf-8");

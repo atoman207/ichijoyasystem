@@ -6,7 +6,8 @@ import { customerName, userName } from "@/lib/db/queries";
 import { fmtDate, yen } from "@/lib/format";
 import { CATEGORY_LABEL, ORDER_STATUS } from "@/lib/constants";
 import type { OrderStatus } from "@/lib/db/types";
-import { Button, EmptyRow, Flash, Input, LinkTabs, PageHeader, Select, StatusBadge, StoreTag, Table, Td, Th, Tr, Pager, paginate } from "@/components/ui";
+import { receiptWaitIndex } from "@/lib/receipt-wait";
+import { Badge, Button, EmptyRow, Flash, Input, LinkTabs, PageHeader, Select, StatusBadge, StoreTag, Table, Td, Th, Tr, Pager, paginate } from "@/components/ui";
 
 const ACTIVE: OrderStatus[] = ["pending_approval", "returned", "confirmed", "scheduled", "in_progress"];
 
@@ -27,6 +28,8 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   rows = [...rows].sort((a, b) => (status === "active" ? (a.scheduledStart ?? "9999").localeCompare(b.scheduledStart ?? "9999") : b.updatedAt.localeCompare(a.updatedAt)));
   const paged = paginate(rows, sp.page);
   const storeMap = new Map(db.stores.map((s) => [s.id, s]));
+  // 入金済のうち、決済会社からの入金などがまだの受注 (お客様のご連絡 2026-12-01「■2」。src/lib/receipt-wait.ts)
+  const waits = receiptWaitIndex(db);
   const count = (f: (s: OrderStatus) => boolean) => scoped.filter((o) => f(o.status)).length;
   const base = "/orders";
 
@@ -86,7 +89,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
               <Td className="text-xs tnum">{o.scheduledStart ? `${fmtDate(o.scheduledStart)}${o.scheduledEnd && o.scheduledEnd !== o.scheduledStart ? `〜${fmtDate(o.scheduledEnd)}` : ""}` : <span className="text-ink-3">未定</span>}</Td>
               <Td className="text-xs text-ink-2">{o.workerIds.map((w) => userName(w)).join("・") || "-"}</Td>
               <Td align="right" className="font-medium">{yen(o.total)}</Td>
-              <Td><StatusBadge value={o.status} map={ORDER_STATUS} /></Td>
+              <Td>{(() => { const w = waits.order(o); return w ? <Badge tone="warn">{w.label}</Badge> : <StatusBadge value={o.status} map={ORDER_STATUS} />; })()}</Td>
             </Tr>
           ))}
         </tbody>

@@ -2,7 +2,7 @@ import type { Database, Inquiry, Order, Quote } from "@/lib/db/types";
 import { CATEGORY_LABEL } from "@/lib/constants";
 import { fmtDate } from "@/lib/format";
 import { invoiceOfOrder, liveInvoicesOfOrder } from "@/lib/billing";
-import { casePayments } from "@/lib/payment-status";
+import { casePayments, receiptWait } from "@/lib/payment-status";
 import { parseLedgerItems } from "@/lib/assistant/facts";
 import { TAX_MODE_LABEL, taxModeOf } from "@/lib/quote-calc";
 import { buildCaseMap, summarizeCase } from "@/lib/case-group";
@@ -33,7 +33,8 @@ export interface CaseRow {
   number: string;
   title: string;
   /** 状態 (画面で色つきの札にする) */
-  status: { kind: "order" | "quote" | "inquiry"; value: string; invoice?: string };
+  /** wait = 入金済のうち、決済会社からの入金・商品券の換金・現場の現金の店舗での確認がまだ (「カード決済済・入金待ち」など。お客様のご連絡 2026-12-01「■2」) */
+  status: { kind: "order" | "quote" | "inquiry"; value: string; invoice?: string; wait?: string };
   total?: number;
   href: string;
   open: boolean;
@@ -85,7 +86,7 @@ function orderRow(db: Database, o: Order, quotes: Map<string, Quote>): CaseRow {
     dateLabel: o.salesDate ? `施工完了 ${fmtDate(o.salesDate)}` : o.scheduledStart ? `施工予定 ${fmtDate(o.scheduledStart)}` : `契約 ${fmtDate(o.contractDate)}`,
     number: o.number,
     title: o.title,
-    status: { kind: "order", value: o.status, invoice: inv?.status },
+    status: { kind: "order", value: o.status, invoice: inv?.status, wait: inv && inv.status === "paid" ? receiptWait(db.payments.filter((p) => p.invoiceId === inv.id))?.label : undefined },
     total: o.total,
     href: `/orders/${o.id}`,
     open: (OPEN_ORDER as readonly string[]).includes(o.status),

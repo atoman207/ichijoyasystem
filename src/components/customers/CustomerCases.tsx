@@ -14,6 +14,7 @@ import { ChevronDown, ClipboardList, FolderOpen } from "lucide-react";
  */
 
 function StatusTag({ s }: { s: CaseRow["status"] }) {
+  if (s.kind === "order" && s.wait) return <Badge tone="warn">{s.wait}</Badge>;
   if (s.kind === "order")
     return (
       <span className="inline-flex flex-wrap gap-1">

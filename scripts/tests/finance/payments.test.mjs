@@ -224,6 +224,89 @@ section("6. 金種表・入金のフォームの読み取り");
   eq(FORM.paymentExtrasOf(fd, { id: "u_staff" }), { voucher: { kind: "own", bookAmount: 100000 }, heldBy: "u_staff" }, "フォーム: 自社の商品券の会計上の金額・現場で受け取った現金");
 }
 
+/* ================================================================== */
+section("7. 現金出納帳の繰越 = 帳簿の起点 (お客様のご連絡 2026-12-01「■1」)");
+{
+  const CB = await imp("lib/cashbook.ts");
+  const e = (id, date, direction, amount, source = "payment", createdAt = at) => ({ id, number: id, storeId: "koshi", date, direction, amount, account: source === "opening" ? "前期繰越" : "売掛金回収 (現金入金)", description: "", source, recordedBy: "u_mgr_k", createdAt, updatedAt: createdAt });
+  // 合志店の例: 帳簿を始める前 (11/28) に現金の入金を記録 → 12/1 にスプレッドシートの繰越を登録 (12/1 の現場の現金の確認は繰越より先に登録)
+  const entries = [
+    e("c_before", "2031-11-28", "in", 117700),
+    e("c_held", "2031-12-01", "in", 9900, "payment", "2031-12-01T09:57:00.000Z"),
+    e("c_open", "2031-12-01", "in", 595230, "opening", "2031-12-01T09:59:00.000Z"),
+    e("c_out", "2031-12-02", "out", 5000, "manual"),
+  ];
+  eq(CB.bookStartOf(entries, "koshi"), "2031-12-01", "帳簿の起点 = 繰越の日");
+  eq(CB.sortCash(entries).map((c) => c.id), ["c_before", "c_open", "c_held", "c_out"], "同じ日は繰越が先 (その日の始まりの手元現金)");
+  const dec = CB.cashMonth(entries, "koshi", "2031-12");
+  eq([dec.opening, dec.totalIn, dec.totalOut, dec.closing, dec.rows.map((r) => r.balance)], [0, 605130, 5000, 600130, [595230, 605130, 600130]], "12 月: 前月からの繰越は 0 (11/28 の入金は繰越の額に含まれる)、繰越 → 当日の入金 → 出金の順に積み上げる");
+  const nov = CB.cashMonth(entries, "koshi", "2031-11");
+  eq([nov.opening, nov.totalIn, nov.closing, nov.rows.map((r) => r.beforeStart)], [0, 0, 0, [true]], "11 月: 繰越より前の記帳は出すが残高・合計に数えない");
+  eq([CB.cashBalance(entries, "koshi", "2031-11-30"), CB.cashBalance(entries, "koshi", "2031-12-01"), CB.cashBalance(entries, "koshi", "2031-12-31")], [0, 605130, 600130], "今日の残高 (金種表の帳簿) も繰越から");
+  const noOpening = entries.filter((c) => c.source !== "opening");
+  eq([CB.bookStartOf(noOpening, "koshi"), CB.cashBalance(noOpening, "koshi", "2031-12-31")], [undefined, 122600], "繰越のない店舗はこれまでどおりすべての記帳を数える");
+  // 玉名店の例: 繰越より前の入金と銀行預入 (差し引き 0) は残高に影響しない
+  const tm = [e("t1", "2031-11-28", "in", 542200), e("t2", "2031-11-30", "out", 542200, "manual"), e("t3", "2031-12-01", "in", 422769, "opening")].map((c) => ({ ...c, storeId: "tamana" }));
+  eq(CB.cashBalance(tm, "tamana", "2031-12-01"), 422769, "繰越の前の入金と預け入れは数えない (繰越の額のまま)");
+}
+
+/* ================================================================== */
+section("8. カード・電子決済は決済会社からの入金まで「入金済」と出さない (お客様のご連絡 2026-12-01「■2」)");
+{
+  const RW = await imp("lib/receipt-wait.ts");
+  const db = makeDb();
+  const inv = db.invoices[0];
+  P.applyPayment(db, "u_staff", inv, { date: "2031-03-10", amount: 300000, method: "card" });
+  eq([inv.status, db.orders[0].status], ["paid", "paid"], "カードで支払い: 請求書・受注の状態は入金済 (お客様からの売掛はない)");
+  let idx = RW.receiptWaitIndex(db);
+  eq([idx.invoice(inv)?.label, idx.order(db.orders[0])?.label], ["カード決済済・入金待ち", "カード決済済・入金待ち"], "表示は「カード決済済・入金待ち」");
+  P.settlePayments(db, "u_mgr", db.payments.map((p) => p.id), "2031-03-25", 296700);
+  idx = RW.receiptWaitIndex(db);
+  eq([idx.invoice(inv), idx.order(db.orders[0])], [undefined, undefined], "決済会社からの入金を消し込むと「入金済」");
+  eq(
+    [
+      S.receiptWait([{ method: "paypay" }])?.label,
+      S.receiptWait([{ method: "voucher", voucher: { kind: "external" } }])?.label,
+      S.receiptWait([{ method: "voucher", voucher: { kind: "own" } }]),
+      S.receiptWait([{ method: "cash", heldBy: "u_staff" }])?.label,
+      S.receiptWait([{ method: "cash", heldBy: "u_staff", depositedAt: at }]),
+      S.receiptWait([{ method: "transfer" }]),
+    ],
+    ["電子決済済・入金待ち", "商品券受領・換金待ち", undefined, "現金受領・店舗確認待ち", undefined, undefined],
+    "電子決済・自治体などの商品券・現場の現金も、届くまで待ちの表示 (自社の商品券・振込・確認済みの現金は入金済)",
+  );
+  const db2 = makeDb();
+  P.applyPayment(db2, "u_staff", db2.invoices[0], { date: "2031-03-10", amount: 100000, method: "card" });
+  eq([db2.invoices[0].status, RW.receiptWaitIndex(db2).invoice(db2.invoices[0])], ["partially_paid", undefined], "一部入金はこれまでどおり「一部入金」");
+}
+
+/* ================================================================== */
+section("9. 現場で受け取った現金の記帳を消すと「店舗での確認待ち」に戻る");
+{
+  const store = await imp("lib/db/store.ts");
+  await store.syncDb();
+  const CA = await imp("lib/actions/cashbook.ts");
+  const now = new Date().toISOString();
+  let sid = "";
+  await store.mutate((x) => {
+    sid = x.stores.find((s) => s.kind === "store")?.id ?? x.stores[0].id;
+    x.users.push({ id: "u_cb_admin", name: "試験 管理者", email: "u_cb_admin@example.test", role: "admin", storeId: "hq", active: true, createdAt: now, updatedAt: now });
+    x.customers.push({ id: "c_cb", code: "C-9901", name: "架空 様", kana: "", phone: "", address: "", storeId: sid, type: "individual", preferredChannel: "phone", tags: [], createdAt: now, updatedAt: now });
+    x.invoices.push({ id: "i_cb", number: "I-CB-1", customerId: "c_cb", storeId: sid, total: 9900, tax: 900, paidAmount: 0, status: "issued", issueDate: "2031-12-01", dueDate: "2031-12-31", items: [], createdBy: "u_cb_admin", createdAt: now, updatedAt: now });
+    const inv = x.invoices.find((i) => i.id === "i_cb");
+    P.applyPayment(x, "u_cb_admin", inv, { date: "2031-12-01", amount: 9900, method: "cash", heldBy: "u_cb_admin" });
+    const pay = x.payments.find((p) => p.invoiceId === "i_cb");
+    P.depositCash(x, "u_cb_admin", [pay.id], "2031-12-01");
+  });
+  const pay = () => store.getDb().payments.find((p) => p.invoiceId === "i_cb");
+  const line = store.getDb().cashEntries.find((c) => c.source === "payment" && c.sourceId === pay().id);
+  ok(line && pay().depositedAt && !S.awaitsDeposit(pay()), "店舗で確認 → 現金出納帳に記帳");
+  const r = await act(store.getDb().users.find((x) => x.id === "u_cb_admin"), () => CA.deleteCashEntry(line.id, form({ returnTo: `/cashbook?store=${sid}` })));
+  ok(r.msg && !r.err, `記帳を削除 (${r.msg ?? r.err})`);
+  eq([S.awaitsDeposit(pay()), pay().depositedAt ?? null, store.getDb().cashEntries.some((c) => c.sourceId === pay().id)], [true, null, false], "入金は「店舗での確認待ち」に戻る (もう一度確認して記帳できる)");
+  ok(/確認待ち」に戻しました/.test(store.getDb().auditLogs.at(-1)?.summary ?? ""), "変更履歴にも残す");
+}
+
 console.log(`\n${pass} passed, ${fails.length} failed`);
 if (fails.length) {
   console.log("FAILED:\n - " + fails.join("\n - "));
