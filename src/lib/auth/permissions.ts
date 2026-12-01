@@ -1073,6 +1073,14 @@ export function canRegisterHolidayWork(user: User, target: { storeId: StoreId })
   return canSeeAllStores(user) || (user.role === "store_manager" && target.storeId === user.storeId);
 }
 
+/**
+ * 有給・振休の決まりの例外を認める (当日・事後の有給、振休の上限を超えて取る日を決めない休日出勤): 管理者だけ。理由を残す
+ * (お客様のご要望 2026-12-01「■8 やむを得ない事情がある場合に管理者が例外対応できる仕組み」)
+ */
+export function canExceptLeave(user: User): boolean {
+  return user.active && user.role === "admin";
+}
+
 /** 有給の付与の登録・修正・削除、切り替え時点の残日数の取込、社員の基準日・雇い入れ日の設定: 本部スタッフ (事務)・管理者 */
 export function canManageLeaveGrants(user: User): boolean {
   return canSeeAllStores(user);
@@ -1110,6 +1118,26 @@ export function canViewAttendanceOf(user: User, target: { id: string; storeId: S
   if (!user.active) return false;
   if (target.id === user.id || canSeeAllStores(user)) return true;
   return user.role === "store_manager" && target.storeId === user.storeId;
+}
+
+/** 全社員の出勤・退勤の時刻を見る: 有効な社員全員 (お客様のご要望 2026-12-01「■5 全社員の出勤・退勤時刻を全社員が確認できる」。残業・休暇の種類・残日数は含めない) */
+export function canViewPunchTimes(user: User): boolean {
+  return user.active;
+}
+
+/** 店舗の打刻端末の登録・変更・登録を外す: 本部スタッフ・管理者 (src/lib/hr/devices.ts) */
+export function canManagePunchDevices(user: User): boolean {
+  return user.active && canSeeAllStores(user);
+}
+
+/** 変則勤務 (イベントなどの勤務時間) の登録・変更: 本部スタッフ・管理者は全員、店長は自店舗の社員 (src/lib/hr/special-shift.ts) */
+export function canManageSpecialShift(user: User, target: { storeId: StoreId }): boolean {
+  return user.active && (canSeeAllStores(user) || (user.role === "store_manager" && target.storeId === user.storeId));
+}
+
+/** 変則勤務の画面を開く: 店長・本部スタッフ・管理者 */
+export function canUseSpecialShift(user: User): boolean {
+  return user.active && (canSeeAllStores(user) || user.role === "store_manager");
 }
 
 /** 打刻修正・休日出勤の申請: 本人。店長は自店舗の社員の分、本部スタッフ・管理者は全員の分を代わりに申請できる (承認できる人が申請したときはそのまま承認) */

@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { toDateKey } from "@/lib/format";
-import { canApproveAttendance, canApproveLeave, canManageAttendance, canViewAttendance } from "@/lib/auth/permissions";
+import { canApproveAttendance, canApproveLeave, canManageAttendance, canUseSpecialShift, canViewAttendance, canViewPunchTimes } from "@/lib/auth/permissions";
+import { currentPunchDevice } from "@/lib/hr/punch-cookie";
 import { attendanceTablesReady } from "@/lib/hr/tables";
 import { attendanceSettings } from "@/lib/hr/timecard";
 import { kpiSettings } from "@/lib/kpi-settings";
@@ -14,6 +15,10 @@ import { RequestsTab } from "./tab-requests";
 import { MonthlyTab } from "./tab-monthly";
 import { IncentiveTab } from "./tab-incentive";
 import { SetupTab } from "./tab-setup";
+import { EveryoneTab } from "./tab-everyone";
+import { BalanceTab } from "./tab-balance";
+import { SpecialTab } from "./tab-special";
+import { ArchiveTab } from "./tab-archive";
 
 export const metadata: Metadata = { title: "勤怠" };
 export const dynamic = "force-dynamic";
@@ -29,16 +34,20 @@ export default async function AttendancePage({ searchParams }: { searchParams: P
   const user = await requireUser();
   const db = getDb();
   const today = toDateKey(new Date());
-  const ctx: Ctx = { db, user, sp, today, settings: attendanceSettings(db), clerks: kpiSettings(db).clerkUserIds, ready: attendanceTablesReady() };
+  const ctx: Ctx = { db, user, sp, today, settings: attendanceSettings(db), clerks: kpiSettings(db).clerkUserIds, ready: attendanceTablesReady(), device: await currentPunchDevice() };
   const approver = user.role === "admin" || user.role === "store_manager";
   const pending =
     db.attendanceRequests.filter((r) => r.status === "pending" && canApproveAttendance(user, r)).length + db.leaveRequests.filter((r) => r.status === "pending" && canApproveLeave(user, r)).length;
   const tabs = [
     { id: "stamp", label: "打刻", show: true },
+    { id: "everyone", label: "全員の出退勤", show: canViewPunchTimes(user) },
     { id: "sheet", label: "勤務表", show: true },
     { id: "requests", label: approver ? "申請・承認" : "申請", show: true, count: pending },
+    { id: "balance", label: "残日数", show: true },
+    { id: "special", label: "変則勤務", show: canUseSpecialShift(user) },
     { id: "monthly", label: "労務士へ送る勤務表", show: canViewAttendance(user) },
     { id: "incentive", label: "インセンティブ", show: canManageAttendance(user) },
+    { id: "archive", label: "保管・出力", show: true },
     { id: "setup", label: "設定", show: canManageAttendance(user) },
   ].filter((t) => t.show);
   // 以前の月次表の画面 (?id= / ?month=) は「労務士へ送る勤務表」
@@ -49,12 +58,16 @@ export default async function AttendancePage({ searchParams }: { searchParams: P
       <Flash msg={sp.msg} err={sp.err} />
       <PageHeader
         title="勤怠"
-        description="出勤・退勤の打刻、勤務表 (日ごとの出勤・退勤・休憩・遅刻早退・残業・休暇)、打刻修正・休日出勤の申請と承認、労務士へ送る勤務表 (インセンティブを備考に)。有給・振休の申請は「有給・休暇」と共通です"
+        description="店舗の打刻端末での出勤・退勤、全員の出退勤、打刻修正・休日出勤 (振休の前取り) の申請と承認、有給・振休の残日数、労務士へ送る勤務表。打刻から勤務表の数字まで自動で計算します"
       />
       {!ctx.ready && <Note tone="warn">勤怠の表がまだデータベースにありません。システムの更新が終わるまで、表示は空で、打刻・登録はできません。</Note>}
       <LinkTabs current={`/attendance?tab=${tab}`} items={tabs.map((t) => ({ href: `/attendance?tab=${t.id}`, label: t.label, count: "count" in t && t.count ? t.count : undefined }))} />
       {tab === "stamp" && <StampTab ctx={ctx} />}
+      {tab === "everyone" && <EveryoneTab ctx={ctx} />}
       {tab === "sheet" && <SheetTab ctx={ctx} />}
+      {tab === "balance" && <BalanceTab ctx={ctx} />}
+      {tab === "special" && <SpecialTab ctx={ctx} />}
+      {tab === "archive" && <ArchiveTab ctx={ctx} />}
       {tab === "requests" && <RequestsTab ctx={ctx} />}
       {tab === "monthly" && <MonthlyTab ctx={ctx} />}
       {tab === "incentive" && <IncentiveTab ctx={ctx} />}

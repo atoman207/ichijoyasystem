@@ -9,6 +9,8 @@ import { mapsDirectionsUrl, mapsSearchUrl } from "@/lib/maps/google";
 import { mapSearchAddress } from "@/lib/maps/query";
 import { mapIndex, placeOfCustomer, placeOfOrder, placeOfQuote } from "@/lib/maps/resolve";
 import { parseHandoverRef } from "@/lib/handover";
+import { inquiryContentEdit, orderContentEdit, type ContentEdit } from "@/lib/case-content";
+import { quoteAccessInfo } from "@/lib/case-access";
 
 /**
  * 依頼 (メンション) の画面に出す案件の情報 (お客様のご要望 2026-11-25「メンションからの日程調整・予定登録」)
@@ -29,7 +31,7 @@ export interface RequestContext {
   /** 依頼主の住所 (施工現場と違うとき) */
   requesterAddress?: string;
   /** 問い合わせ・見積・受注の内容 */
-  content: { label: string; title: string; text?: string; href: string }[];
+  content: { label: string; title: string; text?: string; href: string; edit?: ContentEdit; editHref?: string }[];
   /** この案件の今日以降の予定 */
   events: { id: string; period: string; kind: string; assignees: string }[];
   /** 日程の登録 (この画面から) */
@@ -100,9 +102,9 @@ export function requestContext(db: Database, user: User, t: Thread, today: strin
     if (requester && ctx.visit && ctx.visit.address !== requester) ctx.requesterAddress = requester;
   }
   // 内容: 問い合わせ (要件・詳細) → 見積 (件名・施工内容) → 受注 (件名・施工内容)
-  if (inq) ctx.content.push({ label: `問い合わせ ${inq.number}`, title: inq.summary, text: inq.detail?.trim() || undefined, href: `/inquiries/${inq.id}` });
-  if (chain.quote) ctx.content.push({ label: `見積 ${chain.quote.number}`, title: `${chain.quote.title} (¥${chain.quote.total.toLocaleString("ja-JP")})`, text: chain.quote.workDetails?.trim() || chain.quote.items.slice(0, 6).map((i) => `${i.name}${i.spec ? ` (${i.spec})` : ""} ${i.qty}${i.unit}`).join(" / "), href: `/quotes/${chain.quote.id}` });
-  if (chain.order) ctx.content.push({ label: `受注 ${chain.order.number}`, title: chain.order.title, text: chain.order.workDetails?.trim() || undefined, href: `/orders/${chain.order.id}` });
+  if (inq) ctx.content.push({ label: `問い合わせ ${inq.number}`, title: inq.summary, text: inq.detail?.trim() || undefined, href: `/inquiries/${inq.id}`, edit: inquiryContentEdit(db, user, inq) });
+  if (chain.quote) ctx.content.push({ label: `見積 ${chain.quote.number}`, title: `${chain.quote.title} (¥${chain.quote.total.toLocaleString("ja-JP")})`, text: chain.quote.workDetails?.trim() || chain.quote.items.slice(0, 6).map((i) => `${i.name}${i.spec ? ` (${i.spec})` : ""} ${i.qty}${i.unit}`).join(" / "), href: `/quotes/${chain.quote.id}`, editHref: quoteAccessInfo(db, user, chain.quote).access === "edit" && !chain.quote.deleted && !chain.order ? `/quotes/${chain.quote.id}/edit` : undefined });
+  if (chain.order) ctx.content.push({ label: `受注 ${chain.order.number}`, title: chain.order.title, text: chain.order.workDetails?.trim() || undefined, href: `/orders/${chain.order.id}`, edit: orderContentEdit(db, user, chain.order) });
   // この案件の予定 (今日以降)
   // 予定を登録する案件 (いちばん進んだ記録。予定の入力と同じ「order:o_1」の形)
   const key = caseValue({ type: chain.head.type, id: chain.head.id });

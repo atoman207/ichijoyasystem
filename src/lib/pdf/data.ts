@@ -3,6 +3,7 @@ import type { Customer, Database, Invoice, Order, Quote, QuoteItem, Receipt, Sto
 import { isBatchInvoice, liveInvoicesOfOrder } from "@/lib/billing";
 import { partLabel } from "@/lib/receipts";
 import { addresseeName, nameIndex, type NameIndex } from "@/lib/person-name";
+import { addressForDoc, postalForDoc } from "@/lib/address-save";
 
 /**
  * お名前の名字と名前の一覧 (スペースつきで登録されたお客様のお名前から。src/lib/person-name.ts)。
@@ -43,6 +44,16 @@ export function pdfCompany(db: Database, storeId: StoreId): PdfCompany {
   };
 }
 
+/**
+ * 帳票に印字するお客様の住所・郵便番号・施工場所 (お客様のご要望 2026-12-01「■3」: 熊本県内は市・郡から、県外は県名から、郵便番号つき。
+ * 登録が古い書き方のままでもそろえて印字する)。施工場所はお客様の住所と同じなら載せない
+ */
+export function docAddresses(db: Pick<Database, "customers">, customer: Customer | undefined, site: string | undefined): { customerAddress?: string; customerPostal?: string; siteAddress?: string } {
+  const customerAddress = addressForDoc(db, customer?.address, { storeId: customer?.storeId, postalCode: customer?.postalCode });
+  const siteText = site && site !== customer?.address ? addressForDoc(db, site, { storeId: customer?.storeId }) : undefined;
+  return { customerAddress, customerPostal: customerAddress ? postalForDoc(customer?.postalCode, customerAddress) : undefined, siteAddress: siteText && siteText !== customerAddress ? siteText : undefined };
+}
+
 const honorific = (c: Customer | undefined): "様" | "御中" => (c?.type === "corporate" ? "御中" : "様");
 
 /**
@@ -70,9 +81,8 @@ export function quotePdfData(db: Database, q: Quote, version?: number): QuotePdf
     number: q.number,
     customerName: docName(db, customer?.name ?? "お客様", honorific(customer)),
     honorific: honorific(customer),
-    customerAddress: customer?.address || undefined,
     // 施工場所: 見積に書いた施工場所 → 受注の現場住所 (お客様の住所と同じときは載せない)
-    siteAddress: [q.siteAddress, order?.siteAddress].find((a) => a && a !== customer?.address) || undefined,
+    ...docAddresses(db, customer, [q.siteAddress, order?.siteAddress].find((a) => a && a !== customer?.address) || undefined),
     staffName: staff,
     company: pdfCompany(db, q.storeId),
   };
@@ -149,8 +159,7 @@ export function invoicePdfData(db: Database, inv: Invoice): InvoicePdfData {
     transactionPeriod: batch && inv.periodTo ? { from: inv.periodFrom, to: inv.periodTo } : undefined,
     customerName: docName(db, customer?.name ?? "お客様", honorific(customer)),
     honorific: honorific(customer),
-    customerAddress: customer?.address || undefined,
-    siteAddress: !batch && order?.siteAddress && order.siteAddress !== customer?.address ? order.siteAddress : undefined,
+    ...docAddresses(db, customer, batch ? undefined : order?.siteAddress),
     title: inv.title ?? order?.title ?? "工事代金",
     orderNumber: batch ? `${inv.orderLines!.length} 件 (明細のとおり)` : order?.number,
     items,

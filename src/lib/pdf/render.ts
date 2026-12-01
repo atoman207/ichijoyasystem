@@ -81,7 +81,7 @@ function metaBlock(s: Sheet, rows: [string, string][], top: number, right: numbe
 }
 
 /** 宛名 (大きめの文字 + 右端に敬称 + 下線) と住所。下端を返す */
-function customerBlock(s: Sheet, x: number, top: number, width: number, name: string, honorific: string, address?: string): number {
+function customerBlock(s: Sheet, x: number, top: number, width: number, name: string, honorific: string, address?: string, postalCode?: string): number {
   const nameSize = 15;
   const honSize = 12;
   const hon = s.ts.clean(honorific) || "様";
@@ -96,6 +96,12 @@ function customerBlock(s: Sheet, x: number, top: number, width: number, name: st
   s.text(hon, x + width, t, { size: honSize, align: "right" });
   t += 6;
   s.hline(x, x + width, t, { width: 0.9, color: C.ink });
+  // 郵便番号 (お客様のご要望 2026-12-01「■3 請求書には郵便番号も表記」) は住所の上の行
+  const zip = address ? postal(postalCode) : "";
+  if (zip) {
+    t += 12;
+    s.text(zip, x, t, { size: 8.5, color: C.sub });
+  }
   for (const line of s.ts.wrap(address, 8.5, width, { maxLines: 2 })) {
     t += 12;
     s.text(line, x, t, { size: 8.5, color: C.sub });
@@ -236,6 +242,7 @@ interface FirstPageSpec {
   customerName: string;
   honorific: string;
   customerAddress?: string;
+  customerPostal?: string;
   lead: string;
   info: [string, string | undefined][];
   amountLabel: string;
@@ -251,7 +258,7 @@ function firstPage(s: Sheet, h: FirstPageSpec): number {
   metaBlock(s, h.meta, MARGIN, RIGHT, 150);
   const top = MARGIN + 64;
   const leftW = 284;
-  let lt = customerBlock(s, LEFT, top, leftW, h.customerName, h.honorific, h.customerAddress);
+  let lt = customerBlock(s, LEFT, top, leftW, h.customerName, h.honorific, h.customerAddress, h.customerPostal);
   lt += 20;
   s.text(h.lead, LEFT, lt, { size: 9.5 });
   lt = infoRows(s, LEFT, lt + 2, leftW, h.info);
@@ -530,6 +537,7 @@ export async function renderQuotePdf(data: QuotePdfData): Promise<Uint8Array> {
       customerName: data.customerName,
       honorific: data.honorific,
       customerAddress: data.customerAddress,
+      customerPostal: data.customerPostal,
       lead: "下記のとおりお見積り申し上げます。",
       info: [
         ["件名", data.title],
@@ -591,6 +599,7 @@ export async function renderInvoicePdf(data: InvoicePdfData): Promise<Uint8Array
       customerName: data.customerName,
       honorific: data.honorific,
       customerAddress: data.customerAddress,
+      customerPostal: data.customerPostal,
       lead: data.delivery ? "下記のとおり納品いたしました。" : "下記のとおりご請求申し上げます。",
       info: [
         ["件名", data.title],

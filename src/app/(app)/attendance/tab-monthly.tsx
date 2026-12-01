@@ -230,7 +230,7 @@ function CalcCell({ l }: { l: AttendanceLine }) {
     <div className="space-y-0.5 text-[11px] text-ink-2">
       {l.kind === "staff" && (
         <div>
-          シフト外 {fmtHm(c.outsideMin)} − 固定 {fmtHm(c.fixedMin)}
+          実際の残業 {fmtHm(c.targetMin ?? c.outsideMin)} {c.fixedOn === false ? "(固定残業なし)" : `− 固定 ${fmtHm(c.fixedMin)}`}
         </div>
       )}
       {(c.lateMin > 0 || c.earlyMin > 0) && (
@@ -239,6 +239,12 @@ function CalcCell({ l }: { l: AttendanceLine }) {
         </div>
       )}
       {c.nightMin > 0 && <div>深夜 {fmtHm(c.nightMin)}</div>}
+      {((c.scheduledOffMin ?? 0) > 0 || (c.legalOffMin ?? 0) > 0) && (
+        <div>
+          休日労働 所定 {fmtHm(c.scheduledOffMin ?? 0)} · 法定 {fmtHm(c.legalOffMin ?? 0)}
+        </div>
+      )}
+      {(c.specialShiftDays ?? 0) > 0 && <div>変則勤務 {c.specialShiftDays} 日</div>}
       {c.paidRemaining !== undefined && (
         <div>
           残: 有給 {fmtDays(c.paidRemaining)} · 振休 {fmtDays(c.compRemaining ?? 0)}

@@ -35,6 +35,8 @@ import { fmtDate, fmtDateTime } from "@/lib/format";
 import { CATEGORY_LABEL, CHANNEL_LABEL, INQUIRY_STATUS, TASK_STATUS } from "@/lib/constants";
 import { Badge, Button, Card, CardHeader, ChannelTag, Dl, Field, Flash, Input, LinkButton, Note, PageHeader, Select, StatusBadge, StoreTag, Textarea } from "@/components/ui";
 import { AttachmentsCard } from "@/components/attachments/AttachmentsCard";
+import { CaseContentEditor } from "@/components/features/CaseContentEditor";
+import { inquiryContentEdit } from "@/lib/case-content";
 import { CaseScheduleCard } from "@/components/schedule/CaseSchedule";
 import { CasePlanCard } from "@/components/scheduling/CasePlanCard";
 import { caseEvents } from "@/lib/db/schedule";
@@ -93,6 +95,8 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
   const canLink = !viewOnly && canEditCaseStore(user, inq.storeId);
   const contact = inquiryContact(inq, customer);
   const here = `/inquiries/${inq.id}`;
+  // 登録のあとの内容の修正 (お客様のご要望 2026-12-01「■1」)
+  const contentEdit = viewOnly ? undefined : inquiryContentEdit(db, user, inq);
   const storeName = (sid: string) => db.stores.find((s) => s.id === sid)?.name ?? sid;
   // AI システム (AI テキスト相談・AI 音声相談・AI 電話受付) からの受付: 会話の記録
   const fromAi = isAiChannel(inq.channel);
@@ -332,7 +336,9 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
           )}
           <Card>
             <CardHeader title="問い合わせ内容" />
-            <p className="whitespace-pre-wrap text-sm text-ink">{inq.detail || "(詳細なし)"}</p>
+            <p className="text-sm font-medium text-ink">{inq.summary}</p>
+            <p className="mt-1 whitespace-pre-wrap text-sm text-ink">{inq.detail || "(詳細なし)"}</p>
+            {contentEdit && <CaseContentEditor edit={contentEdit} returnTo={here} />}
             <div className="mt-4">
               <Dl columns={3} items={[["お客様", customer && customer.name !== inq.contactName ? `${customer.name} 様 (受付時のお名前: ${inq.contactName})` : inq.contactName], ["電話", contact.phone || "-"], [customer?.type === "corporate" ? "依頼主 (業者) の住所" : inq.siteAddress ? "依頼主の住所" : "住所", contact.address || "-"], ...(inq.siteAddress ? ([["施工現場の住所", inq.siteAddress]] as [string, string][]) : []), ["担当", userName(inq.assignedUserId)], ["登録者", userName(inq.createdBy)], ["次のアクション", inq.nextAction ?? "-"], ["期限", inq.nextActionDue ? fmtDate(inq.nextActionDue) : "-"], ["媒体 (きっかけ)", <MediaTag key="m" {...media} />], ["きっかけの販促", promotion ? `${promotion.title} (${promotion.number})` : "-"]]} />
             </div>

@@ -297,7 +297,7 @@ const reg = await act(admin, () => inquiryActions.registerCustomerFromInquiry(r1
 ok(reg.path === `/inquiries/${r14.inquiry.id}` && reg.msg?.includes("新しいお客様"), `顧客として登録 → 問い合わせの画面へ (${reg.msg ?? reg.err})`);
 const newCustId = db().inquiries.find((i) => i.id === r14.inquiry.id).customerId;
 const nc = db().customers.find((c) => c.id === newCustId);
-ok(nc && nc.name === "登録 十四" && nc.kana === "トウロク ジュウシ" && nc.email === "j14@example.jp" && nc.postalCode === "861-1102" && nc.address === "熊本県合志市須屋 14" && nc.phone === "090-7777-0014", "名前・ふりがな・電話・メール・郵便番号・住所を AI 受付の項目から入れる");
+ok(nc && nc.name === "登録 十四" && nc.kana === "トウロク ジュウシ" && nc.email === "j14@example.jp" && nc.postalCode === "861-1102" && nc.address === "合志市須屋 14" && nc.phone === "090-7777-0014", "名前・ふりがな・電話・メール・郵便番号・住所を AI 受付の項目から入れる");
 eq(nc.firstContactChannel, "ai_phone", "最初の接点 = AI 電話受付");
 const l14 = db().commLogs.filter((c) => c.relatedId === r14.inquiry.id);
 ok(l14.length === 1 && l14[0].customerId === newCustId, "会話の記録が新しいお客様の履歴に移る (重ねない)");

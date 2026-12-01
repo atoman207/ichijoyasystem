@@ -146,7 +146,7 @@ const IA = await imp("lib/actions/inquiries.ts");
 r = await act(staffUser, () => IA.createInquiry(form({ contactName: "見本 次郎", contactPhone: "090-0000-1111", channel: "phone", media: "unknown", summary: "畳の表替え", address: "熊本県テスト郡ためし町3-4", storeId: staffUser.storeId, storeAuto: "1", category: "tatami" })));
 const inq = db().inquiries.at(-1);
 const inqCust = db().customers.find((c) => c.id === inq.customerId);
-eq([r.err, inq.storeId, inqCust?.name, inqCust?.address], [null, other.id, "見本 次郎", "熊本県テスト郡ためし町3-4"], "問い合わせの登録: 住所の担当エリアの店舗・新しいお客様を顧客として登録 (住所は顧客に)");
+eq([r.err, inq.storeId, inqCust?.name, inqCust?.address], [null, other.id, "見本 次郎", "テスト郡ためし町3-4"], "問い合わせの登録: 住所の担当エリアの店舗・新しいお客様を顧客として登録 (住所は顧客に)");
 ok(/担当にしました/.test(r.msg ?? ""), `登録の知らせに担当店舗 (${r.msg})`);
 // 地域一覧の取り込み直しで、手で足した地域は残す
 const plan = A.planAreaImport(db(), [{ store: third.name, town: "べつの町", ref: "2行目" }]);

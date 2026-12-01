@@ -24,6 +24,7 @@ import { newCaseStore } from "@/lib/store-area";
 import { addInquiryPhone, canLinkToCustomer, isPlaceholderCustomer } from "@/lib/customer-link";
 import { adoptPlaceholderCase, fillPlaceholderFromFields } from "@/lib/placeholder-customer";
 import { withPostal } from "@/lib/postal/lookup";
+import { addressForSave } from "@/lib/address-save";
 import { isCommonStaff } from "@/lib/staff-choices";
 import { dueAtFrom } from "@/lib/inquiry-flow";
 import { taskNotices } from "@/lib/notify/events";
@@ -54,7 +55,7 @@ import {
 } from "@/lib/reception";
 import { newReceptionDoc, providerLabel, pushReceptionDoc, receptionExtracted } from "@/lib/reception-docs";
 import { assertStore, choice, fail, requireActionUser, resolveStoreId, str, withErr, withMsg } from "./guards";
-import { placeTextOrEmpty } from "@/lib/maps/address";
+import { isPlaceText, placeTextOrEmpty } from "@/lib/maps/address";
 import { guessAddKind, parseAddKind } from "@/lib/case-additions";
 import { sampleAllowed } from "@/lib/ai/sample";
 
@@ -196,6 +197,10 @@ function editedFields(formData: FormData, prev: ReceptionFields): ReceptionField
   const next = normalizeReception({ ...prev, ...raw });
   // 要確認の項目は「確認しました」まで残す
   next.uncertainFields = formData.get("confirmedUncertain") === "on" ? [] : prev.uncertainFields;
+  // 住所は市・郡から (県外は県名から) の正式な書き方で保存する (お客様のご要望 2026-12-01「■3」。決まらない住所は入力のまま)
+  const storeId = str(formData, "storeId") || undefined;
+  next.address = addressForSave(getDb(), next.address, { storeId, postalCode: next.postalCode });
+  if (isPlaceText(next.siteAddress)) next.siteAddress = addressForSave(getDb(), next.siteAddress, { storeId });
   return next;
 }
 

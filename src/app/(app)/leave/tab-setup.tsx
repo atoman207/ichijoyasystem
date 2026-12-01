@@ -1,19 +1,24 @@
 import { canManageLeaveGrants, canManageLeaveSettings } from "@/lib/auth/permissions";
 import { fmtDays, OPENING_COLUMNS } from "@/lib/hr/leave";
-import { importLeaveBalances, saveLeaveRules } from "@/lib/actions/leave";
-import { Button, Card, CardHeader, Field, Input, Note, Select, Textarea } from "@/components/ui";
+import { applyLeaveImportBatch, importLeaveBalances, saveLeaveRules, uploadLeaveImport } from "@/lib/actions/leave";
+import { balancePlanText, leavePlanText, planLeaveImport } from "@/lib/hr/leave-import";
+import { readLeaveBatch } from "@/lib/hr/leave-import-batch";
+import { PendingButton } from "@/components/ui/PendingButton";
+import { Badge, Button, Card, CardHeader, Field, Input, Note, Select, Textarea } from "@/components/ui";
 import type { Ctx } from "./parts";
 
 /** 切り替え時点の残日数の取込 (本部・管理者) と、有給・振休のルール (管理者) */
-export function SetupTab({ ctx }: { ctx: Ctx }) {
+export async function SetupTab({ ctx }: { ctx: Ctx }) {
   const { user, settings } = ctx;
   const hidden = <input type="hidden" name="returnTo" value={ctx.returnTo} />;
   return (
+    <div className="space-y-4">
+    {canManageLeaveGrants(user) && <ImportCard ctx={ctx} />}
     <div className="grid grid-cols-1 gap-4 @4xl:grid-cols-2">
       {canManageLeaveGrants(user) && (
         <Card>
           <CardHeader
-            title="切り替え時点の残日数の取込"
+            title="切り替え時点の残日数の取込 (貼り付け)"
             description="有給管理表 (社員ごとのシート) の「本年基準日」「当年度分の残日数」「繰越分の残日数」と、休日出勤管理表の未取得の振休を、社員 1 人 1 行で貼り付けます。同じ社員をもう一度取り込むと、前回の取込分を置き換えます"
           />
           <form action={importLeaveBalances} className="space-y-2">
@@ -39,6 +44,18 @@ export function SetupTab({ ctx }: { ctx: Ctx }) {
           <div className="grid grid-cols-1 gap-2 @xl:grid-cols-2">
             <Field label="振休のため込みの上限 (日)" hint="社内規定「振休ため込みは 3 日まで」。超えると一覧で警告します">
               <Input type="number" name="compLimit" step="0.5" min="0" max="60" defaultValue={settings.compLimit} disabled={!canManageLeaveSettings(user)} />
+            </Field>
+            <Field label="上限を超える休日出勤" hint="取る日が決まっていない振休が上限を超えるとき">
+              <Select name="compOver" defaultValue={settings.compOver} disabled={!canManageLeaveSettings(user)}>
+                <option value="require">振休を取る日の設定を必須にする (管理者の例外あり)</option>
+                <option value="warn">知らせるだけ</option>
+              </Select>
+            </Field>
+            <Field label="当日・過ぎた日の有給の申請" hint="振休は、残りがあれば当日・過ぎた日でも申請できます">
+              <Select name="sameDayPaid" defaultValue={settings.sameDayPaid} disabled={!canManageLeaveSettings(user)}>
+                <option value="deny">認めない (管理者の例外あり)</option>
+                <option value="allow">認める</option>
+              </Select>
             </Field>
             <Field label="有給の消化の順番" hint="有給管理表の注記は「当年度分から消化」">
               <Select name="consumeOrder" defaultValue={settings.consumeOrder} disabled={!canManageLeaveSettings(user)}>
@@ -74,5 +91,78 @@ export function SetupTab({ ctx }: { ctx: Ctx }) {
         </form>
       </Card>
     </div>
+    </div>
+  );
+}
+
+/**
+ * 勤怠システム (キャスタイムなど) の CSV・Excel からの引き継ぎ (お客様のご要望 2026-12-01「■4」):
+ * ファイルを選ぶ → 行ごとに確かめる → 取り込む。入社日・基準日・有給 (当年度分・繰越分)・振休の残日数と、承認済みの休暇
+ */
+async function ImportCard({ ctx }: { ctx: Ctx }) {
+  const { db, sp, today } = ctx;
+  const batch = await readLeaveBatch(sp.imp);
+  const plan = batch ? planLeaveImport(db, batch.tables, today) : undefined;
+  const okBalances = plan?.balances.filter((b) => b.user && !b.errors.length).length ?? 0;
+  const okLeaves = plan?.leaves.filter((l) => l.status === "new").length ?? 0;
+  const badCount = (plan?.balances.filter((b) => b.errors.length).length ?? 0) + (plan?.leaves.filter((l) => l.status === "error").length ?? 0);
+  return (
+    <Card id="import">
+      <CardHeader title="勤怠システムからの引き継ぎ (CSV・Excel)" description="入社日・有給の基準日 (付与日)・有給の残日数 (当年度分・繰越分)・振休の残日数と、切り替えのあとの承認済みの休暇を、ファイルからまとめて登録します。列の順番は自由です (見出しの言葉で見分けます)" />
+      {!plan ? (
+        <form action={uploadLeaveImport} className="space-y-2" encType="multipart/form-data">
+          <Field label="CSV・Excel (.xlsx) のファイル (残日数の表と休暇の一覧を一緒に選べます)">
+            <Input type="file" name="files" accept=".csv,.tsv,.txt,.xlsx,text/csv" multiple />
+          </Field>
+          <details className="text-sm">
+            <summary className="cursor-pointer text-xs text-accent">表を貼り付ける・見出しの言葉を見る</summary>
+            <div className="mt-2 space-y-2">
+              <Field label="貼り付け (1 行目 = 見出し)"><Textarea name="text" rows={5} placeholder={"氏名\t入社日\t基準日\t当年度分\t繰越分\t振休残\t時点"} /></Field>
+              <p className="text-xs text-ink-3">残日数の表: 氏名 (または社員番号)・入社日・基準日 (付与日)・当年度分・繰越分・振休・時点。休暇の一覧: 氏名・休暇の種類・日付 (開始日)・終了日・範囲 (全日 / 前半 / 後半)・理由・状態 (承認済みだけを登録します)。</p>
+            </div>
+          </details>
+          {ctx.ready ? <PendingButton type="submit" className="inline-flex h-9 items-center rounded-lg bg-accent px-4 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50">読み込んで確かめる</PendingButton> : <Note tone="warn">データベースの準備ができると使えます。</Note>}
+        </form>
+      ) : (
+        <div className="space-y-3" data-testid="leave-import-plan">
+          <Note tone={badCount ? "warn" : "accent"}>
+            まだ登録していません。登録できる行: 残日数など {okBalances} 人・休暇 {okLeaves} 件{badCount ? `、登録できない行 ${badCount} 件 (そのまま取り込むと、登録できる行だけ登録します)` : ""}。
+          </Note>
+          {plan.problems.map((p) => <Note key={p} tone="warn">{p}</Note>)}
+          {plan.balances.length > 0 && (
+            <div>
+              <div className="mb-1 text-sm font-medium text-ink">入社日・基準日・残日数 ({plan.balances.length} 行)</div>
+              <ul className="divide-y divide-line text-sm">
+                {plan.balances.map((b) => (
+                  <li key={`${b.file}:${b.line}`} className="py-1.5">
+                    <Badge tone={b.errors.length ? "critical" : "good"} dot={false}>{b.errors.length ? "登録できない" : "登録する"}</Badge> <span className="font-medium text-ink">{b.user?.name ?? b.raw.slice(0, 40)}</span> <span className="text-ink-2">{balancePlanText(b)}</span>
+                    {b.errors.map((e) => <div key={e} className="text-xs text-critical-ink">{b.line} 行目: {e}</div>)}
+                    {b.warnings.map((w) => <div key={w} className="text-xs text-warn-ink">{w}</div>)}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {plan.leaves.length > 0 && (
+            <div>
+              <div className="mb-1 text-sm font-medium text-ink">承認済みの休暇 ({plan.leaves.length} 行)</div>
+              <ul className="divide-y divide-line text-sm">
+                {plan.leaves.map((l) => (
+                  <li key={`${l.file}:${l.line}`} className="py-1.5">
+                    <Badge tone={l.status === "new" ? "good" : l.status === "error" ? "critical" : "neutral"} dot={false}>{l.status === "new" ? "登録する" : l.status === "same" ? "登録済み" : l.status === "skip" ? "登録しない" : "登録できない"}</Badge> {leavePlanText(l)}
+                    {l.note && <span className="ml-1 text-xs text-ink-3">{l.line} 行目: {l.note}</span>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <form action={applyLeaveImportBatch} className="flex flex-wrap gap-2">
+            <input type="hidden" name="batch" value={batch!.id} />
+            {(okBalances > 0 || okLeaves > 0) && <PendingButton type="submit" name="op" value="apply" className="inline-flex h-9 items-center rounded-lg bg-accent px-4 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50">この内容で取り込む</PendingButton>}
+            <PendingButton type="submit" name="op" value="discard" className="inline-flex h-9 items-center rounded-lg border border-line bg-panel px-4 text-sm text-ink-2 hover:bg-subtle disabled:opacity-50">取りやめる</PendingButton>
+          </form>
+        </div>
+      )}
+    </Card>
   );
 }

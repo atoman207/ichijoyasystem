@@ -10,7 +10,7 @@ import { PrintToolbar } from "@/components/features/PrintToolbar";
 import { IchijoyaLogo } from "@/components/brand/Logo";
 import { documentSettings } from "@/lib/doc-settings";
 import { addresseeName } from "@/lib/person-name";
-import { customerNameIndex } from "@/lib/pdf/data";
+import { customerNameIndex, docAddresses } from "@/lib/pdf/data";
 
 export const dynamic = "force-dynamic";
 
@@ -31,6 +31,8 @@ export default async function InvoicePrintPage({ params }: { params: Promise<{ i
   // まとめ請求 (src/lib/billing.ts): 案件ごとに 1 行 (税込)
   const batchItems = inv.orderLines?.map((l) => ({ id: l.orderId, name: `${l.number} ${l.title}`, spec: [l.site ? `現場: ${l.site}` : "", `施工完了 ${fmtDate(l.salesDate ?? l.completedAt)}`].filter(Boolean).join(" / "), qty: 1, unit: "式", unitPrice: l.amount, amount: l.amount }));
   const items = batchItems?.length ? batchItems : inv.items?.length ? inv.items : quote && quote.total === inv.total ? quote.items : [{ id: "x", name: inv.title ?? order?.title ?? "工事一式", spec: undefined, qty: 1, unit: "式", unitPrice: inv.subtotal, amount: inv.subtotal }];
+  // 住所は市・郡から (県外は県名から)・郵便番号つき (src/lib/pdf/data.ts の docAddresses)
+  const addr = docAddresses(db, customer, batchItems?.length ? undefined : order?.siteAddress);
   const itemsSum = items.reduce((a, i) => a + i.amount, 0);
   // 税込の明細 (内税) は合計と比べる。税抜の明細は税抜の小計と比べる (差 = 値引き)
   const taxIncluded = Boolean(batchItems?.length || inv.taxIncluded);
@@ -59,8 +61,9 @@ export default async function InvoicePrintPage({ params }: { params: Promise<{ i
         <div className="mt-8 flex items-end justify-between border-b-2 border-ink pb-2">
           <div className="text-lg">{customer ? (customer.type === "corporate" ? customer.name : addresseeName(customer.name, "様", customerNameIndex(db))) : ""} <span className="text-sm">{customer?.type === "corporate" ? "御中" : "様"}</span></div>
           <div className="text-right text-[11px] text-ink-2">
-            <div>{customer?.address}</div>
-            {!batchItems?.length && order?.siteAddress && order.siteAddress !== customer?.address && <div>施工場所: {order.siteAddress}</div>}
+            {addr.customerPostal && <div>〒{addr.customerPostal}</div>}
+            <div>{addr.customerAddress}</div>
+            {addr.siteAddress && <div>施工場所: {addr.siteAddress}</div>}
           </div>
         </div>
         <p className="mt-6">下記のとおりご請求申し上げます。</p>

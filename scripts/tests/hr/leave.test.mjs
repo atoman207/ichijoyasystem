@@ -252,8 +252,18 @@ section("振休のため込みの上限 (社内規定: 3 日まで) の警告");
   const u = chuo2;
   const r = ["2031-08-02", "2031-08-03", "2031-08-09"].map((d) => A.addHolidayWork(db, hq, { userId: u.id, date: d, slot: "day" }));
   ok(r.every((x) => !x.warning) && !L.compBalance(db, u.id).overLimit, "3 日までは警告しない");
-  const fourth = A.addHolidayWork(db, hq, { userId: u.id, date: "2031-08-10", slot: "am" });
-  ok(fourth.warning?.includes("上限") && L.compBalance(db, u.id).overLimit, "3.5 日で上限超えの警告");
+  // 4 日目以降の振休が発生する休日出勤は、振休を取る日の設定が必須 (お客様のご要望 2026-12-01「■8」)
+  const TD = "2031-08-15";
+  throws(() => A.addHolidayWork(db, hq, { userId: u.id, date: "2031-08-10", slot: "am" }, { today: TD }), "振休を取る日を入れてください", "3.5 日になる休日出勤は、取る日を決めないと登録できない");
+  throws(() => A.addHolidayWork(db, hq, { userId: u.id, date: "2031-08-10", slot: "am", exception: "本部の判断" }, { today: TD }), "例外の登録は管理者", "例外は管理者だけ");
+  throws(() => A.addHolidayWork(db, hq, { userId: u.id, date: "2031-08-10", slot: "am", comp: { date: "2031-08-17", slot: "am" } }, { today: TD }), "休業日", "振休を取る日は出勤日");
+  throws(() => A.addHolidayWork(db, hq, { userId: u.id, date: "2031-08-10", slot: "am", comp: { date: "2031-08-20", slot: "day" } }, { today: TD }), "半日", "半日の休日出勤の振休は半日");
+  const withComp = A.addHolidayWork(db, managerC, { userId: u.id, date: "2031-08-10", slot: "am", comp: { date: "2031-08-20", slot: "pm" } }, { today: TD });
+  ok(withComp.comp?.status === "approved" && withComp.comp.holidayWorkId === withComp.work.id && !withComp.warning && L.compBalance(db, u.id, TD).remaining === 3, "振休を取る日を決めれば登録でき、振休も承認済み (残りは 3 日のまま)");
+  ok(db.schedule.some((e) => e.id === withComp.comp.eventId && e.date === "2031-08-20"), "振休も予定表に載る");
+  const fourth = A.addHolidayWork(db, admin, { userId: u.id, date: "2031-08-17", slot: "am", exception: "繁忙期のため取得日は後日" }, { today: "2031-08-18" });
+  ok(fourth.warning?.includes("上限") && L.compBalance(db, u.id).overLimit, "管理者は理由を残して例外で登録できる (3.5 日で上限超えの警告)");
+  ok(db.auditLogs.some((l) => l.entity === "holiday_work" && l.summary.includes("上限を超える例外: 繁忙期")), "例外の理由は変更履歴に残る");
   throws(() => A.saveRules(db, hq, { ...L.HR_DEFAULTS, compLimit: 5 }), "管理者", "ルールの変更は管理者だけ");
   const { profiles, ...rules } = L.HR_DEFAULTS;
   A.saveRules(db, admin, { ...rules, compLimit: 5 });
@@ -262,6 +272,54 @@ section("振休のため込みの上限 (社内規定: 3 日まで) の警告");
   A.saveRules(db, admin, { ...rules });
   ok(profiles && L.hrSettings(db).compLimit === 3, "初期値 3 日に戻す");
   OLDEST(); // 既定 (当年度分から) に戻ったので、以降の消化の順番のテストは「古い付与から」に戻す
+}
+
+section("有給は前日まで (当日・事後は認めない。管理者の例外)・振休は当日でも (お客様のご要望 2026-12-01「■8」)");
+{
+  const u = db.users.filter((x) => x.active && x.role === "store_staff" && x.storeId === "tamana").at(-1);
+  const mgr = db.users.find((x) => x.active && x.role === "store_manager" && x.storeId === "tamana");
+  grant(u.id, "2031-09-01", 10);
+  const TD = "2031-10-07";
+  const ask = (actor, input, today = TD) => A.createLeave(db, actor, { slot: "day", leaveType: "paid", userId: u.id, ...input }, today);
+  throws(() => ask(u, { date: TD }), "前日までに申請", "当日の有給の申請は断る");
+  throws(() => ask(u, { date: "2031-10-03" }), "前日までに申請", "過ぎた日の有給の申請も断る");
+  throws(() => ask(mgr, { date: TD }), "前日までに申請", "店長の代理の登録でも断る");
+  throws(() => ask(hq, { date: TD, exception: "急病" }), "前日までに申請", "本部スタッフも例外は登録できない");
+  throws(() => ask(admin, { date: TD }), "例外として認める理由", "管理者も理由がなければ登録できない");
+  const ex = ask(admin, { date: TD, exception: "お子さまの急病のため" });
+  ok(ex.approved && ex.request.exception === "お子さまの急病のため", "管理者は理由を残して例外で登録できる");
+  ok(db.auditLogs.some((l) => l.entity === "leave" && l.summary.includes("例外: お子さまの急病")), "例外の理由は変更履歴に残る");
+  const tomorrow = ask(u, { date: "2031-10-08" });
+  ok(tomorrow.request.status === "pending" && !tomorrow.request.exception, "前日の申請はできる");
+  // 振休は当日・事後でも、残りがあれば充てられる
+  throws(() => ask(u, { leaveType: "comp", date: TD, slot: "am" }), "同じ日に休暇", "同じ日に重ねられない");
+  throws(() => ask(u, { leaveType: "comp", date: "2031-10-06" }), "振休の残りが足りません", "残りのない振休は取れない");
+  A.addHolidayWork(db, mgr, { userId: u.id, date: "2031-10-05", slot: "day" }, { today: TD });
+  ok(ask(u, { leaveType: "comp", date: "2031-10-06" }).request.status === "pending", "持っている振休は、過ぎた日でも申請できる (事後申請)");
+  const { profiles: _p, ...rules } = L.HR_DEFAULTS;
+  A.saveRules(db, admin, { ...rules, sameDayPaid: "allow" });
+  ok(ask(u, { date: "2031-10-02" }).request.status === "pending", "設定で当日・事後の有給を認めることもできる");
+  A.saveRules(db, admin, { ...rules });
+  OLDEST();
+}
+
+section("振休の前取り (休日出勤と振休を事前に指定。お客様のご要望 2026-12-01「■7」)");
+{
+  const u = db.users.find((x) => x.active && x.role === "store_staff" && x.storeId === "nishi");
+  const TD = "2031-11-04";
+  throws(() => A.createLeave(db, admin, { userId: u.id, leaveType: "comp", date: "2031-11-12", slot: "day" }, TD), "振休の前取り", "休日出勤の予定がなければ前取りできない");
+  const r = A.addHolidayWork(db, admin, { userId: u.id, date: "2031-11-23", slot: "day", comp: { date: "2031-11-12", slot: "day" } }, { today: TD });
+  ok(r.comp?.status === "approved" && r.comp.date < r.work.date, "休日出勤より前の日の振休を、休日出勤と一緒に決められる");
+  eq([L.compBalance(db, u.id, TD).remaining, L.compBalance(db, u.id, TD).planned, L.compBalance(db, u.id, TD).shortage], [0, 0, 0], "前取りした振休は残りに数えない・不足にもならない");
+  eq([L.compBalance(db, u.id, "2031-11-24").remaining, L.compBalance(db, u.id, "2031-11-24").shortage], [0, 0], "休日出勤の日が過ぎても残りは増えない (取り終わっている)");
+  // 取る日を決めていない先の休日出勤は、その日が来るまで残りに数えない
+  const w = A.addHolidayWork(db, admin, { userId: u.id, date: "2031-12-07", slot: "day" }, { today: TD }).work;
+  eq([L.compBalance(db, u.id, TD).remaining, L.compBalance(db, u.id, TD).planned], [0, 1], "先の日付の休日出勤は「予定」に数える");
+  throws(() => A.createLeave(db, admin, { userId: u.id, leaveType: "comp", date: "2031-11-20", slot: "day" }, TD), "振休の残りが足りません", "指定なしでは、先の休日出勤を前取りに使えない");
+  ok(A.createLeave(db, admin, { userId: u.id, leaveType: "comp", date: "2031-11-20", slot: "day", holidayWorkId: w.id }, TD).approved, "休日出勤を指定すれば前取りできる (先に承認された休日出勤)");
+  throws(() => A.removeHolidayWork(db, admin, w.id), "振休", "前取りした休日出勤は、振休を取り消すまで消せない");
+  const w2 = A.addHolidayWork(db, admin, { userId: u.id, date: "2031-12-14", slot: "day" }, { today: TD }).work;
+  ok(A.createLeave(db, admin, { userId: u.id, leaveType: "comp", date: "2031-12-18", slot: "day" }, TD).approved && L.compLedger(db, u.id, { today: TD }).works.find((x) => x.work.id === w2.id).remainingHalves === 0, "休日出勤より後の日の振休は、先の休日出勤でも申請できる");
 }
 
 section("年度 (7 月〜翌 6 月) の取得状況");

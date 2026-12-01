@@ -7,9 +7,10 @@ import { approvalSettings } from "@/lib/approval-rules";
 import { CustomerForm } from "@/components/features/CustomerForm";
 import { Card, Flash, Note, PageHeader } from "@/components/ui";
 
-export default async function EditCustomerPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ msg?: string; err?: string }> }) {
+export default async function EditCustomerPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ msg?: string; err?: string; returnTo?: string }> }) {
   const { id } = await params;
-  const { msg, err } = await searchParams;
+  const { msg, err, returnTo: rawReturn } = await searchParams;
+  const returnTo = rawReturn && /^\/(?!\/)[^\s\\]*$/.test(rawReturn) ? rawReturn : undefined;
   const user = await requireUser();
   const db = getDb();
   const customer = db.customers.find((c) => c.id === id);
@@ -23,7 +24,7 @@ export default async function EditCustomerPage({ params, searchParams }: { param
   return (
     <div className="max-w-3xl">
       <Flash msg={msg} err={err} />
-      <PageHeader title={`${customer.name} の情報を編集`} back={{ href: `/customers/${id}`, label: "顧客詳細" }} />
+      <PageHeader title={`${customer.name} の情報を編集`} back={returnTo ? { href: returnTo, label: "元の画面" } : { href: `/customers/${id}`, label: "顧客詳細" }} />
       {pending && <Note tone="warn">重要情報の変更が承認待ちです。承認・差戻しの後に、もう一度変更してください (氏名・電話・住所などの欄は承認待ちの間は変えられません)。</Note>}
       <Card className="mt-4">
         <CustomerForm
@@ -32,7 +33,8 @@ export default async function EditCustomerPage({ params, searchParams }: { param
           stores={db.stores}
           users={db.users.filter((u) => u.active)}
           user={user}
-          cancelHref={`/customers/${id}`}
+          cancelHref={returnTo ?? `/customers/${id}`}
+          returnTo={returnTo}
           changeNote={needsApproval ? `氏名・フリガナ・区分・電話・メール・郵便番号・住所の変更は、${approver === "admin" ? "管理者" : "店長"}の承認後に反映されます。ほかの項目はすぐに反映されます。` : undefined}
         />
       </Card>

@@ -7,6 +7,7 @@ import { IMPORT_MAX_ROWS, IMPORT_SPEC, mapHeaders, type ImportTarget } from "@/l
 import { toDateKey } from "@/lib/format";
 import { SheetAccessError, readSheetCsv, serviceAccount } from "@/lib/google/sheets";
 import { kanaForSave } from "@/lib/kana";
+import { addressForSave } from "@/lib/address-save";
 
 /* ================================================================== */
 /* 書き出し (CSV の行)                                                    */
@@ -279,7 +280,7 @@ function importCustomers(db: Database, user: User, body: string[][], idx: Record
       phone: input.phone,
       email: email || undefined,
       postalCode: input.postalCode,
-      address: input.address,
+      address: addressForSave(db, input.address, { storeId, postalCode: input.postalCode }),
       area: get("area") || undefined,
       storeId,
       assignedUserId: undefined,

@@ -76,7 +76,7 @@ export default async function AttendancePrintPage({ searchParams }: { searchPara
                     <td className="border border-line px-1 tabular-nums">{d.outsideMin ? fmtHm(d.outsideMin) : ""}</td>
                     <td className="border border-line px-1 tabular-nums">{d.nightMin ? fmtHm(d.nightMin) : ""}</td>
                     <td className="border border-line px-1">
-                      {[...d.leaves.map((l) => `${LEAVE_TYPE[l.type].short}${l.slot === "day" ? "" : LEAVE_SLOT[l.slot]}`), d.holidayWork ? "休出" : ""].filter(Boolean).join(" ")}
+                      {[...d.leaves.map((l) => `${LEAVE_TYPE[l.type].short}${l.slot === "day" ? "" : LEAVE_SLOT[l.slot]}`), d.holidayWork ? "休出" : "", d.special ? "変則" : ""].filter(Boolean).join(" ")}
                     </td>
                     <td className="border border-line px-1">{[d.absent ? "欠勤" : "", d.missing ? "打刻漏れ" : "", d.pending.length ? "申請中" : ""].filter(Boolean).join(" ")}</td>
                   </tr>
@@ -84,7 +84,7 @@ export default async function AttendancePrintPage({ searchParams }: { searchPara
               </tbody>
             </table>
             <p className="mt-2">
-              出勤 {sum.attendDays} 日 · 欠勤 {sum.absentDays} 日 · 遅刻・早退 {fmtHm(sum.lateMin + sum.earlyMin)} · 勤務 {fmtHm(sum.workedMin)} · シフト外残業 {fmtHm(sum.outsideMin)} (固定 {fmtHm(sum.fixedMin)} → 残業 {fmtHm(sum.overtimeMin)}) · 深夜 {fmtHm(sum.nightMin)} · 有給 {fmtDays(sum.paidDays)} · 振休消化 {fmtDays(sum.compDays)} · 休日出勤 {fmtDays(sum.holidayWorkDays)}
+              出勤 {sum.attendDays} 日 · 欠勤 {sum.absentDays} 日 · 遅刻・早退 {fmtHm(sum.lateMin + sum.earlyMin)} · 勤務 {fmtHm(sum.workedMin)} · 実際の残業 {fmtHm(sum.targetMin)} ({sum.fixed.on ? `固定 ${fmtHm(sum.fixedMin)} → ` : "固定残業なし → "}残業 {fmtHm(sum.overtimeMin)}) · 休日労働 所定 {fmtHm(sum.scheduledOffMin)}・法定 {fmtHm(sum.legalOffMin)} · 深夜 {fmtHm(sum.nightMin)} · 有給 {fmtDays(sum.paidDays)} · 振休消化 {fmtDays(sum.compDays)} · 休日出勤 {fmtDays(sum.holidayWorkDays)}
               {bal ? ` · 残: 有給 ${fmtDays(sum.paidRemaining)}・振休 ${fmtDays(sum.compRemaining)}` : ""}
             </p>
           </section>

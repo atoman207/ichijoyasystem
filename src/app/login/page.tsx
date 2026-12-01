@@ -10,6 +10,7 @@ import { PublicShell } from "@/components/brand/PublicShell";
 import { LogIn } from "lucide-react";
 import { Card, PageHeader } from "@/components/ui";
 import Link from "@/components/ui/Link";
+import { currentPunchDevice } from "@/lib/hr/punch-cookie";
 
 export const metadata: Metadata = { title: "ログイン" };
 export const dynamic = "force-dynamic";
@@ -20,6 +21,8 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   const next = safeNext(rawNext);
   if (await getSessionUser()) redirect(next);
   const db = await syncDb();
+  // 店舗の打刻端末 (登録した端末) なら、打刻の画面を先に案内する (ホーム画面のアプリはこの画面から始まるため)
+  const punchDevice = await currentPunchDevice();
   const accounts: LoginAccount[] = db.users
     // 一覧を出すのは開発用のサンプルデータ (JSON) だけ。本番のデータベースでは、どんな場合もアカウントの一覧・パスワードを出さない
     .filter((u) => BACKEND === "json" && u.active && u.password)
@@ -38,6 +41,11 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
           description={demo ? "開発用: ロールと店舗を選ぶと、ログイン ID とパスワードが自動で入ります。" : "社員のログイン ID とパスワードを入力してください。"}
         />
 
+        {punchDevice && (
+          <Link href="/punch" className="mb-4 flex min-h-16 items-center justify-center rounded-2xl bg-accent px-5 text-lg font-semibold text-white shadow-card hover:bg-accent-hover">
+            打刻の画面を開く ({punchDevice.name})
+          </Link>
+        )}
         <Card className="sm:p-6">
           {err && (
             <p role="alert" className="mb-4 rounded-xl border border-critical/30 bg-critical/5 px-4 py-3 text-sm text-critical-ink">
@@ -113,6 +121,9 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
         )}
 
         <p className="mt-8 text-center text-xs text-ink-3">
+          <Link href="/punch" className="mr-4 hover:text-ink hover:underline">
+            店舗の打刻端末
+          </Link>
           <Link href="/home" className="hover:text-ink hover:underline">
             ← ホームに戻る
           </Link>

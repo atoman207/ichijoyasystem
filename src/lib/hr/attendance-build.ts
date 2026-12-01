@@ -10,7 +10,7 @@ import { incentiveNote, monthIncentives, type MonthIncentives } from "./incentiv
  * ------------------------------------------------------------
  * 社内総合マニュアルの対応表 (キャスタイム → 労務士の書式) のとおり:
  * 出勤日数 = 出勤した日 (休日出勤を含む) / 欠勤 = 全日欠勤 / 遅刻・早退 = 遅刻 + 早退 (半日休暇の残りの半日に来ていない時間を含む) /
- * 残業 = シフト外残業 − 固定残業 (職人 30 時間・事務 20 時間) / 有給 = 有給の日数 / パートの出勤時間 = 勤務の時間 /
+ * 残業 = 固定残業の対象の残業 − 固定残業 (社員ごとの時間・適用開始日。既定 職人 30 時間・事務 20 時間) / 有給 = 有給の日数 / パートの出勤時間 = 勤務の時間 /
  * 備考 = 振休消化・休日出勤・独自休暇 (特別休暇の理由)・深夜残業 と インセンティブ (成果給)・インセンティブ (現金)
  * 役員は載せない。並びは前の月の表の順 (労務士が見慣れた順) → 新しい社員は後ろ
  */
@@ -108,6 +108,12 @@ export function buildAttendanceMonth(db: BuildDb, yearMonth: string, today: stri
       to,
       outsideMin: sum.outsideMin,
       fixedMin: sum.fixedMin,
+      targetMin: sum.targetMin,
+      fixedOn: sum.fixed.on,
+      fixedFrom: sum.fixed.from,
+      scheduledOffMin: sum.scheduledOffMin,
+      legalOffMin: sum.legalOffMin,
+      specialShiftDays: sum.specialShiftDays,
       nightMin: sum.nightMin,
       lateMin: sum.lateMin,
       earlyMin: sum.earlyMin,

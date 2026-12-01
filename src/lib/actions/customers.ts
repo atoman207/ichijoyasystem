@@ -19,6 +19,7 @@ import { contactLine, parseContacts } from "@/lib/customer-contacts";
 import { assertCaseStore, assertStore, choice, fail, requireActionUser, resolveStoreId, safeReturn, str, withMsg } from "./guards";
 import { propagateCustomerAddress } from "@/lib/maps/store";
 import { postalForSave } from "@/lib/postal/lookup";
+import { addressForSave } from "@/lib/address-save";
 import { kanaForSave } from "@/lib/kana";
 
 function parseTags(s: string): string[] {
@@ -93,6 +94,8 @@ export async function createCustomer(formData: FormData) {
     const dupNote = needsConfirmation(dup) ? ` · 重複候補 ${candidateLabel(dup)} を確認済み` : "";
     const code = nextCustomerCode(db);
     const now = nowIso();
+    // 住所は市・郡から (県外は県名から) の正式な書き方で登録する (お客様のご要望 2026-12-01「■3」。src/lib/address-save.ts)
+    const address = addressForSave(db, str(formData, "address"), { storeId, postalCode: str(formData, "postalCode") });
     const c: Customer = {
       id,
       code,
@@ -103,8 +106,8 @@ export async function createCustomer(formData: FormData) {
       email: str(formData, "email") || undefined,
       lineId: str(formData, "lineId") || undefined,
       // 郵便番号が空なら住所から (お客様のご要望 2026-11-24「①」。src/lib/postal/lookup.ts)
-      postalCode: postalForSave(str(formData, "address"), str(formData, "postalCode")),
-      address: str(formData, "address"),
+      postalCode: postalForSave(address, str(formData, "postalCode")),
+      address,
       storeId,
       assignedUserId: str(formData, "assignedUserId") || user.id,
       preferredChannel: choice(formData, "preferredChannel", CHANNEL_LABEL, "phone"),
@@ -146,6 +149,9 @@ export async function updateCustomer(id: string, formData: FormData) {
     // 店長はほかの店舗のお客様も変更できる (permissions.ts の canEditCaseStore)
     assertCaseStore(user, c.storeId, back);
     const before = { ...c };
+    // 変えた住所だけ正式な書き方にそろえる (住所に触れていない保存で、重要な情報の変更の申請にならないように)
+    const typedAddress = str(formData, "address");
+    const address = typedAddress === c.address ? c.address : addressForSave(db, typedAddress, { storeId: c.storeId, postalCode: str(formData, "postalCode") });
     const next: Customer = {
       ...c,
       name: str(formData, "name") || c.name,
@@ -155,8 +161,8 @@ export async function updateCustomer(id: string, formData: FormData) {
       email: str(formData, "email") || undefined,
       lineId: str(formData, "lineId") || undefined,
       // 郵便番号が空なら住所から。住所を変えたら、前の住所から自動で入れた郵便番号も入れ直す
-      postalCode: postalForSave(str(formData, "address"), str(formData, "postalCode"), c),
-      address: str(formData, "address"),
+      postalCode: postalForSave(address, str(formData, "postalCode"), c),
+      address,
       // 担当店舗の変更は全店舗ロールだけ (店長がほかの店舗のお客様を変更しても、お客様の店舗は変えない)
       storeId: canSeeAllStores(user) ? resolveStoreId(user, str(formData, "storeId"), c.storeId) : c.storeId,
       assignedUserId: str(formData, "assignedUserId") || c.assignedUserId,
@@ -217,7 +223,8 @@ export async function updateCustomer(id: string, formData: FormData) {
   revalidatePath("/customers");
   revalidatePath(`/customers/${id}`);
   if (propagated.orders || propagated.events) revalidatePath("/", "layout");
-  redirect(withMsg(`/customers/${id}`, message));
+  // 問い合わせ・依頼の画面の「お名前・電話・住所を直す」から開いたときは、その画面に戻る
+  redirect(withMsg(safeReturn(str(formData, "returnTo"), `/customers/${id}`), message));
 }
 
 const RELATED_TYPES = ["inquiry", "quote", "order", "invoice"] as const;

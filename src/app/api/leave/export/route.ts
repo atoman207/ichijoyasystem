@@ -46,7 +46,7 @@ export async function GET(req: Request) {
   if (format === "summary") {
     const out: (string | number)[][] = [["社員ID", "氏名", "所属店舗", "期間", "有給の取得日数", "振休の取得日数", "特別休暇の日数", "休日出勤の日数", `有給の残日数 (${asOf})`, "振休の残り (今日)", "有給の取得日", "振休の取得日", "特別休暇の日", "休日出勤の日"]];
     for (const r of rows) {
-      out.push([r.user.id, r.user.name, storeName(r.storeId), period, r.paid, r.comp, r.special, r.worked, paidRemainingOn(db, r.user.id, asOf), compBalance(db, r.user.id).remaining, dayList(r.days, "paid"), dayList(r.days, "comp"), dayList(r.days, "special"), dayList(r.days, "work")]);
+      out.push([r.user.id, r.user.name, storeName(r.storeId), period, r.paid, r.comp, r.special, r.worked, paidRemainingOn(db, r.user.id, asOf), compBalance(db, r.user.id, today).remaining, dayList(r.days, "paid"), dayList(r.days, "comp"), dayList(r.days, "special"), dayList(r.days, "work")]);
     }
     csv = toCsv(out);
   } else {

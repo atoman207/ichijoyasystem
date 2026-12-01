@@ -27,7 +27,7 @@ export function ApproveTab({ ctx }: { ctx: Ctx }) {
         // 残日数は本部・管理者だけ (お客様のご要望 2026-11-26)。店長には出さない (足りない申請は承認のときに断る)
         const balance = canViewLeaveBalanceOf(user, { id: r.userId });
         const paidLeft = balance && r.leaveType === "paid" ? paidRemainingOn(db, r.userId, r.date) : undefined;
-        const comp = balance && r.leaveType === "comp" ? compBalance(db, r.userId) : undefined;
+        const comp = balance && r.leaveType === "comp" ? compBalance(db, r.userId, ctx.today) : undefined;
         return (
           <Card key={r.id}>
             <div className="flex flex-wrap items-start justify-between gap-3">
@@ -41,6 +41,7 @@ export function ApproveTab({ ctx }: { ctx: Ctx }) {
                 <div className="mt-1 text-xs text-ink-3">
                   {r.number} · 申請 {userName(r.requestedBy)} {fmtDateTime(r.requestedAt)}
                   {r.reason && <> · 理由: {r.reason}</>}
+                  {r.exception && <> · 例外: {r.exception}</>}
                 </div>
                 <div className="mt-1 text-xs text-ink-2">
                   {paidLeft !== undefined && <>承認前の有給の残 {fmtDays(paidLeft)} → 承認後 {fmtDays(Math.max(0, paidLeft - r.days))}</>}

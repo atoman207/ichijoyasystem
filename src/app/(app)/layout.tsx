@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { requireUser } from "@/lib/auth/session";
 import { notificationsFor, storeById, storeName, userName } from "@/lib/db/queries";
 import { lineText, noticeTime, unreadNotices } from "@/lib/change-notices";
-import { canApproveSignup, canExportAccounting, canExportData, canManageMaps, canManageSettings, canManageUsers, canRegisterPurchase, canSeeAllStores, canTriageFax, canViewFax, canViewRegistry, canViewReports, canViewSuppliers } from "@/lib/auth/permissions";
+import { canManageAttendance, canApproveSignup, canExportAccounting, canExportData, canManageMaps, canManageSettings, canManageUsers, canRegisterPurchase, canSeeAllStores, canTriageFax, canViewFax, canViewRegistry, canViewReports, canViewSuppliers } from "@/lib/auth/permissions";
 import { getDb } from "@/lib/db/store";
 import { approvalSettings } from "@/lib/approval-rules";
 import { avatarUrl } from "@/lib/account-rules";
@@ -30,6 +30,7 @@ import { docDraftAttention } from "@/lib/doc-drafts";
 import { casePostAttention } from "@/lib/case-posts";
 import { pendingReceptionIds } from "@/lib/reception";
 import { seenKey } from "@/lib/notify-seen";
+import { attendanceTodo } from "@/lib/hr/attendance-auto";
 import { materialRows } from "@/lib/material-orders/plan";
 import { canViewMaterialOrders } from "@/lib/auth/permissions";
 import { INBOUND_BELL_DAYS, INBOUND_CHANNEL_LABEL, inboundBellGroups, inboundForUser, inboundLine, inboundListHref } from "@/lib/inbound/feed";
@@ -234,6 +235,14 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   }
   if (attMissing.length > 0) {
     notifications.push({ kind: "task", title: `打刻漏れ・休日の打刻 ${attMissing.length} 日`, detail: `${attMissing.slice(0, 3).map((d) => d.date.slice(5).replace("-", "/")).join("・")}${attMissing.length > 3 ? " ほか" : ""}。勤務表の「直す」から打刻修正を申請してください`, href: "/attendance?tab=sheet", keys: attMissing.map((d) => seenKey("atm", d.date, d.warnings.length)) });
+  }
+  // 自動で作った労務士へ送る勤務表 (本部・管理者。確かめて確定・送信するまで)
+  if (canManageAttendance(user)) {
+    const todo = attendanceTodo(getDb(), toDateKey(new Date()));
+    if (todo) {
+      const label = `${Number(todo.month.yearMonth.slice(5))}月分の勤務表`;
+      notifications.push({ kind: "task", title: todo.failed ? `${label}を労務士へ送れませんでした` : `${label}ができました`, detail: todo.failed ? "送信の設定を確かめて、もう一度送ってください" : todo.warnings ? `確かめること ${todo.warnings} 件を直してから、確定して労務士へ送ってください` : "内容を確かめて、確定して労務士へ送ってください", href: `/attendance?tab=monthly&id=${todo.month.id}`, keys: [seenKey("atb", todo.month.yearMonth, `${todo.warnings}${todo.failed ? "f" : ""}`)] });
+    }
   }
   if (leavePending.length > 0) {
     const nameOf = (id: string) => getDb().users.find((u) => u.id === id)?.name ?? "";

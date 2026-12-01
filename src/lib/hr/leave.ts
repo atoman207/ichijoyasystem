@@ -13,7 +13,10 @@ import { isReviewAccount } from "@/lib/auth/permissions";
  *   承認した時点で残日数を減らす (先の日付の休暇も含む)。付与より前の取得 (前取り) はできない
  * - 振休: 休日出勤 (holidayWorks) 1 件ごとに発生し、振休の取得 (leaveType = comp) を古い休日出勤から順に充てる
  *   (申請で休日出勤を選んだときはその休日出勤から)。振休は年度をまたいでも消えない。
- *   社内規定「振休ため込みは 3 日まで」: 未取得が上限 (設定。初期値 3 日) を超えると警告する
+ *   社内規定「振休ため込みは 3 日まで」: 未取得が上限 (設定。初期値 3 日) を超える休日出勤は、振休を取る日を一緒に決める (設定 compOver)
+ * - 振休の前取り (お客様のご要望 2026-12-01「■7」): 休日出勤の予定 (先の日付の休日出勤) を先に申請・承認すると、休日出勤より前の日に振休を取れる。
+ *   先の日付の休日出勤は、その日が来るまで残りに数えない (その休日出勤を指定した振休と、休日出勤より後の日の振休には使える)
+ * - 有給は前日まで (当日・事後の有給の申請は認めない。設定 sameDayPaid。管理者は理由を残して例外で登録できる)。振休は当日・事後でも、残りがあれば充てられる
  * - 年度は 7 月〜翌 6 月 (設定で変えられる)。勤怠の締めは 20 日 (前月 21 日〜当月 20 日)
  * 画面・CSV・操作 (src/lib/actions/leave.ts)・テスト (scripts/tests/hr) は同じ関数を使う
  */
@@ -64,6 +67,10 @@ export interface LeaveProfile {
 export interface HrSettings {
   /** 振休のため込みの上限 (日)。社内規定「振休ため込みは 3 日まで」 */
   compLimit: number;
+  /** 上限を超える休日出勤: require = 振休を取る日の指定が必須 / warn = 知らせるだけ (お客様のご要望 2026-12-01「■8」) */
+  compOver: "require" | "warn";
+  /** 当日・事後の有給の申請: deny = 認めない (管理者の例外だけ) / allow = 認める (お客様のご要望 2026-12-01「■8」) */
+  sameDayPaid: "deny" | "allow";
   /** 有給の消化の順番: oldest = 期限の早い (古い) 付与から / newest = 当年度分 (新しい付与) から */
   consumeOrder: "oldest" | "newest";
   /** 年度の始まりの月 (7 = 7 月〜翌 6 月) */
@@ -80,6 +87,8 @@ export interface HrSettings {
 
 export const HR_DEFAULTS: HrSettings = {
   compLimit: 3,
+  compOver: "require",
+  sameDayPaid: "deny",
   // お客様の決定 (2026-11-20): 有給は今年度分 (新しい付与) から使う
   consumeOrder: "newest",
   fiscalStartMonth: 7,
@@ -109,6 +118,8 @@ export function hrSettings(db: Pick<Database, "settings">): HrSettings {
   }
   return {
     compLimit: n(v.compLimit, 0, 60, HR_DEFAULTS.compLimit),
+    compOver: v.compOver === "warn" ? "warn" : v.compOver === "require" ? "require" : HR_DEFAULTS.compOver,
+    sameDayPaid: v.sameDayPaid === "allow" ? "allow" : v.sameDayPaid === "deny" ? "deny" : HR_DEFAULTS.sameDayPaid,
     consumeOrder: v.consumeOrder === "oldest" ? "oldest" : v.consumeOrder === "newest" ? "newest" : HR_DEFAULTS.consumeOrder,
     fiscalStartMonth: Math.round(n(v.fiscalStartMonth, 1, 12, HR_DEFAULTS.fiscalStartMonth)),
     closingDay: Math.round(n(v.closingDay, 1, 31, HR_DEFAULTS.closingDay)),
@@ -348,6 +359,8 @@ export interface LedgerOptions {
   includePending?: boolean;
   /** 追加で消化する分 (申請・承認しようとしている休暇) */
   extra?: LeaveUnit[];
+  /** 今日。入れると、先の日付の休日出勤 (予定) を、その日が来るまで振休の残りに数えない */
+  today?: string;
 }
 
 export interface PaidLedger {
@@ -479,6 +492,8 @@ export function annualObligation(db: Pick<Database, "leaveGrants" | "leaveReques
 
 export interface WorkState {
   work: HolidayWork;
+  /** 先の日付の休日出勤 (予定) */
+  planned: boolean;
   halves: number;
   usedHalves: number;
   remainingHalves: number;
@@ -499,7 +514,7 @@ export function compLedger(db: CompDb, userId: string, opts: LedgerOptions = {})
   const works: WorkState[] = db.holidayWorks
     .filter((w) => w.userId === userId)
     .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
-    .map((w) => ({ work: w, halves: toHalves(w.days), usedHalves: 0, remainingHalves: toHalves(w.days), uses: [] }));
+    .map((w) => ({ work: w, planned: Boolean(opts.today) && w.kind === "work" && w.date > opts.today!, halves: toHalves(w.days), usedHalves: 0, remainingHalves: toHalves(w.days), uses: [] }));
   const units = [
     ...db.leaveRequests.filter((r) => r.userId === userId && r.leaveType === "comp" && (r.status === "approved" || (opts.includePending && r.status === "pending"))).flatMap(requestUnits),
     ...(opts.extra ?? []),
@@ -515,13 +530,19 @@ export function compLedger(db: CompDb, userId: string, opts: LedgerOptions = {})
     w.uses.push({ requestId: u.requestId, date: u.date, halves: n });
     return n;
   };
+  for (const u of units) takenHalves += u.halves;
+  // 休日出勤を指定した振休 (前取り・上限を超えたときの取得日) を先に充てる (指定のない振休が先に使ってしまわないように)
+  const needs = new Map<LeaveUnit, number>();
   for (const u of units) {
-    takenHalves += u.halves;
-    let need = u.halves;
     const linked = u.holidayWorkId ? works.find((w) => w.work.id === u.holidayWorkId) : undefined;
-    if (linked) need -= take(linked, u, need);
+    needs.set(u, u.halves - (linked ? take(linked, u, u.halves) : 0));
+  }
+  for (const u of units) {
+    let need = needs.get(u)!;
     for (const w of works) {
       if (need === 0) break;
+      // 先の日付の休日出勤 (予定) は、休日出勤より後の日の振休だけに使える (前取りは休日出勤を指定したときだけ)
+      if (w.planned && w.work.date > u.date) continue;
       need -= take(w, u, need);
     }
     if (need > 0) {
@@ -533,8 +554,10 @@ export function compLedger(db: CompDb, userId: string, opts: LedgerOptions = {})
 }
 
 export interface CompBalance {
-  /** 未取得の振休 (日) */
+  /** 未取得の振休 (日)。先の日付の休日出勤 (予定) の分は数えない */
   remaining: number;
+  /** 先の日付の休日出勤 (予定) の、まだ取る日を決めていない振休 (日) */
+  planned: number;
   /** 休日出勤の合計 (日) */
   earned: number;
   /** 振休の取得 (承認済み。先の日付を含む) */
@@ -549,13 +572,14 @@ export interface CompBalance {
   overLimit: boolean;
 }
 
-export function compBalance(db: CompDb & Pick<Database, "settings">, userId: string): CompBalance {
-  const l = compLedger(db, userId);
+export function compBalance(db: CompDb & Pick<Database, "settings">, userId: string, today?: string): CompBalance {
+  const l = compLedger(db, userId, { today });
   const limit = hrSettings(db).compLimit;
-  const remaining = fromHalves(l.works.reduce((s, w) => s + w.remainingHalves, 0));
+  const remaining = fromHalves(l.works.filter((w) => !w.planned).reduce((s, w) => s + w.remainingHalves, 0));
   return {
     remaining,
-    earned: fromHalves(l.works.reduce((s, w) => s + w.halves, 0)),
+    planned: fromHalves(l.works.filter((w) => w.planned).reduce((s, w) => s + w.remainingHalves, 0)),
+    earned: fromHalves(l.works.filter((w) => !w.planned).reduce((s, w) => s + w.halves, 0)),
     taken: fromHalves(l.takenHalves),
     pending: db.leaveRequests.filter((r) => r.userId === userId && r.leaveType === "comp" && r.status === "pending").reduce((s, r) => s + r.days, 0),
     shortage: fromHalves(l.shortHalves),
@@ -566,12 +590,29 @@ export function compBalance(db: CompDb & Pick<Database, "settings">, userId: str
 }
 
 /** 振休が足りるか (足りなければ理由の文) */
-export function compShortageMessage(db: CompDb, r: Pick<LeaveRequest, "id" | "userId" | "dates" | "slot" | "requestedAt" | "holidayWorkId">, includePending: boolean): string | null {
-  const before = compLedger(db, r.userId, { includePending });
-  const after = compLedger(db, r.userId, { includePending, extra: requestUnits(r) });
+export function compShortageMessage(db: CompDb, r: Pick<LeaveRequest, "id" | "userId" | "dates" | "slot" | "requestedAt" | "holidayWorkId">, includePending: boolean, today?: string): string | null {
+  const before = compLedger(db, r.userId, { includePending, today });
+  const after = compLedger(db, r.userId, { includePending, today, extra: requestUnits(r) });
   if (after.shortHalves <= before.shortHalves) return null;
-  const left = fromHalves(before.works.reduce((s, w) => s + w.remainingHalves, 0));
-  return `振休の残りが足りません (未取得 ${fmtDays(left)}${includePending ? "・申請中を差し引き" : ""}、不足 ${fmtDays(fromHalves(after.shortHalves - before.shortHalves))})。先に休日出勤を登録してください (振休は休日出勤の分だけ取れます)。`;
+  const left = fromHalves(before.works.filter((w) => !w.planned).reduce((s, w) => s + w.remainingHalves, 0));
+  return `振休の残りが足りません (未取得 ${fmtDays(left)}${includePending ? "・申請中を差し引き" : ""}、不足 ${fmtDays(fromHalves(after.shortHalves - before.shortHalves))})。先に休日出勤を登録してください (振休は休日出勤の分だけ取れます。休日出勤より前に取るときは、勤怠の「休日出勤の申請」で休日出勤の日と振休を取る日を一緒に申請します = 振休の前取り)。`;
+}
+
+/**
+ * この休日出勤を足したあとの、取る日の決まっていない振休の日数 (申請中の振休も取る日が決まったものとみる)。
+ * comp = 一緒に決める振休の日数。上限を超えるかの判定に使う (src/lib/hr/apply.ts)
+ */
+export function compAfterWork(db: CompDb, userId: string, add: number, comp: number): number {
+  const l = compLedger(db, userId, { includePending: true });
+  return fromHalves(l.works.reduce((s, w) => s + w.remainingHalves, 0)) + add - comp;
+}
+
+/** 振休が上限を超えるときの説明 (超えなければ null) */
+export function compOverMessage(db: CompDb & Pick<Database, "settings">, userId: string, add: number, comp: number): string | null {
+  const s = hrSettings(db);
+  const after = compAfterWork(db, userId, add, comp);
+  if (after <= s.compLimit) return null;
+  return `この休日出勤で、取る日の決まっていない振休が ${fmtDays(after)} になり、上限 ${fmtDays(s.compLimit)} を超えます`;
 }
 
 /** 休日出勤を消したときに振休が足りなくなるか */
@@ -838,7 +879,7 @@ export function staffLeaveRows(db: Database, users: User[], today: string): Staf
     return {
       user: u,
       paid: paidBalance(db, u.id, today),
-      comp: compBalance(db, u.id),
+      comp: compBalance(db, u.id, today),
       obligation: annualObligation(db, u.id, today),
       next: suggestGrant(db, u, today),
       pendingCount: db.leaveRequests.filter((r) => r.userId === u.id && r.status === "pending").length,

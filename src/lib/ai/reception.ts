@@ -2,6 +2,9 @@ import "server-only";
 import type { Database } from "@/lib/db/types";
 import { CATEGORY_LABEL } from "@/lib/constants";
 import { APPOINTMENT_KINDS, normalizeReception, ruleReception, RECEPTION_FIELD_KEYS, RECEPTION_TYPES, type ReceptionFields } from "@/lib/reception";
+import { MEMO_MARK_GUIDE, expandMemoMarks, memoMarkLabels } from "@/lib/memo-marks";
+import { addressForSave } from "@/lib/address-save";
+import { isPlaceText } from "@/lib/maps/address";
 import { AiError, aiEnabled, generateJson, type AiPart } from "./provider";
 
 /**
@@ -31,7 +34,7 @@ export const RECEPTION_SCHEMA = {
     otherPhone: s("ほかの電話番号 (自宅と携帯の両方など)"),
     email: s("メールアドレス"),
     postalCode: s("郵便番号 (数字 7 桁)"),
-    address: s("住所・施工場所 (書かれた・話したとおり)"),
+    address: s("住所・施工場所 (書かれた・話したとおり。県名・市・郡が省かれて町名から書かれていても、そのままの文字で)"),
     category: ENUM(CATEGORIES, "種別 (いちばん主な工事)"),
     summary: s("用件の要約 (30 文字以内。例: 和室6畳の表替えの見積依頼 / 納品日を11月28日に変更したい)"),
     detail: s("内容 (部屋・枚数・現場の状況・お客様のご要望・決まったこと・次にすること。箇条書きの文で。会話をそのまま写さない)"),
@@ -79,6 +82,8 @@ function systemPrompt(db: Pick<Database, "stores" | "users">, kind: "image" | "t
     "- 電話番号は書かれた・話したとおり (例: 090-1234-5678)。「ゼロキューゼロ」のような読みは数字に直します。",
     "- 内容の種類 (callType) は会話の目的で決めます。すでに工事・見積・引取・納品の予定がある件の日程の変更・確認・キャンセル・支払い・手直しは existing_case、仕入先・業者は supplier、当社への売り込みは sales です。",
     "- detail には、見積・施工に必要なこと (部屋・畳の枚数・襖の枚数・現場の状況・ご要望・決まったこと・次にすること) を短い文で書きます。あいさつ・相づちは書きません。",
+    ...(kind === "image" ? [MEMO_MARK_GUIDE] : []),
+    "- 住所は熊本県の町名から書かれる (県名・市・郡を省く) ことが多くあります。書かれた文字のまま address に入れてください (市・郡はシステムが補います)。町名は熊本の地名 (須屋・豊岡・幾久富・津久礼・原水・御代志・泗水町・植木町・岱明町・横島町・天水町 など) を手がかりに正しい漢字で読んでください。",
     "- お客様の言った店舗名・地域は storeHint に。店舗: " + stores,
     "- 依頼主 (電話・メモの相手。業者・不動産会社・ご家族など) の住所は address、実際に工事する現場の住所が別に書かれていれば siteAddress に入れます。",
     "- 訪問・見積り・現地調査・引取・納品などの日付がすでに決まっていれば appointments に 1 件ずつ入れます (日付は今日の日付から年を補って YYYY-MM-DD)。決まっていない希望は desiredDate だけに書きます。",
@@ -99,12 +104,37 @@ export interface ReceptionRead {
   ai?: ReceptionFields;
 }
 
+/**
+ * 読み取った項目を整える (お客様のご要望 2026-12-01「■2」「■3」): 略称 (㋟6・フ2) を品目の名前に・種別が空なら略称から・
+ * 住所は市・郡から (県外は県名から) の正式な書き方に (決まらなければ書かれたまま)。補った住所は確かめるように知らせる
+ */
+export function finishReception(db: Pick<Database, "customers">, f: ReceptionFields): { fields: ReceptionFields; notes: string[] } {
+  const notes: string[] = [];
+  const out: ReceptionFields = { ...f, summary: expandMemoMarks(f.summary).slice(0, 100), detail: expandMemoMarks(f.detail).slice(0, 4000) };
+  if (!out.category) {
+    const label = memoMarkLabels(f.memoText)[0] ?? memoMarkLabels(f.detail)[0];
+    if (label && CATEGORIES.includes(label)) out.category = label;
+  }
+  const fix = (key: "address" | "siteAddress", name: string) => {
+    const before = out[key];
+    if (!before || !isPlaceText(before)) return;
+    const after = addressForSave(db, before);
+    if (after !== before) {
+      out[key] = after;
+      notes.push(`${name}に市・郡を補いました: ${before} → ${after}`);
+    }
+  };
+  fix("address", "住所");
+  fix("siteAddress", "施工現場の住所");
+  return { fields: out, notes };
+}
+
 /** 受付の写真 (手書きメモ) または文章を読み取る */
-export async function readReception(db: Pick<Database, "stores" | "users">, input: { text?: string; image?: { base64: string; mimeType: string; fileName: string }; today?: string }): Promise<ReceptionRead> {
+export async function readReception(db: Pick<Database, "stores" | "users" | "customers">, input: { text?: string; image?: { base64: string; mimeType: string; fileName: string }; today?: string }): Promise<ReceptionRead> {
   const text = (input.text ?? "").trim();
   if (!aiEnabled()) {
     if (input.image) return { fields: normalizeReception({}), provider: "rules", confidence: 0, warnings: ["AI が設定されていないため、写真の文字は読み取れません。内容を入力してください。"] };
-    return { fields: ruleReception(text), provider: "rules", confidence: 0.3, warnings: ["AI が設定されていないため、電話番号・種別・内容の種類だけを言葉から読み取りました。お名前・住所などは入力してください。"] };
+    return { fields: finishReception(db, ruleReception(text)).fields, provider: "rules", confidence: 0.3, warnings: ["AI が設定されていないため、電話番号・種別・内容の種類だけを言葉から読み取りました。お名前・住所などは入力してください。"] };
   }
   let part: AiPart;
   if (input.image) {
@@ -122,15 +152,16 @@ export async function readReception(db: Pick<Database, "stores" | "users">, inpu
       schemaName: "ichijoya_reception",
       maxTokens: 4000,
     });
-    const fields = normalizeReception(r.data);
+    const ai = normalizeReception(r.data);
+    const { fields, notes } = finishReception(db, ai);
     const confidence = typeof r.data.confidence === "number" && r.data.confidence >= 0 && r.data.confidence <= 1 ? r.data.confidence : 0.8;
     const warnings = Array.isArray(r.data.warnings) ? (r.data.warnings as unknown[]).filter((w): w is string => typeof w === "string").slice(0, 10) : [];
-    return { fields, provider: r.provider, model: r.model, confidence, warnings, ms: r.ms, ai: fields };
+    return { fields, provider: r.provider, model: r.model, confidence, warnings: [...notes, ...warnings], ms: r.ms, ai: fields };
   } catch (err) {
     const message = err instanceof AiError ? err.message : "AI の読み取りに失敗しました。";
     console.warn("[reception] read failed:", err instanceof AiError ? `${err.code} ${err.detail ?? ""}` : (err as Error).message);
     // 文章は言葉の規則で下書きを作る (写真は空の項目)
-    const fields = input.image ? normalizeReception({}) : ruleReception(text);
+    const fields = input.image ? normalizeReception({}) : finishReception(db, ruleReception(text)).fields;
     return { fields, provider: "error", confidence: 0, warnings: [`AI で読み取れませんでした: ${message} 内容を確かめて入力してください。`], error: message };
   }
 }

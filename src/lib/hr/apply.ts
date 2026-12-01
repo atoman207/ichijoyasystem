@@ -1,13 +1,17 @@
 import "server-only";
 import { addAudit, diffChanges, newId, nextNumber, nowIso } from "@/lib/db/store";
 import type { AppSetting, Database, HolidayWork, LeaveGrant, LeaveRequest, LeaveSlot, LeaveType, ScheduleEvent, User } from "@/lib/db/types";
-import { canApproveLeave, canCancelLeave, canManageLeaveGrants, canManageLeaveSettings, canRegisterHolidayWork, canRequestLeaveFor } from "@/lib/auth/permissions";
+import { isClosedDay } from "@/lib/schedule-capacity";
+import { toDateKey } from "@/lib/format";
+import { baseDateOf, type LeaveImportPlan } from "./leave-import";
+import { canApproveLeave, canCancelLeave, canExceptLeave, canManageLeaveGrants, canManageLeaveSettings, canRegisterHolidayWork, canRequestLeaveFor } from "@/lib/auth/permissions";
 import {
   HR_SETTINGS_ID,
   LEAVE_SLOT,
   LEAVE_TYPE,
   compBalance,
   compBreaksWithout,
+  compOverMessage,
   compShortageMessage,
   fmtDays,
   grantExpiry,
@@ -57,6 +61,16 @@ export interface LeaveInput {
   slot: LeaveSlot;
   reason?: string;
   holidayWorkId?: string;
+  /** 当日・事後の有給を例外として認める理由 (管理者だけ) */
+  exception?: string;
+}
+
+/** 今日 (日本時間。テストでは引数で渡す) */
+const todayKey = () => toDateKey(new Date());
+
+/** 当日・事後の有給か (前日までの申請が原則。お客様のご要望 2026-12-01「■8」) */
+export function isLatePaid(leaveType: LeaveType, date: string, today: string): boolean {
+  return leaveType === "paid" && date <= today;
 }
 
 export interface LeaveResult {
@@ -68,7 +82,7 @@ export interface LeaveResult {
 }
 
 /** 休暇の申請 (本人・代理)。承認できる人が登録したときはそのまま承認する */
-export function createLeave(db: Database, actor: User, input: LeaveInput): LeaveResult {
+export function createLeave(db: Database, actor: User, input: LeaveInput, today: string = todayKey()): LeaveResult {
   const target = userOf(db, input.userId);
   if (!target || !target.active) err("社員が見つかりません。");
   if (!canRequestLeaveFor(actor, target!)) err("この社員の休暇を申請する権限がありません (店長は自店舗の社員、本部・管理者は全員の分を登録できます)。");
@@ -81,6 +95,12 @@ export function createLeave(db: Database, actor: User, input: LeaveInput): Leave
   if (endDate && input.slot !== "day") err("半日 (午前・午後) の休暇は 1 日ずつ申請してください。");
   if (endDate && endDate > shiftDays(input.date, 30)) err("1 回の申請は 31 日以内にしてください。");
   const reason = input.reason?.trim() || undefined;
+  // 有給は前日まで。当日・事後の有給は、管理者が理由を残して例外として登録したときだけ (お客様のご要望 2026-12-01「■8」)
+  const exception = input.exception?.trim().slice(0, 200) || undefined;
+  if (isLatePaid(input.leaveType, input.date, today) && hrSettings(db).sameDayPaid === "deny") {
+    if (!canExceptLeave(actor)) err(`有給は前日までに申請してください (休む当日・過ぎた日の有給の申請は認めていません)。振休の残りがあれば、当日・事後でも振休を申請できます。やむを得ない事情があるときは、管理者に例外の登録を依頼してください。`);
+    if (!exception) err("当日・過ぎた日の有給です。例外として認めるときは「例外として認める理由」を入力してください (前日までの申請が原則です)。");
+  }
   if (input.leaveType === "special" && !reason) err("特別休暇は理由 (慶弔など) を入力してください。");
   const dates = leaveDates(db, input.date, endDate, input.slot);
   if (!dates.length) err("期間がすべて休業日のため、休暇の日数が 0 日です。");
@@ -92,6 +112,7 @@ export function createLeave(db: Database, actor: User, input: LeaveInput): Leave
     if (!w) err("充てる休日出勤が見つかりません。");
     holidayWorkId = w!.id;
   }
+  const late = isLatePaid(input.leaveType, input.date, today) && hrSettings(db).sameDayPaid === "deny";
   const now = nowIso();
   const request: LeaveRequest = {
     id: newId("lv"),
@@ -110,13 +131,14 @@ export function createLeave(db: Database, actor: User, input: LeaveInput): Leave
     requestedBy: actor.id,
     requestedAt: now,
     updatedAt: now,
+    ...(late && exception ? { exception } : {}),
   };
   // 残日数の確認 (申請中の分も差し引く)
   if (request.leaveType === "paid") {
     const m = paidShortageMessage(db, request, true);
     if (m) err(m);
   } else if (request.leaveType === "comp") {
-    const m = compShortageMessage(db, request, true);
+    const m = compShortageMessage(db, request, true, today);
     if (m) err(m);
   }
   db.leaveRequests.push(request);
@@ -127,23 +149,23 @@ export function createLeave(db: Database, actor: User, input: LeaveInput): Leave
     entity: "leave",
     entityId: request.id,
     entityLabel: leaveLabel(db, request),
-    summary: `${LEAVE_TYPE[request.leaveType].label}を申請 (${fmtDays(request.days)}${proxy ? `・${actor.name} が代理で登録` : ""})`,
+    summary: `${LEAVE_TYPE[request.leaveType].label}を申請 (${fmtDays(request.days)}${proxy ? `・${actor.name} が代理で登録` : ""}${request.exception ? `・当日/事後の有給の例外: ${request.exception}` : ""})`,
     storeId: request.storeId,
   });
   if (canApproveLeave(actor, request)) {
-    const conflicts = approveIn(db, actor, request, proxy ? "承認できる人の登録のため、そのまま承認" : "管理者の申請のため承認を省略");
+    const conflicts = approveIn(db, actor, request, request.exception ? `例外として承認 (${request.exception})` : proxy ? "承認できる人の登録のため、そのまま承認" : "管理者の申請のため承認を省略", today);
     return { request, approved: true, conflicts };
   }
   return { request, approved: false, conflicts: [] };
 }
 
 /** 承認の反映: 残日数を確かめ、予定表に「休暇」を登録する */
-function approveIn(db: Database, actor: User, req: LeaveRequest, comment?: string): string[] {
+function approveIn(db: Database, actor: User, req: LeaveRequest, comment?: string, today: string = todayKey()): string[] {
   if (req.leaveType === "paid") {
     const m = paidShortageMessage(db, req, false);
     if (m) err(m);
   } else if (req.leaveType === "comp") {
-    const m = compShortageMessage(db, req, false);
+    const m = compShortageMessage(db, req, false, today);
     if (m) err(m);
   }
   const now = nowIso();
@@ -183,6 +205,83 @@ export function decideLeave(db: Database, actor: User, id: string, decision: "ap
   return { request: req!, approved: false, conflicts: [] };
 }
 
+/**
+ * 承認済みの休暇をそのまま登録する (申請の決まり = 前日まで などを通さない。残日数は確かめる)。
+ * - 休日出勤と一緒に決めた振休 (前取り・上限を超えたときの取得日): 休日出勤の承認 (timecard-apply.ts) から
+ * - ほかの勤怠システム (キャスタイム) で承認済みの休暇の取込 (leave-import.ts)
+ */
+export function addApprovedLeave(db: Database, actor: User, input: LeaveInput & { requestedBy?: string; comment: string; source?: string }, today: string = todayKey()): LeaveRequest {
+  const target = userOf(db, input.userId);
+  if (!target) err("社員が見つかりません。");
+  const endDate = input.endDate && input.endDate > input.date ? input.endDate : undefined;
+  const dates = leaveDates(db, input.date, endDate, input.slot);
+  if (!dates.length) err(`${md(input.date)} の休暇: 期間がすべて休業日です。`);
+  const dup = overlappingLeave(db, target!.id, dates, input.slot);
+  if (dup) err(`${target!.name} さん: 同じ日に休暇があります (${dup.number} ${LEAVE_TYPE[dup.leaveType].label} ${when(dup)})。`);
+  const now = nowIso();
+  const request: LeaveRequest = {
+    id: newId("lv"),
+    number: nextNumber(db, "LV", db.leaveRequests, now.slice(0, 10)),
+    userId: target!.id,
+    storeId: target!.storeId,
+    leaveType: input.leaveType,
+    date: input.date,
+    endDate,
+    slot: input.slot,
+    dates,
+    days: leaveDays(dates, input.slot),
+    reason: input.reason?.trim() || undefined,
+    holidayWorkId: input.holidayWorkId,
+    status: "pending",
+    requestedBy: input.requestedBy ?? actor.id,
+    requestedAt: now,
+    updatedAt: now,
+    ...(input.source ? { source: input.source } : {}),
+  };
+  db.leaveRequests.push(request);
+  try {
+    approveIn(db, actor, request, input.comment, today);
+  } catch (e) {
+    // 残日数が足りないなど: 途中の申請を残さない
+    db.leaveRequests = db.leaveRequests.filter((r) => r.id !== request.id);
+    throw e;
+  }
+  return request;
+}
+
+export interface LeaveImportResult {
+  profiles: number;
+  balances: number;
+  leaves: number;
+  failed: string[];
+}
+
+/** 勤怠システムからの引き継ぎを書き込む (leave-import.ts の計画。エラーの行は書かない)。本部・管理者 */
+export function applyLeaveImport(db: Database, actor: User, plan: LeaveImportPlan, today: string = todayKey()): LeaveImportResult {
+  if (!canManageLeaveGrants(actor)) err("勤怠のデータの取込は本部スタッフ (事務)・管理者が行います。");
+  const res: LeaveImportResult = { profiles: 0, balances: 0, leaves: 0, failed: [] };
+  const rows = plan.balances.filter((b) => b.user && !b.errors.length);
+  for (const b of rows) {
+    const base = baseDateOf(b);
+    if (!b.hiredOn && !base && !b.weeklyDays) continue;
+    writeProfile(db, actor, b.user!.id, (p) => ({ ...p, hiredOn: b.hiredOn ?? p.hiredOn, baseDate: base ?? p.baseDate, weeklyDays: b.weeklyDays ? (b.weeklyDays === 5 ? undefined : b.weeklyDays) : p.weeklyDays }));
+    res.profiles += 1;
+  }
+  const opening = rows.map((b) => b.opening).filter((o): o is OpeningRow => Boolean(o && (o.baseDate || o.comp !== undefined)));
+  if (opening.length) res.balances = applyOpeningImport(db, actor, opening).users;
+  for (const l of [...plan.leaves].filter((x) => x.status === "new").sort((a, b) => a.date!.localeCompare(b.date!))) {
+    try {
+      addApprovedLeave(db, actor, { userId: l.user!.id, leaveType: l.leaveType!, date: l.date!, endDate: l.endDate, slot: l.slot, reason: l.reason, comment: "以前の勤怠システムで承認済みの休暇の引き継ぎ", source: "import" }, today);
+      res.leaves += 1;
+    } catch (e) {
+      if (!(e instanceof LeaveError)) throw e;
+      res.failed.push(`${l.user!.name} さん ${md(l.date!)}: ${e.message}`);
+    }
+  }
+  addAudit(db, { userId: actor.id, action: "import", entity: "leave", entityId: `import:${today}`, entityLabel: "勤怠のデータの引き継ぎ", summary: `勤怠のデータを取込: 入社日・基準日 ${res.profiles} 人・残日数 ${res.balances} 人・承認済みの休暇 ${res.leaves} 件${res.failed.length ? `・登録できない休暇 ${res.failed.length} 件` : ""}` });
+  return res;
+}
+
 /** 取消し (承認済みは予定表の「休暇」も消し、残日数を戻す) */
 export function cancelLeave(db: Database, actor: User, id: string, reason: string, today: string): LeaveRequest {
   const req = db.leaveRequests.find((r) => r.id === id);
@@ -209,7 +308,42 @@ export function cancelLeave(db: Database, actor: User, id: string, reason: strin
 
 /* ---------------- 休日出勤 ---------------- */
 
-export function addHolidayWork(db: Database, actor: User, input: { userId: string; date: string; slot: LeaveSlot; note?: string }): { work: HolidayWork; warning?: string } {
+export interface HolidayWorkInput {
+  userId: string;
+  date: string;
+  slot: LeaveSlot;
+  note?: string;
+  /** 振休を取る日 (前取り・上限を超えるとき) */
+  comp?: { date: string; slot: LeaveSlot };
+  /** 上限を超えても取る日を決めずに登録する理由 (管理者だけ) */
+  exception?: string;
+}
+
+/** 休日出勤と一緒に決める振休の日の確かめ (休日出勤の登録・申請で共通) */
+export function checkCompDate(db: Database, userId: string, work: { date: string; slot: LeaveSlot }, comp: { date: string; slot: LeaveSlot }): void {
+  if (!isDateKey(comp.date)) err("振休を取る日を正しく入力してください。");
+  if (!LEAVE_SLOT[comp.slot]) err("振休の終日・午前・午後を選んでください。");
+  if (comp.date === work.date) err("振休を取る日は、休日出勤の日と別の日にしてください。");
+  if (isClosedDay(db, comp.date)) err(`${md(comp.date)} は会社の休業日です。振休を取る日は出勤日にしてください (休業日は休日カレンダー)。`);
+  if (comp.slot === "day" && work.slot !== "day") err("半日の休日出勤の振休は、午前か午後の半日にしてください。");
+  const dup = overlappingLeave(db, userId, [comp.date], comp.slot);
+  if (dup) err(`${md(comp.date)} には休暇があります (${dup.number} ${LEAVE_TYPE[dup.leaveType].label}・${dup.status === "pending" ? "申請中" : "承認済み"})。振休を取る日を選び直してください。`);
+}
+
+const slotDays = (slot: LeaveSlot) => (slot === "day" ? 1 : 0.5);
+
+/** 振休の残りが上限を超える休日出勤は、振休を取る日が必要 (設定 compOver = require)。管理者は理由を残して例外にできる。超えないときは undefined */
+export function assertCompLimit(db: Database, actor: User, userId: string, slot: LeaveSlot, comp: { slot: LeaveSlot } | undefined, exception: string | undefined): string | undefined {
+  const over = compOverMessage(db, userId, slotDays(slot), comp ? slotDays(comp.slot) : 0);
+  if (!over) return undefined;
+  if (hrSettings(db).compOver === "require") {
+    if (!exception) err(`${over}。振休を取る日を入れてください${canExceptLeave(actor) ? " (取る日を決めずに登録するときは「例外として認める理由」を入れます)" : " (取る日が決められない事情があるときは、管理者に登録を依頼してください)"}。`);
+    if (!canExceptLeave(actor)) err(`${over}。例外の登録は管理者が行います。`);
+  }
+  return over;
+}
+
+export function addHolidayWork(db: Database, actor: User, input: HolidayWorkInput, opts: { approved?: boolean; today?: string } = {}): { work: HolidayWork; warning?: string; comp?: LeaveRequest } {
   const target = userOf(db, input.userId);
   if (!target || !target.active) err("社員が見つかりません。");
   if (!canRegisterHolidayWork(actor, target!)) err("この社員の休日出勤を登録する権限がありません (店長は自店舗の社員、本部・管理者は全員)。");
@@ -217,12 +351,23 @@ export function addHolidayWork(db: Database, actor: User, input: { userId: strin
   if (!LEAVE_SLOT[input.slot]) err("終日・午前・午後を選んでください。");
   const dup = db.holidayWorks.find((w) => w.userId === target!.id && w.kind === "work" && w.date === input.date && (w.slot === "day" || input.slot === "day" || w.slot === input.slot));
   if (dup) err(`${md(input.date)} の休日出勤はすでに登録されています。`);
+  if (input.comp) checkCompDate(db, target!.id, { date: input.date, slot: input.slot }, input.comp);
+  const over = assertCompLimit(db, actor, target!.id, input.slot, input.comp, input.exception);
   const now = nowIso();
   const work: HolidayWork = { id: newId("hw"), userId: target!.id, storeId: target!.storeId, kind: "work", date: input.date, slot: input.slot, days: input.slot === "day" ? 1 : 0.5, note: input.note?.trim() || undefined, createdBy: actor.id, createdAt: now };
   db.holidayWorks.push(work);
-  addAudit(db, { userId: actor.id, action: "create", entity: "holiday_work", entityId: work.id, entityLabel: `${target!.name} 休日出勤 ${md(work.date)}${work.slot === "day" ? "" : ` ${LEAVE_SLOT[work.slot]}`}`, summary: `休日出勤を登録 (振休 ${fmtDays(work.days)} が発生)`, storeId: work.storeId });
-  const bal = compBalance(db, target!.id);
-  return { work, warning: bal.overLimit ? `${target!.name} さんの振休の未取得が ${fmtDays(bal.remaining)} になりました (社内規定の上限 ${fmtDays(bal.limit)})。早めに振休の日を決めてください。` : undefined };
+  addAudit(db, { userId: actor.id, action: "create", entity: "holiday_work", entityId: work.id, entityLabel: `${target!.name} 休日出勤 ${md(work.date)}${work.slot === "day" ? "" : ` ${LEAVE_SLOT[work.slot]}`}`, summary: `休日出勤を登録 (振休 ${fmtDays(work.days)} が発生${input.comp ? `・振休を取る日 ${md(input.comp.date)}${input.comp.slot === "day" ? "" : ` ${LEAVE_SLOT[input.comp.slot]}`}` : ""}${over && input.exception ? `・上限を超える例外: ${input.exception}` : ""})`, storeId: work.storeId });
+  let comp: LeaveRequest | undefined;
+  if (input.comp) {
+    // 振休を取る日も一緒に決める (休日出勤より前の日 = 前取り)。休暇を承認できる人 (店長・管理者) なら承認済み、本部スタッフの登録は店長・管理者の承認待ち
+    const advance = input.comp.date < work.date;
+    const req = { userId: target!.id, leaveType: "comp" as const, date: input.comp.date, slot: input.comp.slot, holidayWorkId: work.id, reason: `${md(work.date)} の休日出勤の振休${advance ? " (前取り)" : ""}` };
+    comp = canApproveLeave(actor, { userId: target!.id, storeId: target!.storeId })
+      ? addApprovedLeave(db, actor, { ...req, comment: `休日出勤 ${md(work.date)} と一緒に決めた振休${advance ? " (前取り)" : ""}` }, opts.today)
+      : createLeave(db, actor, req, opts.today).request;
+  }
+  const bal = compBalance(db, target!.id, opts.today ?? todayKey());
+  return { work, comp, warning: over && !input.comp ? `${target!.name} さんの振休の未取得が ${fmtDays(bal.remaining + bal.planned)} になりました (社内規定の上限 ${fmtDays(bal.limit)})。早めに振休の日を決めてください。` : undefined };
 }
 
 export function removeHolidayWork(db: Database, actor: User, id: string): HolidayWork {
@@ -381,12 +526,14 @@ export function saveRules(db: Database, actor: User, input: RuleInput): void {
   if (!(input.fiscalStartMonth >= 1 && input.fiscalStartMonth <= 12)) err("年度の始まりの月は 1〜12 にしてください。");
   if (!(input.closingDay >= 1 && input.closingDay <= 31)) err("締め日は 1〜31 にしてください (31 = 月末)。");
   for (const t of [input.amStart, input.amEnd, input.pmStart, input.pmEnd]) if (!/^\d{2}:\d{2}$/.test(t)) err("半日の時間帯は HH:MM で入力してください。");
+  if (input.compOver !== "require" && input.compOver !== "warn") err("振休の上限を超えるときの扱いを選んでください。");
+  if (input.sameDayPaid !== "deny" && input.sameDayPaid !== "allow") err("当日・事後の有給の扱いを選んでください。");
   if (input.amStart >= input.amEnd || input.pmStart >= input.pmEnd) err("半日の時間帯は、終わりを始まりより後にしてください。");
   const before = hrSettings(db);
   const row = settingsRow(db, actor);
   row.value = { ...row.value, ...input };
   row.updatedBy = actor.id;
   row.updatedAt = nowIso();
-  const changes = diffChanges(before as unknown as Record<string, unknown>, { ...before, ...input } as unknown as Record<string, unknown>, ["compLimit", "consumeOrder", "fiscalStartMonth", "closingDay", "amStart", "amEnd", "pmStart", "pmEnd"]);
+  const changes = diffChanges(before as unknown as Record<string, unknown>, { ...before, ...input } as unknown as Record<string, unknown>, ["compLimit", "consumeOrder", "fiscalStartMonth", "closingDay", "compOver", "sameDayPaid", "amStart", "amEnd", "pmStart", "pmEnd"]);
   if (changes.length) addAudit(db, { userId: actor.id, action: "update", entity: "settings", entityId: HR_SETTINGS_ID, entityLabel: "有給・振休のルール", summary: "有給・振休のルールを変更", changes });
 }

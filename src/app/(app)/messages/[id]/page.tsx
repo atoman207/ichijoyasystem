@@ -1,4 +1,5 @@
 import { CASE_REQUEST_KIND } from "@/lib/case-requests";
+import { CaseContentEditor } from "@/components/features/CaseContentEditor";
 import { requestContext } from "@/lib/request-context";
 import { quickStaff } from "@/lib/quick-staff";
 import { RequestScheduleForm } from "@/components/schedule/RequestSchedule";
@@ -144,6 +145,9 @@ export default async function ThreadPage({ params, searchParams }: { params: Pro
                     <Link href={c.href} className="text-[11px] text-accent hover:underline">{c.label}</Link>
                     <div className="font-medium text-ink">{c.title}</div>
                     {c.text && <p className="mt-0.5 whitespace-pre-wrap text-xs text-ink-2">{c.text.slice(0, 600)}</p>}
+                    {/* 読み違いの修正をこの画面で (お客様のご要望 2026-12-01「■1」) */}
+                    {c.edit && <CaseContentEditor edit={c.edit} returnTo={`/messages/${t.id}`} />}
+                    {c.editHref && <LinkButton href={c.editHref} size="sm" variant="secondary" className="mt-2">見積を直す</LinkButton>}
                   </li>
                 ))}
               </ul>

@@ -7,6 +7,7 @@ import { addressMatch, areaInAddress, nameMatch } from "@/lib/customer-match";
 import { isPlaceholderCustomer, placeholderMatches } from "@/lib/placeholder-match";
 import { isMediaKey } from "@/lib/media";
 import { kanaForSave } from "@/lib/kana";
+import { expandMemoMarks, memoMarkLabels } from "@/lib/memo-marks";
 
 /**
  * 受付 (すべての問い合わせの共通の入口)
@@ -258,6 +259,7 @@ const CATEGORY_WORDS: [string, RegExp][] = [
   ["網戸", /網戸|あみど|アミド/],
   ["カーテン", /カーテン|ブラインド/],
   ["クロス", /クロス|壁紙/],
+  ["リフォーム", /リフォーム|改装|改修/],
 ];
 
 const TYPE_WORDS: [ReceptionType, RegExp][] = [
@@ -281,7 +283,9 @@ export function findPhones(text: string): string[] {
 
 /** AI を使わない読み取り (電話番号・種別・内容の種類だけ。お名前・住所は画面で入力) */
 export function ruleReception(text: string): ReceptionFields {
-  const t = text.normalize("NFKC");
+  // 略称 (㋟ ㋫ / タ6 フ2) は品目の名前に直してから判定する (src/lib/memo-marks.ts。NFKC の前に = 丸の文字が普通の文字になるため)
+  const marks = memoMarkLabels(text);
+  const t = expandMemoMarks(text).normalize("NFKC");
   const phones = findPhones(t);
   const type = TYPE_WORDS.find(([, re]) => re.test(t))?.[0] ?? "new_inquiry";
   const firstLine = t.split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? "";
@@ -292,7 +296,7 @@ export function ruleReception(text: string): ReceptionFields {
     customerName: name,
     phone: phones[0] ?? "",
     otherPhone: phones[1] ?? "",
-    category: CATEGORY_WORDS.find(([, re]) => re.test(t))?.[0] ?? "",
+    category: CATEGORY_WORDS.find(([, re]) => re.test(t))?.[0] ?? marks[0] ?? "",
     summary: firstLine.slice(0, 60),
     detail: t.slice(0, 4000),
     urgency: /至急|急ぎ|今日中|すぐに/.test(t) ? "high" : "",

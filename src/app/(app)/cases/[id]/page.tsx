@@ -34,6 +34,8 @@ import { relinkCase } from "@/lib/actions/case-quick";
 import { wholeCaseOf, wholeCaseRelinkBlocker } from "@/lib/customer-link";
 import { caseChangeRule, caseDeletePlan } from "@/lib/case-delete";
 import { DeleteCaseCard } from "@/components/features/DeleteCaseCard";
+import { CaseContentEditor } from "@/components/features/CaseContentEditor";
+import { inquiryContentEdit } from "@/lib/case-content";
 
 /**
  * 案件の画面 (お客様のご要望 2026-11-26「■4 顧客と案件の定義・管理イメージ」「■6 一つの案件に対する複数見積」)
@@ -436,6 +438,11 @@ export default async function CasePage({ params, searchParams }: { params: Promi
                         {fmtDate(i.receivedAt)} · {CHANNEL_LABEL[i.channel]}{i.media ? ` · ${mediaLabel(i.media)}` : ""}{i.assignedUserId ? ` · 担当 ${userName(i.assignedUserId)}` : ""}
                       </div>
                       {f && i.status !== "won" && i.status !== "lost" && i.status !== "closed" && <div className="mt-0.5 text-ink-2">対応状況: {f.label}</div>}
+                      {i.detail && <p className="mt-1 line-clamp-6 whitespace-pre-wrap text-ink-2">{i.detail}</p>}
+                      {(() => {
+                        const edit = inquiryContentEdit(db, user, i);
+                        return edit ? <CaseContentEditor edit={edit} returnTo={returnTo} /> : null;
+                      })()}
                     </li>
                   );
                 })}

@@ -1,6 +1,7 @@
 import type { AttendanceDay, AttendanceRequest, Database, HolidayWork, LeaveRequest, LeaveSlot, LeaveType, User } from "@/lib/db/types";
 import { isClosedDay } from "@/lib/schedule-capacity";
 import { lawHolidayName } from "@/lib/calendar";
+import { shiftOfSpecial, specialShiftOn, type SpecialShift } from "./special-shift";
 import { closingRange, compBalance, hrSettings, leaveEmployees, paidRemainingOn, shiftDays, type HrSettings } from "./leave";
 
 /**
@@ -12,7 +13,11 @@ import { closingRange, compBalance, hrSettings, leaveEmployees, paidRemainingOn,
  *   (早退・遅刻で休憩をとっていない時間は労働。マニュアルの「早退は休憩時間を修正」を自動で)
  * - 遅刻・早退 = シフトの勤務時間のうち、出勤前・退勤後の時間 (休憩を除く)。半日の休暇の日はその半分を勤務時間から外す
  * - シフト外残業 = 終業より後に働いた時間 (始業より前は設定 countEarlyStart のときだけ)。
- *   労務士へ送る「残業」= 締めの期間のシフト外残業の合計 − 固定残業 (職人 30 時間・事務 20 時間)
+ *   労務士へ送る「残業」= 固定残業の対象の残業の合計 − 固定残業。固定残業は社員ごとに 適用する・しない / 時間 / 適用開始日 を持つ
+ *   (profiles の fixedHistory。なければ区分の既定 = 職人 30 時間・事務 20 時間。お客様のご要望 2026-12-01「■9」)。
+ *   対象 = 出勤日のシフト外残業 + 休日出勤の日の終業より後 (所定休日・法定休日の労働の全部・深夜を含めるかは設定 fixedScope)。
+ *   実際の残業・所定休日 / 法定休日の労働・深夜は、固定残業を引く前の時間も記録する (AttendanceLineCalc)
+ * - 変則勤務 (special-shift.ts): 前もって決めた日・社員は、その日の勤務時間・休憩を基準に 遅刻・早退・残業 を計算する
  * - 深夜 = 22:00〜翌 5:00 に働いた時間 (固定残業に関係なく備考に「深夜残業」)
  * - 全日欠勤 = 出勤日 (会社の休業日でない日) に打刻も終日の休暇もない日 (打刻を使い始めた日 startDate から。パートは数えない)
  * - 休日 (会社の休業日) の打刻は休日出勤の申請の承認 (holiday_works) があるときだけ出勤に数える (キャスタイムと同じ)
@@ -56,6 +61,13 @@ export interface RateChange {
   changed?: boolean;
 }
 
+/** 固定残業制の適用の履歴 (from = 適用開始日。締めの始まりの日に有効なものを使う) */
+export interface FixedOvertimeRule {
+  from: string;
+  on: boolean;
+  hours: number;
+}
+
 export interface StaffProfile {
   category?: StaffCategory;
   /** 労務士の勤務表の No (社員番号) */
@@ -63,6 +75,8 @@ export interface StaffProfile {
   shiftId?: string;
   /** 固定残業 (時間/月)。空 = 職人・事務の既定 */
   fixedOvertimeHours?: number;
+  /** 固定残業制の適用・時間の変更の履歴 (適用開始日の順。お客様のご要望 2026-12-01「■9」) */
+  fixedHistory?: FixedOvertimeRule[];
   /** パートの時給 (変更の履歴) */
   rates?: RateChange[];
 }
@@ -103,7 +117,26 @@ export interface AllowanceRule {
   until?: string;
 }
 
+/** 固定残業の対象に含めるもの (出勤日のシフト外残業はいつも対象) */
+export interface FixedScope {
+  /** 所定休日の労働 (休日出勤の日に働いた時間の全部。含めないときは終業より後だけ) */
+  scheduledOff: boolean;
+  /** 法定休日の労働 */
+  legalOff: boolean;
+  /** 深夜 (22:00〜5:00) の残業。含めないときは固定残業に関係なく備考の「深夜残業」だけ */
+  night: boolean;
+}
+
+/** devices = 登録した打刻端末だけ / anywhere = 個人のスマートフォン・パソコンからも */
+export type StampPolicy = "devices" | "anywhere";
+
 export interface AttendanceSettings {
+  /** 打刻できる場所 (お客様のご要望 2026-12-01「■5 個人のスマートフォンからの打刻を制限」) */
+  stampPolicy: StampPolicy;
+  /** 固定残業の対象 (お客様のご要望 2026-12-01「■9」) */
+  fixedScope: FixedScope;
+  /** 締めのあとの自動化 (お客様のご要望 2026-12-01「■6」)。build = 勤務表を自動で作る / send = 確かめることがなければ自動で確定して労務士へ送る (既定オフ) */
+  auto: { build: boolean; send: boolean };
   /** 打刻を使い始めた日 (この日より前は欠勤・打刻漏れを数えない。空 = まだ使っていない) */
   startDate: string;
   shifts: ShiftDef[];
@@ -140,6 +173,9 @@ const SHIFT_STAFF: ShiftDef = { id: "staff", name: "社員", start: "08:00", end
 const SHIFT_PART: ShiftDef = { id: "part", name: "パート", start: "09:00", end: "16:00", breaks: [{ start: "10:30", end: "10:40" }, { start: "12:00", end: "13:00" }, { start: "14:30", end: "14:40" }] };
 
 export const ATTENDANCE_DEFAULTS: AttendanceSettings = {
+  stampPolicy: "devices",
+  fixedScope: { scheduledOff: false, legalOff: false, night: true },
+  auto: { build: true, send: false },
   startDate: "",
   shifts: [SHIFT_STAFF, SHIFT_PART],
   defaultShift: { staff: "staff", part: "part" },
@@ -225,6 +261,15 @@ function cleanAllowance(v: unknown, d: AllowanceRule): AllowanceRule {
   return { enabled: typeof o.enabled === "boolean" ? o.enabled : d.enabled, pay: o.pay === "salary" || o.pay === "cash" ? o.pay : d.pay, until };
 }
 
+function cleanFixedHistory(v: unknown): FixedOvertimeRule[] | undefined {
+  const list = (Array.isArray(v) ? v : [])
+    .map((x) => (x && typeof x === "object" ? (x as Record<string, unknown>) : {}))
+    .filter((x) => isDate(x.from) && typeof x.on === "boolean" && num(x.hours, 0, 200) !== undefined)
+    .map((x) => ({ from: x.from as string, on: x.on as boolean, hours: x.hours as number }))
+    .sort((a, b) => a.from.localeCompare(b.from));
+  return list.length ? list : undefined;
+}
+
 /** 設定を読む (壊れた値は既定値) */
 export function attendanceSettings(db: Pick<Database, "settings">): AttendanceSettings {
   const d = ATTENDANCE_DEFAULTS;
@@ -253,6 +298,7 @@ export function attendanceSettings(db: Pick<Database, "settings">): AttendanceSe
       employeeNo: str(p.employeeNo, 20) || undefined,
       shiftId: typeof p.shiftId === "string" && list.some((s) => s.id === p.shiftId) ? p.shiftId : undefined,
       fixedOvertimeHours: num(p.fixedOvertimeHours, 0, 200),
+      fixedHistory: cleanFixedHistory(p.fixedHistory),
       rates: rates.length ? rates : undefined,
     };
     if (Object.values(prof).some((x) => x !== undefined)) profiles[id] = prof;
@@ -277,7 +323,13 @@ export function attendanceSettings(db: Pick<Database, "settings">): AttendanceSe
     });
     if (extraStaff.length >= 50) break;
   }
+  const scope = (v.fixedScope ?? {}) as Record<string, unknown>;
+  const auto = (v.auto ?? {}) as Record<string, unknown>;
+  const bool = (x: unknown, fb: boolean) => (typeof x === "boolean" ? x : fb);
   return {
+    stampPolicy: v.stampPolicy === "anywhere" || v.stampPolicy === "devices" ? v.stampPolicy : d.stampPolicy,
+    fixedScope: { scheduledOff: bool(scope.scheduledOff, d.fixedScope.scheduledOff), legalOff: bool(scope.legalOff, d.fixedScope.legalOff), night: bool(scope.night, d.fixedScope.night) },
+    auto: { build: bool(auto.build, d.auto.build), send: bool(auto.send, d.auto.send) },
     startDate: isDate(v.startDate) ? v.startDate : "",
     shifts: list,
     defaultShift: { staff: pick(ds.staff, d.defaultShift.staff), part: pick(ds.part, d.defaultShift.part) },
@@ -327,12 +379,40 @@ export function shiftOf(s: AttendanceSettings, user: ProfileUser, clerkIds: read
   return s.shifts.find((x) => x.id === id) ?? s.shifts[0];
 }
 
-/** 固定残業 (分/月)。パート・役員は 0 */
-export function fixedOvertimeMin(s: AttendanceSettings, user: ProfileUser, clerkIds: readonly string[] = []): number {
+/** その社員のその日の勤務の決まり (変則勤務があればその時間、なければシフト) */
+export function shiftOn(db: Pick<Database, "settings">, s: AttendanceSettings, user: ProfileUser, date: string, clerkIds: readonly string[] = []): ShiftDef {
+  const sp = specialShiftOn(db, user.id, date);
+  return sp ? shiftOfSpecial(sp) : shiftOf(s, user, clerkIds);
+}
+
+export interface FixedOvertime {
+  /** 固定残業制を適用する */
+  on: boolean;
+  hours: number;
+  min: number;
+  /** 適用開始日 (履歴で決めたとき) */
+  from?: string;
+  /** history = 社員の履歴 / profile = 社員の時間 (適用開始日なし) / category = 区分の既定 / none = パート・役員 */
+  source: "history" | "profile" | "category" | "none";
+}
+
+/**
+ * 固定残業 (月)。社員ごとの履歴 (適用開始日がその日以前の一番新しいもの) → 社員の時間 → 区分の既定 (職人・事務)。パート・役員は適用しない。
+ * date = 締めの始まりの日 (21 日)。空 = いちばん新しい決まり
+ */
+export function fixedOvertimeOf(s: AttendanceSettings, user: ProfileUser, clerkIds: readonly string[] = [], date?: string): FixedOvertime {
   const c = staffCategory(s, user, clerkIds);
-  if (c === "part" || c === "officer") return 0;
-  const h = s.profiles[user.id]?.fixedOvertimeHours ?? (c === "office" ? s.fixedOvertime.office : s.fixedOvertime.craft);
-  return Math.round(h * 60);
+  if (c === "part" || c === "officer") return { on: false, hours: 0, min: 0, source: "none" };
+  const p = s.profiles[user.id];
+  const rule = [...(p?.fixedHistory ?? [])].reverse().find((r) => !date || r.from <= date);
+  if (rule) return { on: rule.on, hours: rule.hours, min: rule.on ? Math.round(rule.hours * 60) : 0, from: rule.from, source: "history" };
+  const hours = p?.fixedOvertimeHours ?? (c === "office" ? s.fixedOvertime.office : s.fixedOvertime.craft);
+  return { on: true, hours, min: Math.round(hours * 60), source: p?.fixedOvertimeHours !== undefined ? "profile" : "category" };
+}
+
+/** 固定残業 (分/月)。適用しない社員・パート・役員は 0 */
+export function fixedOvertimeMin(s: AttendanceSettings, user: ProfileUser, clerkIds: readonly string[] = [], date?: string): number {
+  return fixedOvertimeOf(s, user, clerkIds, date).min;
 }
 
 /** 勤務表の右の欄の「時給変更2025.12.21～＠1,040」(いまの時給が変更したものなら。以前の表と同じ書き方) */
@@ -413,6 +493,8 @@ export interface DayCalc {
   dayType: DayType;
   holiday?: string;
   shift: ShiftDef;
+  /** 変則勤務 (イベントなど) の日 */
+  special?: Pick<SpecialShift, "id" | "name">;
   /** 勤務すべき時間 (半日の休暇・半日の休日出勤で狭くなる) */
   window?: { start: number; end: number };
   leaves: DayLeave[];
@@ -428,6 +510,8 @@ export interface DayCalc {
   earlyMin: number;
   outsideMin: number;
   nightMin: number;
+  /** シフト外残業のうち深夜 (22:00〜5:00) の時間 */
+  outsideNightMin: number;
   /** 出勤日数に数える */
   attended: boolean;
   /** 全日欠勤 */
@@ -454,9 +538,11 @@ export interface DayContext {
 export function calcDay(
   ctx: DayContext,
   date: string,
-  input: { record?: AttendanceDay; leaves: DayLeave[]; holidayWork?: Pick<HolidayWork, "id" | "slot" | "days">; pending?: AttendanceRequest[] },
+  input: { record?: AttendanceDay; leaves: DayLeave[]; holidayWork?: Pick<HolidayWork, "id" | "slot" | "days">; pending?: AttendanceRequest[]; special?: SpecialShift },
 ): DayCalc {
-  const { s, hr, shift, today, category } = ctx;
+  const { s, hr, today, category } = ctx;
+  // 変則勤務の日は、その日の勤務時間・休憩を基準にする (お客様のご要望 2026-12-01「■10」)
+  const shift = input.special ? shiftOfSpecial(input.special) : ctx.shift;
   const dayType = dayTypeOf(ctx.db, s, date);
   const holiday = lawHolidayName(date);
   const leaves = input.leaves;
@@ -511,6 +597,7 @@ export function calcDay(
   let earlyMin = 0;
   let outsideMin = 0;
   let nightMin = 0;
+  let outsideNightMin = 0;
   let missing: DayCalc["missing"];
   let working = false;
   let attended = false;
@@ -520,14 +607,20 @@ export function calcDay(
     workedMin = Math.max(0, outMin! - inMin! - breakMin);
     const ns = toMin(s.nightStart);
     const ne = toMin(s.nightEnd);
-    nightMin = overlap(inMin!, outMin!, ns, 1440 + ne) + overlap(inMin!, outMin!, 0, ne) + overlap(inMin!, outMin!, 1440 + ns, 2880);
+    const night = (a: number, b: number) => overlap(a, b, ns, 1440 + ne) + overlap(a, b, 0, ne) + overlap(a, b, 1440 + ns, 2880);
+    nightMin = night(inMin!, outMin!);
     if (window) {
       if (!off) {
         if (inMin! > window.start) lateMin = sched(window.start, Math.min(inMin!, window.end));
         if (outMin! < window.end) earlyMin = sched(Math.max(outMin!, window.start), window.end);
       }
       outsideMin = Math.max(0, outMin! - Math.max(window.end, inMin!));
-      if (s.countEarlyStart) outsideMin += Math.max(0, Math.min(outMin!, window.start) - inMin!);
+      if (outsideMin) outsideNightMin = night(Math.max(window.end, inMin!), outMin!);
+      if (s.countEarlyStart && inMin! < window.start) {
+        const until = Math.min(outMin!, window.start);
+        outsideMin += Math.max(0, until - inMin!);
+        outsideNightMin += until > inMin! ? night(inMin!, until) : 0;
+      }
     } else if (off) {
       outsideMin = 0;
     }
@@ -561,12 +654,14 @@ export function calcDay(
     workedMin = 0;
     outsideMin = 0;
     nightMin = 0;
+    outsideNightMin = 0;
   }
   return {
     date,
     dayType,
     holiday,
     shift,
+    special: input.special ? { id: input.special.id, name: input.special.name } : undefined,
     window,
     leaves,
     fullLeave,
@@ -580,6 +675,7 @@ export function calcDay(
     earlyMin,
     outsideMin,
     nightMin,
+    outsideNightMin,
     attended,
     absent,
     missing,
@@ -632,8 +728,17 @@ export interface PeriodSummary {
   outsideMin: number;
   nightMin: number;
   workedMin: number;
+  /** 固定残業の決まり (適用する・しない / 時間 / 適用開始日) */
+  fixed: FixedOvertime;
   fixedMin: number;
-  /** 労務士へ送る残業 (シフト外残業 − 固定残業) */
+  /** 固定残業の対象の残業 (固定残業を引く前の実際の時間) */
+  targetMin: number;
+  /** 所定休日・法定休日に働いた時間 (承認された休日出勤) */
+  scheduledOffMin: number;
+  legalOffMin: number;
+  /** 変則勤務の日数 */
+  specialShiftDays: number;
+  /** 労務士へ送る残業 (固定残業の対象の残業 − 固定残業) */
   overtimeMin: number;
   paidDays: number;
   compDays: number;
@@ -660,7 +765,7 @@ export function periodSummary(db: PeriodDb, user: Pick<User, "id" | "role">, fro
   const leaves = leavesByDate(db.leaveRequests ?? [], user.id, from, to);
   const works = new Map((db.holidayWorks ?? []).filter((w) => w.userId === user.id && w.kind === "work" && w.date >= from && w.date <= to).map((w) => [w.date, w]));
   const pending = (db.attendanceRequests ?? []).filter((r) => r.userId === user.id && r.status === "pending" && r.date >= from && r.date <= to);
-  const days = datesBetween(from, to).map((d) => calcDay(ctx, d, { record: records.get(d), leaves: leaves.get(d) ?? [], holidayWork: works.get(d), pending: pending.filter((p) => p.date === d) }));
+  const days = datesBetween(from, to).map((d) => calcDay(ctx, d, { record: records.get(d), leaves: leaves.get(d) ?? [], holidayWork: works.get(d), pending: pending.filter((p) => p.date === d), special: specialShiftOn(db, user.id, d) }));
   let paidDays = 0;
   let compDays = 0;
   let specialDays = 0;
@@ -676,8 +781,20 @@ export function periodSummary(db: PeriodDb, user: Pick<User, "id" | "role">, fro
     }
   }
   const sum = (f: (d: DayCalc) => number) => days.reduce((t, d) => t + f(d), 0);
-  const fixedMin = fixedOvertimeMin(s, user, clerkIds);
+  // 固定残業は締めの始まりの日 (21 日) に有効な決まり
+  const fixed = fixedOvertimeOf(s, user, clerkIds, from);
+  const fixedMin = fixed.min;
   const outsideMin = sum((d) => d.outsideMin);
+  // 固定残業の対象: 出勤日のシフト外残業 + 休日出勤の日 (設定で含めるときは働いた時間の全部、ふつうは終業より後だけ)。深夜を含めない設定なら深夜の残業を除く
+  const countsAll = (d: DayCalc) => (d.dayType === "scheduled_off" && s.fixedScope.scheduledOff) || (d.dayType === "legal_off" && s.fixedScope.legalOff);
+  const targetOf = (d: DayCalc) => {
+    if (d.dayType !== "work" && !d.holidayWork) return 0;
+    const all = countsAll(d);
+    const base = all ? d.workedMin : d.outsideMin;
+    return Math.max(0, base - (s.fixedScope.night ? 0 : all ? d.nightMin : d.outsideNightMin));
+  };
+  const targetMin = sum(targetOf);
+  const worked = (t: DayType) => sum((d) => (d.dayType === t && d.holidayWork ? d.workedMin : 0));
   const leaveDb = db as Database;
   return {
     userId: user.id,
@@ -693,8 +810,13 @@ export function periodSummary(db: PeriodDb, user: Pick<User, "id" | "role">, fro
     outsideMin,
     nightMin: sum((d) => d.nightMin),
     workedMin: sum((d) => d.workedMin),
+    fixed,
     fixedMin,
-    overtimeMin: category === "part" || category === "officer" ? 0 : Math.max(0, outsideMin - fixedMin),
+    targetMin,
+    scheduledOffMin: worked("scheduled_off"),
+    legalOffMin: worked("legal_off"),
+    specialShiftDays: days.filter((d) => d.special && d.attended).length,
+    overtimeMin: category === "part" || category === "officer" ? 0 : Math.max(0, targetMin - fixedMin),
     paidDays,
     compDays,
     specialDays,
@@ -704,7 +826,7 @@ export function periodSummary(db: PeriodDb, user: Pick<User, "id" | "role">, fro
     pendingRequests: pending.length,
     warnings: days.reduce((t, d) => t + d.warnings.length, 0),
     paidRemaining: paidRemainingOn(leaveDb, user.id, to),
-    compRemaining: compBalance(leaveDb, user.id).remaining,
+    compRemaining: compBalance(leaveDb, user.id, today).remaining,
   };
 }
 

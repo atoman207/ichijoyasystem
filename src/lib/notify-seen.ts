@@ -22,6 +22,7 @@ const VIEW_PATHS: Record<string, (id: string) => string[]> = {
   lv: () => ["/leave?tab=approve", "/leave?tab="],
   // 勤怠: 打刻修正・休日出勤の申請 (承認する人) / 自分の打刻漏れ (勤務表・打刻の画面)
   atr: () => ["/attendance?tab=requests"],
+  atb: () => ["/attendance?tab=monthly"],
   atm: () => ["/attendance?tab=sheet", "/attendance?tab=stamp", "/attendance?tab="],
   heri: () => ["/heri"],
   // 材料発注: 未発注の材料 (一覧を開くと確認したことになる)

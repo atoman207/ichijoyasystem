@@ -19,7 +19,7 @@ export interface PdfLine { name: string; spec?: string; qty: number; unit: strin
 
 export interface QuotePdfData {
   number: string; version: number; issuedOn: string /* YYYY-MM-DD */; validUntil?: string;
-  customerName: string; honorific: "様" | "御中"; customerAddress?: string; siteAddress?: string;
+  customerName: string; honorific: "様" | "御中"; customerAddress?: string; customerPostal?: string; siteAddress?: string;
   title: string; workDetails?: string; items: PdfLine[];
   subtotal: number; discount: number; tax: number; total: number; // yen integers; tax = 10% of (subtotal - discount)
   notes?: string; staffName?: string; company: PdfCompany;
@@ -36,7 +36,7 @@ export interface QuotePdfData {
 export interface InvoicePdfData {
   number: string; issuedOn: string; dueDate?: string; /** 取引年月日 (work completion / sales date) */ transactionDate?: string;
   /** まとめ請求の締めの期間 (取引年月日の代わりに「取引期間」) */ transactionPeriod?: { from?: string; to: string };
-  customerName: string; honorific: "様" | "御中"; customerAddress?: string; siteAddress?: string;
+  customerName: string; honorific: "様" | "御中"; customerAddress?: string; customerPostal?: string; siteAddress?: string;
   title: string; orderNumber?: string; items: PdfLine[];
   subtotal: number; discount: number; tax: number; total: number; paidAmount?: number;
   notes?: string; company: PdfCompany;

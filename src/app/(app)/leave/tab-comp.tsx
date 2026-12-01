@@ -1,16 +1,16 @@
 import Link from "@/components/ui/Link";
-import { canApproveLeave, canRegisterHolidayWork } from "@/lib/auth/permissions";
+import { canApproveLeave, canExceptLeave, canRegisterHolidayWork } from "@/lib/auth/permissions";
 import { fmtDate } from "@/lib/format";
 import { LEAVE_SLOT, compBalance, daysBetweenKeys, fmtDays, md } from "@/lib/hr/leave";
 import { registerHolidayWork, requestLeave } from "@/lib/actions/leave";
 import { Button, Card, CardHeader, EmptyRow, Field, Input, Note, Select, StoreTag, Table, Td, Th, Tr } from "@/components/ui";
-import { EmployeeOptions, type Ctx } from "./parts";
+import { CompDateFields, EmployeeOptions, type Ctx } from "./parts";
 
 /** 振休の未取得一覧 (休日出勤ごと) と、休日出勤・振休の登録 */
 export function CompTab({ ctx }: { ctx: Ctx }) {
   const { db, user, today, employees } = ctx;
   const storeMap = new Map(db.stores.map((s) => [s.id, s]));
-  const balances = employees.map((u) => ({ user: u, comp: compBalance(db, u.id) }));
+  const balances = employees.map((u) => ({ user: u, comp: compBalance(db, u.id, today) }));
   const open = balances.flatMap((b) => b.comp.open.map((w) => ({ user: b.user, over: b.comp.overLimit, total: b.comp.remaining, w })));
   const over = balances.filter((b) => b.comp.overLimit);
   const registrable = employees.filter((u) => canRegisterHolidayWork(user, u));
@@ -20,7 +20,7 @@ export function CompTab({ ctx }: { ctx: Ctx }) {
     <div className="space-y-4">
       {over.length > 0 ? (
         <Note tone="warn">
-          振休のため込みが上限 ({fmtDays(ctx.settings.compLimit)}) を超えています: {over.map((b) => `${b.user.name} ${fmtDays(b.comp.remaining)}`).join("・")}。社内規定「振休ため込みは 3 日まで」のため、今月中に消化する日を決めて登録してください。
+          振休のため込みが上限 ({fmtDays(ctx.settings.compLimit)}) を超えています: {over.map((b) => `${b.user.name} ${fmtDays(b.comp.remaining)}`).join("・")}。社内規定「振休ため込みは 3 日まで」のため、振休を取る日を決めて登録してください。
         </Note>
       ) : (
         <Note>休日出勤を登録すると、ここ (振休の未取得一覧) に入ります。振休を登録すると、古い休日出勤から順に充てて一覧から外れます。振休は年度をまたいでも消えません。ため込みの上限は {fmtDays(ctx.settings.compLimit)} です。</Note>
@@ -49,7 +49,7 @@ export function CompTab({ ctx }: { ctx: Ctx }) {
                     </div>
                   </Td>
                   <Td className="text-xs tnum">
-                    {w.work.kind === "opening" ? `切り替え時点の残 (${fmtDate(w.work.date)})` : `${fmtDate(w.work.date, { weekday: true })} ${LEAVE_SLOT[w.work.slot]}`}
+                    {w.work.kind === "opening" ? `切り替え時点の残 (${fmtDate(w.work.date)})` : `${fmtDate(w.work.date, { weekday: true })} ${LEAVE_SLOT[w.work.slot]}${w.planned ? " (予定)" : ""}`}
                     {w.uses.length > 0 && <div className="text-[10px] text-ink-3">充てた振休 {w.uses.map((x) => md(x.date)).join("・")}</div>}
                   </Td>
                   <Td align="right" className="tnum font-medium">{fmtDays(w.remainingHalves / 2)}</Td>
@@ -90,7 +90,7 @@ export function CompTab({ ctx }: { ctx: Ctx }) {
                   </Select>
                 </Field>
                 <div className="grid grid-cols-2 gap-2">
-                  <Field label="出勤した日"><Input type="date" name="date" required /></Field>
+                  <Field label="休日出勤の日"><Input type="date" name="date" required /></Field>
                   <Field label="区分">
                     <Select name="slot" defaultValue="day">
                       <option value="day">終日</option>
@@ -99,6 +99,7 @@ export function CompTab({ ctx }: { ctx: Ctx }) {
                     </Select>
                   </Field>
                 </div>
+                <CompDateFields limit={ctx.settings.compLimit} require={ctx.settings.compOver === "require"} except={canExceptLeave(user)} />
                 <Field label="メモ (任意)"><Input name="note" placeholder="例: 〇〇様 施工" /></Field>
                 <Button type="submit" size="sm">休日出勤を登録</Button>
               </form>

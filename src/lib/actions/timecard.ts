@@ -9,7 +9,8 @@ import { toDateKey } from "@/lib/format";
 import { LeaveError, decideLeave } from "@/lib/hr/apply";
 import { LEAVE_SLOT } from "@/lib/hr/leave";
 import { attendanceTablesMissing } from "@/lib/hr/tables";
-import { ATTENDANCE_SETTINGS_ID, ATTENDANCE_DEFAULTS, HM_RE, STAFF_CATEGORY, attendanceSettings, shiftOf, staffNameKey, toMin, type AttendanceSettings, type ExtraStaff, type IncentivePay, type IncentivePeriod, type ShiftDef, type StaffCategory, type StaffProfile } from "@/lib/hr/timecard";
+import { currentPunchDevice } from "@/lib/hr/punch-cookie";
+import { ATTENDANCE_SETTINGS_ID, ATTENDANCE_DEFAULTS, HM_RE, STAFF_CATEGORY, attendanceSettings, fixedOvertimeOf, shiftOn, staffNameKey, toMin, type AttendanceSettings, type FixedOvertimeRule, type ExtraStaff, type IncentivePay, type IncentivePeriod, type ShiftDef, type StaffCategory, type StaffProfile } from "@/lib/hr/timecard";
 import { cancelAttendanceRequest, createAttendanceRequest, decideAttendanceRequest, requestSummary, stamp, type RequestResult } from "@/lib/hr/timecard-apply";
 import { applyBuiltMonth, buildAttendanceMonth } from "@/lib/hr/attendance-build";
 import { attendanceFileName, attendanceXlsx } from "@/lib/hr/attendance-xlsx";
@@ -59,7 +60,10 @@ export async function stampAttendance(formData: FormData) {
   if (!canStampAttendance(user)) fail(back, "打刻できないアカウントです。");
   await ready(back);
   const kind = str(formData, "kind") === "out" ? "out" : "in";
-  const r = await mutate((db) => run(back, () => stamp(db, user, kind)));
+  // 打刻は店舗の打刻端末だけ (個人のスマートフォンからの打刻を制限。お客様のご要望 2026-12-01「■5」)。登録した端末なら、ログインしている本人の打刻もできる
+  const device = await currentPunchDevice();
+  if (!device && attendanceSettings(getDb()).stampPolicy === "devices") fail(back, "打刻は店舗の打刻端末 (タブレット・店舗用携帯電話・デスクトップパソコン) で行ってください。この端末からは打刻できません。");
+  const r = await mutate((db) => run(back, () => stamp(db, user, kind, new Date(), device ? { id: device.id, name: device.name } : undefined)));
   revalidate();
   redirect(withMsg(back, r.message));
 }
@@ -79,8 +83,9 @@ function parseHm(raw: string, back: string, label: string): string | undefined {
 function resultText(db: Database, r: RequestResult): string {
   const name = db.users.find((u) => u.id === r.request.userId)?.name ?? "";
   const what = r.request.kind === "holiday_work" ? "休日出勤" : "打刻修正";
-  if (!r.approved) return `${name} さんの${what}を申請しました (${r.request.number})。承認されると勤務表に反映されます。`;
-  return `${name} さんの${what}を承認し、勤務表に反映しました${r.request.kind === "holiday_work" ? " (振休を付与し、予定表に「休日出勤」を登録)" : ""}。${r.warning ? ` ※${r.warning}` : ""}`;
+  const comp = r.request.comp ? `${Number(r.request.comp.date.slice(5, 7))}/${Number(r.request.comp.date.slice(8))} の振休${r.request.comp.date < r.request.date ? " (前取り)" : ""}` : "";
+  if (!r.approved) return `${name} さんの${what}${comp ? `と ${comp}` : ""}を申請しました (${r.request.number})。承認されると勤務表に反映されます。`;
+  return `${name} さんの${what}を承認し、勤務表に反映しました${r.request.kind === "holiday_work" ? ` (振休を付与し、予定表に「休日出勤」${comp ? `と ${comp}` : ""}を登録)` : ""}。${r.warning ? ` ※${r.warning}` : ""}`;
 }
 
 export async function requestAttendance(formData: FormData) {
@@ -91,7 +96,7 @@ export async function requestAttendance(formData: FormData) {
   const date = str(formData, "date");
   const userId = str(formData, "userId") || user.id;
   const target = getDb().users.find((u) => u.id === userId);
-  const shift = target ? shiftOf(attendanceSettings(getDb()), target, kpiSettings(getDb()).clerkUserIds) : undefined;
+  const shift = target ? shiftOn(getDb(), attendanceSettings(getDb()), target, date, kpiSettings(getDb()).clerkUserIds) : undefined;
   const changeBreaks = formData.get("changeBreaks") === "1";
   const skipBreaks = changeBreaks && shift ? shift.breaks.map((_, i) => i).filter((i) => formData.get(`skip_${i}`) === "1") : undefined;
   const slotRaw = str(formData, "slot");
@@ -104,6 +109,9 @@ export async function requestAttendance(formData: FormData) {
     skipBreaks,
     slot: (slotRaw in LEAVE_SLOT ? slotRaw : "day") as LeaveSlot,
     reason: str(formData, "reason"),
+    // 休日出勤の振休を取る日 (休日出勤より前の日 = 前取り。お客様のご要望 2026-12-01「■7」「■8」)
+    comp: kind === "holiday_work" && str(formData, "compDate") ? { date: str(formData, "compDate"), slot: (str(formData, "compSlot") in LEAVE_SLOT ? str(formData, "compSlot") : slotRaw in LEAVE_SLOT ? slotRaw : "day") as LeaveSlot } : undefined,
+    exception: str(formData, "exception") || undefined,
   };
   const today = toDateKey(new Date());
   const r = await mutate((db) => run(back, () => createAttendanceRequest(db, user, input, today)));
@@ -295,6 +303,7 @@ export async function saveAttendanceRules(formData: FormData) {
   if (!shifts.length) fail(back, "シフトを 1 つ以上残してください。");
   const startDate = str(formData, "startDate");
   if (startDate && !/^\d{4}-\d{2}-\d{2}$/.test(startDate)) fail(back, "打刻を使い始めた日を正しく入力してください。");
+  if (formData.get("auto_send") === "1" && !attendanceSettings(getDb()).sharoushi.to) fail(back, "自動で送るには、先に下の「労務士の宛先・文面」でメールアドレスを登録してください。");
   const n = (k: string, min: number, max: number, d: number) => {
     const v = Number(str(formData, k));
     return Number.isFinite(v) && str(formData, k) !== "" && v >= min && v <= max ? v : d;
@@ -310,6 +319,9 @@ export async function saveAttendanceRules(formData: FormData) {
       legalHolidayWeekday: n("legalHolidayWeekday", 0, 6, cur.legalHolidayWeekday),
       fixedOvertime: { craft: n("fixed_craft", 0, 200, ATTENDANCE_DEFAULTS.fixedOvertime.craft), office: n("fixed_office", 0, 200, ATTENDANCE_DEFAULTS.fixedOvertime.office) },
       countEarlyStart: formData.get("countEarlyStart") === "1",
+      stampPolicy: str(formData, "stampPolicy") === "anywhere" ? ("anywhere" as const) : ("devices" as const),
+      fixedScope: { scheduledOff: formData.get("scope_scheduled") === "1", legalOff: formData.get("scope_legal") === "1", night: formData.get("scope_night") === "1" },
+      auto: { build: formData.get("auto_build") === "1", send: formData.get("auto_send") === "1" },
       incentives: {
         review: { enabled: formData.get("review_enabled") === "1", yen: n("review_yen", 0, 1_000_000, 1000), period: period("review_period"), pay: pay("review_pay") },
         inspection: { enabled: formData.get("inspection_enabled") === "1", yen: n("inspection_yen", 0, 1_000_000, 500), period: period("inspection_period"), pay: pay("inspection_pay") },
@@ -320,6 +332,30 @@ export async function saveAttendanceRules(formData: FormData) {
   );
   revalidate();
   redirect(withMsg(back, "勤怠の決まりを保存しました。"));
+}
+
+/**
+ * 社員の固定残業の履歴 (お客様のご要望 2026-12-01「■9」)。フォームの fixedon_ (1 / 0)・fixed_ (時間)・fixedfrom_ (適用開始日) から。
+ * 今の決まり (区分の既定を含む) と同じなら何もしない。fixeddel_ = 消す履歴の適用開始日
+ */
+function fixedHistoryOf(cur: AttendanceSettings, db: Database, id: string, formData: FormData, back: string): FixedOvertimeRule[] | undefined {
+  const u = db.users.find((x) => x.id === id)!;
+  const del = new Set(formData.getAll(`fixeddel_${id}`).map(String));
+  let list = (cur.profiles[id]?.fixedHistory ?? []).filter((r) => !del.has(r.from));
+  if (formData.has(`fixedon_${id}`)) {
+    const on = str(formData, `fixedon_${id}`) === "1";
+    const raw = str(formData, `fixed_${id}`);
+    const hours = raw === "" ? 0 : Number(raw);
+    const from = str(formData, `fixedfrom_${id}`);
+    const latest = fixedOvertimeOf(cur, u, kpiSettings(db).clerkUserIds);
+    const changed = latest.source === "none" ? false : on !== latest.on || (on && hours !== latest.hours);
+    if (changed || (from && from !== latest.from && list.some((r) => r.from === latest.from))) {
+      if (!Number.isFinite(hours) || hours < 0 || hours > 200) fail(back, `${u.name} さんの固定残業の時間は 0〜200 にしてください。`);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(from)) fail(back, `${u.name} さんの固定残業を変えるときは、適用開始日を入れてください (締めの始まりの 21 日にすると、その月分から変わります)。`);
+      list = [...list.filter((r) => r.from !== from), { from, on, hours: on ? hours : 0 }].sort((a, b) => a.from.localeCompare(b.from));
+    }
+  }
+  return list.length ? list : undefined;
 }
 
 /** 社員ごとの区分・社員番号・シフト・固定残業・時給 (本部・管理者) */
@@ -336,8 +372,9 @@ export async function saveAttendanceProfiles(formData: FormData) {
         const cat = str(formData, `cat_${id}`);
         const rateYen = Number(str(formData, `rate_${id}`));
         const rateFrom = str(formData, `ratefrom_${id}`);
-        const fo = str(formData, `fixed_${id}`);
         const prev = cur.profiles[id] ?? {};
+        // 固定残業: 適用する・しない / 時間 / 適用開始日。今の決まりと違うときだけ履歴に足す (前の決まりは残る)
+        const fixed = fixedHistoryOf(cur, db0, id, formData, back);
         let rates = prev.rates ?? [];
         if (Number.isFinite(rateYen) && rateYen > 0 && rateYen <= 100_000) {
           const from = /^\d{4}-\d{2}-\d{2}$/.test(rateFrom) ? rateFrom : (rates.at(-1)?.from ?? toDateKey(new Date()));
@@ -347,7 +384,8 @@ export async function saveAttendanceProfiles(formData: FormData) {
           category: cat in STAFF_CATEGORY ? (cat as StaffCategory) : undefined,
           employeeNo: str(formData, `no_${id}`).slice(0, 20) || undefined,
           shiftId: cur.shifts.some((s) => s.id === str(formData, `shift_${id}`)) ? str(formData, `shift_${id}`) : undefined,
-          fixedOvertimeHours: fo !== "" && Number.isFinite(Number(fo)) && Number(fo) >= 0 && Number(fo) <= 200 ? Number(fo) : undefined,
+          fixedOvertimeHours: prev.fixedOvertimeHours,
+          fixedHistory: fixed,
           rates: rates.length ? rates : undefined,
         };
         if (Object.values(p).some((x) => x !== undefined)) profiles[id] = p;

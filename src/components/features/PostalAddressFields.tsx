@@ -13,6 +13,8 @@ export function PostalAddressFields({ defaultAddress = "", defaultPostal = "" }:
   // 手で入れた郵便番号 (登録済みの郵便番号も手で入れたものとみなす)
   const [manual, setManual] = useState(Boolean(defaultPostal.trim()));
   const [note, setNote] = useState("");
+  // 登録するときの書き方 (町名から書いた住所に市・郡を補ったもの。お客様のご要望 2026-12-01「■3」)
+  const [formal, setFormal] = useState("");
   const seq = useRef(0);
   const first = useRef(true);
 
@@ -24,17 +26,22 @@ export function PostalAddressFields({ defaultAddress = "", defaultPostal = "" }:
     const a = address.trim();
     const id = ++seq.current;
     const t = setTimeout(() => {
-      if (manual || a.length < 3) {
-        if (seq.current === id) setNote("");
+      if (a.length < 2) {
+        if (seq.current === id) {
+          setNote("");
+          setFormal("");
+        }
         return;
       }
       lookupPostal(a)
         .then((r) => {
           if (seq.current !== id) return;
-          if (r) {
+          setFormal(r?.formal ?? "");
+          if (manual) return;
+          if (r?.postalCode) {
             setPostal(r.postalCode);
             setNote(`住所から自動: 〒${r.postalCode} (${r.place})`);
-          } else {
+          } else if (a.length >= 3) {
             setNote("住所から郵便番号を決められませんでした (町名・番地まで入れてください)。分かれば手で入れてください");
           }
         })
@@ -47,7 +54,12 @@ export function PostalAddressFields({ defaultAddress = "", defaultPostal = "" }:
     <>
       <label className="block">
         <span className="label">住所</span>
-        <input name="address" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="熊本県熊本市..." className="field" autoComplete="off" />
+        <input name="address" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="合志市須屋1234-5 (熊本県内は市・郡から、県外は県名から)" className="field" autoComplete="off" />
+        {formal && (
+          <span className="mt-1 block text-[11px] text-ink-2" aria-live="polite" data-testid="address-formal">
+            「{formal}」として登録します
+          </span>
+        )}
       </label>
       <label className="block">
         <span className="label">郵便番号</span>
@@ -77,7 +89,7 @@ export function PostalAddressFields({ defaultAddress = "", defaultPostal = "" }:
               setPostal("");
               setNote("");
               lookupPostal(address.trim())
-                .then((r) => (r ? (setPostal(r.postalCode), setNote(`住所から自動: 〒${r.postalCode} (${r.place})`)) : setNote("住所から郵便番号を決められませんでした")))
+                .then((r) => (r?.postalCode ? (setPostal(r.postalCode), setNote(`住所から自動: 〒${r.postalCode} (${r.place})`)) : setNote("住所から郵便番号を決められませんでした")))
                 .catch(() => undefined);
             }}
           >

@@ -5,6 +5,7 @@ import { PLACEHOLDER_TAG, canLinkToCustomer, caseRelinkBlocker, customerReferenc
 import { caseChainOf } from "@/lib/case-store";
 import { domesticPhone } from "@/lib/ai-intake";
 import { postalForSave } from "@/lib/postal/lookup";
+import { addressForSave } from "@/lib/address-save";
 import { buildCaseMap } from "@/lib/case-group";
 import { addressParts, nameMatch } from "@/lib/customer-match";
 import { phoneDigits } from "@/lib/customer-contacts";
@@ -53,7 +54,7 @@ export function resolvePlaceholderCustomer(db: Database, user: User, f: Placehol
     if (kana) ph.kana = kana;
     const phone = clean(f.phone, 30);
     if (phone) ph.phone = domesticPhone(phone) ?? phone;
-    const address = clean(f.address, 200);
+    const address = addressForSave(db, clean(f.address, 200), { storeId: ph.storeId });
     if (address && address !== ph.address) {
       ph.postalCode = postalForSave(address, "", { address: ph.address, postalCode: ph.postalCode }) || ph.postalCode;
       ph.address = address;
@@ -115,7 +116,7 @@ export function fillPlaceholderFromFields(db: Database, user: User, ph: Customer
   if (kana && !ph.kana && nameMatch({ name: f.name, kana: f.kana }, ph)) ph.kana = kana;
   const phone = clean(f.phone, 30);
   if (phone && !ph.phone && phoneDigits(phone).length >= 9) ph.phone = domesticPhone(phone) ?? phone;
-  const address = clean(f.address, 200);
+  const address = addressForSave(db, clean(f.address, 200), { storeId: ph.storeId });
   if (address && addressParts(address).num && !addressParts(ph.address).num && (!ph.address || townMatches(ph, { addresses: [address] }))) {
     ph.postalCode = postalForSave(address, "", { address: ph.address, postalCode: ph.postalCode }) || ph.postalCode;
     ph.address = address;

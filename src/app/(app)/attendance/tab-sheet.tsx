@@ -1,17 +1,22 @@
 import Link from "@/components/ui/Link";
 import { Printer } from "lucide-react";
-import { canApproveAttendance, canRequestAttendanceFor, canViewLeaveBalanceOf } from "@/lib/auth/permissions";
+import { canApproveAttendance, canExceptLeave, canRequestAttendanceFor, canViewLeaveBalanceOf } from "@/lib/auth/permissions";
+import { noteFor } from "@/lib/hr/attendance-build";
+import { incentiveNote, monthIncentives } from "@/lib/hr/incentive-month";
 import { requestAttendance } from "@/lib/actions/timecard";
 import { fmtDays, LEAVE_SLOT, LEAVE_TYPE } from "@/lib/hr/leave";
 import { KIND_LABEL, attendancePeriod, clock, fmtHm, periodSummary, STAFF_CATEGORY, type DayCalc } from "@/lib/hr/timecard";
 import { PendingButton } from "@/components/ui/PendingButton";
-import { Badge, Card, CardHeader, Field, Input, Note, Select, Stat, buttonClass } from "@/components/ui";
+import { Badge, Card, CardHeader, Field, Input, Select, Stat, buttonClass } from "@/components/ui";
 import { DayTypeBadge, mdw, monthChoices, visibleEmployees, ymLabel, type Ctx } from "./parts";
 
 const hm = (m?: number) => (m === undefined ? "" : clock(m));
 const zero = (m: number) => (m > 0 ? fmtHm(m) : "");
 
-/** 勤務表 (キャスタイムの「勤務表」: 日ごとの打刻・休憩・勤務・遅刻・早退・シフト外残業・深夜・休暇。行の「直す」から打刻修正・休日出勤を申請) */
+/**
+ * 勤務表。いちばん上は「労務士に提出する数字」(自動集計。この数字がそのまま労務士の書式に入る)、次に「確かめること」(打刻漏れなど) だけを出し、
+ * 日ごとの表は要点だけ (くわしくに切り替えると休憩・遅刻・早退・深夜も。お客様のご要望 2026-12-01「■6 情報量が多く、必要な情報が分かりにくい」)
+ */
 export function SheetTab({ ctx }: { ctx: Ctx }) {
   const { db, user, sp, today, clerks } = ctx;
   const employees = visibleEmployees(ctx);
@@ -23,7 +28,16 @@ export function SheetTab({ ctx }: { ctx: Ctx }) {
   const balance = canViewLeaveBalanceOf(user, target);
   const canAsk = canRequestAttendanceFor(user, target) && ctx.ready;
   const settles = canApproveAttendance(user, { userId: target.id, storeId: target.storeId });
-  const back = `/attendance?tab=sheet&month=${ym}${target.id !== user.id ? `&user=${target.id}` : ""}`;
+  const full = sp.detail === "1";
+  const base = `/attendance?tab=sheet&month=${ym}${target.id !== user.id ? `&user=${target.id}` : ""}`;
+  const back = `${base}${full ? "&detail=1" : ""}`;
+  const part = sum.category === "part";
+  const officer = sum.category === "officer";
+  // 労務士の書式の備考 (振休消化・休日出勤・深夜残業・インセンティブ)。インセンティブは本人と本部・管理者だけ
+  const incentive = balance && !officer ? incentiveNote(monthIncentives(db, ym, [target], today, ctx.settings).persons.get(target.id)) : [];
+  const note = noteFor(sum, incentive);
+  const todo = sum.days.filter((d) => d.date <= today && (d.missing || d.warnings.length > 0 || d.pending.length > 0));
+  const except = canExceptLeave(user);
   const store = db.stores.find((s) => s.id === target.storeId);
   return (
     <div className="space-y-4">
@@ -63,44 +77,73 @@ export function SheetTab({ ctx }: { ctx: Ctx }) {
           title={`${target.name} · ${ymLabel(ym)}`}
           description={`${Number(from.slice(5, 7))}/${Number(from.slice(8))}〜${Number(to.slice(5, 7))}/${Number(to.slice(8))} · ${store?.shortName ?? ""} · ${STAFF_CATEGORY[sum.category].label} · シフト ${sum.shift.name} ${sum.shift.start}〜${sum.shift.end}`}
         />
-        <div className="grid grid-cols-2 gap-3 @xl:grid-cols-4 @4xl:grid-cols-8">
-          <Stat label="出勤日数" value={`${sum.attendDays}`} />
-          {sum.category !== "part" && <Stat label="欠勤" value={`${sum.absentDays}`} tone={sum.absentDays ? "warn" : undefined} />}
-          {sum.category !== "part" && <Stat label="遅刻・早退" value={fmtHm(sum.lateMin + sum.earlyMin)} />}
-          <Stat label={sum.category === "part" ? "出勤時間" : "勤務時間"} value={fmtHm(sum.workedMin)} />
-          {sum.category !== "part" && <Stat label="シフト外残業" value={fmtHm(sum.outsideMin)} sub={`固定 ${fmtHm(sum.fixedMin)} → 残業 ${fmtHm(sum.overtimeMin)}`} />}
-          {sum.nightMin > 0 && <Stat label="深夜" value={fmtHm(sum.nightMin)} />}
-          <Stat label="有給" value={fmtDays(sum.paidDays)} />
-          {sum.compDays > 0 && <Stat label="振休消化" value={fmtDays(sum.compDays)} />}
-          {sum.holidayWorkDays > 0 && <Stat label="休日出勤" value={fmtDays(sum.holidayWorkDays)} />}
-          {balance && <Stat label="有給の残り" value={fmtDays(sum.paidRemaining)} sub={`${to} 時点`} />}
-          {balance && <Stat label="振休の残り" value={fmtDays(sum.compRemaining)} />}
-        </div>
-        {(sum.missing > 0 || sum.pendingRequests > 0) && (
-          <div className="mt-3">
-            <Note tone="warn">
-              {sum.missing > 0 ? `打刻漏れが ${sum.missing} 日あります。` : ""}
-              {sum.pendingRequests > 0 ? `承認待ちの申請が ${sum.pendingRequests} 件あります。` : ""}
-              締めまでに直してください (労務士へ送る勤務表に反映されません)。
-            </Note>
+        <div className="rounded-xl border-2 border-accent/40 p-3" data-testid="sheet-form-numbers">
+          <div className="mb-2 text-xs font-semibold text-accent-ink">{officer ? "集計 (役員は労務士へ送る勤務表に載せません)" : "労務士に提出する数字 (打刻・申請から自動で集計)"}</div>
+          <div className="grid grid-cols-2 gap-3 @xl:grid-cols-3 @4xl:grid-cols-6">
+            <Stat label="出勤日数" value={`${sum.attendDays} 日`} />
+            {!part && <Stat label="欠勤" value={`${sum.absentDays} 日`} tone={sum.absentDays ? "warn" : undefined} />}
+            {!part && <Stat label="遅刻・早退" value={fmtHm(sum.lateMin + sum.earlyMin)} />}
+            {part ? <Stat label="出勤時間" value={fmtHm(sum.workedMin)} /> : <Stat label="残業" value={fmtHm(sum.overtimeMin)} sub={sum.fixed.on ? `固定残業 ${fmtHm(sum.fixedMin)} を超えた分` : officer ? undefined : "固定残業なし (全部)"} />}
+            <Stat label="有給" value={fmtDays(sum.paidDays)} />
+            <div className="col-span-2 @xl:col-span-3 @4xl:col-span-2">
+              <div className="text-xs text-ink-3">備考</div>
+              <div className="mt-0.5 whitespace-pre-line text-sm text-ink">{note ?? "-"}</div>
+            </div>
           </div>
+        </div>
+        <details className="mt-3 text-sm" open={full}>
+          <summary className="cursor-pointer text-xs text-accent">計算の内訳 (実際の残業・休日労働・深夜・残日数)</summary>
+          <div className="mt-2 grid grid-cols-2 gap-3 @xl:grid-cols-4">
+            <Stat label="勤務時間" value={fmtHm(sum.workedMin)} />
+            {!part && <Stat label="実際の残業" value={fmtHm(sum.targetMin)} sub={sum.fixed.on ? `固定残業 ${sum.fixed.hours} 時間${sum.fixed.from ? ` (${sum.fixed.from.replace(/-/g, "/")} から)` : ""}` : "固定残業制の適用なし"} />}
+            <Stat label="所定休日の労働" value={fmtHm(sum.scheduledOffMin)} />
+            <Stat label="法定休日の労働" value={fmtHm(sum.legalOffMin)} />
+            <Stat label="深夜 (22:00〜5:00)" value={fmtHm(sum.nightMin)} />
+            <Stat label="振休消化 / 休日出勤" value={`${fmtDays(sum.compDays)} / ${fmtDays(sum.holidayWorkDays)}`} />
+            {sum.specialShiftDays > 0 && <Stat label="変則勤務" value={`${sum.specialShiftDays} 日`} />}
+            {balance && <Stat label="有給の残り" value={fmtDays(sum.paidRemaining)} sub={`${to} 時点`} />}
+            {balance && <Stat label="振休の残り" value={fmtDays(sum.compRemaining)} />}
+          </div>
+        </details>
+        {todo.length > 0 ? (
+          <div className="mt-3 rounded-xl border border-warn/40 bg-warn-soft px-3 py-2 text-sm text-warn-ink" data-testid="sheet-todo">
+            <div className="font-medium">確かめること ({todo.length} 日)。締めまでに直してください</div>
+            <ul className="mt-1 space-y-0.5 text-xs">
+              {todo.slice(0, 12).map((d) => (
+                <li key={d.date}>
+                  <a href={`#d-${d.date}`} className="font-medium underline-offset-2 hover:underline">{mdw(d.date)}</a> {d.pending.map((p) => `${KIND_LABEL[p.kind]}の申請が承認待ち`).join("・")}
+                  {d.pending.length && d.warnings.length ? " / " : ""}
+                  {d.warnings.join(" / ")}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : (
+          <p className="mt-3 text-sm text-good-ink">確かめることはありません。</p>
         )}
       </Card>
 
       <Card padded={false}>
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[980px] text-left text-xs">
+        <div className="flex items-center justify-between gap-2 px-4 pt-3 text-sm">
+          <span className="font-medium text-ink">日ごとの記録</span>
+          <span className="inline-flex overflow-hidden rounded-lg border border-line text-xs">
+            <Link href={base} className={`px-3 py-1.5 ${full ? "text-ink-2 hover:bg-subtle" : "bg-accent text-white"}`}>要点</Link>
+            <Link href={`${base}&detail=1`} className={`px-3 py-1.5 ${full ? "bg-accent text-white" : "text-ink-2 hover:bg-subtle"}`}>くわしく</Link>
+          </span>
+        </div>
+        <div className="mt-2 overflow-x-auto">
+          <table className={`w-full text-left text-xs ${full ? "min-w-[980px]" : "min-w-[640px]"}`}>
             <thead className="bg-subtle text-ink-2">
               <tr>
                 <th className="px-2 py-2">日付</th>
                 <th className="px-2 py-2">出勤</th>
                 <th className="px-2 py-2">退勤</th>
-                <th className="px-2 py-2">休憩</th>
-                <th className="px-2 py-2">勤務</th>
-                <th className="px-2 py-2">遅刻</th>
-                <th className="px-2 py-2">早退</th>
-                <th className="px-2 py-2">シフト外</th>
-                <th className="px-2 py-2">深夜</th>
+                {full && <th className="px-2 py-2">休憩</th>}
+                {full && <th className="px-2 py-2">勤務</th>}
+                {full ? <th className="px-2 py-2">遅刻</th> : <th className="px-2 py-2">遅刻・早退</th>}
+                {full && <th className="px-2 py-2">早退</th>}
+                <th className="px-2 py-2">残業</th>
+                {full && <th className="px-2 py-2">深夜</th>}
                 <th className="px-2 py-2">休暇・休日出勤</th>
                 <th className="px-2 py-2">状態</th>
                 <th className="px-2 py-2" />
@@ -108,20 +151,20 @@ export function SheetTab({ ctx }: { ctx: Ctx }) {
             </thead>
             <tbody>
               {sum.days.map((d) => (
-                <DayRow key={d.date} d={d} ctx={ctx} targetId={target.id} canAsk={canAsk && d.date <= today} settles={settles} back={back} />
+                <DayRow key={d.date} d={d} ctx={ctx} targetId={target.id} canAsk={canAsk && (d.date <= today || d.dayType !== "work")} settles={settles} back={back} full={full} except={except} />
               ))}
             </tbody>
             <tfoot className="border-t-2 border-line bg-subtle font-medium">
               <tr>
                 <td className="px-2 py-2">合計</td>
-                <td className="px-2 py-2" colSpan={3}>
+                <td className="px-2 py-2" colSpan={full ? 3 : 2}>
                   出勤 {sum.attendDays} 日{sum.absentDays ? ` · 欠勤 ${sum.absentDays} 日` : ""}
                 </td>
-                <td className="px-2 py-2">{fmtHm(sum.workedMin)}</td>
-                <td className="px-2 py-2">{zero(sum.lateMin)}</td>
-                <td className="px-2 py-2">{zero(sum.earlyMin)}</td>
+                {full && <td className="px-2 py-2">{fmtHm(sum.workedMin)}</td>}
+                <td className="px-2 py-2">{zero(full ? sum.lateMin : sum.lateMin + sum.earlyMin)}</td>
+                {full && <td className="px-2 py-2">{zero(sum.earlyMin)}</td>}
                 <td className="px-2 py-2">{zero(sum.outsideMin)}</td>
-                <td className="px-2 py-2">{zero(sum.nightMin)}</td>
+                {full && <td className="px-2 py-2">{zero(sum.nightMin)}</td>}
                 <td className="px-2 py-2" colSpan={3}>
                   有給 {fmtDays(sum.paidDays)}
                   {sum.compDays ? ` · 振休 ${fmtDays(sum.compDays)}` : ""}
@@ -140,7 +183,7 @@ export function SheetTab({ ctx }: { ctx: Ctx }) {
   );
 }
 
-function DayRow({ d, ctx, targetId, canAsk, settles, back }: { d: DayCalc; ctx: Ctx; targetId: string; canAsk: boolean; settles: boolean; back: string }) {
+function DayRow({ d, ctx, targetId, canAsk, settles, back, full, except }: { d: DayCalc; ctx: Ctx; targetId: string; canAsk: boolean; settles: boolean; back: string; full: boolean; except: boolean }) {
   const off = d.dayType !== "work";
   const warn = d.missing || d.warnings.length > 0;
   const tone = d.date === ctx.today ? "bg-accent-soft/40" : off ? "bg-subtle/60" : "";
@@ -151,25 +194,28 @@ function DayRow({ d, ctx, targetId, canAsk, settles, back }: { d: DayCalc; ctx: 
   const breakText = d.breaks.filter((b) => b.counted).length ? fmtHm(d.breakMin) : d.inMin !== undefined && d.outMin !== undefined ? "0:00" : "";
   const skipped = d.breaks.filter((b) => b.skipped);
   return (
-    <tr className={`border-t border-line align-top ${tone}`}>
+    <tr id={`d-${d.date}`} className={`scroll-mt-24 border-t border-line align-top ${tone}`}>
       <td className="whitespace-nowrap px-2 py-1.5">
         <span className={off ? "text-critical-ink" : "text-ink"}>{mdw(d.date)}</span>
         {d.holiday && <div className="text-[10px] text-ink-3">{d.holiday}</div>}
         <div className="mt-0.5">
           <DayTypeBadge d={d} />
         </div>
+        {d.special && <div className="text-[10px] text-accent-ink">{d.special.name} {d.shift.start}〜{d.shift.end}</div>}
       </td>
       <td className="px-2 py-1.5 tabular-nums">{hm(d.inMin)}</td>
       <td className="px-2 py-1.5 tabular-nums">{d.outMin !== undefined && d.outMin >= 1440 ? `翌${clock(d.outMin - 1440)}` : hm(d.outMin)}</td>
-      <td className="px-2 py-1.5 tabular-nums">
-        {breakText}
-        {skipped.length > 0 && <div className="text-[10px] text-ink-3">外した休憩 {skipped.length}</div>}
-      </td>
-      <td className="px-2 py-1.5 tabular-nums">{zero(d.workedMin)}</td>
-      <td className="px-2 py-1.5 tabular-nums">{zero(d.lateMin)}</td>
-      <td className="px-2 py-1.5 tabular-nums">{zero(d.earlyMin)}</td>
+      {full && (
+        <td className="px-2 py-1.5 tabular-nums">
+          {breakText}
+          {skipped.length > 0 && <div className="text-[10px] text-ink-3">外した休憩 {skipped.length}</div>}
+        </td>
+      )}
+      {full && <td className="px-2 py-1.5 tabular-nums">{zero(d.workedMin)}</td>}
+      <td className="px-2 py-1.5 tabular-nums">{zero(full ? d.lateMin : d.lateMin + d.earlyMin)}</td>
+      {full && <td className="px-2 py-1.5 tabular-nums">{zero(d.earlyMin)}</td>}
       <td className="px-2 py-1.5 tabular-nums">{zero(d.outsideMin)}</td>
-      <td className="px-2 py-1.5 tabular-nums">{zero(d.nightMin)}</td>
+      {full && <td className="px-2 py-1.5 tabular-nums">{zero(d.nightMin)}</td>}
       <td className="px-2 py-1.5">{leaveText}</td>
       <td className="px-2 py-1.5">
         {d.absent && <Badge tone="critical" dot={false}>欠勤</Badge>}
@@ -186,14 +232,14 @@ function DayRow({ d, ctx, targetId, canAsk, settles, back }: { d: DayCalc; ctx: 
           <details className="group">
             <summary className="cursor-pointer list-none text-accent hover:underline">{off && !d.holidayWork ? "申請" : "直す"}</summary>
             <div className="mt-2 w-[20rem] max-w-[80vw] space-y-3 rounded-xl border border-line bg-panel p-3 shadow-card">
-              {!off || d.holidayWork ? <CorrectionForm d={d} targetId={targetId} back={back} settles={settles} /> : <HolidayWorkForm d={d} targetId={targetId} back={back} settles={settles} />}
+              {!off || d.holidayWork ? <CorrectionForm d={d} targetId={targetId} back={back} settles={settles} /> : <HolidayWorkForm date={d.date} targetId={targetId} back={back} settles={settles} future={d.date > ctx.today} except={except} clockIn={hm(d.inMin)} clockOut={hm(d.outMin)} />}
               {d.record?.log.length ? (
                 <div className="border-t border-line pt-2 text-[11px] text-ink-3">
                   <div className="mb-1 font-medium text-ink-2">打刻の記録</div>
                   <ul className="space-y-0.5">
                     {d.record.log.slice(-8).map((l, i) => (
                       <li key={i}>
-                        {l.at.slice(5, 16).replace("T", " ")} {l.kind === "in" ? "出勤" : l.kind === "out" ? "退勤" : l.kind === "breaks" ? "休憩" : l.kind === "clear" ? "取消" : "修正"} {l.value ?? ""}
+                        {l.at.slice(5, 16).replace("T", " ")} {l.device ? `[${l.device}] ` : ""}{l.kind === "in" ? "出勤" : l.kind === "out" ? "退勤" : l.kind === "breaks" ? "休憩" : l.kind === "clear" ? "取消" : "修正"} {l.value ?? ""}
                         {l.before ? ` (前: ${l.before})` : ""} · {ctx.db.users.find((u) => u.id === l.by)?.name ?? ""}
                         {l.note ? ` · ${l.note}` : ""}
                       </li>
@@ -247,14 +293,23 @@ function CorrectionForm({ d, targetId, back, settles }: { d: DayCalc; targetId: 
   );
 }
 
-function HolidayWorkForm({ d, targetId, back, settles }: { d: DayCalc; targetId: string; back: string; settles: boolean }) {
+/** 休日出勤の申請 (先の日付も可)。振休を取る日も一緒に決められる (休日出勤より前の日 = 振休の前取り。お客様のご要望 2026-12-01「■7」「■8」) */
+export function HolidayWorkForm({ date, targetId, back, settles, future, except, clockIn, clockOut }: { date?: string; targetId: string; back: string; settles: boolean; future?: boolean; except: boolean; clockIn?: string; clockOut?: string }) {
   return (
     <form action={requestAttendance} className="space-y-2">
       <input type="hidden" name="kind" value="holiday_work" />
       <input type="hidden" name="userId" value={targetId} />
-      <input type="hidden" name="date" value={d.date} />
       <input type="hidden" name="returnTo" value={back} />
-      <div className="text-xs font-medium text-ink">休日出勤 {mdw(d.date)} (承認で振休が付きます)</div>
+      {date ? (
+        <>
+          <input type="hidden" name="date" value={date} />
+          <div className="text-xs font-medium text-ink">休日出勤 {mdw(date)} (承認で振休が付きます)</div>
+        </>
+      ) : (
+        <Field label="休日出勤する日 (会社の休業日)" required>
+          <Input type="date" name="date" required />
+        </Field>
+      )}
       <Field label="区分">
         <Select name="slot" defaultValue="day">
           <option value="day">終日 (振休 1 日)</option>
@@ -263,13 +318,31 @@ function HolidayWorkForm({ d, targetId, back, settles }: { d: DayCalc; targetId:
         </Select>
       </Field>
       <div className="grid grid-cols-2 gap-2">
-        <Field label="出勤" hint="打刻があれば空で可">
-          <Input name="clockIn" defaultValue={hm(d.inMin)} placeholder="08:00" inputMode="numeric" />
+        <Field label={future || !date ? "出勤の予定" : "出勤"} hint={future || !date ? "空で可 (打刻は当日)" : "打刻があれば空で可"}>
+          <Input name="clockIn" defaultValue={clockIn} placeholder="08:00" inputMode="numeric" />
         </Field>
-        <Field label="退勤">
-          <Input name="clockOut" defaultValue={hm(d.outMin)} placeholder="17:00" inputMode="numeric" />
+        <Field label={future || !date ? "退勤の予定" : "退勤"}>
+          <Input name="clockOut" defaultValue={clockOut} placeholder="17:20" inputMode="numeric" />
         </Field>
       </div>
+      <div className="grid grid-cols-2 gap-2">
+        <Field label="振休を取る日" hint="休日出勤より前の日 = 前取り。残りが上限を超えるときは必須">
+          <Input type="date" name="compDate" />
+        </Field>
+        <Field label="振休の区分">
+          <Select name="compSlot" defaultValue="">
+            <option value="">休日出勤と同じ</option>
+            <option value="day">終日</option>
+            <option value="am">午前</option>
+            <option value="pm">午後</option>
+          </Select>
+        </Field>
+      </div>
+      {except && (
+        <Field label="例外として認める理由 (管理者)" hint="上限を超えて、取る日を決めずに登録するときだけ">
+          <Input name="exception" />
+        </Field>
+      )}
       <Field label="理由" required>
         <Input name="reason" required placeholder="例: 現場の納品のため" />
       </Field>

@@ -1,12 +1,15 @@
-import { canManageAttendanceRules } from "@/lib/auth/permissions";
+import { canManageAttendanceRules, canManagePunchDevices } from "@/lib/auth/permissions";
+import { createPunchCode, registerCurrentDevice, updatePunchDevice } from "@/lib/actions/punch";
+import { activePunchCodes, punchDevices } from "@/lib/hr/devices";
+import { fmtDateTime } from "@/lib/format";
 import { saveAttendanceProfiles, saveAttendanceRules, saveExtraStaff, saveSharoushi } from "@/lib/actions/timecard";
-import { attendanceEmployees, fixedOvertimeMin, hourlyRateOn, shiftOf, staffCategory, STAFF_CATEGORIES, STAFF_CATEGORY, WEEKDAY_JA } from "@/lib/hr/timecard";
+import { attendanceEmployees, fixedOvertimeOf, hourlyRateOn, shiftOf, staffCategory, STAFF_CATEGORIES, STAFF_CATEGORY, WEEKDAY_JA } from "@/lib/hr/timecard";
 import { PendingButton } from "@/components/ui/PendingButton";
-import { Card, CardHeader, Field, Input, Note, Select, Textarea, buttonClass } from "@/components/ui";
+import { Badge, Card, CardHeader, Field, Input, Note, Select, Textarea, buttonClass } from "@/components/ui";
 import { documentSettings } from "@/lib/doc-settings";
 import type { Ctx } from "./parts";
 
-/** 勤怠の設定: 決まり (管理者) / 社員ごと (区分・社員番号・シフト・固定残業・時給。本部・管理者) / 勤務表にだけ載せる社員 (アカウントなし) / 労務士の宛先と文面 (本部・管理者) */
+/** 勤怠の設定: 打刻端末 (本部・管理者) / 決まり (管理者) / 社員ごと (区分・社員番号・シフト・固定残業・時給。本部・管理者) / 勤務表にだけ載せる社員 (アカウントなし) / 労務士の宛先と文面 (本部・管理者) */
 export function SetupTab({ ctx }: { ctx: Ctx }) {
   const { db, user, today, settings: s, clerks } = ctx;
   const rules = canManageAttendanceRules(user);
@@ -16,6 +19,7 @@ export function SetupTab({ ctx }: { ctx: Ctx }) {
   const shiftRows = [...s.shifts, { id: "", name: "", start: "", end: "", breaks: [] }];
   return (
     <div className="space-y-4">
+      {canManagePunchDevices(user) && <DevicesCard ctx={ctx} />}
       <Card>
         <CardHeader title="決まり" description={rules ? "シフト (始業・終業・休憩)・法定休日・固定残業・インセンティブの単価。変えた日から勤務表の計算が変わります (作った勤務表は作り直すと反映)" : "管理者が変更します"} />
         <form action={saveAttendanceRules} className="space-y-4">
@@ -37,12 +41,46 @@ export function SetupTab({ ctx }: { ctx: Ctx }) {
               <label className="flex items-center gap-2 self-end text-sm text-ink-2">
                 <input type="checkbox" name="countEarlyStart" value="1" defaultChecked={s.countEarlyStart} /> 始業より前の時間もシフト外残業に数える
               </label>
-              <Field label="固定残業 (職人・時間/月)">
+              <Field label="打刻できる場所" hint="「打刻端末だけ」なら、個人のスマートフォン・パソコンからは打刻できません">
+                <Select name="stampPolicy" defaultValue={s.stampPolicy}>
+                  <option value="devices">店舗の打刻端末だけ</option>
+                  <option value="anywhere">どこからでも (個人の端末からも)</option>
+                </Select>
+              </Field>
+              <Field label="固定残業 (職人・時間/月)" hint="社員ごとの設定がない人の既定">
                 <Input name="fixed_craft" inputMode="numeric" defaultValue={s.fixedOvertime.craft} />
               </Field>
               <Field label="固定残業 (事務・時間/月)">
                 <Input name="fixed_office" inputMode="numeric" defaultValue={s.fixedOvertime.office} />
               </Field>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 @3xl:grid-cols-2">
+              <fieldset className="space-y-1.5 rounded-lg border border-line p-3 text-sm text-ink-2">
+                <legend className="px-1 text-sm font-medium text-ink">固定残業の対象に含めるもの</legend>
+                <p className="text-xs text-ink-3">出勤日の終業より後の残業は、いつも対象です。実際の時間は、対象かどうかに関係なくすべて記録に残ります</p>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" name="scope_scheduled" value="1" defaultChecked={s.fixedScope.scheduledOff} /> 所定休日の労働 (休日出勤の日に働いた時間の全部)
+                </label>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" name="scope_legal" value="1" defaultChecked={s.fixedScope.legalOff} /> 法定休日の労働 (休日出勤の日に働いた時間の全部)
+                </label>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" name="scope_night" value="1" defaultChecked={s.fixedScope.night} /> 深夜 (22:00〜5:00) の残業 (外すと備考の「深夜残業」だけに出します)
+                </label>
+                <p className="text-xs text-ink-3">休日の労働を含めないときも、休日出勤の日の終業より後の残業は対象に数えます (休日出勤の時間内の分は振休で取ります)</p>
+              </fieldset>
+              <fieldset className="space-y-1.5 rounded-lg border border-line p-3 text-sm text-ink-2">
+                <legend className="px-1 text-sm font-medium text-ink">締めのあとの自動化</legend>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" name="auto_build" value="1" defaultChecked={s.auto.build} /> 締めの翌日 (21 日) に、労務士へ送る勤務表を自動で作る
+                </label>
+                <label className="flex items-start gap-2">
+                  <input type="checkbox" name="auto_send" value="1" defaultChecked={s.auto.send} className="mt-1" />
+                  <span>確かめること (打刻漏れ・承認待ちなど) が 1 件もなければ、自動で確定して労務士へメールで送る</span>
+                </label>
+                <p className="text-xs text-ink-3">自動で作った勤務表は、手で直すまで毎日作り直します。確かめることがあるときは送らずに、本部・管理者にお知らせします</p>
+              </fieldset>
             </div>
 
             <div>
@@ -170,19 +208,21 @@ export function SetupTab({ ctx }: { ctx: Ctx }) {
 
       <Card padded={false}>
         <div className="p-4 pb-0">
-          <CardHeader title="社員ごと" description="区分 (役員は労務士の勤務表に出しません)・労務士の勤務表の No・シフト・固定残業 (空 = 区分の既定)・パートの時給 (変更日から)" />
+          <CardHeader title="社員ごと" description="区分 (役員は労務士の勤務表に出しません)・労務士の勤務表の No・シフト・固定残業制 (適用する・しない / 時間 / 適用開始日)・パートの時給 (変更日から)。固定残業は、締めの始まりの日 (21 日) に有効な決まりをその月分に使います" />
         </div>
         <form action={saveAttendanceProfiles}>
           <input type="hidden" name="returnTo" value={back} />
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[900px] text-left text-xs">
+            <table className="w-full min-w-[1080px] text-left text-xs">
               <thead className="bg-subtle text-ink-2">
                 <tr>
                   <th className="px-2 py-2">社員</th>
                   <th className="px-2 py-2">区分</th>
                   <th className="px-2 py-2">No</th>
                   <th className="px-2 py-2">シフト</th>
-                  <th className="px-2 py-2">固定残業 (時間)</th>
+                  <th className="px-2 py-2">固定残業制</th>
+                  <th className="px-2 py-2">時間 / 月</th>
+                  <th className="px-2 py-2">変更の適用開始日</th>
                   <th className="px-2 py-2">時給 (パート)</th>
                   <th className="px-2 py-2">時給の変更日</th>
                 </tr>
@@ -222,9 +262,44 @@ export function SetupTab({ ctx }: { ctx: Ctx }) {
                           ))}
                         </Select>
                       </td>
-                      <td className="px-2 py-1.5">
-                        <Input name={`fixed_${u.id}`} defaultValue={p.fixedOvertimeHours ?? ""} placeholder={String(fixedOvertimeMin(s, u, clerks) / 60)} className="w-16" inputMode="numeric" aria-label={`${u.name} 固定残業`} />
-                      </td>
+                      {(() => {
+                        const f = fixedOvertimeOf(s, u, clerks);
+                        if (f.source === "none")
+                          return (
+                            <td className="px-2 py-1.5 text-ink-3" colSpan={3}>
+                              {cat === "part" ? "パート (適用なし)" : "役員 (適用なし)"}
+                            </td>
+                          );
+                        return (
+                          <>
+                            <td className="px-2 py-1.5">
+                              <Select name={`fixedon_${u.id}`} defaultValue={f.on ? "1" : "0"} aria-label={`${u.name} 固定残業制`}>
+                                <option value="1">適用する</option>
+                                <option value="0">適用しない</option>
+                              </Select>
+                            </td>
+                            <td className="px-2 py-1.5">
+                              <Input name={`fixed_${u.id}`} defaultValue={f.on ? f.hours : ""} placeholder="0" className="w-16" inputMode="decimal" aria-label={`${u.name} 固定残業の時間`} />
+                            </td>
+                            <td className="px-2 py-1.5">
+                              <Input type="date" name={`fixedfrom_${u.id}`} defaultValue={f.from ?? ""} aria-label={`${u.name} 固定残業の適用開始日`} />
+                              {(p.fixedHistory ?? []).length > 0 && (
+                                <ul className="mt-1 space-y-0.5 text-[10px] text-ink-3">
+                                  {p.fixedHistory!.map((r) => (
+                                    <li key={r.from} className="flex items-center gap-1">
+                                      {r.from.replace(/-/g, "/")}〜 {r.on ? `${r.hours} 時間` : "適用なし"}
+                                      <label className="ml-1 inline-flex items-center gap-0.5 text-critical-ink">
+                                        <input type="checkbox" name={`fixeddel_${u.id}`} value={r.from} /> 消す
+                                      </label>
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                              {f.source === "category" && <div className="mt-0.5 text-[10px] text-ink-3">区分の既定</div>}
+                            </td>
+                          </>
+                        );
+                      })()}
                       <td className="px-2 py-1.5">
                         <Input name={`rate_${u.id}`} defaultValue={rate?.yen ?? ""} className="w-20" inputMode="numeric" aria-label={`${u.name} 時給`} />
                         {(p.rates?.length ?? 0) > 1 && <div className="text-[10px] text-ink-3">{p.rates!.map((r) => `${r.from}〜 ${r.yen}`).join(" / ")}</div>}
@@ -338,5 +413,88 @@ export function SetupTab({ ctx }: { ctx: Ctx }) {
         {!s.sharoushi.to && <div className="mt-3"><Note tone="warn">送り先がまだ設定されていません。</Note></div>}
       </Card>
     </div>
+  );
+}
+
+/** 店舗の打刻端末 (登録・名前・登録を外す。お客様のご要望 2026-12-01「■5」)。src/lib/hr/devices.ts */
+function DevicesCard({ ctx }: { ctx: Ctx }) {
+  const { db, device } = ctx;
+  const devices = punchDevices(db);
+  const codes = activePunchCodes(db);
+  const back = "/attendance?tab=setup#devices";
+  const nameOf = (id: string) => db.users.find((u) => u.id === id)?.name ?? "-";
+  const storeOptions = db.stores.map((st) => (
+    <option key={st.id} value={st.id}>
+      {st.name}
+    </option>
+  ));
+  const stats = { live: devices.filter((d) => !d.revokedAt), gone: devices.filter((d) => d.revokedAt) };
+  return (
+    <Card id="devices">
+      <CardHeader title={`打刻端末 (${stats.live.length})`} description="打刻できる店舗の端末 (事務所のタブレット・店舗用携帯電話・デスクトップパソコン)。登録した端末では、ログインせずに全社員が名前を押して打刻できます (どの店舗の端末でも)" />
+      {codes.length > 0 && (
+        <div className="mb-3 space-y-1 rounded-xl border-2 border-accent/40 bg-accent-soft/30 p-3">
+          {codes.map((c) => (
+            <p key={c.code} className="text-sm text-ink">
+              {c.name} の登録番号 <span className="text-xl font-semibold tracking-widest tabular-nums" data-testid="punch-code">{c.code.slice(0, 4)}-{c.code.slice(4)}</span>
+              <span className="ml-2 text-xs text-ink-3">{fmtDateTime(c.expiresAt)} まで・1 回だけ</span>
+            </p>
+          ))}
+          <p className="text-xs text-ink-2">登録する端末のブラウザーで <span className="font-medium">ichijoya-system.jp/punch</span> を開き、この番号を入れてください。登録できたら、その画面をブックマークかホーム画面に置くと便利です。</p>
+        </div>
+      )}
+      <div className="grid grid-cols-1 gap-3 @3xl:grid-cols-2">
+        <form action={createPunchCode} className="space-y-2 rounded-lg border border-line p-3">
+          <input type="hidden" name="returnTo" value={back} />
+          <div className="text-sm font-medium text-ink">端末を登録する (登録番号を出す)</div>
+          <div className="grid grid-cols-1 gap-2 @xl:grid-cols-2">
+            <Field label="端末の名前"><Input name="name" required placeholder="合志店 事務所のタブレット" /></Field>
+            <Field label="置いてある店舗"><Select name="storeId" required>{storeOptions}</Select></Field>
+          </div>
+          <PendingButton type="submit" className={buttonClass("primary", "sm")}>登録番号を出す</PendingButton>
+        </form>
+        <div className="rounded-lg border border-line p-3">
+          <div className="text-sm font-medium text-ink">今お使いの端末</div>
+          {device ? (
+            <p className="mt-1 text-sm text-ink-2">
+              この端末は「{device.name}」として登録されています。<a href="/punch" className="text-accent hover:underline">打刻端末の画面を開く</a>
+            </p>
+          ) : (
+            <form action={registerCurrentDevice} className="mt-1 space-y-2">
+              <input type="hidden" name="returnTo" value={back} />
+              <div className="grid grid-cols-1 gap-2 @xl:grid-cols-2">
+                <Field label="端末の名前"><Input name="name" required placeholder="中央店 デスクトップ" /></Field>
+                <Field label="置いてある店舗"><Select name="storeId" required>{storeOptions}</Select></Field>
+              </div>
+              <PendingButton type="submit" className={buttonClass("secondary", "sm")}>この端末を打刻端末にする</PendingButton>
+              <p className="text-xs text-ink-3">個人のスマートフォン・パソコンは登録しないでください。</p>
+            </form>
+          )}
+        </div>
+      </div>
+      {stats.live.length === 0 ? (
+        <div className="mt-3"><Note tone="warn">打刻端末がまだありません。{ctx.settings.stampPolicy === "devices" ? "登録するまで、だれも打刻できません。" : ""}</Note></div>
+      ) : (
+        <ul className="mt-3 divide-y divide-line text-sm">
+          {stats.live.map((d) => (
+            <li key={d.id} className="flex flex-wrap items-center gap-2 py-2">
+              <form action={updatePunchDevice} className="flex flex-wrap items-center gap-2">
+                <input type="hidden" name="id" value={d.id} />
+                <input type="hidden" name="returnTo" value={back} />
+                <Input name="name" defaultValue={d.name} className="w-56" aria-label="端末の名前" />
+                <Select name="storeId" defaultValue={d.storeId} aria-label="店舗">{storeOptions}</Select>
+                <PendingButton type="submit" name="op" value="save" className={buttonClass("ghost", "sm")}>名前を保存</PendingButton>
+                <PendingButton type="submit" name="op" value="revoke" className={buttonClass("danger", "sm")}>登録を外す</PendingButton>
+              </form>
+              <span className="text-xs text-ink-3">
+                登録 {fmtDateTime(d.createdAt)} ({nameOf(d.createdBy)}) · {d.lastUsedAt ? `最後の打刻 ${fmtDateTime(d.lastUsedAt)}` : "まだ打刻はありません"}
+              </span>
+              {device?.id === d.id && <Badge tone="good" dot={false}>この端末</Badge>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {stats.gone.length > 0 && <p className="mt-2 text-xs text-ink-3">登録を外した端末: {stats.gone.map((d) => `${d.name} (${fmtDateTime(d.revokedAt!)})`).join("・")}</p>}
+    </Card>
   );
 }

@@ -70,7 +70,7 @@ export function YearTab({ ctx }: { ctx: Ctx }) {
         <tbody>
           {rows.length === 0 && <EmptyRow colSpan={7}>社員がいません</EmptyRow>}
           {rows.map((r) => {
-            const comp = compBalance(db, r.user.id);
+            const comp = compBalance(db, r.user.id, ctx.today);
             return (
               <Tr key={r.user.id}>
                 <Td>

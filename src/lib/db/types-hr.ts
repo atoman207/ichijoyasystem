@@ -47,6 +47,10 @@ export interface LeaveRequest {
   cancelledBy?: string;
   cancelledAt?: string;
   cancelReason?: string;
+  /** 例外として登録した理由 (当日・事後の有給を管理者が認めたとき。お客様のご要望 2026-12-01「■8」) */
+  exception?: string;
+  /** import = ほかの勤怠システム (キャスタイム) で承認済みの休暇の取込 */
+  source?: string;
   updatedAt: string;
 }
 
@@ -171,6 +175,16 @@ export interface AttendanceLineCalc {
   lateMin: number;
   earlyMin: number;
   workedMin: number;
+  /** 固定残業の対象にした残業 (分。固定残業を引く前) */
+  targetMin?: number;
+  /** 固定残業制の適用 (false = 適用しない。適用を始めた日) */
+  fixedOn?: boolean;
+  fixedFrom?: string;
+  /** 所定休日・法定休日に働いた時間 (分。休日出勤) */
+  scheduledOffMin?: number;
+  legalOffMin?: number;
+  /** 変則勤務 (イベントなど) の日数 */
+  specialShiftDays?: number;
   holidayWorkDays: number;
   compUsedDays: number;
   specialDays: number;
@@ -199,8 +213,11 @@ export interface AttendanceLogEntry {
   /** 直す前の値 */
   before?: string;
   by: string;
-  /** stamp = 本人の打刻 / request = 申請の承認 / admin = 承認できる人が直接 */
-  via: "stamp" | "request" | "admin";
+  /** stamp = 本人の打刻 / device = 店舗の打刻端末 / request = 申請の承認 / admin = 承認できる人が直接 */
+  via: "stamp" | "device" | "request" | "admin";
+  /** 打刻した端末 (打刻端末の ID と名前。お客様のご要望 2026-12-01「■5」) */
+  deviceId?: string;
+  device?: string;
   requestId?: string;
   note?: string;
 }
@@ -256,6 +273,13 @@ export interface AttendanceRequest {
   /** 承認で登録した休日出勤 (holiday_works) と予定 */
   holidayWorkId?: string;
   eventId?: string;
+  /**
+   * 休日出勤の振休を取る日 (お客様のご要望 2026-12-01「■7 振休の前取り」「■8 4 日目以降は取得日の設定」)。承認すると振休も承認済みになる。
+   * 休日出勤より前の日 = 振休の前取り。leaveId = 承認で登録した振休
+   */
+  comp?: { date: string; slot: LeaveSlot; leaveId?: string };
+  /** 例外として登録した理由 (振休の残りの上限を超えるときに管理者が認めた) */
+  exception?: string;
   /** 申請したときの打刻 (承認の画面で前後を比べる) */
   previous?: { clockIn?: string; clockOut?: string; skipBreaks?: number[] };
   cancelledBy?: string;

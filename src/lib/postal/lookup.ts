@@ -1,5 +1,6 @@
 import data from "./kyushu.json";
 import { cleanAddressText } from "@/lib/maps/address";
+import { isBareName, isNearCity } from "./formal";
 
 /**
  * 住所 → 郵便番号 (お客様のご要望 2026-11-24「① 郵便番号の自動設定」)
@@ -106,8 +107,12 @@ export function postalFromAddress(address: string | undefined | null, opts: { pr
     cands = cityCandidates(pref, t, pref === DEFAULT_PREF);
     if (cands.length) break;
   }
-  // 市区町村が書かれていない (「須屋1-1」): 熊本県の町域から探す
-  if (!cands.length && (!written || written === DEFAULT_PREF)) cands = Object.keys(PREFS[DEFAULT_PREF] ?? {}).map((city) => ({ pref: DEFAULT_PREF, city, rest: t, inferred: true }));
+  // 市区町村が書かれていない (「須屋1-1」): 熊本県のうち店舗の近くの市町村の町域から探す。
+  // 市町村の短い呼び名だけ (「植木」「大津」「清水」) は町名とみない (湯前町植木・美里町清水 のような遠くの同じ町名の郵便番号を入れてしまうため。2026-12-01)
+  if (!cands.length && (!written || written === DEFAULT_PREF)) {
+    if (isBareName(t)) return { ok: false, reason: "ambiguous" };
+    cands = Object.keys(PREFS[DEFAULT_PREF] ?? {}).filter((city) => isNearCity(DEFAULT_PREF, city)).map((city) => ({ pref: DEFAULT_PREF, city, rest: t, inferred: true }));
+  }
   const hits = cands.flatMap((c) => townsOf(c).map((h) => ({ ...h, c })));
   if (!hits.length) return { ok: false, reason: "not_found" };
   const longest = Math.max(...hits.map((h) => h.len));

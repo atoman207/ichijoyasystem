@@ -213,7 +213,7 @@ section("3. 媒体・担当店舗・担当者は 1 回だけ (紐付け・保存
   // 施工現場の住所の担当エリア (住所から自動。storeAuto = 1)
   r = await act(koshiStaff, () => RA.registerReception(form({ id, intent: "inquiry", caseId: "new", summary: "網戸の張替え", media: "web", storeId: "koshi", storeAuto: "1", siteAddress: "熊本県テスト市みほん町5-5", confirmedUncertain: "on" })));
   const inq = db().inquiries.find((i) => i.sourceRef === `reception:${id}`);
-  eq([r.err, inq?.storeId, inq?.siteAddress], [null, otherStore.id, "熊本県テスト市みほん町5-5"], `担当店舗は施工現場の住所の担当エリア (${r.msg ?? r.err})`);
+  eq([r.err, inq?.storeId, inq?.siteAddress], [null, otherStore.id, "テスト市みほん町5-5"], `担当店舗は施工現場の住所の担当エリア (${r.msg ?? r.err})`);
 }
 {
   // 手で選んだ店舗は住所で決め直さない
@@ -308,7 +308,7 @@ section("5. 手入力の問い合わせ (createInquiry)");
   eq([r.err, p1.summary, c1?.name, c1?.phone, c1?.address, p1.contactName], [null, "電話番号だけ分かる", "お名前未確認", "090-8303-7771", "", "お名前未確認"], `電話番号だけ: お名前は「お名前未確認」で顧客も登録 (${r.msg ?? r.err})`);
   ok(c1?.notes?.includes("未入力: お名前・住所"), "顧客のメモに未入力の項目");
   r = await act(koshiStaff, () => IA.createInquiry(form({ address: "熊本県テスト市ためし町8-8", caseId: "new", channel: "phone", media: "web", summary: "住所だけ分かる", category: "tatami", storeId: "koshi" })));
-  ok(!r.err && db().customers.find((c) => c.id === db().inquiries.at(-1).customerId)?.address === "熊本県テスト市ためし町8-8", `住所だけでも登録できる (${r.msg ?? r.err})`);
+  ok(!r.err && db().customers.find((c) => c.id === db().inquiries.at(-1).customerId)?.address === "テスト市ためし町8-8", `住所だけでも登録できる (${r.msg ?? r.err})`);
   const count0 = db().inquiries.length;
   r = await act(koshiStaff, () => IA.createInquiry(form({ caseId: "new", channel: "phone", media: "web", summary: "何も分からない", category: "tatami", storeId: "koshi" })));
   ok(r.err?.includes("1 つ以上") && db().inquiries.length === count0, "お名前・住所・電話番号のどれもなければ登録しない");
@@ -321,7 +321,7 @@ section("5. 手入力の問い合わせ (createInquiry)");
   const ap0 = db().approvals.length;
   r = await act(koshiStaff, () => CA.updateCustomer(c1.id, editForm({ name: "追記 花子", address: "熊本県テスト市ためし町9-9" })));
   const c1b = db().customers.find((c) => c.id === c1.id);
-  eq([c1b.name, c1b.address, db().approvals.length], ["追記 花子", "熊本県テスト市ためし町9-9", ap0], `お名前未確認 → お名前・空の住所に入れるのは承認なしで反映 (${r.msg ?? r.err})`);
+  eq([c1b.name, c1b.address, db().approvals.length], ["追記 花子", "テスト市ためし町9-9", ap0], `お名前未確認 → お名前・空の住所に入れるのは承認なしで反映 (${r.msg ?? r.err})`);
   r = await act(koshiStaff, () => CA.updateCustomer(c1.id, editForm({ name: "追記 花子", address: "熊本県テスト市ためし町9-9", phone: "090-8303-7772" })));
   const c1c = db().customers.find((c) => c.id === c1.id);
   ok(c1c.phone === "090-8303-7771" && db().approvals.some((a) => a.type === "customer_change" && a.targetId === c1.id && a.status === "pending"), `入っている電話番号の変更は承認の申請 (${r.msg ?? r.err})`);

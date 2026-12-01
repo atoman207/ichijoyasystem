@@ -361,7 +361,7 @@ aiOn();
   // 新しいお客様: 「新規顧客として登録」でその場で顧客を保存してから、問い合わせを登録する (お客様のご要望 2026-11-25)
   const nc = await act(koshiStaff, () => actions.registerReception(form({ id, quick: "new", channel: "event", customerName: "写真 花子", phone: "090-8199-0001", address: "熊本県合志市幾久富 1-2", summary: "網戸4枚の張替え", category: "網戸", confirmedUncertain: "on" })));
   const ncId = R.receptionMetaOf(db().documents.find((d) => d.id === id)).customerId;
-  ok(!nc.err && ncId && db().customers.find((c) => c.id === ncId)?.address === "熊本県合志市幾久富 1-2", `新規顧客として登録 (住所・電話を顧客に) (${nc.msg ?? nc.err})`);
+  ok(!nc.err && ncId && db().customers.find((c) => c.id === ncId)?.address === "合志市幾久富 1-2", `新規顧客として登録 (住所・電話を顧客に。住所は市から = お客様のご要望 2026-12-01) (${nc.msg ?? nc.err})`);
   const reg = await act(koshiStaff, () => actions.registerReception(form({ id, intent: "inquiry", channel: "event", customerName: "写真 花子", phone: "090-8199-0001", address: "熊本県合志市幾久富 1-2", summary: "網戸4枚の張替え", category: "網戸", media: "event", confirmedUncertain: "on" })));
   const inq = db().inquiries.find((i) => i.id === reg.path?.split("/").pop());
   ok(inq && inq.customerId === ncId && inq.contactName === "写真 花子" && inq.channel === "event", "新しいお客様の問い合わせとして登録 (お客様の履歴に残る)");

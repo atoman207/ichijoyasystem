@@ -1,6 +1,8 @@
 import Link from "@/components/ui/Link";
 import { LogIn, LogOut, TriangleAlert } from "lucide-react";
-import { canViewLeaveBalanceOf } from "@/lib/auth/permissions";
+import { canManagePunchDevices, canViewLeaveBalanceOf } from "@/lib/auth/permissions";
+import { specialShiftOn } from "@/lib/hr/special-shift";
+import { activePunchDevices } from "@/lib/hr/devices";
 import { stampAttendance } from "@/lib/actions/timecard";
 import { fmtDays, hrSettings, LEAVE_SLOT, LEAVE_TYPE } from "@/lib/hr/leave";
 import { attendanceMonthOf, attendancePeriod, attentionDays, calcDay, clock, dayRecordId, fmtHm, leavesByDate, periodSummary, shiftOf, staffCategory, STAFF_CATEGORY, DAY_TYPE } from "@/lib/hr/timecard";
@@ -22,7 +24,11 @@ export function StampTab({ ctx }: { ctx: Ctx }) {
   const hr = hrSettings(db);
   const leaves = leavesByDate(db.leaveRequests, user.id, today, today).get(today) ?? [];
   const hw = db.holidayWorks.find((w) => w.userId === user.id && w.kind === "work" && w.date === today);
-  const d = calcDay({ db, s, hr, category, shift, today }, today, { record: rec, leaves, holidayWork: hw });
+  const special = specialShiftOn(db, user.id, today);
+  const d = calcDay({ db, s, hr, category, shift, today }, today, { record: rec, leaves, holidayWork: hw, special });
+  // 打刻は店舗の打刻端末だけ (お客様のご要望 2026-12-01「■5」)。登録した端末では本人の打刻もできる
+  const canPunchHere = Boolean(ctx.device) || s.stampPolicy === "anywhere";
+  const devices = activePunchDevices(db);
   const ym = attendanceMonthOf(db, today);
   const { from, to } = attendancePeriod(db, ym);
   const sum = periodSummary(db, user, from, to < today ? to : today, today, clerks);
@@ -36,8 +42,8 @@ export function StampTab({ ctx }: { ctx: Ctx }) {
         <div className="flex flex-col items-center gap-4 py-2">
           <LiveClock />
           <p className="text-sm text-ink-2">
-            {user.name} · {STAFF_CATEGORY[category].short} · シフト {shift.name} {shift.start}〜{shift.end}
-            {shift.breaks.length ? ` (休憩 ${shift.breaks.map((b) => `${b.start}〜${b.end}`).join("・")})` : ""}
+            {user.name} · {STAFF_CATEGORY[category].short} · {special ? `変則勤務 ${special.name}` : `シフト ${shift.name}`} {d.shift.start}〜{d.shift.end}
+            {d.shift.breaks.length ? ` (休憩 ${d.shift.breaks.map((b) => `${b.start}〜${b.end}`).join("・")})` : ""}
           </p>
           <p className="text-base font-medium text-ink" data-testid="stamp-status">
             {status}
@@ -48,7 +54,20 @@ export function StampTab({ ctx }: { ctx: Ctx }) {
               今日の休暇: {leaves.map((l) => `${LEAVE_TYPE[l.type].label} (${LEAVE_SLOT[l.slot]})`).join("・")}
             </Note>
           )}
-          <div className="grid w-full max-w-md grid-cols-2 gap-3">
+          {special && <Note tone="accent">今日は変則勤務 ({special.name}) の日です。{special.start}〜{special.end} を基準に計算します (遅刻・早退になりません)。</Note>}
+          {!canPunchHere && (
+            <div className="w-full max-w-md" data-testid="stamp-device-only">
+              <Note tone="accent">
+                打刻は店舗の打刻端末 (事務所のタブレット・店舗用携帯電話・デスクトップパソコン) で、名前を押して行います。どの店舗の端末でも打刻できます。個人のスマートフォンからは打刻できません (有給・振休・打刻修正などの申請はできます)。
+                {devices.length === 0 ? " ※打刻端末がまだ登録されていません。" : ""}
+              </Note>
+              {devices.length === 0 && canManagePunchDevices(user) && <Link href="/attendance?tab=setup#devices" className={buttonClass("primary", "sm", "mt-2")}>打刻端末を登録する</Link>}
+            </div>
+          )}
+          {ctx.device && (
+            <Link href="/punch" className={buttonClass("secondary", "md")}>打刻端末の画面 (全員) を開く</Link>
+          )}
+          {canPunchHere && <div className="grid w-full max-w-md grid-cols-2 gap-3">
             <form action={stampAttendance}>
               <input type="hidden" name="kind" value="in" />
               <input type="hidden" name="returnTo" value="/attendance?tab=stamp" />
@@ -63,7 +82,7 @@ export function StampTab({ ctx }: { ctx: Ctx }) {
                 <LogOut className="h-5 w-5" aria-hidden /> 退勤
               </PendingButton>
             </form>
-          </div>
+          </div>}
           <p className="text-xs text-ink-3">打刻の時刻はサーバーの時刻で記録します。押し間違い・打刻漏れは勤務表の「直す」から打刻修正を申請してください (理由が必要です)。</p>
         </div>
       </Card>
@@ -89,10 +108,10 @@ export function StampTab({ ctx }: { ctx: Ctx }) {
           <div className="grid grid-cols-2 gap-3">
             <Stat label="出勤日数" value={`${sum.attendDays} 日`} />
             <Stat label="遅刻・早退" value={fmtHm(sum.lateMin + sum.earlyMin)} />
-            <Stat label="シフト外残業" value={fmtHm(sum.outsideMin)} sub={sum.fixedMin ? `固定残業 ${fmtHm(sum.fixedMin)}` : undefined} />
+            <Stat label="残業 (実際)" value={fmtHm(sum.targetMin)} sub={sum.fixed.on ? `固定残業 ${fmtHm(sum.fixedMin)} まで` : undefined} />
             <Stat label="有給の取得" value={`${fmtDays(sum.paidDays)}`} />
             {balance && <Stat label="有給の残り" value={fmtDays(sum.paidRemaining)} />}
-            {balance && <Stat label="振休の残り" value={fmtDays(sum.compRemaining)} />}
+            {balance && <Stat label="振休の残り" value={fmtDays(sum.compRemaining)} tone={sum.compRemaining > hr.compLimit ? "critical" : undefined} sub={sum.compRemaining > hr.compLimit ? `上限 ${fmtDays(hr.compLimit)} を超えています` : undefined} />}
           </div>
           <div className="mt-3 flex flex-wrap gap-2">
             <Link href={`/attendance?tab=sheet&month=${ym}`} className={buttonClass("secondary", "sm")}>勤務表を見る</Link>

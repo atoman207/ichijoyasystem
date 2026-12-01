@@ -1,5 +1,5 @@
 import Link from "@/components/ui/Link";
-import { canApproveLeave, canCancelLeave, canManageLeaveGrants, canRegisterHolidayWork, canRequestLeaveFor, canViewLeaveBalanceOf } from "@/lib/auth/permissions";
+import { canApproveLeave, canCancelLeave, canExceptLeave, canManageLeaveGrants, canRegisterHolidayWork, canRequestLeaveFor, canViewLeaveBalanceOf } from "@/lib/auth/permissions";
 import { userName } from "@/lib/db/queries";
 import { fmtDate, fmtDateTime } from "@/lib/format";
 import {
@@ -22,7 +22,7 @@ import {
 import { cancelLeaveRequest, createLeaveGrant, deleteHolidayWork, deleteLeaveGrant, registerHolidayWork, requestLeave, saveLeaveProfile, updateLeaveGrant } from "@/lib/actions/leave";
 import { Button, Card, CardHeader, EmptyRow, Field, Input, Note, Select, Stat, StoreTag, Table, Td, Th, Tr, Textarea } from "@/components/ui";
 import { CalendarCheck, CalendarClock, Hourglass, Repeat } from "lucide-react";
-import { Days, EmployeeOptions, LeaveStatusBadge, LeaveTypeBadge, leaveWhen, type Ctx } from "./parts";
+import { CompDateFields, Days, EmployeeOptions, LeaveStatusBadge, LeaveTypeBadge, leaveWhen, type Ctx } from "./parts";
 
 /** 自分 (または選んだ社員) の残日数・申請・付与・休日出勤 */
 export function MeTab({ ctx }: { ctx: Ctx }) {
@@ -31,7 +31,8 @@ export function MeTab({ ctx }: { ctx: Ctx }) {
   const self = target.id === user.id;
   const base = `/leave?tab=me${self ? "" : `&user=${target.id}`}`;
   const paid = paidBalance(db, target.id, today);
-  const comp = compBalance(db, target.id);
+  const comp = compBalance(db, target.id, today);
+  const except = canExceptLeave(user);
   const ob = annualObligation(db, target.id, today);
   const fy = fiscalYearOf(today, ctx.settings.fiscalStartMonth);
   const range = fiscalRange(fy, ctx.settings.fiscalStartMonth);
@@ -87,7 +88,7 @@ export function MeTab({ ctx }: { ctx: Ctx }) {
           value={fmtDays(comp.remaining)}
           icon={<Repeat />}
           tone={comp.overLimit ? "critical" : undefined}
-          sub={comp.overLimit ? "上限を超えています。早めに振休の日を決めてください" : comp.pending ? `申請中 ${fmtDays(comp.pending)}` : `休日出勤 ${fmtDays(comp.earned)} · 取得 ${fmtDays(comp.taken)}`}
+          sub={comp.overLimit ? "上限を超えています。早めに振休の日を決めてください" : comp.pending ? `申請中 ${fmtDays(comp.pending)}` : `休日出勤 ${fmtDays(comp.earned)} · 取得 ${fmtDays(comp.taken)}${comp.planned ? ` · 休日出勤の予定 ${fmtDays(comp.planned)}` : ""}`}
         />
         <Stat label={`${fiscalLabel(fy)}の取得`} value={fmtDays((year?.paid ?? 0) + (year?.comp ?? 0) + (year?.special ?? 0))} icon={<CalendarClock />} sub={`有給 ${fmtDays(year?.paid ?? 0)} · 振休 ${fmtDays(year?.comp ?? 0)} · 休日出勤 ${fmtDays(year?.worked ?? 0)}`} />
         <Stat
@@ -227,13 +228,14 @@ export function MeTab({ ctx }: { ctx: Ctx }) {
                 {(() => {
                   const works = db.holidayWorks.filter((w) => w.userId === target.id).sort((a, b) => b.date.localeCompare(a.date));
                   if (!works.length) return <EmptyRow colSpan={5}>休日出勤の登録はありません</EmptyRow>;
-                  const all = new Map(compLedger(db, target.id).works.map((w) => [w.work.id, w]));
+                  const all = new Map(compLedger(db, target.id, { today }).works.map((w) => [w.work.id, w]));
                   return works.slice(0, 40).map((w) => {
                     const st = all.get(w.id);
                     return (
                       <Tr key={w.id}>
                         <Td className="text-xs tnum">
                           {w.kind === "opening" ? `切り替え時点の残 (${fmtDate(w.date)})` : `${fmtDate(w.date, { weekday: true })} ${LEAVE_SLOT[w.slot]}`}
+                          {st?.planned && <span className="ml-1 text-[10px] text-accent-ink">予定</span>}
                           {w.note && w.kind !== "opening" && <div className="text-[10px] text-ink-3">{w.note}</div>}
                         </Td>
                         <Td align="right" className="tnum">{fmtDays(w.days)}</Td>
@@ -285,10 +287,16 @@ export function MeTab({ ctx }: { ctx: Ctx }) {
                   <Field label="振休に充てる休日出勤 (任意)" hint="空 = 古い休日出勤から順に充てます">
                     <Select name="holidayWorkId" defaultValue="">
                       <option value="">古いものから</option>
-                      {comp.open.map((w) => <option key={w.work.id} value={w.work.id}>{w.work.kind === "opening" ? "切り替え時点の残" : `${md(w.work.date)} ${LEAVE_SLOT[w.work.slot]}`} (残 {fmtDays(w.remainingHalves / 2)})</option>)}
+                      {comp.open.map((w) => <option key={w.work.id} value={w.work.id}>{w.work.kind === "opening" ? "切り替え時点の残" : `${md(w.work.date)} ${LEAVE_SLOT[w.work.slot]}${w.planned ? " (予定 = 前取り)" : ""}`} (残 {fmtDays(w.remainingHalves / 2)})</option>)}
                     </Select>
                   </Field>
                 )}
+                {except && (
+                  <Field label="例外として認める理由 (管理者)" hint="休む当日・過ぎた日の有給を認めるときだけ。理由は記録に残ります">
+                    <Input name="exception" placeholder="例: 急病のため" />
+                  </Field>
+                )}
+                <p className="text-[11px] text-ink-3">{ctx.settings.sameDayPaid === "deny" ? "有給は前日までに申請してください (当日・過ぎた日の有給は、やむを得ないときに管理者が例外で登録します)。" : ""}振休は、残りがあれば当日・過ぎた日でも申請できます。休日出勤より前に振休を取るときは <Link href="/attendance?tab=requests&ask=hw#holiday-work" className="text-accent hover:underline">勤怠の「休日出勤・振休の前取りを申請」</Link> から。</p>
                 <Field label="理由・連絡 (任意。特別休暇は必須)"><Textarea name="reason" rows={2} placeholder="例: 通院のため午前休 / 慶弔 (祖母の葬儀)" /></Field>
                 <Button type="submit" size="sm">{settles ? "登録して承認する" : "申請する"}</Button>
               </form>
@@ -301,7 +309,7 @@ export function MeTab({ ctx }: { ctx: Ctx }) {
                 {hidden}
                 <input type="hidden" name="userId" value={target.id} />
                 <div className="grid grid-cols-2 gap-2">
-                  <Field label="出勤した日"><Input type="date" name="date" required /></Field>
+                  <Field label="休日出勤の日"><Input type="date" name="date" required /></Field>
                   <Field label="区分">
                     <Select name="slot" defaultValue="day">
                       <option value="day">終日</option>
@@ -310,6 +318,7 @@ export function MeTab({ ctx }: { ctx: Ctx }) {
                     </Select>
                   </Field>
                 </div>
+                <CompDateFields limit={ctx.settings.compLimit} require={ctx.settings.compOver === "require"} except={except} />
                 <Field label="メモ (任意)"><Input name="note" placeholder="例: 〇〇様 施工" /></Field>
                 <Button type="submit" size="sm" variant="secondary">休日出勤を登録</Button>
               </form>

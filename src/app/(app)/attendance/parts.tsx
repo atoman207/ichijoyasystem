@@ -1,5 +1,6 @@
 import type { Database, User } from "@/lib/db/types";
 import { canViewAttendanceOf } from "@/lib/auth/permissions";
+import type { PunchDevice } from "@/lib/hr/devices";
 import { attendanceEmployees, attendanceMonthOf, shiftMonth, type AttendanceSettings, type DayCalc } from "@/lib/hr/timecard";
 import { Badge } from "@/components/ui";
 
@@ -11,6 +12,8 @@ export interface Ctx {
   settings: AttendanceSettings;
   clerks: string[];
   ready: boolean;
+  /** 今の端末が店舗の打刻端末か */
+  device?: PunchDevice;
 }
 
 /** 見られる社員 (本人が先頭) */
@@ -20,10 +23,17 @@ export function visibleEmployees(ctx: Pick<Ctx, "db" | "user">): User[] {
   return [list.find((u) => u.id === ctx.user.id)!, ...list.filter((u) => u.id !== ctx.user.id)];
 }
 
-/** 選べる勤怠の月 (今の月から 13 か月前まで + 次の月) */
-export function monthChoices(ctx: Pick<Ctx, "db" | "today">): string[] {
+/**
+ * 選べる勤怠の月 (次の月から。打刻を使い始めた月と、勤務表のある一番古い月まで = 法定の保存期間 (5 年。当分の間 3 年) の記録をいつでも開ける。
+ * 少なくとも 13 か月前まで・最大 10 年)
+ */
+export function monthChoices(ctx: Pick<Ctx, "db" | "today" | "settings">): string[] {
   const cur = attendanceMonthOf(ctx.db, ctx.today);
-  return Array.from({ length: 14 }, (_, i) => shiftMonth(cur, 1 - i));
+  const starts = [...(ctx.db.attendanceMonths ?? []).map((m) => m.yearMonth), ...(ctx.settings.startDate ? [attendanceMonthOf(ctx.db, ctx.settings.startDate)] : [])].sort();
+  const oldest = starts[0] && starts[0] < shiftMonth(cur, -12) ? starts[0] : shiftMonth(cur, -12);
+  const out: string[] = [];
+  for (let m = shiftMonth(cur, 1); m >= oldest && out.length < 122; m = shiftMonth(m, -1)) out.push(m);
+  return out;
 }
 
 export const ymLabel = (ym: string) => `${Number(ym.slice(0, 4))}年${Number(ym.slice(5, 7))}月分`;

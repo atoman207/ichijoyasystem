@@ -232,7 +232,7 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
 
       {(() => {
         const paid = paidBalance(db, user.id, today);
-        const comp = compBalance(db, user.id);
+        const comp = compBalance(db, user.id, today);
         const pending = db.leaveRequests.filter((r) => r.userId === user.id && r.status === "pending").length;
         return (
           <Card className="mb-6">

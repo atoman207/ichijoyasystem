@@ -525,7 +525,7 @@ const cBefore = db().customers.length;
 r = await act(staffUser, () => IA.createInquiry(form({ contactName: "新規 三郎", contactPhone: "090-5555-6666", channel: "phone", media: "flyer", summary: "網戸の張替え", category: "amido", address: "熊本県テスト市西町9-9" })));
 const inqNew = db().inquiries.at(-1);
 const custNew = db().customers.find((c) => c.id === inqNew.customerId);
-eq([r.err, db().customers.length, custNew?.name, custNew?.phone, custNew?.address], [null, cBefore + 1, "新規 三郎", "090-5555-6666", "熊本県テスト市西町9-9"], `手入力の問い合わせ: 新しいお客様は顧客としても登録 (${r.msg ?? r.err})`);
+eq([r.err, db().customers.length, custNew?.name, custNew?.phone, custNew?.address], [null, cBefore + 1, "新規 三郎", "090-5555-6666", "テスト市西町9-9"], `手入力の問い合わせ: 新しいお客様は顧客としても登録 (${r.msg ?? r.err})`);
 ok(db().commLogs.some((l) => l.relatedType === "inquiry" && l.relatedId === inqNew.id && l.customerId === custNew.id), "問い合わせの内容はお客様の履歴 (やりとり) に残る");
 // 問い合わせだけを正しいお客様へ付け替える (見積は今のお客様のまま)
 const qCust = db().quotes.find((x) => x.id === "q_cc_a").customerId;

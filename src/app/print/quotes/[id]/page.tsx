@@ -8,7 +8,7 @@ import { recordOutputs } from "@/lib/doc-print";
 import { fmtDate, yen } from "@/lib/format";
 import { PrintToolbar } from "@/components/features/PrintToolbar";
 import { addresseeName } from "@/lib/person-name";
-import { customerNameIndex } from "@/lib/pdf/data";
+import { customerNameIndex, docAddresses } from "@/lib/pdf/data";
 import { IchijoyaLogo } from "@/components/brand/Logo";
 
 export const dynamic = "force-dynamic";
@@ -28,6 +28,8 @@ export default async function QuotePrintPage({ params }: { params: Promise<{ id:
   // 施工場所 (お客様の住所と違うときだけ載せる): 見積の施工場所 → 受注の現場住所
   const order = db.orders.find((o) => o.quoteId === q.id && o.status !== "cancelled");
   const site = [q.siteAddress, order?.siteAddress].find((a) => a && a !== customer?.address);
+  // 住所は市・郡から (県外は県名から)・郵便番号つき (src/lib/pdf/data.ts の docAddresses)
+  const addr = docAddresses(db, customer, site);
   await recordOutputs(user, [{ kind: "quote", refId: q.id, number: q.number, version: q.version, storeId: q.storeId, customerId: q.customerId, orderId: order?.id, via: "view" }]);
 
   return (
@@ -55,8 +57,9 @@ export default async function QuotePrintPage({ params }: { params: Promise<{ id:
             {customer ? (customer.type === "corporate" ? customer.name : addresseeName(customer.name, "様", customerNameIndex(db))) : ""} <span className="text-sm">{customer?.type === "corporate" ? "御中" : "様"}</span>
           </div>
           <div className="text-right text-[11px] text-ink-2">
-            <div>{customer?.address}</div>
-            {site && <div>施工場所: {site}</div>}
+            {addr.customerPostal && <div>〒{addr.customerPostal}</div>}
+            <div>{addr.customerAddress}</div>
+            {addr.siteAddress && <div>施工場所: {addr.siteAddress}</div>}
           </div>
         </div>
 

@@ -31,6 +31,9 @@ import { kpiSettings } from "@/lib/kpi-settings";
 import { parseSalesCsv } from "@/lib/sales-ledger";
 import { applySlipRelink, planSlipRelink, relinkCsv } from "@/lib/sales-relink";
 import { needsKatakana, toKatakana } from "@/lib/kana";
+import { addressFixCsv, applyAddressFixTo, planAddressFix } from "@/lib/address-fix";
+import { resetAddressKnowledge } from "@/lib/address-save";
+import { propagateCustomerAddress, setRef } from "@/lib/maps/store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -76,6 +79,9 @@ export const maxDuration = 60;
  *     「コンパスには売上履歴があるが新システムにはない」。同じ名字・地区の何人かの受注を持つ台帳のお客様 = src/lib/sales-relink.ts)。本文 = 売上明細の CSV
  *     (Shift_JIS か UTF-8。Content-Type: text/csv) か JSON { file: CSV の base64 }。お客様の項目は変えない・売上台帳との二重計上のまとめ (sales-reconcile) はしない。
  *     既定は確認だけ (件数・金額・例)、csv=1 で一覧の CSV、apply=1 で書き込み (受注ごと・削除した台帳のお客様ごとに変更履歴)
+ *   task = address-formal: 登録済みのお客様の住所を正式な書き方 (熊本県内 = 市・郡から / 県外 = 県名から) にそろえる (お客様のご要望 2026-12-01「■3」。
+ *     src/lib/address-fix.ts。1 つに決まる住所だけ。決まらない住所・会社名などの文字は変えない)。町名だけの住所に以前の自動設定で入った遠くの市町村の
+ *     郵便番号も直す。既定は確認だけ (件数と例)、csv=1 で全件の一覧、apply=1 で書き込み (お客様ごとに変更履歴・番地までの住所は施工場所と今後の予定にも反映)
  *   task = avatars: 社員の顔写真を登録する (お客様のご要望 2026-11-26「顔写真は弊社ホームページのスタッフ紹介から」)。写真と社員はコードに書かず、
  *     本文 (JSON) = { photos: [{ userId, name (確かめ用。社員の名前と同じ), image (JPEG・PNG・WebP の base64。512 KB まで), note? }] } で受け取る。
  *     今の写真と同じ中身なら何もしない。前の写真は以前の写真に残し、ファイルは消さない (src/lib/avatar-photos.ts)。既定は確認だけ、apply=1 で書き込み、社員ごとに変更履歴
@@ -104,6 +110,7 @@ export async function POST(req: Request) {
   if (task === "kana-katakana") return kanaKatakana(url);
   if (task === "test-deliveries") return testDeliveries(url);
   if (task === "doc-titles") return docTitles(url);
+  if (task === "address-formal") return addressFormal(url);
   if (task !== "quote-line-units") return NextResponse.json({ error: "unknown task" }, { status: 400 });
   const from = url.searchParams.get("from") ?? "";
   const to = url.searchParams.get("to") ?? from;
@@ -848,4 +855,49 @@ async function testDeliveries(url: URL) {
     return gone.map((d) => d.id);
   });
   return NextResponse.json({ ok: true, applied: true, removed });
+}
+
+/** 登録済みのお客様の住所を市・郡から (県外は県名から) にそろえる (src/lib/address-fix.ts) */
+async function addressFormal(url: URL) {
+  const apply = url.searchParams.get("apply") === "1";
+  const db0 = await syncDb();
+  resetAddressKnowledge();
+  const p0 = planAddressFix(db0);
+  if (url.searchParams.get("csv") === "1") return new NextResponse(addressFixCsv(p0), { headers: { "Content-Type": "text/csv; charset=utf-8" } });
+  const summary = {
+    total: p0.total,
+    fixes: p0.fixes.length,
+    zipChanged: p0.fixes.filter((f) => f.zipBefore !== f.zipAfter).length,
+    zipOnly: p0.zipOnly.length,
+    unresolved: p0.unresolved.length,
+    pending: p0.pending,
+    maps: p0.fixes.filter((f) => f.locationId).map((f) => f.code),
+  };
+  if (!apply) return NextResponse.json({ ok: true, applied: false, ...summary, sample: p0.fixes.slice(0, 20).map((f) => `${f.code} ${f.before} → ${f.after}`) });
+  let written = 0;
+  let orders = 0;
+  let events = 0;
+  const all = [...p0.fixes, ...p0.zipOnly];
+  // 300 件ずつ書く (お客様ごとの変更履歴も一緒に入るため)
+  for (let i = 0; i < all.length; i += 300) {
+    const part = all.slice(i, i + 300);
+    await mutate((db) => {
+      const byId = new Map(db.customers.map((c) => [c.id, c]));
+      for (const f of part) {
+        const c = byId.get(f.id);
+        if (!c || !applyAddressFixTo(c, f)) continue;
+        written++;
+        if (f.locationId) setRef(db, { id: SYSTEM_USER }, { recordType: "customer", recordId: c.id, mode: "manual", locationId: f.locationId, addressSnapshot: c.address });
+        if (f.house && f.before !== f.after) {
+          const p = propagateCustomerAddress(db, { id: SYSTEM_USER }, c, f.before);
+          orders += p.orders;
+          events += p.events;
+        }
+        const changes = [...(f.before !== f.after ? [{ field: "address", before: f.before, after: f.after }] : []), ...(f.zipBefore !== f.zipAfter ? [{ field: "postalCode", before: f.zipBefore || undefined, after: f.zipAfter || undefined }] : [])];
+        addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "customer", entityId: c.id, entityLabel: `${c.code} ${c.name}`, summary: f.before !== f.after ? "住所を市・郡から (県外は県名から) の書き方にそろえました" : "郵便番号を直しました (町名だけの住所で決まらないため空に)", storeId: c.storeId, changes });
+      }
+    });
+  }
+  resetAddressKnowledge();
+  return NextResponse.json({ ok: true, applied: true, written, orders, events, ...summary, at: nowIso() });
 }

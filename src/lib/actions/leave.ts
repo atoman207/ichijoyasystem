@@ -7,7 +7,9 @@ import type { LeaveRequest, LeaveSlot, LeaveType, User } from "@/lib/db/types";
 import { canManageLeaveGrants, canManageLeaveSettings, canRegisterHolidayWork, canRequestLeaveFor } from "@/lib/auth/permissions";
 import { toDateKey } from "@/lib/format";
 import { LEAVE_SLOT, LEAVE_TYPE, fmtDays, parseOpeningImport } from "@/lib/hr/leave";
-import { LeaveError, addGrant, addHolidayWork, applyOpeningImport, cancelLeave, createLeave, decideLeave, removeGrant, removeHolidayWork, saveProfile, saveRules, updateGrant, type LeaveResult } from "@/lib/hr/apply";
+import { planLeaveImport, type ImportTable } from "@/lib/hr/leave-import";
+import { readLeaveBatch, removeLeaveBatch, rowsOfText, saveLeaveBatch, tablesOfFile } from "@/lib/hr/leave-import-batch";
+import { LeaveError, addGrant, addHolidayWork, applyLeaveImport, applyOpeningImport, cancelLeave, createLeave, decideLeave, removeGrant, removeHolidayWork, saveProfile, saveRules, updateGrant, type LeaveResult } from "@/lib/hr/apply";
 import { hrTablesMissing } from "@/lib/hr/tables";
 import { leaveRequestNotices, leaveResultNotices } from "@/lib/notify/events";
 import { sendAndRecord } from "@/lib/notify/send";
@@ -76,6 +78,7 @@ export async function requestLeave(formData: FormData) {
     slot: choice<LeaveSlot>(formData, "slot", LEAVE_SLOT, "day"),
     reason: str(formData, "reason") || undefined,
     holidayWorkId: str(formData, "holidayWorkId") || undefined,
+    exception: str(formData, "exception") || undefined,
   };
   const result = await mutate((db) => run(back, () => createLeave(db, user, input)));
   const db = getDb();
@@ -116,9 +119,13 @@ export async function registerHolidayWork(formData: FormData) {
   const userId = str(formData, "userId");
   const target = assertTarget(user, userId, back, canRegisterHolidayWork, "この社員の休日出勤を登録する権限がありません (店長は自店舗の社員、本部・管理者は全員)。");
   await ready(back);
-  const res = await mutate((db) => run(back, () => addHolidayWork(db, user, { userId, date: str(formData, "date"), slot: choice<LeaveSlot>(formData, "slot", LEAVE_SLOT, "day"), note: str(formData, "note") })));
+  const slot0 = choice<LeaveSlot>(formData, "slot", LEAVE_SLOT, "day");
+  const compDate = str(formData, "compDate");
+  // 振休を取る日も一緒に決める (休日出勤より前の日 = 前取り。お客様のご要望 2026-12-01「■7」「■8」)
+  const comp = compDate ? { date: compDate, slot: choice<LeaveSlot>(formData, "compSlot", LEAVE_SLOT, slot0) } : undefined;
+  const res = await mutate((db) => run(back, () => addHolidayWork(db, user, { userId, date: str(formData, "date"), slot: choice<LeaveSlot>(formData, "slot", LEAVE_SLOT, "day"), note: str(formData, "note"), comp, exception: str(formData, "exception") || undefined })));
   revalidate();
-  redirect(withMsg(back, `${target.name} さんの休日出勤 (${res.work.date.replace(/-/g, "/")}) を登録しました。振休の未取得一覧に入りました。${res.warning ? ` ※${res.warning}` : ""}`));
+  redirect(withMsg(back, `${target.name} さんの休日出勤 (${res.work.date.replace(/-/g, "/")}) を登録しました。${res.comp ? `振休 (${res.comp.date.replace(/-/g, "/")}${res.comp.date < res.work.date ? "・前取り" : ""}) も${res.comp.status === "approved" ? "登録" : "申請"}しました。` : "振休の未取得一覧に入りました。"}${res.warning ? ` ※${res.warning}` : ""}`));
 }
 
 export async function deleteHolidayWork(id: string, formData: FormData) {
@@ -191,6 +198,52 @@ export async function importLeaveBalances(formData: FormData) {
   redirect(withMsg(back, `切り替え時点の残日数を ${res.users} 人分取り込みました (${res.lines.slice(0, 8).join("・")}${res.lines.length > 8 ? " ほか" : ""})。社員ごとの一覧で、有給管理表の残日数と一致しているか確かめてください。`));
 }
 
+/* ---------------- 勤怠システム (キャスタイムなど) からの引き継ぎ (お客様のご要望 2026-12-01「■4」) ---------------- */
+
+/** ファイル・貼り付けを読み込む (まだ保存しない。確認の画面へ) */
+export async function uploadLeaveImport(formData: FormData) {
+  const user = await requireActionUser();
+  const back = `${BACK}?tab=setup`;
+  if (!canManageLeaveGrants(user)) fail(back, "勤怠のデータの取込は本部スタッフ (事務)・管理者が行います。");
+  const tables: ImportTable[] = [];
+  for (const f of formData.getAll("files")) {
+    if (typeof f !== "object" || !("arrayBuffer" in f) || (f as File).size === 0) continue;
+    const file = f as File;
+    if (file.size > 3 * 1024 * 1024) fail(back, `${file.name}: ファイルは 3 MB までにしてください。`);
+    if (!/\.(csv|tsv|txt|xlsx)$/i.test(file.name)) fail(back, `${file.name}: CSV か Excel (.xlsx) のファイルを選んでください。`);
+    try {
+      tables.push(...tablesOfFile(file.name, new Uint8Array(await file.arrayBuffer())));
+    } catch {
+      fail(back, `${file.name} を読めませんでした。CSV か Excel (.xlsx) で保存し直して、もう一度選んでください。`);
+    }
+  }
+  const text = String(formData.get("text") ?? "");
+  if (text.trim()) tables.push({ name: "貼り付け", rows: rowsOfText(text) });
+  if (!tables.length) fail(back, "CSV・Excel のファイルを選ぶか、表を貼り付けてください。");
+  const id = await saveLeaveBatch(user.id, tables);
+  redirect(`${BACK}?tab=setup&imp=${id}#import`);
+}
+
+/** 確認した内容で取り込む */
+export async function applyLeaveImportBatch(formData: FormData) {
+  const user = await requireActionUser();
+  const id = str(formData, "batch");
+  const back = `${BACK}?tab=setup&imp=${id}#import`;
+  if (!canManageLeaveGrants(user)) fail(back, "勤怠のデータの取込は本部スタッフ (事務)・管理者が行います。");
+  const batch = await readLeaveBatch(id);
+  if (!batch) fail(`${BACK}?tab=setup`, "読み込んだファイルが見つかりません。もう一度選んでください。");
+  if (str(formData, "op") === "discard") {
+    await removeLeaveBatch(id);
+    redirect(withMsg(`${BACK}?tab=setup`, "読み込んだファイルを取りやめました (何も登録していません)。"));
+  }
+  await ready(back);
+  const today = toDateKey(new Date());
+  const res = await mutate((db) => run(back, () => applyLeaveImport(db, user, planLeaveImport(db, batch!.tables, today), today)));
+  await removeLeaveBatch(id);
+  revalidate();
+  redirect(withMsg(`${BACK}?tab=staff`, `勤怠のデータを取り込みました: 入社日・基準日 ${res.profiles} 人、残日数 ${res.balances} 人、承認済みの休暇 ${res.leaves} 件。${res.failed.length ? ` 登録できない休暇 ${res.failed.length} 件: ${res.failed.slice(0, 3).join(" / ")}` : ""}`));
+}
+
 export async function saveLeaveProfile(formData: FormData) {
   const user = await requireActionUser();
   const back = safeReturn(str(formData, "returnTo"), `${BACK}?tab=staff`);
@@ -212,6 +265,8 @@ export async function saveLeaveRules(formData: FormData) {
     run(back, () =>
       saveRules(db, user, {
         compLimit: numField(formData, "compLimit"),
+        compOver: str(formData, "compOver") === "warn" ? "warn" : "require",
+        sameDayPaid: str(formData, "sameDayPaid") === "allow" ? "allow" : "deny",
         consumeOrder: str(formData, "consumeOrder") === "newest" ? "newest" : "oldest",
         fiscalStartMonth: numField(formData, "fiscalStartMonth"),
         closingDay: numField(formData, "closingDay"),

@@ -29,8 +29,8 @@ import { newCaseStore } from "@/lib/store-area";
 import { caseForAdd, caseOptionsForCustomer, noteInquiryOnCase, type CaseAdd, type CaseOption } from "@/lib/case-choice";
 import { buildCaseMap } from "@/lib/case-group";
 import { withPostal } from "@/lib/postal/lookup";
+import { addressForSave, placeForSave } from "@/lib/address-save";
 import type { MediaKey } from "@/lib/db/types";
-import { placeTextOrEmpty } from "@/lib/maps/address";
 import { kanaForSave } from "@/lib/kana";
 import { ADD_KIND, guessAddKind, parseAddKind } from "@/lib/case-additions";
 import { caseChangeRule } from "@/lib/case-delete";
@@ -121,7 +121,7 @@ export async function createInquiry(formData: FormData) {
       // お名前・住所・電話番号のどれか 1 つで登録できる (お名前が分からなければ「お名前未確認」。あとで顧客の画面で追記。src/lib/customer-basics.ts)
       const typed = str(formData, "contactName").slice(0, 60);
       const phone = str(formData, "contactPhone").slice(0, 40);
-      const addr = str(formData, "address").slice(0, 200);
+      const addr = addressForSave(db, str(formData, "address").slice(0, 200), { storeId: str(formData, "storeId") || user.storeId });
       const missing = basicsMissingError({ name: typed, phone, address: addr });
       if (missing) fail(back, `${missing} 既存のお客様なら「既存顧客を選択」で選んでください。`);
       const name = nameOrUnknown(typed);
@@ -153,9 +153,9 @@ export async function createInquiry(formData: FormData) {
       addAudit(db, { userId: user.id, action: "create", entity: "customer", entityId: c.id, entityLabel: `${c.code} ${c.name}`, summary: `問い合わせの登録から顧客を登録${needsConfirmation(dup) ? ` · 重複候補 ${candidateLabel(dup)} を確認済み` : ""}`, storeId: cStore });
     }
     // 担当店舗: 手で選んだ店舗 > 住所 (入力した住所 → お客様の住所) の担当エリア > お客様の店舗 > 自店舗 (お客様のご要望 2026-11-24「③」。src/lib/store-area.ts)
-    const address = str(formData, "address").slice(0, 200);
+    const address = addressForSave(db, str(formData, "address").slice(0, 200), { storeId: str(formData, "storeId") || user.storeId });
     // 施工現場の住所 (依頼主の住所と違うとき)。担当店舗の担当エリアは現場の住所で決める
-    const siteAddress = placeTextOrEmpty(str(formData, "siteAddress"));
+    const siteAddress = placeForSave(db, str(formData, "siteAddress"), { storeId: str(formData, "storeId") || user.storeId });
     // 既存の案件に追加: 案件の店舗 (手で選んだときは、その店舗の記録を変更できれば選んだ店舗)
     const requested = str(formData, "storeId");
     const auto = str(formData, "storeAuto") === "1";
@@ -238,7 +238,7 @@ export async function updateInquiry(id: string, formData: FormData) {
     inq.nextAction = str(formData, "nextAction") || undefined;
     inq.nextActionDue = str(formData, "nextActionDue") || undefined;
     if (formData.has("detail")) inq.detail = str(formData, "detail");
-    if (formData.has("siteAddress")) inq.siteAddress = placeTextOrEmpty(str(formData, "siteAddress")) || undefined;
+    if (formData.has("siteAddress")) inq.siteAddress = (str(formData, "siteAddress") === (inq.siteAddress ?? "") ? inq.siteAddress : placeForSave(db, str(formData, "siteAddress"), { storeId: inq.storeId })) || undefined;
     // 媒体は必須 (更新の画面に欄がある。わからなければ「不明」)
     if (formData.has("media")) inq.media = readMedia(formData, back);
     if (formData.has("promotionId")) {
@@ -323,8 +323,8 @@ export async function registerCustomerFromInquiry(id: string, formData?: FormDat
       type: "individual",
       phone: inq.contactPhone ?? ik?.callbackPhone ?? ik?.phone ?? "",
       ...(ik?.email ? { email: ik.email } : {}),
-      postalCode: withPostal(ik?.address, ik?.postalCode),
-      address: ik?.address ?? "",
+      postalCode: withPostal(addressForSave(db, ik?.address, { storeId: inq.storeId }), ik?.postalCode),
+      address: addressForSave(db, ik?.address, { storeId: inq.storeId }),
       storeId: inq.storeId,
       assignedUserId: inq.assignedUserId ?? user.id,
       // AI 受付 (電話・テキスト・音声) から登録したお客様への連絡は電話にしておく (担当者が変更できる)

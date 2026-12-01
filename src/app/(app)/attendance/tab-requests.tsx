@@ -1,9 +1,11 @@
 import Link from "@/components/ui/Link";
 import type { AttendanceRequest, LeaveRequest } from "@/lib/db/types";
-import { canApproveAttendance, canApproveLeave, canCancelAttendanceRequest, canViewAttendanceOf } from "@/lib/auth/permissions";
+import { canApproveAttendance, canApproveLeave, canCancelAttendanceRequest, canExceptLeave, canRequestAttendanceFor, canViewAttendanceOf } from "@/lib/auth/permissions";
+import { HolidayWorkForm } from "./tab-sheet";
+import { attendanceEmployees } from "@/lib/hr/timecard";
 import { bulkApproveAttendance, cancelAttendance, decideAttendance } from "@/lib/actions/timecard";
 import { fmtDays, LEAVE_SLOT, LEAVE_STATUS, LEAVE_TYPE } from "@/lib/hr/leave";
-import { KIND_LABEL, shiftOf } from "@/lib/hr/timecard";
+import { KIND_LABEL, shiftOn } from "@/lib/hr/timecard";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { Badge, Card, CardHeader, EmptyState, Input, Select, buttonClass } from "@/components/ui";
 import { mdw, type Ctx } from "./parts";
@@ -17,13 +19,13 @@ type Row = { key: string; kind: "at" | "lv"; userId: string; storeId: string; da
 export function RequestsTab({ ctx }: { ctx: Ctx }) {
   const { db, user, sp, settings, clerks } = ctx;
   const nameOf = (id: string) => db.users.find((u) => u.id === id)?.name ?? "-";
-  const breakNames = (userId: string) => {
+  const breakNames = (userId: string, date: string) => {
     const u = db.users.find((x) => x.id === userId);
-    return u ? shiftOf(settings, u, clerks).breaks.map((b) => `${b.start}〜${b.end}`) : [];
+    return u ? shiftOn(db, settings, u, date, clerks).breaks.map((b) => `${b.start}〜${b.end}`) : [];
   };
   const atRow = (r: AttendanceRequest): Row => {
-    const names = breakNames(r.userId);
-    const parts = [r.kind === "holiday_work" ? LEAVE_SLOT[r.slot ?? "day"] : "", r.clockIn ? `出勤 ${r.clockIn}` : "", r.clockOut ? `退勤 ${r.clockOut}` : "", r.skipBreaks ? `休憩を外す: ${r.skipBreaks.length ? r.skipBreaks.map((i) => names[i] ?? `休憩${i + 1}`).join("・") : "なし (元に戻す)"}` : ""].filter(Boolean);
+    const names = breakNames(r.userId, r.date);
+    const parts = [r.kind === "holiday_work" ? LEAVE_SLOT[r.slot ?? "day"] : "", r.comp ? `振休を取る日 ${mdw(r.comp.date)}${r.comp.slot === "day" ? "" : ` ${LEAVE_SLOT[r.comp.slot]}`}${r.comp.date < r.date ? " (前取り)" : ""}` : "", r.exception ? `例外: ${r.exception}` : "", r.clockIn ? `出勤 ${r.clockIn}` : "", r.clockOut ? `退勤 ${r.clockOut}` : "", r.skipBreaks ? `休憩を外す: ${r.skipBreaks.length ? r.skipBreaks.map((i) => names[i] ?? `休憩${i + 1}`).join("・") : "なし (元に戻す)"}` : ""].filter(Boolean);
     const prev = r.previous ? [r.previous.clockIn ? `出勤 ${r.previous.clockIn}` : "出勤 なし", r.previous.clockOut ? `退勤 ${r.previous.clockOut}` : "退勤 なし"].join(" · ") : "打刻なし";
     return { key: `at:${r.id}`, kind: "at", userId: r.userId, storeId: r.storeId, date: r.date, requestedAt: r.requestedAt, label: `${r.number} ${KIND_LABEL[r.kind]}`, detail: `${parts.join(" / ")}${r.kind === "correction" ? ` (申請の前: ${prev})` : ""}`, reason: r.reason, requestedBy: r.requestedBy, at: r };
   };
@@ -124,6 +126,36 @@ export function RequestsTab({ ctx }: { ctx: Ctx }) {
         </Card>
       )}
 
+      <Card id="holiday-work">
+        <CardHeader title="休日出勤・振休の前取りを申請" description="休日出勤する日 (先の日付も可) と、振休を取る日を一緒に申請します。休日出勤より前の日に振休を取るのが前取りです。承認されると両方が予定表に載ります" />
+        <details open={sp.ask === "hw"}>
+          <summary className="cursor-pointer text-sm text-accent">申請の欄を開く</summary>
+          <div className="mt-3 max-w-xl">
+            {approver || user.role === "hq_staff" ? (
+              <form method="get" action="/attendance" className="mb-3 flex items-end gap-2">
+                <input type="hidden" name="tab" value="requests" />
+                <input type="hidden" name="ask" value="hw" />
+                <Select name="for" defaultValue={sp.for ?? user.id} aria-label="社員">
+                  {attendanceEmployees(db).filter((u) => canRequestAttendanceFor(user, u)).map((u) => (
+                    <option key={u.id} value={u.id}>{u.name}{u.id === user.id ? " (自分)" : ""}</option>
+                  ))}
+                </Select>
+                <button type="submit" className={buttonClass("secondary", "sm")}>この社員で申請</button>
+              </form>
+            ) : null}
+            {(() => {
+              const target = attendanceEmployees(db).find((u) => u.id === sp.for && canRequestAttendanceFor(user, u)) ?? user;
+              return (
+                <>
+                  {target.id !== user.id && <p className="mb-2 text-sm font-medium text-ink">{target.name} さんの申請</p>}
+                  <HolidayWorkForm targetId={target.id} back="/attendance?tab=requests" settles={canApproveAttendance(user, { userId: target.id, storeId: target.storeId })} except={canExceptLeave(user)} />
+                </>
+              );
+            })()}
+          </div>
+        </details>
+      </Card>
+
       <Card>
         <CardHeader title="自分の申請・代わりに出した申請" description="打刻修正・休日出勤。有給・振休は「有給・休暇」に出ます" action={<Link href="/attendance?tab=sheet" className={buttonClass("secondary", "sm")}>勤務表から申請</Link>} />
         {mine.length === 0 ? (
@@ -153,7 +185,7 @@ function RequestList({ rows, ctx, back }: { rows: AttendanceRequest[]; ctx: Ctx;
           <div className="min-w-0">
             <span className="font-mono text-xs text-ink-3">{r.number}</span> <span className="font-medium text-ink">{nameOf(r.userId)}</span> {mdw(r.date)} {KIND_LABEL[r.kind]} <Badge tone={LEAVE_STATUS[r.status].tone} dot={false}>{LEAVE_STATUS[r.status].label}</Badge>
             <div className="text-xs text-ink-2">
-              {[r.clockIn && `出勤 ${r.clockIn}`, r.clockOut && `退勤 ${r.clockOut}`, r.kind === "holiday_work" && LEAVE_SLOT[r.slot ?? "day"]].filter(Boolean).join(" / ")} · 理由: {r.reason}
+              {[r.clockIn && `出勤 ${r.clockIn}`, r.clockOut && `退勤 ${r.clockOut}`, r.kind === "holiday_work" && LEAVE_SLOT[r.slot ?? "day"], r.comp && `振休 ${mdw(r.comp.date)}${r.comp.date < r.date ? " (前取り)" : ""}`].filter(Boolean).join(" / ")} · 理由: {r.reason}
             </div>
             {r.decidedBy && (
               <div className="text-[11px] text-ink-3">
