@@ -269,7 +269,7 @@ globalThis.__testUser = admin;
 const res = await route.GET(new Request("http://test.local/api/schedule/events/x"), { params: Promise.resolve({ id: pickupId }) });
 globalThis.__testUser = undefined;
 const data = await res.json();
-eq([res.status, data.pair?.want, data.pair?.events.length > 0, data.staff[0].group, data.staff.some((s) => s.group === "common"), typeof data.map], [200, "delivery", true, "store", true, "object"], "小さな画面: 地図・担当者の選択肢 (予定の店舗が先・本部)・納品の予定");
+eq([res.status, data.pair?.want, data.pair?.events.length > 0, data.staff[0].group, data.staff.some((s) => s.group === "common"), typeof data.places], [200, "delivery", true, "store", true, "object"], "小さな画面: 地図・担当者の選択肢 (予定の店舗が先・本部)・納品の予定");
 
 /* ================================================================== */
 section("問合せ登録の紐付け候補 (住所 → 電話 → 名字。ほかの店舗のお客様も)");

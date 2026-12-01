@@ -3,8 +3,8 @@ import { revalidatePath } from "next/cache";
 import { getSessionUser } from "@/lib/auth/session";
 import { syncDb } from "@/lib/db/store";
 import { UserError } from "@/lib/attachments";
-import type { MapRefType } from "@/lib/db/types";
-import { canEditLocation, canEditRecordMap } from "@/lib/maps/access";
+import type { MapRecordType } from "@/lib/maps/resolve";
+import { canEditCustomerMapVia, canEditLocation, canEditRecordMap } from "@/lib/maps/access";
 import { registerMapDocument, type DocTarget } from "@/lib/maps/documents";
 import { mapTablesMissing } from "@/lib/maps/store";
 import { isMapUsePurpose } from "@/lib/maps/purpose";
@@ -12,11 +12,11 @@ import { isMapUsePurpose } from "@/lib/maps/purpose";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-const TYPES = ["customer", "quote", "order", "event", "location"] as const;
+const TYPES = ["customer", "quote", "order", "inquiry", "event", "location"] as const;
 
 /**
  * 住宅地図の登録・差し替え (1 回の送信で 1 ファイル。PDF か、ゼンリン GIS の画像出力の画像 (PNG・JPEG。PDF にして保存))
- * multipart/form-data: targetType (customer|quote|order|event|location), targetId, file, replaceId (差し替えのとき),
+ * multipart/form-data: targetType (customer|quote|order|inquiry|event|location), targetId, via (案件の画面から顧客住所の地図を登録するとき: 案件の記録の ID), file, replaceId (差し替えのとき),
  * provider (zenrin|other), kind (residential|other), title, edition, copyrightNotice, licenseRef, licenseNote, shareable=1, licenseConfirmed=1,
  * usePurpose (internal|official|contractor|neighbors), nameplate=1
  */
@@ -44,8 +44,8 @@ export async function POST(req: Request) {
     if (!loc) return json(404, "場所が見つかりません。");
     // 見られる場所でも、変更できる人だけが登録・差し替えできる (閲覧の範囲の設定は見る範囲だけを広げる)
     if (!canEditLocation(user, db, loc)) return json(403, "この場所に住宅地図を登録する権限がありません。");
-  } else if (!canEditRecordMap(user, db, type as MapRefType, targetId)) {
-    const exists = type === "customer" ? db.customers.some((x) => x.id === targetId) : type === "quote" ? db.quotes.some((x) => x.id === targetId) : type === "order" ? db.orders.some((x) => x.id === targetId) : db.schedule.some((x) => x.id === targetId);
+  } else if (!(type === "customer" && s("via") ? canEditCustomerMapVia(user, db, targetId, s("via")) : canEditRecordMap(user, db, type as MapRecordType, targetId))) {
+    const exists = type === "customer" ? db.customers.some((x) => x.id === targetId) : type === "quote" ? db.quotes.some((x) => x.id === targetId) : type === "order" ? db.orders.some((x) => x.id === targetId) : type === "inquiry" ? db.inquiries.some((x) => x.id === targetId) : db.schedule.some((x) => x.id === targetId);
     return exists ? json(403, "この記録に住宅地図を登録する権限がありません。") : json(404, "登録先の記録が見つかりません。");
   }
   const f = form.get("file");

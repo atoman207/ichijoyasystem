@@ -57,6 +57,8 @@ import { lineGroupName, lineGroups } from "@/lib/line-groups";
 import { linkLineGroup, unlinkLineGroup } from "@/lib/actions/line-groups";
 import { FaxHistoryCard, PurchaseOrderTable } from "@/components/fax/FaxParts";
 import { MapInfoCard } from "@/components/maps/MapInfoCard";
+import { CasePlaces } from "@/components/maps/CasePlaces";
+import { casePlacesView } from "@/lib/maps/place-view";
 import { canViewMgmtStore } from "@/lib/mgmt/access";
 import { policyReader } from "@/lib/access-policy";
 import { MgmtOrderCard } from "@/components/features/MgmtOrderCard";
@@ -142,6 +144,7 @@ export default async function OrderDetailPage({ params, searchParams }: { params
   const qp = kpiSettings(db).qualityPoints;
   // 施工担当の選択肢: 担当店舗の社員 + 本部の社員 (全店舗共通。お客様のご要望 2026-11-24「④」) + 今の担当
   // 施工場所 (なければお客様の住所) の担当エリアの店舗 (お客様のご要望 2026-11-24「③」。担当店舗の変更の目安)
+  const placesView = casePlacesView(db, user, o.id);
   const orderArea = areaStoreOf(db, o.siteAddress || customer?.address);
   const staffChoices = staffForStore(db, o.storeId, o.workerIds).sort((a, b) => Number(o.workerIds.includes(b.id)) - Number(o.workerIds.includes(a.id)));
   // 作業の担当 (実績。src/lib/work-staff.ts): 保存した値、なければ予定表の予定の担当者から
@@ -230,6 +233,8 @@ export default async function OrderDetailPage({ params, searchParams }: { params
 
       {viewOnly && <CaseViewBanner storeName={store?.name ?? "ほかの店舗"} basis={info.basis} grantUntil={info.grantUntil} />}
       <CaseFlowBar flow={caseFlow(db, { orderId: o.id }, new Date())} />
+      {/* 現場住所・顧客住所とそれぞれの地図 (お客様のご要望 2026-12-01「■1」) */}
+      {placesView && <CasePlaces view={placesView} returnTo={returnTo} className="mb-4 rounded-2xl border border-line/70 bg-panel p-3 shadow-card" />}
       {!viewOnly && completedCaseReason(db, o) && <CompletedLockBanner reason={completedCaseReason(db, o)} admin={!lock.locked} />}
 
       <ReadOnlyArea readOnly={viewOnly}>

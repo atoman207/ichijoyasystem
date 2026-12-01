@@ -5,10 +5,10 @@ import { createPortal } from "react-dom";
 import { usePathname, useSearchParams } from "next/navigation";
 import Link from "@/components/ui/Link";
 import clsx from "clsx";
-import { CalendarPlus, ClipboardList, ExternalLink, FileText, FileUp, Link2, MapPin, Megaphone, Navigation, Pencil, Phone, Store, Trash2, TriangleAlert, Truck, UserRound, Users, X } from "lucide-react";
+import { CalendarPlus, ClipboardList, ExternalLink, FileText, Link2, MapPin, Megaphone, Pencil, Phone, Store, Trash2, TriangleAlert, Truck, UserRound, Users, X } from "lucide-react";
 import type { QuoteItem, ScheduleKind } from "@/lib/db/types";
 import { quoteTotals } from "@/lib/quote-calc";
-import { quickAmendLines, quickNewCase, relinkCase, sendCaseRequest, setCaseSite } from "@/lib/actions/case-quick";
+import { quickAmendLines, quickNewCase, relinkCase, sendCaseRequest } from "@/lib/actions/case-quick";
 import { CaseCustomerSearch } from "@/components/features/LinkSearch";
 import { MediaSelect } from "@/components/ops-reports/MediaFields";
 import { QUICK_MAX_ASSIGNEES, SCHEDULE_KIND } from "@/lib/constants";
@@ -16,18 +16,18 @@ import type { ConflictQuery, ConflictReport } from "@/lib/calendar";
 import { addPairedDelivery, changeEventStore, checkScheduleConflicts, deleteScheduleEvent, quickUpdateScheduleEvent, updateEventWork } from "@/lib/actions/schedule";
 import { Button, buttonClass } from "@/components/ui";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
-import { MapDocUploader } from "@/components/maps/MapDocUploader";
-import { CopyAddress } from "@/components/maps/CopyAddress";
-import { mapViewHref, reopenHref } from "@/lib/maps/links";
+import { CasePlaces } from "@/components/maps/CasePlaces";
+import { reopenHref } from "@/lib/maps/links";
+import type { PlacesView } from "@/lib/maps/place-view-types";
 import { KINDS_BY_GROUP, KindMark, kindLabel } from "./parts";
-import type { EventQuickData, QuickMap, QuickStaff } from "./quick-types";
+import type { EventQuickData, QuickStaff } from "./quick-types";
 import { CaseWorkSection } from "./CaseWork";
 import { StaffFace } from "./StaffFace";
 import { CaseSitePanel } from "./CaseSitePanel";
 
 /**
  * 予定表で予定を押したときの小さな画面 (お客様のご要望 2026-11-24「■3」「■4」、追加「②」「⑥」「⑦」「⑧」)
- * - 上 (スクロールせずに操作する欄): 地図 (Google マップ・経路・登録済みの住宅地図・住宅地図の登録) / 担当者の確認・変更 (最大 4 名) /
+ * - 上 (スクロールせずに操作する欄): 現場住所・顧客住所とそれぞれの地図 (Google マップ・経路・住宅地図・登録・現場住所の変更) / 担当者の確認・変更 (最大 4 名) /
  *   引取・現見 ⇄ 納品の相手の予定 (納品予定の追加)
  * - お客様は案件から引いた正しい情報 (問い合わせを既存の顧客にひも付けたあとは、その顧客の電話・住所)
  * - 日時・内容 (件名・メモ)・種類 (アイコン) をその場で変えて保存する。場所・案件の変更は「詳しく変更」(今までの変更の画面)
@@ -191,77 +191,13 @@ function TopRow({ label, icon, children, testId }: { label: string; icon: ReactN
   );
 }
 
-function MapRow({ map, eventId, returnTo, onReload }: { map?: QuickMap; eventId: string; returnTo: string; onReload: () => void }) {
-  const [upload, setUpload] = useState(false);
-  const [done, setDone] = useState("");
-  if (!map) return null;
-  if (map.hidden) {
-    return (
-      <TopRow label="地図" icon={<MapPin className="h-3.5 w-3.5" aria-hidden />} testId="event-quick-map">
-        <p className="pt-1 text-[11px] text-ink-3">地図は、この予定の店舗のメンバーと担当者が見られます。</p>
-      </TopRow>
-    );
-  }
+/** 現場住所・顧客住所と、それぞれの地図 (違えば 2 つとも。現場住所の登録・変更と住宅地図の登録もここで。お客様のご要望 2026-12-01「■1」) */
+function PlacesRow({ places, eventId, returnTo, onReload }: { places?: PlacesView; eventId: string; returnTo: string; onReload: () => void }) {
+  if (!places) return null;
   return (
-    <TopRow label="地図" icon={<MapPin className="h-3.5 w-3.5" aria-hidden />} testId="event-quick-map">
-      <div className="flex flex-wrap items-center gap-1.5">
-        {map.searchUrl ? (
-          <a href={map.searchUrl} target="_blank" rel="noreferrer" className={buttonClass("secondary", "sm")}>
-            <MapPin />
-            Google マップ
-          </a>
-        ) : (
-          <span className="pt-1 text-xs text-ink-3">住所の登録なし</span>
-        )}
-        {map.directionsUrl && (
-          <a href={map.directionsUrl} target="_blank" rel="noreferrer" className={buttonClass("primary", "sm")}>
-            <Navigation />
-            経路
-          </a>
-        )}
-        {map.docs.map((d, i) => (
-          // システムの画面の中で地図を開き、「元の画面に戻る」でこの小さな画面に戻る (お客様のご要望 2026-11-24「①」)
-          <Link key={d.id} href={mapViewHref(d.id, reopenHref(returnTo, eventId))} className={buttonClass("secondary", "sm")} title={d.title}>
-            <FileText />
-            住宅地図{map.docs.length > 1 ? ` ${i + 1}` : ""}
-          </Link>
-        ))}
-        {map.docs.length === 0 && map.canEdit && (
-          <button type="button" onClick={() => setUpload((u) => !u)} aria-expanded={upload} className={buttonClass(upload ? "soft" : "ghost", "sm")}>
-            <FileUp />
-            住宅地図を登録
-          </button>
-        )}
-        {map.docs.length === 0 && !map.canEdit && map.address && <span className="text-[11px] text-ink-3">住宅地図 未登録</span>}
-      </div>
-      {map.address && (
-        <p className="mt-1 truncate text-[11px] text-ink-3" title={map.address}>
-          {map.heading}: {map.address}
-        </p>
-      )}
-      {done && <p className="mt-1 text-[11px] text-good-ink">{done}</p>}
-      {upload && (
-        <div className="mt-2 space-y-2">
-          <div className="flex flex-wrap gap-1.5">
-            <a href={map.zenrinUrl} target="_blank" rel="noreferrer" className={buttonClass("secondary", "sm")}>
-              <MapPin />
-              ゼンリン GIS で探す
-              <ExternalLink className="h-3 w-3" />
-            </a>
-            <CopyAddress text={map.searchText || map.address} />
-          </div>
-          <MapDocUploader
-            targetType="event"
-            targetId={eventId}
-            onDone={(text) => {
-              setDone(text);
-              setUpload(false);
-              onReload();
-            }}
-          />
-        </div>
-      )}
-    </TopRow>
+    <div className="px-3 py-2" data-testid="event-quick-map">
+      <CasePlaces view={places} returnTo={reopenHref(returnTo, eventId)} onReload={onReload} anchor="quick-places" />
+    </div>
   );
 }
 
@@ -591,7 +527,7 @@ function CustomerBlock({ data }: { data: EventQuickData }) {
           <div className="flex items-start gap-2" data-testid="event-quick-contact">
             <div className="flex min-w-0 flex-1 items-start gap-1.5 pt-1 text-xs text-ink">
               <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-3" aria-hidden />
-              <span className="min-w-0 break-words">{c?.address || <span className="text-ink-3">住所の登録なし</span>}</span>
+              <span className="min-w-0 break-words">{c?.address && <span className="mr-1 text-[10px] text-ink-3">顧客住所</span>}{c?.address || <span className="text-ink-3">住所の登録なし</span>}</span>
             </div>
             {phones.length > 0 && (
               <div className="flex shrink-0 flex-col items-end gap-1">
@@ -606,16 +542,6 @@ function CustomerBlock({ data }: { data: EventQuickData }) {
           </div>
         );
       })()}
-      {data.location && data.location !== c?.address && (
-        <div className="flex items-start gap-2 text-xs text-ink-2">
-          <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" aria-hidden />
-          <span>
-            現場: {data.location}
-            {data.area && data.area !== data.location ? ` (${data.area})` : ""}
-          </span>
-        </div>
-      )}
-      {c?.corporate && !data.area && <p className="text-xs text-warn-ink">業者の案件です。現場の住所が未登録のため町名を出せません (下の「施工現場」に現場の住所を入れてください)。</p>}
       {data.case && (
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <Link2 className="h-3.5 w-3.5 text-ink-3" aria-hidden />
@@ -661,7 +587,7 @@ function QuickBody({ data, returnTo, onOpenEvent, onReload }: { data: EventQuick
     <div>
       {/* よく使う操作 (地図・担当者・納品) は上に (お客様のご要望 2026-11-24「⑧」) */}
       <div className="mb-3 divide-y divide-line overflow-hidden rounded-xl border border-line bg-subtle/40" data-testid="event-quick-top">
-        <MapRow map={data.map} eventId={data.id} returnTo={returnTo} onReload={onReload} />
+        <PlacesRow places={data.places} eventId={data.id} returnTo={returnTo} onReload={onReload} />
         <AssigneeRow data={data} returnTo={returnTo} />
         <RequestRow data={data} returnTo={returnTo} />
         <WorkRow data={data} returnTo={returnTo} />
@@ -1116,7 +1042,6 @@ function CaseEditSection({ data, returnTo }: { data: EventQuickData; returnTo: s
         {ce.caseNumber && <span className="text-[11px] text-ink-3">{ce.caseNumber}</span>}
         {ce.lock && <span className="text-[11px] text-warn-ink">{ce.lock}</span>}
       </div>
-      {ce.site && <SiteRow data={data} returnTo={returnTo} />}
       {ce.quote && <LinesBlock data={data} returnTo={returnTo} />}
       {!ce.quote && ce.orderTotal !== undefined && (
         <div className="border-t border-line px-3 py-2 text-xs text-ink-2">
@@ -1160,43 +1085,6 @@ function CaseEditSection({ data, returnTo }: { data: EventQuickData; returnTo: s
         </Disclosure>
       )}
       {ce.newCase && <NewCaseBlock data={data} returnTo={returnTo} />}
-    </div>
-  );
-}
-
-/** 施工現場の住所 (依頼主の住所と別)。予定表の町名・地図はこの住所 (お客様のご要望 2026-11-25「⑨」) */
-function SiteRow({ data, returnTo }: { data: EventQuickData; returnTo: string }) {
-  const ce = data.caseEdit!;
-  const site = ce.site!;
-  const [open, setOpen] = useState(false);
-  const missing = site.corporate && !site.address;
-  return (
-    <div className="px-3 py-2" data-testid="case-site">
-      <div className="flex flex-wrap items-start gap-x-2 gap-y-1 text-xs">
-        <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" aria-hidden />
-        <div className="min-w-0 flex-1">
-          <div>
-            <span className="font-semibold text-ink">施工現場: </span>
-            {site.address ? <span className="text-ink">{site.address}</span> : missing ? <span className="text-warn-ink">未登録 (業者の所在地とは別の現場の住所を入れてください)</span> : <span className="text-ink-2">依頼主の住所と同じ</span>}
-          </div>
-          {site.requester && (site.address || site.corporate) && <div className="text-[11px] text-ink-3">依頼主{site.corporate ? " (業者)" : ""}の住所: {site.requester}</div>}
-        </div>
-        {site.canEdit && (
-          <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className={buttonClass(open ? "soft" : missing ? "primary" : "ghost", "sm")} data-testid="site-toggle">
-            {open ? "閉じる" : site.address ? "変更" : "現場の住所を入れる"}
-          </button>
-        )}
-      </div>
-      {open && (
-        <form action={setCaseSite.bind(null, ce.caseId!)} className="mt-2 space-y-1.5" data-testid="site-form">
-          <input type="hidden" name="returnTo" value={returnTo} />
-          <input name="siteAddress" defaultValue={site.address} maxLength={200} placeholder="例: 熊本県合志市須屋 123-4 (現場)" className="field" aria-label="施工現場の住所" />
-          <p className="text-[11px] leading-relaxed text-ink-3">予定表の町名と地図 (Google マップ・住宅地図) はこの住所になります。依頼主 (お客様) の住所は顧客の情報のままです。空にすると依頼主の住所と同じになります。</p>
-          <Button type="submit" size="sm">
-            施工現場の住所を保存
-          </Button>
-        </form>
-      )}
     </div>
   );
 }

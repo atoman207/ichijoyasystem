@@ -217,6 +217,14 @@ export function sameAddressText(a: string | undefined | null, b: string | undefi
   return Boolean(x) && x === y;
 }
 
+/** 同じ住所か (文字が同じ・県名の有無だけの違い・番地の書き方だけの違い)。建物名・部屋番号が違えば別 (同じ建物の別の部屋は現場として分ける) */
+export function sameFullAddress(a: string | undefined | null, b: string | undefined | null): boolean {
+  if (sameAddressText(a, b)) return true;
+  const x = normalizeAddress(a);
+  const y = normalizeAddress(b);
+  return x.precision === "house" && y.precision === "house" && x.key === y.key && sameAddressText(`${x.building ?? ""} ${x.room ?? ""} 部屋`, `${y.building ?? ""} ${y.room ?? ""} 部屋`);
+}
+
 /** 番地のない短い地名 (例: 須屋) が住所 (例: 合志市須屋1234-5) の一部か。「同じ地区です」の案内に使う (自動では結び付けない) */
 export function areaWithin(area: string | undefined | null, address: string | undefined | null): boolean {
   const a = cleanAddressText(area).replace(/\s+/g, "").replace(/^熊本県/, "");

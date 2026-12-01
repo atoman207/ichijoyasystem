@@ -1,9 +1,10 @@
 import "server-only";
-import type { Database, MapDocument, MapLocation, MapRefType, User } from "@/lib/db/types";
+import type { Database, MapDocument, MapLocation, User } from "@/lib/db/types";
 import { canAccessStore, canEditCaseStore, canSeeAllCustomerRecords, canSeeAllStores } from "@/lib/auth/permissions";
 import { policyReader } from "@/lib/access-policy";
 import { toDateKey } from "@/lib/format";
-import { locationReferences, mapIndex } from "./resolve";
+import { customerOfChain, siteChainOf } from "./case-site";
+import { locationReferences, mapIndex, type MapRecordType } from "./resolve";
 
 /**
  * 地図・住宅地図の閲覧と操作の権限
@@ -17,7 +18,7 @@ import { locationReferences, mapIndex } from "./resolve";
  */
 
 /** 画面の記録から、その記録の地図 (場所・住宅地図) を見られるか: 全社員 (記録があれば。お客様のご要望 2026-11-27「■1」) */
-export function canViewRecordMap(user: User, db: Database, type: MapRefType, id: string): boolean {
+export function canViewRecordMap(user: User, db: Database, type: MapRecordType, id: string): boolean {
   if (!user.active) return false;
   switch (type) {
     case "event":
@@ -28,12 +29,14 @@ export function canViewRecordMap(user: User, db: Database, type: MapRefType, id:
       return db.quotes.some((x) => x.id === id);
     case "order":
       return db.orders.some((x) => x.id === id);
+    case "inquiry":
+      return db.inquiries.some((x) => x.id === id);
   }
   return false;
 }
 
 /** 記録の店舗を扱えるか (地図の登録・差し替え・位置の修正)。顧客・見積・受注は記録を変更できる人と同じ (店長は全店舗。お客様の決定 2026-11-23) */
-function canHandleRecordMap(user: User, db: Database, type: MapRefType, id: string): boolean {
+function canHandleRecordMap(user: User, db: Database, type: MapRecordType, id: string): boolean {
   const all = canSeeAllStores(user);
   switch (type) {
     case "customer": {
@@ -48,6 +51,10 @@ function canHandleRecordMap(user: User, db: Database, type: MapRefType, id: stri
       const o = db.orders.find((x) => x.id === id);
       return Boolean(o && (all || canEditCaseStore(user, o.storeId)));
     }
+    case "inquiry": {
+      const i = db.inquiries.find((x) => x.id === id);
+      return Boolean(i && !i.deleted && (all || canEditCaseStore(user, i.storeId)));
+    }
     case "event": {
       const e = db.schedule.find((x) => x.id === id);
       return Boolean(e && (all || canAccessStore(user, e.storeId) || e.assigneeIds.includes(user.id) || e.createdBy === user.id));
@@ -57,8 +64,18 @@ function canHandleRecordMap(user: User, db: Database, type: MapRefType, id: stri
 }
 
 /** 記録の地図に住宅地図を登録・差し替え・位置を修正できるか (その店舗のメンバー・全店舗ロール・店長は全店舗の顧客・見積・受注。店舗スタッフも現場で使うため。ほかの店舗の記録は閲覧のみ) */
-export function canEditRecordMap(user: User, db: Database, type: MapRefType, id: string): boolean {
+export function canEditRecordMap(user: User, db: Database, type: MapRecordType, id: string): boolean {
   return user.active && canHandleRecordMap(user, db, type, id);
+}
+
+/**
+ * 案件の画面から、その案件のお客様の住所の住宅地図を登録できるか (お客様のご要望 2026-12-01「■1」: 鍵の受け取りなどで顧客住所の地図も要る)。
+ * 案件 (受注・見積・問い合わせ) を変更できる人なら、お客様の店舗がほかの店舗でも登録できる
+ */
+export function canEditCustomerMapVia(user: User, db: Database, customerId: string, viaId: string): boolean {
+  if (canEditRecordMap(user, db, "customer", customerId)) return true;
+  const type = viaId.startsWith("o_") ? "order" : viaId.startsWith("q_") ? "quote" : viaId.startsWith("inq_") ? "inquiry" : undefined;
+  return Boolean(type && canEditRecordMap(user, db, type, viaId) && customerOfChain(db, siteChainOf(db, viaId))?.id === customerId);
 }
 
 /** 場所を見られるか (場所の画面・PDF を直接開くとき): 全社員 (お客様のご要望 2026-11-27「■1」) */

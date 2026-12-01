@@ -7,7 +7,10 @@ import { periodLabel } from "@/lib/calendar";
 import { caseValue, orderEditable } from "@/lib/db/schedule";
 import { mapsDirectionsUrl, mapsSearchUrl } from "@/lib/maps/google";
 import { mapSearchAddress } from "@/lib/maps/query";
-import { mapIndex, placeOfCustomer, placeOfOrder, placeOfQuote } from "@/lib/maps/resolve";
+import { mapIndex, placeOfCustomer, placeOfInquiry, placeOfOrder, placeOfQuote } from "@/lib/maps/resolve";
+import { registeredSiteOf } from "@/lib/maps/case-site";
+import { casePlacesView } from "@/lib/maps/place-view";
+import type { PlacesView } from "@/lib/maps/place-view-types";
 import { parseHandoverRef } from "@/lib/handover";
 import { inquiryContentEdit, orderContentEdit, type ContentEdit } from "@/lib/case-content";
 import { quoteAccessInfo } from "@/lib/case-access";
@@ -30,6 +33,8 @@ export interface RequestContext {
   visit?: { heading: string; address: string; searchUrl?: string; directionsUrl?: string };
   /** 依頼主の住所 (施工現場と違うとき) */
   requesterAddress?: string;
+  /** 現場住所・顧客住所と、それぞれの地図 (お客様のご要望 2026-12-01「■1」) */
+  places?: PlacesView;
   /** 問い合わせ・見積・受注の内容 */
   content: { label: string; title: string; text?: string; href: string; edit?: ContentEdit; editHref?: string }[];
   /** この案件の今日以降の予定 */
@@ -89,8 +94,9 @@ export function requestContext(db: Database, user: User, t: Thread, today: strin
   }
   // 訪問先: 施工現場 (受注 → 見積 → 問い合わせ) → お客様の住所。地図は予定表と同じ場所の決め方
   if (canSee) {
+    ctx.places = casePlacesView(db, user, chain.head.id);
     const idx = mapIndex(db);
-    const place = chain.order ? placeOfOrder(db, chain.order, idx) : chain.quote ? placeOfQuote(db, chain.quote, idx) : undefined;
+    const place = chain.order ? placeOfOrder(db, chain.order, idx) : chain.quote ? placeOfQuote(db, chain.quote, idx) : inq && registeredSiteOf(db, chain, customer?.address) ? placeOfInquiry(db, inq, idx) : undefined;
     const site = chain.order?.siteAddress || chain.quote?.siteAddress || inq?.siteAddress || "";
     const requester = customer?.address || inq?.intake?.address || "";
     if (place?.addressText) ctx.visit = { heading: place.heading, address: place.addressText, searchUrl: place.searchUrl, directionsUrl: place.directionsUrl };

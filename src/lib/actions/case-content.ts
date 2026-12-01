@@ -8,6 +8,7 @@ import { addChangeNotice, caseTarget, noticeLines } from "@/lib/change-notices";
 import { caseChainOf } from "@/lib/case-store";
 import { completedCaseLock, completedLockMessage, inquiryAccessInfo } from "@/lib/case-access";
 import { addressForSave, placeForSave } from "@/lib/address-save";
+import { caseSiteEvents, refreshSiteEvents } from "@/lib/maps/store";
 import { followTitle } from "@/lib/doc-title-sync";
 import { syncHandoverMemo } from "@/lib/db/schedule";
 import { titleFromItems } from "@/lib/doc-title";
@@ -39,12 +40,14 @@ export async function saveInquiryContent(formData: FormData) {
     const lock = order ? completedCaseLock(db, user, order) : undefined;
     if (lock?.locked) fail(back, completedLockMessage(lock.reason));
     const before = { ...inq, intake: inq.intake ? { ...inq.intake } : undefined };
+    const siteEvents = caseSiteEvents(db, [inq.id]);
     inq.summary = summary;
     inq.detail = str(formData, "detail").slice(0, 8000);
     inq.category = choice(formData, "category", CATEGORY_LABEL, inq.category);
     if (formData.has("siteAddress")) {
       const typed = str(formData, "siteAddress");
       if (typed !== (inq.siteAddress ?? "")) inq.siteAddress = placeForSave(db, typed, { storeId: inq.storeId }) || undefined;
+      if (before.siteAddress !== inq.siteAddress) refreshSiteEvents(db, user, siteEvents);
     }
     // お客様が未登録の問い合わせ: 聞いたお名前・電話・住所 (顧客に登録するときに使う)
     if (!inq.customerId) {

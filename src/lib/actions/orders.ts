@@ -16,7 +16,7 @@ import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { findConflicts, isDateKey, normTime, shortDate, timeLabel, toMinutes } from "@/lib/calendar";
 import { orderEditable, removeUpcomingOrderEvents, syncHandoverMemo, syncOrderEvent } from "@/lib/db/schedule";
 import { assertCaseStore, assertStore, choice, fail, requireActionUser, str, withMsg } from "./guards";
-import { propagateOrderSite } from "@/lib/maps/store";
+import { caseSiteEvents, propagateOrderSite, refreshSiteEvents } from "@/lib/maps/store";
 import { completedCaseLock, completedLockMessage } from "@/lib/case-access";
 import { closedReason } from "@/lib/mgmt/close";
 import { usesBatchBilling } from "@/lib/billing";
@@ -118,8 +118,10 @@ export async function updateOrderSchedule(id: string, formData: FormData) {
     o.scheduledEnd = start ? end || start : undefined;
     if (workerIds.length) o.workerIds = workerIds;
     const siteBefore = o.siteAddress;
+    const siteEvents = caseSiteEvents(db, [o.quoteId, db.quotes.find((q) => q.id === o.quoteId)?.inquiryId]);
     o.siteAddress = placeTextOrEmpty(str(formData, "siteAddress")) || o.siteAddress;
     if (siteBefore !== o.siteAddress) propagateOrderSite(db, user, o, siteBefore);
+    if (siteBefore !== o.siteAddress) refreshSiteEvents(db, user, siteEvents);
     if (o.status === "confirmed" && start) o.status = "scheduled";
     if (o.status === "scheduled" && !start) o.status = "confirmed";
     o.updatedAt = nowIso();
@@ -353,6 +355,7 @@ export async function updateOrderInfo(id: string, formData: FormData) {
     const lock = completedCaseLock(db, user, o);
     if (lock.locked) fail(back, completedLockMessage(lock.reason));
     const before = { ...o };
+    const siteEvents = caseSiteEvents(db, [o.quoteId, db.quotes.find((q) => q.id === o.quoteId)?.inquiryId]);
     // 件名: 空欄なら見積の明細から (お客様のご要望 2026-11-30)
     o.title = (str(formData, "title") || titleFromItems(db.quotes.find((q) => q.id === o.quoteId)?.items) || o.title).slice(0, 120);
     o.category = choice(formData, "category", CATEGORY_LABEL, o.category);
@@ -376,6 +379,7 @@ export async function updateOrderInfo(id: string, formData: FormData) {
     if (db.schedule.some((e) => e.orderId === o.id && e.source === "order")) syncOrderEvent(db, o, user.id);
     // 案件の場所に合わせている今後の予定 (納品・訪問など) の場所も合わせる
     if (before.siteAddress !== o.siteAddress) propagateOrderSite(db, user, o, before.siteAddress);
+    if (before.siteAddress !== o.siteAddress) refreshSiteEvents(db, user, siteEvents);
     const storeName = db.stores.find((s) => s.id === o.storeId)?.name ?? o.storeId;
     const LABEL: Record<string, string> = { title: "件名", category: "種別", siteAddress: "施工場所", receiptName: "領収書の宛名", storeId: `担当店舗 (${storeName})`, workDetails: "施工内容" };
     // 件名: 同じ件名のままの請求書 (受注 1 件・入金前) もそろえる (お客様のご要望 2026-11-30)

@@ -66,7 +66,7 @@ export function buildRequest(ctx: Pick<PlanContext, "db" | "m" | "user" | "today
 
   const caseEvents = db.schedule.filter((e) => e.id !== input.eventId && ((order && e.orderId === order.id) || (quote && e.quoteId === quote.id) || (inquiry && e.inquiryId === inquiry.id)));
   const caseHolds = activeHolds(db, ctx.now).filter((h) => (order && h.orderId === order.id) || (quote && h.quoteId === quote.id) || (inquiry && h.inquiryId === inquiry.id));
-  const address = input.address?.trim() || order?.siteAddress || quote?.siteAddress || customer?.address || inquiry?.area || "";
+  const address = input.address?.trim() || order?.siteAddress || quote?.siteAddress || inquiry?.siteAddress || customer?.address || inquiry?.area || "";
   const site = address ? geocodePlace(address, { storeId: store.id, customers: db.customers }) : undefined;
   if (site) notes.push(`現場の場所: ${site.label} (${site.precision === "locality" ? "町名まで推定" : "市区町村まで推定"})。`);
   else notes.push(address ? "現場の住所から場所を特定できなかったため、移動の距離は比べていません (市区町村から書くと精度が上がります)。" : "現場の住所がないため、移動の距離は比べていません (住所を入れると、近くの現場とまとめて回れる日を優先します)。");

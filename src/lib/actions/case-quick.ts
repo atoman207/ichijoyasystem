@@ -3,7 +3,7 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { addAudit, getDb, mutate, newId, nextNumber, nowIso } from "@/lib/db/store";
-import type { Inquiry, ScheduleEvent, ScheduleKind, StoreId } from "@/lib/db/types";
+import type { Inquiry, Order, Quote, ScheduleEvent, ScheduleKind, StoreId } from "@/lib/db/types";
 import { CATEGORY_LABEL, CHANNEL_LABEL, QUICK_MAX_ASSIGNEES, SCHEDULE_KIND, SCHEDULE_KINDS } from "@/lib/constants";
 import { canEditCaseStore, canViewCompanySchedule, canViewThread } from "@/lib/auth/permissions";
 import { caseValue, createCaseResolver } from "@/lib/db/schedule";
@@ -20,7 +20,10 @@ import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { completedCaseLock, completedLockMessage } from "@/lib/case-access";
 import { addChangeNotice, caseTarget } from "@/lib/change-notices";
 import { syncOrderEvent } from "@/lib/db/schedule";
-import { currentEventMode, propagateOrderSite, mapTablesReady, saveEventLocationMode } from "@/lib/maps/store";
+import { caseSiteEvents, mapTablesReady, propagateOrderSite, refreshSiteEvents, saveEventLocationMode } from "@/lib/maps/store";
+import { registeredSiteOf } from "@/lib/maps/case-site";
+import { buildCaseMap } from "@/lib/case-group";
+import { placeForSave } from "@/lib/address-save";
 import { findConflicts, isDateKey, normTime, periodLabel, toMinutes } from "@/lib/calendar";
 import { toDateKey } from "@/lib/format";
 import { isMediaKey, MEDIA_LABEL } from "@/lib/media";
@@ -28,7 +31,7 @@ import { newCaseStore } from "@/lib/store-area";
 import { updateQuote } from "./quotes";
 import { createScheduleEvent, quickUpdateScheduleEvent } from "./schedule";
 import { choice, fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
-import { placeTextOrEmpty } from "@/lib/maps/address";
+import { isPlaceText, placeTextOrEmpty, sameAddressText, sameFullAddress } from "@/lib/maps/address";
 
 /**
  * 予定表の小さな画面から案件を直す・足す (お客様のご要望 2026-11-25「予定表を起点に、案件の確認・変更・追加をその画面で」)
@@ -93,13 +96,15 @@ export async function relinkCase(caseId: string, formData: FormData) {
 }
 
 /**
- * 施工現場の住所 (依頼主 = お客様の住所と違うとき)。案件のいちばん進んだ記録 (受注 → 見積 → 問い合わせ) に入れ、前の段階の記録にもそろえる。
- * 空にするとお客様の住所 (施工現場 = 依頼主の住所)
+ * 現場住所 (顧客住所と違うとき) の登録・変更 (お客様のご要望 2026-11-25「⑨」・2026-12-01「■1」)。案件・問い合わせ・見積・受注・予定・依頼の画面と、予定表の小さな画面から。
+ * 案件のつながり (受注・見積・問い合わせ) にそろえて入れ、同じ案件のほかの記録も、同じ現場のものはそろえる (終わった受注・別の現場の記録は変えない)。
+ * 空にすると登録を外す (顧客住所を使う)。案件の場所に合わせている予定の場所もそろえる (この予定だけの場所は変えない)
  */
 export async function setCaseSite(caseId: string, formData: FormData) {
   const user = await requireActionUser();
   const ret = back(formData, "/schedule");
-  const address = placeTextOrEmpty(str(formData, "siteAddress"));
+  const typed = str(formData, "clear") === "1" ? "" : str(formData, "siteAddress");
+  if (typed && !placeTextOrEmpty(typed)) fail(ret, "現場住所を確かめてください (記号だけの住所は登録できません)。");
   let message = "";
   await mutate((db) => {
     const chain = caseChainOf(db, caseId);
@@ -110,51 +115,60 @@ export async function setCaseSite(caseId: string, formData: FormData) {
       if (lock.locked) fail(ret, completedLockMessage(lock.reason));
     }
     const customer = db.customers.find((c) => c.id === (chain.order?.customerId ?? chain.quote?.customerId ?? chain.inquiry?.customerId));
+    const own = customer?.address ?? "";
     const now = nowIso();
-    const current = chain.order?.siteAddress || chain.quote?.siteAddress || chain.inquiry?.siteAddress || "";
-    // 受注の施工場所が空 = お客様の住所。お客様の住所と同じ文字なら空と同じ
-    const next = address && customer?.address && address === customer.address ? "" : address;
-    const shown = (v: string) => v || (customer?.address ? `お客様の住所と同じ (${customer.address})` : "(未登録)");
-    if ((chain.order ? chain.order.siteAddress || "" : current) === next && (chain.quote?.siteAddress ?? "") === next && (chain.inquiry?.siteAddress ?? "") === next) fail(ret, "変更はありませんでした。");
-    if (chain.inquiry && (chain.inquiry.siteAddress ?? "") !== next) {
-      const inq = chain.inquiry;
+    // 書かれた住所は市・郡からの書き方にそろえる (今の登録と同じ文字ならそのまま)
+    const current = registeredSiteOf(db, chain, own);
+    const address = typed && typed === current ? current : placeForSave(db, typed, { storeId: chain.head.storeId });
+    // 顧客住所と同じ文字なら「登録なし」と同じ
+    const next = address && own && sameFullAddress(address, own) ? "" : address;
+    const shown = (v: string) => v || (own ? `顧客住所 (${own})` : "(未登録)");
+    const reg = (t?: string) => (isPlaceText(t) && !(own && sameFullAddress(t, own)) ? t!.trim() : "");
+    const map = buildCaseMap(db);
+    const members = map.members(map.caseOf(chain.head.id) ?? chain.head.id);
+    const inquiries = [...new Map([chain.inquiry, ...(members?.inquiries ?? [])].filter((x): x is Inquiry => Boolean(x && !x.deleted)).map((x) => [x.id, x])).values()];
+    const quotes = [...new Map([chain.quote, ...(members?.quotes ?? [])].filter((x): x is Quote => Boolean(x && !x.deleted)).map((x) => [x.id, x])).values()];
+    const orders = [...new Map([chain.order, ...(members?.orders ?? [])].filter((x): x is Order => Boolean(x && !x.deleted)).map((x) => [x.id, x])).values()];
+    const follow = caseSiteEvents(db, [...inquiries, ...quotes, ...orders].map((x) => x.id));
+    const sameAsCurrent = (t?: string) => (reg(t) ? Boolean(current) && sameAddressText(t, current) : !current);
+    let changed = 0;
+    for (const inq of inquiries) {
+      // ほかの問い合わせ・見積は、書かれた現場が同じときだけ (空のものは案件の現場住所を使うので、そのまま)
+      if (inq !== chain.inquiry && !(reg(inq.siteAddress) && sameAsCurrent(inq.siteAddress))) continue;
+      if ((inq.siteAddress ?? "") === next || !canEditCaseStore(user, inq.storeId)) continue;
       const b = inq.siteAddress;
       inq.siteAddress = next || undefined;
       inq.updatedAt = now;
-      addAudit(db, { userId: user.id, action: "update", entity: "inquiry", entityId: inq.id, entityLabel: inq.number, summary: "施工現場の住所を変更", storeId: inq.storeId, changes: [{ field: "siteAddress", before: b ?? null, after: next || null }] });
-      // 問い合わせの段階の予定 (見積・受注にひも付いていない予定) の場所も現場にする (予定表の町名・地図が現場になる)。この予定だけの別の場所は変えない
-      for (const e of db.schedule) {
-        if (e.inquiryId !== inq.id || e.orderId || e.quoteId || e.source === "order") continue;
-        const follows = currentEventMode(db, e) === "follow" || (b && e.location === b);
-        if (!follows) continue;
-        const before = e.location;
-        e.location = next || undefined;
-        e.updatedBy = user.id;
-        e.updatedAt = now;
-        if (mapTablesReady()) saveEventLocationMode(db, user, e, next ? "custom" : "follow");
-        if ((before ?? "") !== (e.location ?? "")) addAudit(db, { userId: user.id, action: "update", entity: "schedule", entityId: e.id, entityLabel: e.title, summary: "案件の施工現場の住所に合わせて予定の場所を変更", storeId: e.storeId, changes: [{ field: "location", before: before ?? null, after: e.location ?? null }] });
-      }
+      changed += 1;
+      addAudit(db, { userId: user.id, action: "update", entity: "inquiry", entityId: inq.id, entityLabel: inq.number, summary: "現場住所を変更", storeId: inq.storeId, changes: [{ field: "siteAddress", before: b ?? null, after: next || null }] });
     }
-    if (chain.quote && (chain.quote.siteAddress ?? "") !== next) {
-      const b = chain.quote.siteAddress;
-      chain.quote.siteAddress = next || undefined;
-      chain.quote.updatedAt = now;
-      addAudit(db, { userId: user.id, action: "update", entity: "quote", entityId: chain.quote.id, entityLabel: chain.quote.number, summary: "施工場所を変更", storeId: chain.quote.storeId, changes: [{ field: "siteAddress", before: b ?? null, after: next || null }] });
+    for (const q of quotes) {
+      if (q !== chain.quote && (["rejected", "expired"].includes(q.status) || !(reg(q.siteAddress) && sameAsCurrent(q.siteAddress)))) continue;
+      if ((q.siteAddress ?? "") === next || !canEditCaseStore(user, q.storeId)) continue;
+      const b = q.siteAddress;
+      q.siteAddress = next || undefined;
+      q.updatedAt = now;
+      changed += 1;
+      addAudit(db, { userId: user.id, action: "update", entity: "quote", entityId: q.id, entityLabel: q.number, summary: "施工場所を変更", storeId: q.storeId, changes: [{ field: "siteAddress", before: b ?? null, after: next || null }] });
     }
-    if (chain.order) {
-      const o = chain.order;
+    for (const o of orders) {
+      // ほかの受注は、まだ終わっていない同じ現場 (登録なしどうしを含む) だけ
+      if (o !== chain.order && (["completed", "invoiced", "paid", "cancelled"].includes(o.status) || !sameAsCurrent(o.siteAddress) || !canEditCaseStore(user, o.storeId) || completedCaseLock(db, user, o).locked)) continue;
       const b = o.siteAddress;
-      const after = next || customer?.address || o.siteAddress;
-      if ((b ?? "") !== (after ?? "")) {
-        o.siteAddress = after;
-        o.updatedAt = now;
-        if (db.schedule.some((e) => e.orderId === o.id && e.source === "order")) syncOrderEvent(db, o, user.id);
-        propagateOrderSite(db, user, o, b);
-        addAudit(db, { userId: user.id, action: "update", entity: "order", entityId: o.id, entityLabel: o.number, summary: "施工場所 (現場住所) を変更", storeId: o.storeId, changes: [{ field: "siteAddress", before: b ?? null, after: after ?? null }] });
-      }
+      const after = next || own;
+      if ((b ?? "") === after) continue;
+      o.siteAddress = after;
+      o.updatedAt = now;
+      changed += 1;
+      o.progressNotes.push({ id: newId("pn"), at: now, userId: user.id, kind: "change", body: `現場住所を変更: ${shown(reg(b))} → ${shown(next)}` });
+      if (db.schedule.some((e) => e.orderId === o.id && e.source === "order")) syncOrderEvent(db, o, user.id);
+      propagateOrderSite(db, user, o, b);
+      addAudit(db, { userId: user.id, action: "update", entity: "order", entityId: o.id, entityLabel: o.number, summary: "施工場所 (現場住所) を変更", storeId: o.storeId, changes: [{ field: "siteAddress", before: b ?? null, after: after || null }] });
     }
+    if (!changed) fail(ret, "変更はありませんでした。");
+    refreshSiteEvents(db, user, follow);
     addChangeNotice(db, user.id, caseTarget(db, chain.head.id), "施工現場の住所の変更", [{ label: "施工現場の住所", before: shown(current), after: shown(next) }]);
-    message = next ? `施工現場の住所を「${next}」にしました。予定表の町名と地図 (Google マップ・住宅地図) はこの住所になります。依頼主の住所はお客様の情報のままです。` : "施工現場の住所を外しました (お客様の住所と同じ)。";
+    message = next ? `現場住所を「${next}」にしました。予定表の町名・場所と地図 (Google マップ・住宅地図) はこの住所になります。顧客住所はお客様の情報のままです。` : `現場住所の登録を外しました (顧客住所を使います${own ? `: ${own}` : ""})。`;
   });
   revalidatePath("/", "layout");
   redirect(withMsg(ret, message));
@@ -197,7 +211,7 @@ export async function quickNewCase(formData: FormData) {
   if (!summary) fail(ret, "新しい案件の内容 (要件) を入力してください。");
   const media = str(formData, "media");
   if (!isMediaKey(media)) fail(ret, "媒体 (当社を知ったきっかけ) を選んでください。");
-  const siteAddress = placeTextOrEmpty(str(formData, "siteAddress"));
+  const siteAddress = placeForSave(getDb(), str(formData, "siteAddress"), { storeId: str(formData, "storeId") || user.storeId });
   const date = str(formData, "date");
   const kindRaw = str(formData, "kind");
   const kind: ScheduleKind = SCHEDULE_KINDS.includes(kindRaw as ScheduleKind) && SCHEDULE_KIND[kindRaw as ScheduleKind].group === "case" ? (kindRaw as ScheduleKind) : "survey";
@@ -275,7 +289,7 @@ export async function quickNewCase(formData: FormData) {
         updatedAt: now,
       };
       db.schedule.push(ev);
-      if (mapTablesReady()) saveEventLocationMode(db, user, ev, inq.siteAddress ? "custom" : "follow");
+      if (mapTablesReady()) saveEventLocationMode(db, user, ev, "follow");
       addAudit(db, { userId: user.id, action: "create", entity: "schedule", entityId: eventId, entityLabel: ev.title, summary: `予定を登録 (${periodLabel(ev)} ${SCHEDULE_KIND[kind].label} / 案件 ${inq.number})`, storeId });
     }
     addChangeNotice(db, user.id, caseTarget(db, id), "新しい案件の登録", [

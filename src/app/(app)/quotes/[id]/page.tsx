@@ -32,6 +32,8 @@ import { ContactList, ContactLogForm } from "@/components/features/Contacts";
 import { SendDocumentCard } from "@/components/features/SendDocument";
 import { AttachmentsCard } from "@/components/attachments/AttachmentsCard";
 import { MapInfoCard } from "@/components/maps/MapInfoCard";
+import { CasePlaces } from "@/components/maps/CasePlaces";
+import { casePlacesView } from "@/lib/maps/place-view";
 import { SiteInfoCard } from "@/components/features/SiteInfo";
 import { setQuoteDiscussing, updateSiteInfo } from "@/lib/actions/cases";
 import { CaseScheduleCard } from "@/components/schedule/CaseSchedule";
@@ -71,6 +73,7 @@ export default async function QuoteDetailPage({ params, searchParams }: { params
   const pending = chain.approvals.find((a) => a.status === "pending" && (a.type === "quote" || a.type === "quote_amend"));
   const canDecide = pending ? canApprove(user, pending) : false;
   const returnTo = `/quotes/${id}`;
+  const placesView = q.deleted ? undefined : casePlacesView(db, user, q.id);
   const doc = db.documents.find((d) => d.id === q.documentId);
   // 受注にする (品目ごとの引取日・納品日も同じ画面で。お客様のご要望 2026-11-26「③」。src/lib/quote-order-plan.ts)
   const canCase = !viewOnly && !lock.locked && canEditCaseStore(user, q.storeId);
@@ -107,6 +110,8 @@ export default async function QuoteDetailPage({ params, searchParams }: { params
       />
       {viewOnly && <CaseViewBanner storeName={store?.name ?? "ほかの店舗"} what="見積" basis={info.basis} grantUntil={info.grantUntil} />}
       <CaseFlowBar flow={caseFlow(db, { quoteId: q.id }, new Date())} />
+      {/* 現場住所・顧客住所とそれぞれの地図 (お客様のご要望 2026-12-01「■1」) */}
+      {placesView && <CasePlaces view={placesView} returnTo={returnTo} className="mb-4 rounded-2xl border border-line/70 bg-panel p-3 shadow-card" />}
       {next === "1" && !q.orderId && (
         // 見積を登録したあとの次の操作 (お客様のご要望 2026-11-26「② 見積登録から受注登録への動線」: 受注登録のし忘れを防ぐ)
         <Card className="mb-4 border-accent/40 bg-accent-soft/40" data-testid="quote-next-step">

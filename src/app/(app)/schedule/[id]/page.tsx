@@ -14,6 +14,8 @@ import { AUDIT_ACTION_LABEL } from "@/lib/constants";
 import { Avatar, Badge, Button, Card, CardHeader, Dl, Flash, LinkButton, Note, PageHeader } from "@/components/ui";
 import { ConflictBadge, KindBadge, KindIcon, kindStyle } from "@/components/schedule/parts";
 import { MapInfoCard } from "@/components/maps/MapInfoCard";
+import { CasePlaces } from "@/components/maps/CasePlaces";
+import { eventPlacesView } from "@/lib/maps/place-view";
 import { SUGGEST_KINDS } from "@/lib/schedule-capacity";
 import { mapsSearchUrl } from "@/lib/maps/google";
 import { mapSearchAddress } from "@/lib/maps/query";
@@ -55,6 +57,7 @@ export default async function EventDetailPage({ params, searchParams }: { params
   // 「場所」の地図のリンク: 地図の欄と同じ場所の決め方 (予定の場所が地区だけなら案件・お客様の番地までの住所。src/lib/maps/resolve.ts)
   const place = e.location && canViewRecordMap(user, db, "event", e.id) ? placeOfEvent(db, e) : undefined;
   const placeUrl = place?.searchUrl ?? (e.location ? mapsSearchUrl({ address: mapSearchAddress(e.location) }) : undefined);
+  const places = eventPlacesView(db, user, e);
   const placeNote = place && place.addressText && place.addressText !== e.location?.trim() ? place.addressText : undefined;
 
   return (
@@ -179,7 +182,7 @@ export default async function EventDetailPage({ params, searchParams }: { params
                     "-"
                   ),
                 ],
-                ["現場の町名", label.area ?? (customer?.type === "corporate" ? "現場の住所が未登録 (業者の案件は見積・受注の施工場所に現場の住所を入れてください)" : "-")],
+                ["現場の町名", label.area ?? "-"],
                 [
                   "場所",
                   e.location ? (
@@ -210,6 +213,9 @@ export default async function EventDetailPage({ params, searchParams }: { params
               </div>
             )}
           </Card>
+
+          {/* 現場住所・顧客住所とそれぞれの地図 (お客様のご要望 2026-12-01「■1」) */}
+          {places && <CasePlaces view={places} returnTo={`/schedule/${e.id}`} className="rounded-2xl border border-line/70 bg-panel p-3 shadow-card" />}
 
           <MapInfoCard db={db} user={user} target={{ type: "event", id: e.id }} returnTo={`/schedule/${e.id}`} />
 

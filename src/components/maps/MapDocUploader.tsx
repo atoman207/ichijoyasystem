@@ -41,6 +41,8 @@ export function MapDocUploader({
   replaceLabel,
   defaultShareable,
   compact,
+  via,
+  anchor = "map",
   onDone,
 }: {
   targetType: string;
@@ -50,6 +52,10 @@ export function MapDocUploader({
   replaceLabel?: string;
   defaultShareable?: boolean;
   compact?: boolean;
+  /** 案件の画面から顧客住所の地図を登録するとき: 案件の記録の ID (サーバーの権限の確かめに使う) */
+  via?: string;
+  /** 登録のあとに開く画面の中の場所 (地図の欄の ID) */
+  anchor?: string;
   /** 登録できたとき (予定表の小さな画面: 画面を移らずに地図の一覧を読み直す)。なければ画面の上のお知らせに出す */
   onDone?: (message: string) => void;
 }) {
@@ -136,6 +142,7 @@ export function MapDocUploader({
     }
     fd.set("targetType", targetType);
     fd.set("targetId", targetId);
+    if (via) fd.set("via", via);
     if (replaceId) fd.set("replaceId", replaceId);
     setBusy(true);
     setResult(null);
@@ -156,7 +163,7 @@ export function MapDocUploader({
       const url = new URL(window.location.href);
       url.searchParams.delete("err");
       url.searchParams.set("msg", text);
-      router.replace(`${url.pathname}${url.search}#map`, { scroll: false });
+      router.replace(`${url.pathname}${url.search}#${anchor}`, { scroll: false });
     } catch (err) {
       setResult({ ok: false, text: (err as Error).message });
     } finally {

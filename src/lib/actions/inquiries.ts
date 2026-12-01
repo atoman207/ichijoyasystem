@@ -30,6 +30,7 @@ import { caseForAdd, caseOptionsForCustomer, noteInquiryOnCase, type CaseAdd, ty
 import { buildCaseMap } from "@/lib/case-group";
 import { withPostal } from "@/lib/postal/lookup";
 import { addressForSave, placeForSave } from "@/lib/address-save";
+import { caseSiteEvents, refreshSiteEvents } from "@/lib/maps/store";
 import type { MediaKey } from "@/lib/db/types";
 import { kanaForSave } from "@/lib/kana";
 import { ADD_KIND, guessAddKind, parseAddKind } from "@/lib/case-additions";
@@ -230,6 +231,7 @@ export async function updateInquiry(id: string, formData: FormData) {
     // 店長はほかの店舗の問い合わせも変更できる (permissions.ts の canEditCaseStore)
     assertCaseStore(user, inq.storeId, back);
     const before = { ...inq };
+    const siteEvents = caseSiteEvents(db, [inq.id]);
     const status = str(formData, "status") as InquiryStatus;
     if (status && isKeyOf(INQUIRY_STATUS, status)) inq.status = status;
     const assigneeBefore = inq.assignedUserId;
@@ -239,6 +241,7 @@ export async function updateInquiry(id: string, formData: FormData) {
     inq.nextActionDue = str(formData, "nextActionDue") || undefined;
     if (formData.has("detail")) inq.detail = str(formData, "detail");
     if (formData.has("siteAddress")) inq.siteAddress = (str(formData, "siteAddress") === (inq.siteAddress ?? "") ? inq.siteAddress : placeForSave(db, str(formData, "siteAddress"), { storeId: inq.storeId })) || undefined;
+    if (before.siteAddress !== inq.siteAddress) refreshSiteEvents(db, user, siteEvents);
     // 媒体は必須 (更新の画面に欄がある。わからなければ「不明」)
     if (formData.has("media")) inq.media = readMedia(formData, back);
     if (formData.has("promotionId")) {

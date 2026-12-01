@@ -1,4 +1,5 @@
-import type { Customer, Database, MapDocument, MapLocation, MapLocationRef, MapRefType, Order, Quote, ScheduleEvent, StoreId } from "@/lib/db/types";
+import type { Customer, Database, Inquiry, MapDocument, MapLocation, MapLocationRef, MapRefType, Order, Quote, ScheduleEvent, StoreId } from "@/lib/db/types";
+import { orderById, registeredSiteOf, siteChainOf, type SiteChain } from "./case-site";
 import { areaMatches, areaWithin, isPlaceText, normalizeAddress, sameAddressText, type NormalizedAddress } from "./address";
 import { mapLinkBasis, mapsDirectionsUrl, mapsSearchUrl, type MapLinkBasis, type MapTarget } from "./google";
 import { mapSearchAddress } from "./query";
@@ -8,7 +9,8 @@ import { mapSearchAddress } from "./query";
  * ------------------------------------------------------------
  * 優先順位
  * - 顧客: 顧客の住所
- * - 見積: 見積の施工場所 (空ならお客様の住所と同じ)
+ * - 問い合わせ: 現場住所 (なければ、追加した先の案件の現場住所 → お客様の住所)
+ * - 見積: 見積の施工場所 (空なら問い合わせの現場住所 → お客様の住所)
  * - 受注: 受注の施工場所 (現場住所)。お客様の住所と違う場所なら、施工場所の住宅地図だけを使う
  *   (施工場所の地図がないときに、お客様の住所の地図を施工場所の地図として出さない)
  * - 予定: この予定だけの場所 (custom) > 案件 (受注 → 見積 → 問い合わせ) の場所 > お客様の住所。
@@ -24,8 +26,11 @@ import { mapSearchAddress } from "./query";
 
 export type PlaceRole = "customer" | "site" | "event";
 
+/** 地図の欄の記録の種類。問い合わせ (見積・受注の前の現場住所) は結び付けの表に行を持たず、番地のない場所は決まった ID (inquiryLocationId) で探す */
+export type MapRecordType = MapRefType | "inquiry";
+
 export interface PlaceRecord {
-  type: MapRefType;
+  type: MapRecordType;
   id: string;
   storeId: StoreId;
   customerId?: string;
@@ -137,8 +142,23 @@ export function liveLocation(idx: MapIndex, loc: MapLocation | undefined): MapLo
   return cur && cur.status === "active" ? cur : undefined;
 }
 
+/** 問い合わせの番地のない現場住所の場所の ID (n 番目)。結び付けの表に問い合わせの行を作らないため、ID で探す */
+export const inquiryLocationId = (inquiryId: string, n = 1): string => `loc_${inquiryId}${n > 1 ? `_${n}` : ""}`;
+
+/** 問い合わせの番地のない現場住所に登録した場所 (住所の文字が変わっていないものだけ) */
+function inquiryLocation(idx: MapIndex, inquiryId: string, text: string): MapLocation | undefined {
+  for (let n = 1; n <= 20; n++) {
+    const raw = idx.locations.get(inquiryLocationId(inquiryId, n));
+    if (!raw) return undefined;
+    if (!sameAddressText(raw.address, text)) continue;
+    return liveLocation(idx, raw);
+  }
+  return undefined;
+}
+
 /** 記録の住所の文字から登録済みの場所を探す (結び付け → 住所のキー) */
-export function findLocation(idx: MapIndex, recordType: MapRefType, recordId: string, text: string, norm: NormalizedAddress): MapLocation | undefined {
+export function findLocation(idx: MapIndex, recordType: MapRecordType, recordId: string, text: string, norm: NormalizedAddress): MapLocation | undefined {
+  if (recordType === "inquiry") return norm.precision === "house" ? idx.byKey.get(norm.key) : inquiryLocation(idx, recordId, text);
   const ref = idx.refs.get(`${recordType}:${recordId}`);
   if (ref?.locationId && (ref.mode === "manual" || ref.mode === "custom") && sameAddressText(ref.addressSnapshot ?? "", text)) {
     const loc = liveLocation(idx, idx.locations.get(ref.locationId));
@@ -157,14 +177,27 @@ interface PlaceInput {
   text: string;
   record: PlaceRecord;
   /** 場所を探すときの結び付けの記録 (省略時は record) */
-  refRecord?: { type: MapRefType; id: string };
+  refRecord?: { type: MapRecordType; id: string };
+  /** 同じ案件のほかの段階の記録 (番地のない同じ住所の文字なら、そこで登録した場所・住宅地図を引き継ぐ) */
+  chain?: SiteChain;
+}
+
+/** 番地のない現場住所: 同じ案件のほかの段階 (問い合わせ → 見積 → 受注) で登録した場所 (住所の文字が同じものだけ) */
+function chainLocation(idx: MapIndex, chain: SiteChain | undefined, text: string, norm: NormalizedAddress): MapLocation | undefined {
+  if (!chain || norm.precision === "house") return undefined;
+  const recs: [MapRecordType, { id: string; siteAddress?: string } | undefined][] = [["order", chain.order], ["quote", chain.quote], ["inquiry", chain.inquiry]];
+  for (const [type, rec] of recs) {
+    const loc = rec ? findLocation(idx, type, rec.id, text, norm) : undefined;
+    if (loc) return loc;
+  }
+  return undefined;
 }
 
 function build(db: Database, idx: MapIndex, input: PlaceInput): ResolvedPlace {
   const text = input.text?.trim() ?? "";
   const norm = normalizeAddress(text);
   const refRec = input.refRecord ?? input.record;
-  const location = text ? findLocation(idx, refRec.type, refRec.id, text, norm) : undefined;
+  const location = text ? (findLocation(idx, refRec.type, refRec.id, text, norm) ?? chainLocation(idx, input.chain, text, norm)) : undefined;
   const verified = location?.coordStatus === "verified";
   const searchText = mapSearchAddress(text);
   const target: MapTarget = {
@@ -242,16 +275,36 @@ function withCustomer(site: ResolvedPlace, cust: ResolvedPlace | undefined, what
   return out;
 }
 
+/** 問い合わせ (見積・受注の前の案件) の現場: 現場住所 → 追加した先の案件の現場住所 → お客様の住所 (お客様のご要望 2026-12-01「■1」) */
+export function placeOfInquiry(db: Database, i: Inquiry, idx = mapIndex(db)): ResolvedPlace {
+  const c = i.customerId ? db.customers.find((x) => x.id === i.customerId) : undefined;
+  const cust = c ? placeOfCustomer(db, c, idx) : undefined;
+  const record: PlaceRecord = { type: "inquiry", id: i.id, storeId: i.storeId, customerId: i.customerId, label: `問い合わせ ${i.number}`, href: `/inquiries/${i.id}` };
+  if (isPlaceText(i.siteAddress)) return withCustomer(build(db, idx, { role: "site", heading: "施工場所", origin: `問い合わせ ${i.number} の現場住所`, text: i.siteAddress!, record, chain: siteChainOf(db, i.id) }), cust, "施工場所");
+  // 進行中の案件に追加した問い合わせ: その案件の現場
+  if (registeredSiteOf(db, { inquiry: i }, c?.address)) {
+    const root = siteChainOf(db, i.caseId);
+    const place = root.order && root.order.status !== "cancelled" ? placeOfOrder(db, root.order, idx) : root.quote ? placeOfQuote(db, root.quote, idx) : root.inquiry ? placeOfInquiry(db, root.inquiry, idx) : undefined;
+    if (place) return place;
+  }
+  if (cust) return { ...cust, role: "site", heading: "施工場所", origin: `問い合わせ ${i.number} の現場 (現場住所の登録がないため顧客住所)`, sameAsCustomer: true };
+  const heard = i.intake?.address?.trim() ?? "";
+  return build(db, idx, { role: "site", heading: "問い合わせで聞いた住所", origin: `問い合わせ ${i.number} で聞いた住所`, text: isPlaceText(heard) ? heard : "", record });
+}
+
 export function placeOfQuote(db: Database, q: Quote, idx = mapIndex(db)): ResolvedPlace {
   const c = db.customers.find((x) => x.id === q.customerId);
   const cust = c ? placeOfCustomer(db, c, idx) : undefined;
   const record: PlaceRecord = { type: "quote", id: q.id, storeId: q.storeId, customerId: q.customerId, label: `見積 ${q.number}`, href: `/quotes/${q.id}` };
-  if (!isPlaceText(q.siteAddress)) {
-    // 見積の施工場所が空 = お客様の住所と同じ (見積の入力の決まり)
+  const own = isPlaceText(q.siteAddress);
+  // 見積の施工場所が空なら、問い合わせ (案件) の現場住所。それもなければお客様の住所と同じ (見積の入力の決まり)
+  const chain: SiteChain = { quote: q, inquiry: q.inquiryId ? db.inquiries.find((x) => x.id === q.inquiryId) : undefined };
+  const text = own ? q.siteAddress! : registeredSiteOf(db, chain, c?.address);
+  if (!text) {
     if (!cust) return build(db, idx, { role: "site", heading: "施工場所", origin: `見積 ${q.number}`, text: "", record });
     return { ...cust, role: "site", heading: "施工場所", origin: `見積 ${q.number} の施工場所 (お客様の住所と同じ)`, sameAsCustomer: true };
   }
-  return withCustomer(build(db, idx, { role: "site", heading: "施工場所", origin: `見積 ${q.number} の施工場所`, text: q.siteAddress ?? "", record }), cust, "施工場所");
+  return withCustomer(build(db, idx, { role: "site", heading: "施工場所", origin: own ? `見積 ${q.number} の施工場所` : "この案件の現場住所", text, record, chain }), cust, "施工場所");
 }
 
 export function placeOfOrder(db: Database, o: Order, idx = mapIndex(db)): ResolvedPlace {
@@ -270,20 +323,32 @@ export function placeOfOrder(db: Database, o: Order, idx = mapIndex(db)): Resolv
       warnings: ["施工場所が登録されていません。お客様の住所と違う場所なら、案件情報の「施工場所 (現場住所)」を入力してください。", ...cust.warnings],
     };
   }
-  return withCustomer(build(db, idx, { role: "site", heading: "施工場所", origin: `受注 ${o.number} の施工場所`, text: o.siteAddress ?? "", record }), cust, "施工場所", o.id);
+  return withCustomer(build(db, idx, { role: "site", heading: "施工場所", origin: `受注 ${o.number} の施工場所`, text: o.siteAddress ?? "", record, chain: normalizeAddress(o.siteAddress).precision === "house" ? undefined : siteChainOf(db, o.id) }), cust, "施工場所", o.id);
 }
 
 /** 予定が紐づく案件・お客様の場所 (予定に別の場所がなければこれを使う) */
 export function basePlaceOfEvent(db: Database, e: Pick<ScheduleEvent, "orderId" | "quoteId" | "inquiryId" | "customerId">, idx = mapIndex(db)): ResolvedPlace | undefined {
   if (e.orderId) {
-    const o = db.orders.find((x) => x.id === e.orderId);
+    const o = orderById(db.orders, e.orderId);
     if (o) return placeOfOrder(db, o, idx);
   }
   if (e.quoteId) {
     const q = db.quotes.find((x) => x.id === e.quoteId);
+    const o = q ? siteChainOf(db, q.id).order : undefined;
+    // 受注になった見積の予定は受注の施工場所 (案件のいまの現場)
+    if (o && o.status !== "cancelled" && o.customerId === q!.customerId) return placeOfOrder(db, o, idx);
     if (q) return placeOfQuote(db, q, idx);
   }
   const inq = e.inquiryId ? db.inquiries.find((x) => x.id === e.inquiryId) : undefined;
+  // 問い合わせの予定: 案件 (問い合わせ → 見積 → 受注) に現場住所の登録があれば現場 (予定表は原則として現場住所。お客様のご要望 2026-12-01「■1」)
+  if (inq) {
+    const chain = siteChainOf(db, inq.id);
+    const order = chain.order && chain.order.status !== "cancelled" ? chain.order : undefined;
+    const owner = inq.customerId ? db.customers.find((x) => x.id === inq.customerId) : undefined;
+    const site = registeredSiteOf(db, chain, owner?.address);
+    // 現場住所が番地のない地区だけ (「須屋」) で顧客住所がその地区なら、顧客住所のほうが詳しい (eventAreaOfBase と同じ考え方)
+    if (site && !(normalizeAddress(site).precision !== "house" && areaMatches(site, owner?.address))) return order ? placeOfOrder(db, order, idx) : chain.quote ? placeOfQuote(db, chain.quote, idx) : placeOfInquiry(db, inq, idx);
+  }
   const customerId = e.customerId ?? inq?.customerId;
   const c = customerId ? db.customers.find((x) => x.id === customerId) : undefined;
   return c ? placeOfCustomer(db, c, idx) : undefined;
@@ -298,10 +363,14 @@ export function eventLocationMode(db: Database, e: ScheduleEvent, idx = mapIndex
   const ref = idx.refs.get(`event:${e.id}`);
   // 地区だけの場所 (場所を選んで結び付けたものを除く) は、案件・お客様の番地までの住所の地区なら合わせる
   if (base && !(ref?.mode === "custom" && ref.locationId) && eventAreaOfBase(e, base)) return "follow";
+  // この予定だけの場所として入れた文字が案件の場所と同じなら、案件の場所 (問い合わせの現場住所を予定に写していたころの予定を含む)
+  if (base && ref?.mode === "custom" && !ref.locationId && e.location?.trim() && sameAddressText(e.location, base.addressText)) return "follow";
   if (ref?.mode === "follow" || ref?.mode === "custom") return base ? ref.mode : "custom";
   if (!base) return "custom";
   if (!e.location?.trim()) return "follow";
   const norm = normalizeAddress(e.location);
+  // 顧客住所のままの予定は、案件に現場住所を登録したら現場住所 (予定表は原則として現場住所)
+  if (base.sameAsCustomer === false && base.customerAddress && sameAddressText(e.location, base.customerAddress)) return "follow";
   return sameAddressText(e.location, base.addressText) || (norm.precision === "house" && base.norm.precision === "house" && norm.key === base.norm.key) ? "follow" : "custom";
 }
 
@@ -347,8 +416,12 @@ export function placeOfEvent(db: Database, e: ScheduleEvent, idx = mapIndex(db))
 }
 
 /** 画面の記録から場所を決める */
-export function placeOf(db: Database, type: MapRefType, id: string, idx = mapIndex(db)): ResolvedPlace | undefined {
+export function placeOf(db: Database, type: MapRecordType, id: string, idx = mapIndex(db)): ResolvedPlace | undefined {
   switch (type) {
+    case "inquiry": {
+      const i = db.inquiries.find((x) => x.id === id);
+      return i ? placeOfInquiry(db, i, idx) : undefined;
+    }
     case "customer": {
       const c = db.customers.find((x) => x.id === id);
       return c ? placeOfCustomer(db, c, idx) : undefined;
@@ -372,7 +445,7 @@ export function placeOf(db: Database, type: MapRefType, id: string, idx = mapInd
 /* ---------------- 場所を参照する記録 ---------------- */
 
 export interface LocationReference {
-  type: MapRefType;
+  type: MapRecordType;
   id: string;
   storeId: StoreId;
   label: string;
@@ -388,12 +461,13 @@ export interface LocationReference {
  */
 export function locationReferences(db: Database, loc: MapLocation, opts: { today?: string } = {}, idx = mapIndex(db)): LocationReference[] {
   const out: LocationReference[] = [];
-  const keyMatch = (text: string | undefined, type: MapRefType, id: string) => {
+  const keyMatch = (text: string | undefined, type: MapRecordType, id: string) => {
     if (!text?.trim()) return false;
     const found = findLocation(idx, type, id, text, normalizeAddress(text));
     return found?.id === loc.id;
   };
   for (const c of db.customers) if (keyMatch(c.address, "customer", c.id)) out.push({ type: "customer", id: c.id, storeId: c.storeId, label: `顧客 ${c.code} ${c.name}`, href: `/customers/${c.id}` });
+  for (const i of db.inquiries) if (!i.deleted && i.siteAddress && keyMatch(i.siteAddress, "inquiry", i.id)) out.push({ type: "inquiry", id: i.id, storeId: i.storeId, label: `問い合わせ ${i.number} ${i.summary}`, href: `/inquiries/${i.id}` });
   for (const q of db.quotes) if (q.siteAddress && keyMatch(q.siteAddress, "quote", q.id)) out.push({ type: "quote", id: q.id, storeId: q.storeId, label: `見積 ${q.number} ${q.title}`, href: `/quotes/${q.id}` });
   for (const o of db.orders) if (o.siteAddress && keyMatch(o.siteAddress, "order", o.id)) out.push({ type: "order", id: o.id, storeId: o.storeId, label: `受注 ${o.number} ${o.title}`, href: `/orders/${o.id}` });
   const today = opts.today ?? new Date().toISOString().slice(0, 10);
@@ -401,9 +475,10 @@ export function locationReferences(db: Database, loc: MapLocation, opts: { today
   const customers = new Set(out.filter((r) => r.type === "customer").map((r) => r.id));
   const orders = new Set(out.filter((r) => r.type === "order").map((r) => r.id));
   const quotes = new Set(out.filter((r) => r.type === "quote").map((r) => r.id));
+  const inquiries = new Set(out.filter((r) => r.type === "inquiry").map((r) => r.id));
   for (const e of db.schedule) {
     if (e.date < from) continue;
-    const related = (e.customerId && customers.has(e.customerId)) || (e.orderId && orders.has(e.orderId)) || (e.quoteId && quotes.has(e.quoteId)) || idx.refs.get(`event:${e.id}`)?.locationId === loc.id || Boolean(e.location && keyMatch(e.location, "event", e.id));
+    const related = (e.customerId && customers.has(e.customerId)) || (e.orderId && orders.has(e.orderId)) || (e.quoteId && quotes.has(e.quoteId)) || (e.inquiryId && inquiries.has(e.inquiryId)) || idx.refs.get(`event:${e.id}`)?.locationId === loc.id || Boolean(e.location && keyMatch(e.location, "event", e.id));
     if (!related) continue;
     const p = placeOfEvent(db, e, idx);
     if (p.location?.id !== loc.id) continue;

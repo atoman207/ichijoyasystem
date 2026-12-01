@@ -5,8 +5,9 @@ import { stripKindWords } from "@/lib/work-summary";
 /**
  * 予定表に出す件名「（町名）お客様」(お客様のご要望 2026-11-24「■1. 予定表の表示」「■3. 予定表からの顧客情報の確認」)
  * ------------------------------------------------------------
- * - 町名は現場 (施工場所) の町名。業者 (法人・施設) の案件は、お客様 (業者) の住所ではなく現場の住所から取る
- *   決め方: この予定だけの場所 → 受注・見積の施工場所 → 問い合わせで聞いた住所・地区 → お客様の住所・地区 (個人のお客様だけ)
+ * - 町名は現場 (施工場所) の町名。業者 (法人・施設) の案件も同じ
+ *   決め方: この予定だけの場所 → 現場住所 (受注 → 見積 → 問い合わせ → 追加した先の案件) → 問い合わせで聞いた住所・地区 → 顧客住所・地区
+ *   (現場住所の登録がなければ、業者も顧客住所を使う。お客様のご要望 2026-12-01「■1」)
  * - 予定表から移行した予定は件名の頭に地区がある (「(清水万石) 田中」)。その地区をそのまま使う
  * - 問い合わせのお名前 (カタカナの「ヤマダ」など) で登録した予定は、あとで既存の顧客にひも付けたら顧客のお名前 (「山田 太郎」) で出す
  * 件名 (ScheduleEvent.title) は書き換えない (表示だけ)。import なしの純粋関数 (画面・テストで共通)
@@ -54,7 +55,7 @@ export interface EventPlaceSource {
 export function eventTown(s: EventPlaceSource): string {
   const corporate = s.customer?.type === "corporate";
   const own = s.customer?.address ?? "";
-  // お客様 (業者) 自身の住所は現場ではない
+  // 顧客住所 (業者の所在地など) は、現場住所・聞いた住所のどれもないときだけ使う
   const notOwn = (a?: string) => Boolean(a?.trim()) && !(own && sameAddressText(a, own));
   const candidates: (string | undefined)[] = [
     notOwn(s.location) ? s.location : undefined,
@@ -62,8 +63,8 @@ export function eventTown(s: EventPlaceSource): string {
     !corporate ? s.location : undefined,
     corporate ? (notOwn(s.inquiryAddress) ? s.inquiryAddress : undefined) : s.inquiryAddress,
     s.inquiryArea,
-    !corporate ? own : undefined,
-    !corporate ? s.customer?.area : undefined,
+    own,
+    s.customer?.area,
   ];
   for (const c of candidates) {
     const t = shortTown(c);
@@ -90,6 +91,8 @@ export interface EventLabel {
   area?: string;
   /** 予定表に出す文字「（築地）村田」 */
   text: string;
+  /** 予定の場所の住所 (現場住所 → 顧客住所。この予定だけの場所があればそれ) */
+  place?: string;
   /** 町名を除いたお客様の名前 (日ごとの予定表の「現場」の欄。仮押さえは「[仮] 」つき) */
   name: string;
   /** 案件・予定にひも付いているお客様 (問い合わせ → 顧客にひも付けたあとは顧客) */
@@ -121,6 +124,15 @@ export function eventLabeler(db: Pick<Database, "inquiries" | "quotes" | "orders
     return id ? customers.get(id) : undefined;
   }
 
+  /** 追加した先の案件 (進行中の案件に追加した問い合わせ・見積) の現場住所 */
+  function rootSite(caseId: string | undefined): string | undefined {
+    if (!caseId) return undefined;
+    const inq = inquiries.get(caseId);
+    const q = inq?.quoteId ? quotes.get(inq.quoteId) : quotes.get(caseId);
+    const o = q ? ((q.orderId ? orders.get(q.orderId) : undefined) ?? orderByQuote.get(q.id)) : orders.get(caseId);
+    return o?.siteAddress || q?.siteAddress || inq?.siteAddress || undefined;
+  }
+
   function label(e: Pick<ScheduleEvent, "title" | "kind" | "location" | "orderId" | "quoteId" | "inquiryId" | "customerId">): EventLabel {
     const hold = HOLD_HEAD.exec(e.title)?.[1] ?? "";
     const body = stripKindWords(e.title.slice(hold.length), e.kind);
@@ -129,12 +141,16 @@ export function eventLabeler(db: Pick<Database, "inquiries" | "quotes" | "orders
     const customer = customerOf(e);
     const stale = e.customerId && e.customerId !== customer?.id ? customers.get(e.customerId) : undefined;
     const name = withCustomerName(rest, customer?.name, [inq?.contactName, inq?.intake?.name, stale?.name]);
+    const site = o?.siteAddress || q?.siteAddress || inq?.siteAddress || rootSite(inq?.caseId ?? q?.caseId);
+    const own = customer?.address;
+    const custom = e.location?.trim() && !(own && sameAddressText(e.location, own)) ? e.location.trim() : "";
+    const place = custom || (isPlaceText(site) ? site : "") || e.location?.trim() || own || undefined;
     const area =
       sheetArea ||
-      eventTown({ location: e.location, siteAddress: o?.siteAddress || q?.siteAddress || inq?.siteAddress, inquiryAddress: inq?.intake?.address, inquiryArea: inq?.area, customer }) ||
+      eventTown({ location: e.location, siteAddress: site, inquiryAddress: inq?.intake?.address, inquiryArea: inq?.area, customer }) ||
       undefined;
     const who = name || rest || e.title;
-    return { area, text: `${hold}${area ? `（${area}）` : ""}${who}`, name: `${hold}${who}`, customerId: customer?.id };
+    return { area, text: `${hold}${area ? `（${area}）` : ""}${who}`, name: `${hold}${who}`, customerId: customer?.id, place };
   }
 
   return { label, customerOf, chain };

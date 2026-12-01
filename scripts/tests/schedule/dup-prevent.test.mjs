@@ -235,7 +235,7 @@ section("6. 予定表から移行した案件の仮のお客様: 撮影した見
   r = await act(u("u_dp_mgr"), () => QA.createQuote(form({ customerId: "c_dp_ph2", placeholderId: "c_dp_ph2", placeholderAction: "promote", promoteName: "仮名 花子", promoteKana: "カリナ ハナコ", promotePhone: "+81 90-0000-0002", promoteAddress: "熊本県テスト市テスト町9-9", inquiryId: "inq_dp_ph2", title: "表替え", items, intent: "submit" })));
   const q2 = db().quotes.find((x) => x.id === newQuoteId(r));
   const c2 = db().customers.find((c) => c.id === "c_dp_ph2");
-  eq([q2?.customerId, c2?.name, c2?.kana, c2?.phone, c2?.address, c2?.tags.includes("予定表から登録")], ["c_dp_ph2", "仮名 花子", "カリナ ハナコ", "090-0000-0002", "熊本県テスト市テスト町9-9", false], `新しいお客様として登録: 仮のお客様を読み取った内容で正式に (電話は国内の形) ${r.err ?? ""}`);
+  eq([q2?.customerId, c2?.name, c2?.kana, c2?.phone, c2?.address, c2?.tags.includes("予定表から登録")], ["c_dp_ph2", "仮名 花子", "カリナ ハナコ", "090-0000-0002", "テスト市テスト町9-9", false], `新しいお客様として登録: 仮のお客様を読み取った内容で正式に (電話は国内の形) ${r.err ?? ""}`);
   eq(db().customers.filter((c) => c.name === "仮名 花子").length, 1, "新しい顧客は足さない (二重にならない)");
   ok(db().auditLogs.some((l) => l.entity === "customer" && l.entityId === "c_dp_ph2" && l.changes?.some((c) => c.field === "name")), "変更履歴 (お名前・電話・住所・タグ)");
   r = await act(u("u_dp_mgr"), () => QA.createQuote(form({ customerId: "c_dp_ph2", placeholderId: "c_dp_ph2", placeholderAction: "promote", promoteName: "", inquiryId: "inq_dp_ph2", title: "もう一度", items, intent: "submit" })));

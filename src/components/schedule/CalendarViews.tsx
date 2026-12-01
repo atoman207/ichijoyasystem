@@ -89,6 +89,8 @@ export interface CalendarContext {
   production?: { byDay: Map<string, DayTotal>; href: (d: string) => string };
   /** 予定表に出す件名「（町名）お客様」(src/lib/schedule-label.ts)。なければ件名から種類の言葉を外したもの */
   labelOf?: (e: ScheduleEvent) => string;
+  /** 予定の場所 (原則は現場住所。登録がなければ顧客住所。お客様のご要望 2026-12-01「■1」)。なければ予定に書かれた場所 */
+  placeOf?: (e: ScheduleEvent) => string | undefined;
   /** 店舗を選んだときの日ごとの作業量と対応可能枚数 (src/lib/day-sheet.ts。週・月の日の見出しの「作業 18/22」) */
   loadOf?: (d: string) => DayLoad | undefined;
   /** 案件の支払方法の短い表示 (例: 現・カ・商。src/lib/case-panel.ts。お客様のご要望 2026-11-28「■3」) */
@@ -195,7 +197,7 @@ function describe(ctx: CalendarContext, e: ScheduleEvent, day: string | undefine
     people.length ? `担当: ${people.join("・")}` : e.companyWide ? "全社共通" : "",
     store ? `${store.name}` : "",
     c ? `案件 ${c.number}${c.pending ? " (契約承認待ち)" : ""}` : "",
-    e.location ?? "",
+    ctx.placeOf?.(e) ?? e.location ?? "",
     conflict ? "担当者の予定が重複" : "",
   ]
     .filter(Boolean)
@@ -851,7 +853,7 @@ function ListRow({ e, d, ctx }: { e: ScheduleEvent; d: string; ctx: CalendarCont
               {c.pending && <span className="text-warn-ink">(契約承認待ち)</span>}
             </span>
           )}
-          {e.location && <span className="truncate">{e.location}</span>}
+          {(ctx.placeOf?.(e) ?? e.location) && <span className="truncate">{ctx.placeOf?.(e) ?? e.location}</span>}
           {e.source === "order" && <span className="text-accent-ink">受注の施工予定と連動</span>}
         </div>
       </div>

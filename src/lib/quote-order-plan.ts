@@ -9,6 +9,7 @@ import { SCHEDULE_KIND } from "@/lib/constants";
 import { toDateKey } from "@/lib/format";
 import { caseVisits } from "@/lib/visit-adopt";
 import { buildCaseMap, caseIdOfEvent } from "@/lib/case-group";
+import { registeredSiteOf } from "@/lib/maps/case-site";
 
 /**
  * 見積を受注にするときの日程の案 (予定表の小さな画面の「受注にする」と見積の画面の「受注登録」で共通)
@@ -104,7 +105,8 @@ export function quoteOrderPlan(db: Database, user: User, q: Quote, opts: { fallb
     sourceText,
     inheritedText: inherited.length ? `登録済みの予定 (${inherited.join("・")})` : undefined,
     workerIds: opts.workerIds?.length ? opts.workerIds : (pickupEv?.assigneeIds ?? deliveryEv?.assigneeIds ?? upcomingVisit?.assigneeIds ?? []),
-    siteAddress: q.siteAddress || customer?.address || "",
+    // 現場住所 (見積 → 問い合わせ・案件)。登録がなければ顧客住所 (お客様のご要望 2026-12-01「■1」)
+    siteAddress: q.siteAddress || registeredSiteOf(db, { quote: q, inquiry: db.inquiries.find((i) => i.id === q.inquiryId) }, customer?.address) || customer?.address || "",
     storeId: q.storeId,
     users: formUsers(db),
     stores: formStores(db),

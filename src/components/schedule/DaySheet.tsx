@@ -350,7 +350,7 @@ function LoadFooter({ s, ctx, set, filtered, day, returnTo, canFix }: { s: Store
           枚
         </p>
         {s.carry && (
-          <p className="text-xs text-ink-2" data-testid="day-carry">
+          <div className="text-xs text-ink-2" data-testid="day-carry">
             前日繰越 = <span className="font-semibold text-ink tnum">{sheetNum(s.carry.value) || "0"}</span> 枚
             <span className="ml-1 text-[11px] text-ink-3">{s.carry.manual ? "(手で直した値)" : "(前日の超過分)"}</span>
             {canFix && <CarryFix s={s} day={day} returnTo={returnTo} />}
@@ -361,7 +361,7 @@ function LoadFooter({ s, ctx, set, filtered, day, returnTo, canFix }: { s: Store
               </span>{" "}
               枚
             </span>
-          </p>
+          </div>
         )}
         {cap && (
           <p className="text-xs text-ink-2">

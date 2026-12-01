@@ -23,7 +23,7 @@ import { plannedFromSiteInfo } from "@/lib/case-status";
 import { syncHandoverMemo } from "@/lib/db/schedule";
 import { isAdoptedVisit } from "@/lib/visit-adopt";
 import { assertCaseStore, choice, fail, requireActionUser, resolveStoreId, safeReturn, str, withMsg } from "./guards";
-import { propagateOrderSite } from "@/lib/maps/store";
+import { caseSiteEvents, propagateOrderSite, refreshSiteEvents } from "@/lib/maps/store";
 import { quoteCompletedLock, completedLockMessage } from "@/lib/case-access";
 import { autoUnit } from "@/lib/line-kind";
 import { buildCaseMap, quoteLinkForCase } from "@/lib/case-group";
@@ -31,7 +31,8 @@ import { scheduleCheckLink } from "@/lib/msg-link";
 import { adoptPlaceholderCase, resolvePlaceholderCustomer } from "@/lib/placeholder-customer";
 import { isPlaceholderCustomer } from "@/lib/placeholder-match";
 import { amendBlockedByInvoice } from "@/lib/invoice-sync";
-import { placeTextOrEmpty } from "@/lib/maps/address";
+import { placeTextOrEmpty, sameAddressText } from "@/lib/maps/address";
+import { registeredSiteOf } from "@/lib/maps/case-site";
 import { titleFromItems } from "@/lib/doc-title";
 import { followTitle, quoteHasInquiryTitle } from "@/lib/doc-title-sync";
 import { linkCostingQuote } from "@/lib/costing/store";
@@ -107,9 +108,18 @@ function applySiteFields(db: Database, q: Quote, next: { siteAddress?: string; r
   const before = { siteAddress: q.siteAddress, receiptName: q.receiptName };
   const changes = (["siteAddress", "receiptName"] as const).filter((f) => (before[f] ?? "") !== (next[f] ?? "")).map((f) => ({ field: f, before: before[f], after: next[f] }));
   if (!changes.length) return [];
+  const follow = changes.some((c) => c.field === "siteAddress") ? caseSiteEvents(db, [q.id, q.inquiryId, q.orderId]) : [];
   q.siteAddress = next.siteAddress;
   q.receiptName = next.receiptName;
   addAudit(db, { userId: user.id, action: "update", entity: "quote", entityId: q.id, entityLabel: q.number, summary: `${changes.map((c) => (c.field === "siteAddress" ? "施工場所" : "領収書の宛名")).join("・")}を変更`, storeId: q.storeId, changes });
+  // 問い合わせに同じ現場住所があれば、案件の現場住所としてそろえる (見積だけ直して、問い合わせに前の現場が残らないように)
+  const inq = q.inquiryId && changes.some((c) => c.field === "siteAddress") ? db.inquiries.find((i) => i.id === q.inquiryId && !i.deleted) : undefined;
+  if (inq?.siteAddress && (!before.siteAddress || sameAddressText(inq.siteAddress, before.siteAddress))) {
+    const b = inq.siteAddress;
+    inq.siteAddress = next.siteAddress;
+    inq.updatedAt = nowIso();
+    addAudit(db, { userId: user.id, action: "update", entity: "inquiry", entityId: inq.id, entityLabel: inq.number, summary: `見積 ${q.number} の変更に合わせて現場住所を変更`, storeId: inq.storeId, changes: [{ field: "siteAddress", before: b, after: next.siteAddress ?? null }] });
+  }
   const o = q.orderId ? db.orders.find((x) => x.id === q.orderId && x.status !== "cancelled") : undefined;
   if (o) {
     const customer = db.customers.find((c) => c.id === q.customerId);
@@ -124,6 +134,7 @@ function applySiteFields(db: Database, q: Quote, next: { siteAddress?: string; r
       addAudit(db, { userId: user.id, action: "update", entity: "order", entityId: o.id, entityLabel: o.number, summary: `見積 ${q.number} の変更に合わせて${oc.map((c) => (c.field === "siteAddress" ? "施工場所" : "領収書の宛名")).join("・")}を変更`, storeId: o.storeId, changes: oc });
     }
   }
+  refreshSiteEvents(db, user, follow);
   return changes.map((c) => c.field);
 }
 
@@ -281,6 +292,7 @@ export async function createQuote(formData: FormData) {
       createdAt: now,
       updatedAt: now,
     };
+    const siteEvents = caseSiteEvents(db, [inquiryId]);
     db.quotes.push(q);
     addAudit(db, { userId: user.id, action: "create", entity: "quote", entityId: id, entityLabel: q.number, summary: `見積を作成 (${customer.name} 様 / ${title} / ${t.total.toLocaleString("ja-JP")}円)`, storeId });
     // 原価・粗利の計算から作った見積 (src/lib/costing/。計画の粗利率を計算の記録に残す)
@@ -292,6 +304,8 @@ export async function createQuote(formData: FormData) {
       if (inq.status === "new" || inq.status === "in_progress") inq.status = "quoted";
       inq.updatedAt = now;
     }
+    // 見積で現場住所が決まったら、案件の場所に合わせている予定の場所も現場にする (お客様のご要望 2026-12-01「■1」)
+    refreshSiteEvents(db, user, siteEvents);
     if (doc) {
       doc.status = "confirmed";
       doc.linkedType = "quote";
@@ -539,6 +553,7 @@ export async function convertQuoteToOrder(id: string, formData: FormData) {
     const span = plan ? handoverSpan(plan) : {};
     const scheduledStart = span.start ?? (str(formData, "scheduledStart") || undefined);
     const workerIds = formData.getAll("workerIds").map(String).filter(Boolean);
+    const siteEvents = caseSiteEvents(db, [q.id, q.inquiryId]);
     db.orders.push({
       id: orderId,
       number: nextNumber(db, "O", db.orders, today),
@@ -554,7 +569,7 @@ export async function convertQuoteToOrder(id: string, formData: FormData) {
       scheduledStart,
       scheduledEnd: span.end ?? scheduledStart,
       workerIds,
-      siteAddress: placeTextOrEmpty(str(formData, "siteAddress")) || placeTextOrEmpty(q.siteAddress) || customer?.address || "",
+      siteAddress: placeTextOrEmpty(str(formData, "siteAddress")) || placeTextOrEmpty(q.siteAddress) || registeredSiteOf(db, { quote: q, inquiry: db.inquiries.find((i) => i.id === q.inquiryId) }, customer?.address) || customer?.address || "",
       receiptName: q.receiptName,
       workDetails: q.workDetails,
       siteInfo: q.siteInfo,
@@ -579,6 +594,7 @@ export async function convertQuoteToOrder(id: string, formData: FormData) {
     // 同じ案件の登録済みの引き取り・納品の予定は使い回す (二重にしない)。「新しく追加する」を選んだときだけ使い回さない
     if (created.scheduledStart) syncOrderEvent(db, created, user.id, undefined, { noAdopt: str(formData, "existingEvents") === "add" });
     syncHandoverMemo(db, created);
+    refreshSiteEvents(db, user, siteEvents);
     // 引取・納品の日程を入れたときは「予定表で確認」のボタン (引き取りの日の週・受注の店舗。src/lib/msg-link.ts)
     const dates = (created.handovers ?? []).flatMap((h) => [{ date: h.pickupDate, pickup: true }, { date: h.deliveryDate }]);
     if (!dates.some((d) => d.date) && created.scheduledStart) dates.push({ date: created.scheduledStart, pickup: true });

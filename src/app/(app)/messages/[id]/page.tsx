@@ -1,5 +1,6 @@
 import { CASE_REQUEST_KIND } from "@/lib/case-requests";
 import { CaseContentEditor } from "@/components/features/CaseContentEditor";
+import { CasePlaces } from "@/components/maps/CasePlaces";
 import { requestContext } from "@/lib/request-context";
 import { quickStaff } from "@/lib/quick-staff";
 import { RequestScheduleForm } from "@/components/schedule/RequestSchedule";
@@ -120,8 +121,10 @@ export default async function ThreadPage({ params, searchParams }: { params: Pro
               )}
             </div>
             <div>
-              <div className="label">訪問先</div>
-              {ctx.visit ? (
+              <div className="label">訪問先 (現場住所・顧客住所)</div>
+              {ctx.places && ctx.places.sides.length ? (
+                <CasePlaces view={ctx.places} returnTo={`/messages/${t.id}`} />
+              ) : ctx.visit ? (
                 <div className="rounded-xl border border-line bg-subtle/60 px-3 py-2">
                   <div className="text-[11px] text-ink-3">{ctx.visit.heading}</div>
                   <div className="text-sm text-ink">{ctx.visit.address}</div>

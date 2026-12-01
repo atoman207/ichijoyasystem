@@ -18,11 +18,11 @@ eq(L.mapViewHref("mdoc_1", "/orders/o_1#map"), "/maps/documents/mdoc_1?returnTo=
 eq(L.reopenHref("/schedule?view=week&date=2026-11-25&_r=ab12&msg=x", "ev_9"), "/schedule?view=week&date=2026-11-25&qe=ev_9", "schedule return URL drops msg/_r and adds qe=<event>");
 eq(L.reopenHref("/schedule?qe=ev_1#top", "ev_2"), "/schedule?qe=ev_2", "an old qe is replaced, hash dropped");
 const read = (p) => fs.readFileSync(path.join(root, p), "utf8");
-for (const f of ["src/components/maps/MapInfoCard.tsx", "src/components/schedule/EventQuick.tsx", "src/app/(app)/maps/locations/[id]/page.tsx"]) {
+for (const f of ["src/components/maps/MapInfoCard.tsx", "src/components/maps/CasePlaces.tsx", "src/components/schedule/EventQuick.tsx", "src/app/(app)/maps/locations/[id]/page.tsx"]) {
   const s = read(f);
   ok(!/href=\{`\/api\/maps\/documents\/\$\{d(?:oc)?\.id\}`\}/.test(s) && !/href=\{src\}/.test(s), `${f}: no direct link to the raw PDF (opens inside the system instead)`);
 }
-ok(/mapViewHref\(d\.id, reopenHref\(returnTo, eventId\)\)/.test(read("src/components/schedule/EventQuick.tsx")), "schedule popup opens the viewer and returns to the same popup");
+ok(/<CasePlaces view=\{places\} returnTo=\{reopenHref\(returnTo, eventId\)\} onReload/.test(read("src/components/schedule/EventQuick.tsx")) && /mapViewHref\(d\.id, backHref\)/.test(read("src/components/maps/CasePlaces.tsx")) && /backHref=\{onReload \? returnTo/.test(read("src/components/maps/CasePlaces.tsx")), "schedule popup opens the viewer and returns to the same popup");
 ok(/params\.get\("qe"\)/.test(read("src/components/schedule/EventQuick.tsx")), "EventQuickHost reopens the popup from ?qe=");
 ok(/hide-in-app/.test(read("src/app/(app)/maps/documents/[id]/page.tsx")) && /display-mode: standalone/.test(read("src/app/globals.css")), "raw-PDF link is hidden in the home-screen app (no back button there)");
 

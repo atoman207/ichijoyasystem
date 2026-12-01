@@ -1,12 +1,12 @@
 import "server-only";
-import type { Database, MapDocument, MapLocation, MapRefType, User } from "@/lib/db/types";
+import type { Database, MapDocument, MapLocation, User } from "@/lib/db/types";
 import { addAudit, getDb, mutate, newId, nowIso } from "@/lib/db/store";
 import { putObject, removeObjects } from "@/lib/storage";
 import { UserError } from "@/lib/attachments";
 import { inspectPdf, MAP_PDF_MAX_BYTES } from "./pdf";
 import { detectMapImage, imageToPdf } from "./image";
 import { isMapUsePurpose, MAP_USE_PURPOSE_LABEL } from "./purpose";
-import { mapIndex, placeOf, touchMapIndex, type ResolvedPlace } from "./resolve";
+import { mapIndex, placeOf, touchMapIndex, type MapRecordType, type ResolvedPlace } from "./resolve";
 import { docLabel, ensureLocation, linkDocument } from "./store";
 
 /**
@@ -42,7 +42,7 @@ export interface DocMeta {
   licenseConfirmed: boolean;
 }
 
-export type DocTarget = { type: MapRefType; id: string } | { type: "location"; id: string };
+export type DocTarget = { type: MapRecordType; id: string } | { type: "location"; id: string };
 
 export interface RegisterResult {
   status: "created" | "linked_existing" | "replaced";

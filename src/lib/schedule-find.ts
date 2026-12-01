@@ -38,13 +38,13 @@ function indexOf(db: Database): EventIndex {
   };
 }
 
-/** 予定の現場の住所の文字 (この予定だけの場所 → 受注・見積・問い合わせの施工現場 → 個人のお客様の住所 → 問い合わせで聞いた住所 → 地区) */
+/** 予定の現場の住所の文字 (この予定だけの場所 → 受注・見積・問い合わせの現場住所 → 個人のお客様の住所 → 問い合わせで聞いた住所 → 地区 → 業者の住所 = 現場住所の登録がないとき) */
 export function eventPlaceText(ix: EventIndex, e: ScheduleEvent, customer?: Customer): string {
   const o = e.orderId ? ix.orders.get(e.orderId) : undefined;
   const q = e.quoteId ? ix.quotes.get(e.quoteId) : o?.quoteId ? ix.quotes.get(o.quoteId) : undefined;
   const inq = e.inquiryId ? ix.inquiries.get(e.inquiryId) : q?.inquiryId ? ix.inquiries.get(q.inquiryId) : undefined;
   const own = customer?.type !== "corporate" ? customer?.address : undefined;
-  return e.location?.trim() || o?.siteAddress || q?.siteAddress || inq?.siteAddress || own || inq?.intake?.address || customer?.area || inq?.area || "";
+  return e.location?.trim() || o?.siteAddress || q?.siteAddress || inq?.siteAddress || own || inq?.intake?.address || customer?.area || inq?.area || customer?.address || "";
 }
 
 export interface FindEventHit {

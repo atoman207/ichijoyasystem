@@ -345,17 +345,17 @@ eq([r.err, ...["inq_cc_w", "inq_cc_w2", "q_cc_w2", "o_cc_w"].map(cust)], [null, 
 section("⑨ 依頼主の住所と施工現場の住所 / ⑩ 同じお客様の新しい案件");
 r = await act(staffUser, () => CQ.quickNewCase(form({ customerId: "c_cc_corp", summary: "テスト邸 和室 表替え", siteAddress: "熊本県テスト市南町7-8-9", media: "business", category: "tatami", kind: "survey", date: future(15), timeMode: "am", assigneeIds: [staffUser.id], allowOverlap: "1", returnTo: ret })));
 const newInq = db().inquiries.filter((x) => x.customerId === "c_cc_corp").at(-1);
-eq([r.err, newInq?.siteAddress, newInq?.media, newInq?.status], [null, "熊本県テスト市南町7-8-9", "business", "in_progress"], `業者の新しい案件: 施工現場の住所・媒体 (${r.msg ?? r.err})`);
+eq([r.err, newInq?.siteAddress, newInq?.media, newInq?.status], [null, "テスト市南町7-8-9", "business", "in_progress"], `業者の新しい案件: 施工現場の住所・媒体 (${r.msg ?? r.err})`);
 const newEv = db().schedule.find((x) => x.inquiryId === newInq?.id);
-eq([newEv?.kind, newEv?.date, newEv?.slot, newEv?.location], ["survey", future(15), "am", "熊本県テスト市南町7-8-9"], "最初の予定も登録 (場所は現場)");
+eq([newEv?.kind, newEv?.date, newEv?.slot, newEv?.location], ["survey", future(15), "am", "テスト市南町7-8-9"], "最初の予定も登録 (場所は現場)");
 eq(LBL.eventLabeler(db()).label(newEv).area, "南町", "予定表の町名は現場 (業者の所在地ではない)");
 r = await act(staffUser, () => CQ.setCaseSite(newInq.id, form({ siteAddress: "熊本県テスト市西町1-1", returnTo: ret })));
-eq([r.err, db().inquiries.find((x) => x.id === newInq.id).siteAddress, db().schedule.find((x) => x.id === newEv.id).location], [null, "熊本県テスト市西町1-1", "熊本県テスト市西町1-1"], `現場の住所を直すと、問い合わせの段階の予定の場所も現場になる (${r.msg ?? r.err})`);
+eq([r.err, db().inquiries.find((x) => x.id === newInq.id).siteAddress, db().schedule.find((x) => x.id === newEv.id).location], [null, "テスト市西町1-1", "テスト市西町1-1"], `現場の住所を直すと、問い合わせの段階の予定の場所も現場になる (${r.msg ?? r.err})`);
 eq(db().customers.find((c) => c.id === "c_cc_corp").address, "熊本県テスト市工業団地1", "依頼主 (業者) の住所はそのまま");
 r = await act(staffUser, () => CQ.quickNewCase(form({ customerId: "c_cc_corp", summary: "", media: "business", returnTo: ret })));
 ok(/内容/.test(r.err ?? ""), "内容のない新しい案件は断る");
 d = await getData(staffUser, newEv.id);
-eq([d.caseEdit?.site?.address, d.caseEdit?.site?.corporate, d.caseEdit?.newCase?.media, d.caseEdit?.relink?.canRelink], ["熊本県テスト市西町1-1", true, "business", true], "小さな画面のデータ: 施工現場・新しい案件 (業者は「取引先」)・付け替え");
+eq([d.caseEdit?.site?.address, d.caseEdit?.site?.corporate, d.caseEdit?.newCase?.media, d.caseEdit?.relink?.canRelink], ["テスト市西町1-1", true, "business", true], "小さな画面のデータ: 施工現場・新しい案件 (業者は「取引先」)・付け替え");
 
 /* ================================================================== */
 section("④ 作業の担当 (現地見積・引取・納品・施工) と施工完了の確定");

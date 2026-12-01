@@ -5,7 +5,7 @@ import { missingTables, recheckMissingTables } from "@/lib/db/supabase";
 import { syncOrderEvent } from "@/lib/db/schedule";
 import { toDateKey } from "@/lib/format";
 import { normalizeAddress, sameAddressText, sameHouse } from "./address";
-import { basePlaceOfEvent, eventLocationMode, mapIndex, touchMapIndex, type ResolvedPlace } from "./resolve";
+import { basePlaceOfEvent, eventLocationMode, inquiryLocationId, mapIndex, touchMapIndex, type MapRecordType, type ResolvedPlace } from "./resolve";
 
 /**
  * 地図・住宅地図の書き込み (mutate の中で呼ぶ関数と、表の有無の確認)
@@ -66,8 +66,15 @@ export function ensureLocation(db: Database, user: Pick<User, "id">, place: Pick
     if (existing) return { location: existing, created: false };
   }
   const now = nowIso();
+  // 問い合わせの番地のない現場住所: 結び付けの表に行を作らず、決まった ID で探す (resolve.ts の inquiryLocationId)
+  let id = newId("loc");
+  if (place.record.type === "inquiry" && norm.precision !== "house") {
+    let n = 1;
+    while (db.mapLocations.some((l) => l.id === inquiryLocationId(place.record.id, n))) n += 1;
+    id = inquiryLocationId(place.record.id, n);
+  }
   const location: MapLocation = {
-    id: newId("loc"),
+    id,
     addressKey: norm.key,
     address: norm.display || place.addressText,
     postalCode: norm.postalCode,
@@ -82,7 +89,7 @@ export function ensureLocation(db: Database, user: Pick<User, "id">, place: Pick
   };
   db.mapLocations.push(location);
   touchMapIndex();
-  if (norm.precision !== "house") {
+  if (norm.precision !== "house" && place.record.type !== "inquiry") {
     setRef(db, user, { recordType: place.record.type, recordId: place.record.id, mode: place.record.type === "event" ? "custom" : "manual", locationId: location.id, addressSnapshot: place.addressText });
   }
   return { location, created: true };
@@ -187,6 +194,45 @@ export function propagateOrderSite(db: Database, user: Pick<User, "id">, o: Orde
   return refreshFollowingEvents(db, user, db.schedule.filter((e) => e.orderId === o.id), beforeSite);
 }
 
+export interface FollowingEvent {
+  event: ScheduleEvent;
+  /** 変える前の案件の場所 */
+  base: string;
+}
+
+/**
+ * 案件の現場住所を変える前に呼ぶ: 案件 (問い合わせ・見積・受注の ID) の予定のうち、案件の場所に合わせているもの。
+ * 受注と連動する予定 (source = order) は syncOrderEvent が更新するので入れない
+ */
+export function caseSiteEvents(db: Database, ids: (string | undefined)[]): FollowingEvent[] {
+  const set = new Set(ids.filter((x): x is string => Boolean(x)));
+  if (!set.size) return [];
+  return db.schedule
+    .filter((e) => e.source !== "order" && [e.orderId, e.quoteId, e.inquiryId].some((id) => id && set.has(id)) && eventLocationMode(db, e) === "follow")
+    .map((event) => ({ event, base: basePlaceOfEvent(db, event)?.addressText ?? "" }));
+}
+
+/** 現場住所を変えたあと: 案件の場所が変わった予定の場所を、新しい現場 (登録がなければ顧客住所) にする。変えた件数を返す (お客様のご要望 2026-12-01「■1」) */
+export function refreshSiteEvents(db: Database, user: Pick<User, "id">, list: FollowingEvent[]): number {
+  touchMapIndex();
+  let n = 0;
+  for (const { event: e, base } of list) {
+    // 受注の予定に切り替わった予定 (訪問 → 現見 など) は受注の日程が場所を書く
+    if (e.source === "order") continue;
+    const text = (basePlaceOfEvent(db, e)?.addressText ?? "").slice(0, 200);
+    if (text === base || sameAddressText(text, base)) continue;
+    if ((e.location ?? "") === text || (text && sameAddressText(e.location, text))) continue;
+    const before = e.location;
+    e.location = text || undefined;
+    e.updatedBy = user.id;
+    e.updatedAt = nowIso();
+    if (mapTablesReady()) saveEventLocationMode(db, user, e, "follow");
+    addAudit(db, { userId: user.id, action: "update", entity: "schedule", entityId: e.id, entityLabel: e.title, summary: "案件の現場住所に合わせて予定の場所を変更", storeId: e.storeId, changes: [{ field: "location", before: before ?? null, after: e.location ?? null }] });
+    n += 1;
+  }
+  return n;
+}
+
 /**
  * 予定の場所の指定を保存する (予定の登録・変更の後)。案件・お客様がない予定は custom。
  * custom で番地まである住所は、場所のキーで探せるので結び付けの場所は持たない
@@ -229,7 +275,7 @@ export function docLabel(d: Pick<MapDocument, "title" | "fileName">): string {
   return d.title || d.fileName;
 }
 
-export function storeOfRecord(db: Database, type: MapRefType, id: string): StoreId | undefined {
+export function storeOfRecord(db: Database, type: MapRecordType, id: string): StoreId | undefined {
   switch (type) {
     case "customer":
       return db.customers.find((x) => x.id === id)?.storeId;
@@ -239,6 +285,8 @@ export function storeOfRecord(db: Database, type: MapRefType, id: string): Store
       return db.orders.find((x) => x.id === id)?.storeId;
     case "event":
       return db.schedule.find((x) => x.id === id)?.storeId;
+    case "inquiry":
+      return db.inquiries.find((x) => x.id === id)?.storeId;
   }
 }
 

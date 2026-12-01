@@ -5,6 +5,7 @@ import type { HandoverFormRow } from "@/lib/handover";
 import type { FormStore, FormUser } from "./form-parts";
 import type { ReceiptCheck } from "@/lib/receipts";
 import type { CasePanel } from "@/lib/case-panel";
+import type { PlacesView } from "@/lib/maps/place-view-types";
 
 /** 予定表で予定を押したときの小さな画面の中身 (/api/schedule/events/[id] → EventQuickDialog) */
 export type { CasePanel };
@@ -60,8 +61,8 @@ export interface EventQuickData {
   lockKind: boolean;
   canEdit: boolean;
   hold: boolean;
-  /** 地図 (Google マップ・登録済みの住宅地図。お客様のご要望 2026-11-24「② 予定表からの地図表示」) */
-  map?: QuickMap;
+  /** 現場住所・顧客住所と、それぞれの地図 (Google マップ・住宅地図。お客様のご要望 2026-11-24「②」・2026-12-01「■1」。src/lib/maps/place-view.ts) */
+  places?: PlacesView;
   /** 担当者の選択肢 (予定の店舗の社員 → 本部 → ほかの店舗。お客様のご要望 2026-11-24「⑥」) */
   staff: QuickStaff[];
   /** 引取・現見 ⇄ 納品 の相手の予定 (お客様のご要望 2026-11-24「⑦」。src/lib/schedule-pair.ts) */
@@ -173,22 +174,6 @@ export interface QuickStaff {
   color: string;
   /** 予定の店舗 / 本部 (全店舗共通) / ほかの店舗 */
   group: "store" | "common" | "other";
-}
-
-export interface QuickMap {
-  /** 地図を見られない (店舗のメンバー・予定の担当者だけ) */
-  hidden?: boolean;
-  address: string;
-  /** 地図で探す住所 (都道府県 + 市区町村 + 町名 + 番地。「住所をコピー」で写す。src/lib/maps/query.ts) */
-  searchText?: string;
-  heading: string;
-  searchUrl?: string;
-  directionsUrl?: string;
-  docs: { id: string; title: string }[];
-  canEdit: boolean;
-  /** 場所の詳細・位置の修正 */
-  placeHref?: string;
-  zenrinUrl: string;
 }
 
 export interface QuickPairEvent {

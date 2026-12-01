@@ -9,16 +9,15 @@ import { periodLabel } from "@/lib/calendar";
 import { eventLabeler } from "@/lib/schedule-label";
 import { scheduleWork } from "@/lib/schedule-work";
 import { workDescription, workText, workNoteOf } from "@/lib/work-summary";
-import type { EventQuickData, QuickCase, QuickMap, QuickPair, QuickRemove, QuickRequest, QuickStoreChange } from "@/components/schedule/quick-types";
+import type { EventQuickData, QuickCase, QuickPair, QuickRemove, QuickRequest, QuickStoreChange } from "@/components/schedule/quick-types";
 import { approverRole, skipsApproval } from "@/lib/auth/permissions";
 import { caseChainOf } from "@/lib/case-store";
 import { caseIdOf } from "@/lib/case-group";
 import { caseStoreChangeInfo } from "@/lib/case-store-view";
 import type { Order } from "@/lib/db/types";
 import type { Database, ScheduleEvent, User } from "@/lib/db/types";
-import { canEditRecordMap, canViewRecordMap } from "@/lib/maps/access";
-import { mapIndex, placeOf } from "@/lib/maps/resolve";
-import { ZENRIN_GIS } from "@/lib/maps/purpose";
+import { registeredSiteOf } from "@/lib/maps/case-site";
+import { eventPlacesView } from "@/lib/maps/place-view";
 import { quickStaff } from "@/lib/quick-staff";
 import { eventPair } from "@/lib/schedule-pair";
 import { handoverLabel } from "@/lib/handover";
@@ -125,7 +124,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     lockKind: synced,
     canEdit,
     hold: false,
-    map: quickMap(db, user, e),
+    places: eventPlacesView(db, user, e),
     staff: quickStaff(db, e.storeId),
     pair: quickPair(db, user, e, canEdit, labeler, users, resolver),
     caseEdit: quickCase(db, user, e, resolver),
@@ -165,24 +164,6 @@ function pairEditable(db: Database, user: User, x: ScheduleEvent): boolean {
   return Boolean(o && orderEditable(o));
 }
 
-/** 地図: Google マップ・経路案内・登録済みの住宅地図 (MapInfoCard と同じ場所の決め方。src/lib/maps/resolve.ts) */
-function quickMap(db: Database, user: User, e: ScheduleEvent): QuickMap | undefined {
-  if (!canViewRecordMap(user, db, "event", e.id)) return { hidden: true, address: "", heading: "", docs: [], canEdit: false, zenrinUrl: ZENRIN_GIS.url };
-  const place = placeOf(db, "event", e.id, mapIndex(db));
-  if (!place) return undefined;
-  return {
-    address: place.addressText,
-    searchText: place.searchText,
-    heading: place.heading,
-    searchUrl: place.searchUrl,
-    directionsUrl: place.directionsUrl,
-    docs: place.documents.map((d) => ({ id: d.id, title: d.title })),
-    canEdit: canEditRecordMap(user, db, "event", e.id) && Boolean(place.addressText),
-    placeHref: place.location ? `/maps/locations/${place.location.id}` : undefined,
-    zenrinUrl: ZENRIN_GIS.url,
-  };
-}
-
 /** 引取・現見 ⇄ 納品 の相手 (src/lib/schedule-pair.ts) */
 function quickPair(db: Database, user: User, e: ScheduleEvent, canEdit: boolean, labeler: ReturnType<typeof eventLabeler>, users: Map<string, string>, resolver: ReturnType<typeof createCaseResolver>): QuickPair | undefined {
   const info = eventPair(db, e, resolver);
@@ -213,7 +194,7 @@ function quickCase(db: Database, user: User, e: ScheduleEvent, resolver: ReturnT
   const canEdit = Boolean(chain) && canEditCaseStore(user, chain!.head.storeId) && !lock?.locked;
   const out: QuickCase = { caseId: chain?.head.id, caseNumber: chain?.head.number, canEdit, lock: lock?.locked ? completedLockMessage(lock.reason) : undefined };
   if (chain) {
-    const site = chain.order ? (chain.order.siteAddress && chain.order.siteAddress !== customer?.address ? chain.order.siteAddress : "") : chain.quote?.siteAddress || chain.inquiry?.siteAddress || "";
+    const site = registeredSiteOf(db, chain, customer?.address);
     out.site = { address: site, requester: customer?.address ?? chain.inquiry?.intake?.address ?? "", corporate: customer?.type === "corporate", canEdit };
     const q = chain.quote;
     if (q) {

@@ -22,6 +22,8 @@ import { caseIdOf } from "@/lib/case-group";
 import { taskStep } from "@/lib/actions/messages";
 import { caseFlow } from "@/lib/case-flow";
 import { CaseFlowBar } from "@/components/features/CaseFlowBar";
+import { CasePlaces } from "@/components/maps/CasePlaces";
+import { casePlacesView } from "@/lib/maps/place-view";
 import { InquiryActions, type ActionTab } from "@/components/inquiries/InquiryActions";
 import { REQUEST_PURPOSE, dueLabel, isInquiryRequest, isOpenRequest, jstHour, requestTargetLabel, flowIndex } from "@/lib/inquiry-flow";
 import { formStores, formUsers } from "@/components/schedule/form-data";
@@ -95,6 +97,7 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
   const canLink = !viewOnly && canEditCaseStore(user, inq.storeId);
   const contact = inquiryContact(inq, customer);
   const here = `/inquiries/${inq.id}`;
+  const placesView = deleted ? undefined : casePlacesView(db, user, inq.id);
   // 登録のあとの内容の修正 (お客様のご要望 2026-12-01「■1」)
   const contentEdit = viewOnly ? undefined : inquiryContentEdit(db, user, inq);
   const storeName = (sid: string) => db.stores.find((s) => s.id === sid)?.name ?? sid;
@@ -183,6 +186,8 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
 
       {customer && !deleted && <MissingBasicsNote customer={customer} editHref={viewOnly ? undefined : `/customers/${customer.id}/edit`} />}
       <CaseFlowBar flow={flow} />
+      {/* 現場住所・顧客住所とそれぞれの地図 (お客様のご要望 2026-12-01「■1」) */}
+      {placesView && <CasePlaces view={placesView} returnTo={`/inquiries/${inq.id}`} className="mb-4 rounded-2xl border border-line/70 bg-panel p-3 shadow-card" />}
 
       {fromAi && (
         <Note tone="accent">この問い合わせは{CHANNEL_LABEL[inq.channel]}から自動登録されました。内容を確認し、担当者の割当と{inq.channel === "ai_chat" ? "お客様への連絡" : "折返し対応"}を行ってください。顧客として登録すると、その後の見積・施工・請求まで情報が引き継がれます。</Note>

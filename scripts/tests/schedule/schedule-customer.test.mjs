@@ -111,8 +111,8 @@ eq(
     L.eventTown({ customer: corp, siteAddress: "熊本市東区築地1-2" }),
     L.eventTown({ customer: corp, location: "熊本市中央区水前寺1丁目2-3", inquiryAddress: "熊本市南区城南町宮地5" }),
   ],
-  ["", "", "築地", "城南町宮地"],
-  "業者 (法人) の案件は、業者自身の住所ではなく現場の住所 (施工場所・問い合わせで聞いた住所) の町名。現場が分からなければ空",
+  ["水前寺", "水前寺", "築地", "城南町宮地"],
+  "業者 (法人) の案件は現場住所 (施工場所・問い合わせで聞いた住所) の町名。現場住所の登録がなければ顧客住所 (お客様のご要望 2026-12-01「■1」)",
 );
 eq([L.withCustomerName("ヤマダ 様", "山田 太郎", ["ヤマダ"]), L.withCustomerName("山田 太郎 様", "山田 太郎", ["ヤマダ"]), L.withCustomerName("会議", "山田 太郎", ["ヤマダ"])], ["山田 太郎 様", "山田 太郎 様", "会議"], "受付のお名前で始まる件名だけ、ひも付けた顧客のお名前にする");
 
@@ -127,7 +127,7 @@ const lab = L.eventLabeler({
 });
 eq(lab.label({ title: "ヤマダ 様 見積り (現地調査)", kind: "survey", inquiryId: "i1", location: "合志市福原100-1" }).text, "（福原）山田 太郎 様", "問い合わせ (ヤマダ) を既存の顧客 (山田 太郎) にひも付けたあとは、顧客のお名前と町名");
 eq(lab.label({ title: "株式会社サンプル工務店 様 現地調査", kind: "survey", quoteId: "q2", customerId: "c2", location: "熊本市中央区水前寺1丁目2-3" }).text, "（築地）株式会社サンプル工務店 様", "業者の案件は見積の施工場所の町名 (業者の住所の水前寺ではない)");
-eq(lab.label({ title: "株式会社サンプル工務店 様 打合せ", kind: "visit", customerId: "c2", location: "熊本市中央区水前寺1丁目2-3" }).area, undefined, "業者の案件で現場が分からなければ町名を出さない (業者の住所は出さない)");
+eq(lab.label({ title: "株式会社サンプル工務店 様 打合せ", kind: "visit", customerId: "c2", location: "熊本市中央区水前寺1丁目2-3" }).area, "水前寺", "業者の案件で現場住所の登録がなければ顧客住所の町名 (お客様のご要望 2026-12-01「■1」)");
 eq(lab.label({ title: "(清水万石) 田中 引き取り", kind: "pickup" }).text, "（清水万石）田中", "移行した予定表の地区はそのまま (括弧をそろえる)");
 eq(lab.label({ title: "[仮 第2候補] 山田 様 採寸", kind: "measure", inquiryId: "i1" }).text, "[仮 第2候補] （福原）山田 様", "仮押さえの印は先頭のまま");
 eq(lab.customerOf({ inquiryId: "i1", customerId: "c_old" })?.id, "c1", "予定のお客様は案件から引く (予定に残った前の顧客より、問い合わせのいまの顧客)");

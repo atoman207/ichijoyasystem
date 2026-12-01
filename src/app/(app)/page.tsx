@@ -11,7 +11,6 @@ import {
   Hammer,
   Inbox,
   JapaneseYen,
-  Plus,
   Receipt,
   ScanLine,
   Sun,
@@ -27,6 +26,7 @@ import { Badge, Card, CardHeader, Delta, Flash, LinkButton, PageHeader, Stat, St
 import { StackedBarChart } from "@/components/charts";
 import { analyzeConflicts, compareInDay, occursOn, shortTime, timeLabel } from "@/lib/calendar";
 import { ConflictBadge, KindBadge, kindStyle } from "@/components/schedule/parts";
+import { NewInquiryButton } from "@/components/features/NewInquiryButton";
 
 function greeting(hour: number): string {
   if (hour < 5) return "お疲れさまです";
@@ -115,9 +115,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
             <LinkButton href="/capture" variant="secondary">
               <ScanLine /> 書類を取り込む
             </LinkButton>
-            <LinkButton href="/inquiries/reception">
-              <Plus /> 問合せ登録
-            </LinkButton>
+            <NewInquiryButton testId="home-new-inquiry" />
           </>
         }
       />

@@ -60,6 +60,15 @@ export function createCaseResolver(db: Database) {
 
   const orderOf = (q?: Quote): Order | undefined => (q ? ((q.orderId ? orders.get(q.orderId) : undefined) ?? orderByQuote.get(q.id)) : undefined);
 
+  /** 進行中の案件に追加した記録: 追加した先の案件の現場住所 */
+  function rootSite(caseId: string | undefined): string | undefined {
+    if (!caseId) return undefined;
+    const inq = inquiries.get(caseId);
+    const q = inq?.quoteId ? quotes.get(inq.quoteId) : quotes.get(caseId);
+    const o = orderOf(q) ?? orders.get(caseId);
+    return o?.siteAddress || q?.siteAddress || inq?.siteAddress || undefined;
+  }
+
   function build(inq?: Inquiry, q?: Quote, o?: Order): CaseRef | undefined {
     const head = o ?? q ?? inq;
     if (!head) return undefined;
@@ -81,7 +90,8 @@ export function createCaseResolver(db: Database) {
       storeId: head.storeId,
       customerId,
       customerName: customer?.name ?? inq?.contactName ?? "",
-      location: o?.siteAddress || q?.siteAddress || customer?.address || undefined,
+      // 現場住所 (受注 → 見積 → 問い合わせ → 追加した先の案件)。登録がなければ顧客住所
+      location: o?.siteAddress || q?.siteAddress || inq?.siteAddress || rootSite(inq?.caseId ?? q?.caseId) || customer?.address || undefined,
       assigneeIds: o?.workerIds.length ? [...o.workerIds] : inq?.assignedUserId ? [inq.assignedUserId] : q ? [q.createdBy] : [],
       inquiryId: inq?.id ?? q?.inquiryId,
       quoteId: q?.id,
