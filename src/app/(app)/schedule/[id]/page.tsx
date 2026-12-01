@@ -22,6 +22,7 @@ import { mapSearchAddress } from "@/lib/maps/query";
 import { placeOfEvent } from "@/lib/maps/resolve";
 import { canViewRecordMap } from "@/lib/maps/access";
 import { eventLabeler } from "@/lib/schedule-label";
+import { eventWeekHref } from "@/lib/msg-link";
 
 export const metadata: Metadata = { title: "予定の詳細" };
 
@@ -48,7 +49,8 @@ export default async function EventDetailPage({ params, searchParams }: { params
   const series = e.seriesId ? db.schedule.filter((x) => x.seriesId === e.seriesId).sort(compareEvents) : [];
   const logs = db.auditLogs.filter((l) => l.entity === "schedule" && l.entityId === e.id).slice().reverse();
   const multi = lastDay(e) !== e.date;
-  const back = `/schedule?view=week&date=${e.date}`;
+  // 予定表へ戻る: その予定の店舗の週の表示 (予定に目印。お客様のご要望 2026-12-01「■1」)
+  const back = eventWeekHref(e);
   const dayAgenda = e.assigneeIds.map((uid) => ({
     user: userMap.get(uid),
     items: db.schedule.filter((x) => x.id !== e.id && x.assigneeIds.includes(uid) && occursOn(x, e.date)).sort(compareInDay),

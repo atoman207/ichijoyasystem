@@ -6,8 +6,8 @@ import type { CasePost, TidyCheck } from "@/lib/db/types";
  * ------------------------------------------------------------
  * - 管理者 / 本部スタッフ: 全店舗の情報を閲覧
  * - 店長 / 店舗スタッフ: 自店舗の情報のみ。ただし進行中の案件 (問い合わせ → 入金完了まで) は、ほかの店舗の案件も閲覧のみ (canViewOpenCases)
- * - 顧客・問い合わせ・見積・受注の登録・変更: 店長は全店舗 (お客様の決定 2026-11-23。canEditCaseStore)、店舗スタッフは自店舗。
- *   請求書・入金・経費・仕入・予定表などはこれまでどおり自店舗 (canAccessStore)
+ * - 顧客・問い合わせ・見積・受注の登録・変更: 全社員が全店舗 (お客様の決定 2026-12-01「顧客検索・登録・変更に関する権限」。canEditCaseStore)。
+ *   操作は制限せず、変更履歴 (誰が・いつ・何を・変更前後) で管理する。請求書・入金・経費・仕入・予定表などはこれまでどおり自店舗 (canAccessStore)
  * - 閲覧の範囲の設定 (src/lib/access-policy.ts。既定 = 経営の数字・顧客情報とも全社員): 経営の数字 (canSeeAllStoreFigures) と
  *   顧客情報 (canSeeAllCustomerRecords) の閲覧だけを全店舗に広げる。policyReader が作る写しで判定し、登録・変更は本物の利用者 (canAccessStore・canEditCaseStore)
  * - 入金完了・全処理完了の案件の内容の変更: 管理者のみ (canEditCompletedCase)
@@ -17,7 +17,8 @@ import type { CasePost, TidyCheck } from "@/lib/db/types";
  * - 請求書の発行: 管理者・本部スタッフ・店長。入金の登録: 自店舗のメンバー (店舗スタッフも可)
  * - 仕入: 登録と支払依頼は店長 (自店舗)・本部スタッフ・管理者、支払の承認は管理者、支払完了と経費の精算は本部スタッフ・管理者
  * - 現金出納帳: 全員が自店舗 (全店舗ロールは全店舗)。会計データの出力: 本部スタッフ・管理者
- * - 承認: 自分が申請したものは承認できない (店長の申請は管理者が承認する)。管理者 (社長) の申請は承認を省略し、申請と同時に承認済みにする (skipsApproval)
+ * - 承認: 自分が申請したものは承認できない (店長の申請は管理者が承認する)。管理者 (社長) の申請は承認を省略し、申請と同時に承認済みにする (skipsApproval)。
+ *   見積の登録 (確定)・受注の登録 (契約) は誰でも承認なし (NO_APPROVAL_TYPES。お客様の決定 2026-12-01「■4」)
  * - 経費: 店舗スタッフは自分の経費のみ、店長は自店舗、全店舗ロールは全件
  * - 社内連絡: 参加しているスレッド・自店舗のスレッド・全社向け (店舗指定なし) のスレッド。全店舗ロールは全件
  * - 予定表 (全社カレンダー): 全ロールが全店舗・全社員の予定を閲覧。登録は自店舗 (全店舗ロールは全店舗)、
@@ -116,14 +117,15 @@ export function canAccessStore(user: User, storeId: StoreId): boolean {
 }
 
 /**
- * 顧客・問い合わせ・見積・受注 (とその現場の情報・日程・進捗・やりとり・写真) を登録・変更できる店舗:
- * 自店舗 (全店舗ロールは全店舗) と、店長はすべての店舗。
- * お客様の決定 (2026-11-23):「店長には全ての顧客の情報と見積・受注の編集権限をあたえてほしいです。承認は管理者。」
- * 店長の申請の承認は管理者 (approverRole)。入金完了・全処理完了の案件は管理者だけ (canEditCompletedCase) のまま。
- * 請求書・入金・経費・仕入・予定表・受付などは canAccessStore のまま (自店舗)
+ * 顧客・問い合わせ・見積・受注 (とその現場の情報・日程・進捗・やりとり・写真) を登録・変更できる店舗: 全社員がすべての店舗。
+ * お客様の決定 (2026-12-01「顧客検索・登録・変更に関する権限について」):「顧客検索・顧客登録・顧客情報の変更・見積登録などは、
+ * 役職や所属店舗に関係なく全社員が自由に。操作を制限するのではなく、履歴 (誰が・いつ・何を・変更前後) で管理したい」。
+ * 以前は店舗スタッフは自店舗だけ (店長は 2026-11-23 から全店舗) で、ほかの店舗で登録したお客様の見積を作れなかった。
+ * 変更はすべて変更履歴に残る (addAudit の changes)。承認が要る変更 (確定した売上など) と、入金完了・全処理完了の案件は管理者だけ
+ * (canEditCompletedCase) はそのまま。請求書・入金・経費・仕入・予定表・受付などは canAccessStore のまま (自店舗)
  */
 export function canEditCaseStore(user: User, storeId: StoreId): boolean {
-  return canAccessStore(user, storeId) || Boolean(user.active && user.role === "store_manager");
+  return Boolean(user.active) || canAccessStore(user, storeId);
 }
 
 /**
@@ -171,12 +173,20 @@ export function canApproveAll(user: User): boolean {
 export const MANAGER_SELF_APPROVE_TYPES: readonly ApprovalType[] = ["quote", "quote_amend", "order", "order_change", "handover_change", "customer_change", "store_change"];
 
 /**
- * 承認を省略して、自分の申請をそのまま反映する: 管理者 (社長) はすべて、店長は顧客・見積・受注 (MANAGER_SELF_APPROVE_TYPES)。
- * 申請と同時に承認済みになる (承認の記録は「…の申請のため承認を省略」として残す)。種類を渡さなければ管理者だけ (経費・仕入・文書など)。
+ * 誰が申請しても承認を省略する種類 (お客様の決定 2026-12-01「■4」: 現場で止まらないように、見積の登録 (確定)・受注の登録 (契約) は承認不要。
+ * 登録の記録は変更履歴に残す)。登録のあとの金額の変更 (quote_amend・order_change) は今までどおり (差額が小さい変更・店長・管理者は承認なし)
+ */
+export const NO_APPROVAL_TYPES: readonly ApprovalType[] = ["quote", "order"];
+
+/**
+ * 承認を省略して、自分の申請をそのまま反映する: 管理者 (社長) はすべて、見積・受注の登録 (NO_APPROVAL_TYPES) は誰でも、
+ * 店長は顧客・見積・受注の変更 (MANAGER_SELF_APPROVE_TYPES)。
+ * 申請と同時に承認済みになる (承認の記録は「…のため承認を省略」として残す)。種類を渡さなければ管理者だけ (経費・仕入・文書など)。
  * 店長でも確定した売上 (施工完了した受注) に関わる変更は承認が要る (approval-decide.ts の touchesConfirmedSales)
  */
 export function skipsApproval(user: Pick<User, "role">, type?: ApprovalType): boolean {
   if (user.role === "admin") return true;
+  if (type !== undefined && NO_APPROVAL_TYPES.includes(type)) return true;
   return user.role === "store_manager" && type !== undefined && MANAGER_SELF_APPROVE_TYPES.includes(type);
 }
 
@@ -661,14 +671,16 @@ export function canViewAuditEntry(user: User, l: Pick<AuditLog, "userId" | "stor
   return STAFF_AUDIT_ENTITIES.has(l.entity);
 }
 
-/** 変更履歴の書き出し (CSV): 管理者・本部スタッフ */
-/** 顧客の重要情報を承認なしで変更できる (その店舗の承認者 = 店長と管理者) */
-/** 顧客の重要情報 (氏名・電話・住所など) の変更を承認なしで反映できる: 管理者と店長 (全店舗のお客様。お客様の決定 2026-11-24「追加 ①」)。店舗スタッフは設定しだいで承認の申請 */
+/**
+ * 顧客の重要情報 (氏名・電話・住所など) の変更を承認なしで反映できる: 管理者と店長 (全店舗のお客様。お客様の決定 2026-11-24「追加 ①」)。
+ * 既定は誰の変更も承認なし (お客様の決定 2026-12-01「■4」。設定 → 承認ルールの customerChange = オフ)。設定でオンにしたときだけ、店舗スタッフ・本部スタッフの変更は承認の申請
+ */
 export function canApplyCustomerChange(user: User, _storeId: StoreId): boolean {
   void _storeId;
   return user.role === "admin" || user.role === "store_manager";
 }
 
+/** 変更履歴の書き出し (CSV): 管理者・本部スタッフ */
 export function canExportAudit(user: User): boolean {
   return canSeeAllStores(user);
 }

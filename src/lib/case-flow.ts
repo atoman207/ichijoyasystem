@@ -3,6 +3,7 @@ import { SCHEDULE_KIND } from "@/lib/constants";
 import { caseIndex, orderCase } from "@/lib/case-status";
 import { buildCaseMap, caseHref } from "@/lib/case-group";
 import { invoiceOrderIds } from "@/lib/billing";
+import { eventWeekHref } from "@/lib/msg-link";
 import { flowIndex, inquiryFlow, requestTargetLabel, dueLabel, jstDate, type InquiryFlow } from "@/lib/inquiry-flow";
 
 /**
@@ -81,7 +82,8 @@ export function caseFlow(db: FlowDb, from: { inquiryId?: string; quoteId?: strin
     label: "日程 (見積・現調・現見)",
     state: scheduleState,
     detail: firstVisit ? `${md(firstVisit.date)} ${SCHEDULE_KIND[firstVisit.kind].short}` : flow?.state === "on_hold" ? "日程未定 (お客様都合)" : undefined,
-    href: firstVisit ? `/schedule/${firstVisit.id}` : inquiry ? `${inqHref}?tab=schedule#actions` : undefined,
+    // 予定表はその予定の店舗の週の表示で開き、予定に目印 (お客様のご要望 2026-12-01「■1」)
+    href: firstVisit ? eventWeekHref(firstVisit) : inquiry ? `${inqHref}?tab=schedule#actions` : undefined,
   });
 
   // 4. 見積
@@ -119,7 +121,7 @@ export function caseFlow(db: FlowDb, from: { inquiryId?: string; quoteId?: strin
     const q = `/quotes/${quote.id}`;
     next =
       s === "draft"
-        ? { text: "見積を仕上げて提出 (承認の申請)", href: q, button: "見積を開く" }
+        ? { text: "見積を仕上げて確定する (承認不要)", href: q, button: "見積を開く" }
         : s === "pending_approval"
           ? { text: "見積の承認待ち (店長・管理者)", href: q }
           : s === "rejected" || s === "expired"
@@ -142,7 +144,8 @@ export function caseFlow(db: FlowDb, from: { inquiryId?: string; quoteId?: strin
         next = { text: flow.next, who: flow.who.join("・"), href: `${inqHref}?tab=schedule#actions`, button: "日程を登録" };
         break;
       case "scheduled":
-        next = { text: `${flow.next} → 訪問のあと、見積を作成`, who: flow.who.join("・"), href: flow.nextEvent ? `/schedule/${flow.nextEvent.id}` : undefined, button: "予定を見る" };
+        // 「予定を見る」= その予定の店舗の週の予定表 (予定に目印。お客様のご要望 2026-12-01「■1」)
+        next = { text: `${flow.next} → 訪問のあと、見積を作成`, who: flow.who.join("・"), href: flow.nextEvent ? eventWeekHref(flow.nextEvent) : undefined, button: "予定を見る" };
         break;
       case "visited":
         next = inquiry.customerId

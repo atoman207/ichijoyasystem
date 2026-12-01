@@ -14,7 +14,7 @@ import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { syncOrderEvent } from "@/lib/db/schedule";
 import { cleanHandovers, handoverSpan, hasHandoverItems, suggestHandovers } from "@/lib/handover";
 import { quoteHandoverLines } from "@/lib/handover-save";
-import { approverLabel, approverRole, canSeeAllStores } from "@/lib/auth/permissions";
+import { approverLabel, approverRole, canSeeAllStores, skipsApproval } from "@/lib/auth/permissions";
 import { relinkDocumentAttachments } from "@/lib/attachments";
 import { documentSettings } from "@/lib/doc-settings";
 import { parseTaxMode, quoteTotals, taxFields, taxModeOf, type TaxMode } from "@/lib/quote-calc";
@@ -150,9 +150,13 @@ function requiredRole(db: Database, storeId: StoreId, amount: number, requesterI
   return approverRole(db.users, storeId, quoteNeedsAdmin(db, amount), requesterId);
 }
 
-/** 見積の承認の申請。管理者の申請は承認を省略して、その場で承認済みにする (auto = true) */
+/**
+ * 見積の確定 (承認の申請)。見積の登録は誰でも承認不要 (お客様の決定 2026-12-01「■4」。permissions.ts の NO_APPROVAL_TYPES) なので、
+ * 申請と同時に承認済みにする (auto = true。承認の記録は「承認不要のため承認を省略」として残す)
+ */
 function requestApproval(db: Database, q: Quote, user: User, comment?: string): { role: "store_manager" | "admin"; auto: boolean } {
   const role = requiredRole(db, q.storeId, q.total, user.id);
+  const own = skipsApproval(user, "quote");
   const approval: Approval = {
     id: newId("ap"),
     type: "quote",
@@ -168,12 +172,12 @@ function requestApproval(db: Database, q: Quote, user: User, comment?: string): 
   };
   db.approvals.push(approval);
   q.status = "pending_approval";
-  addAudit(db, { userId: user.id, action: "submit", entity: "quote", entityId: q.id, entityLabel: q.number, summary: `見積の承認を申請 (${approverLabel(role, quoteNeedsAdmin(db, q.total), manYen(approvalSettings(db).quoteAdminThreshold))})`, storeId: q.storeId });
+  addAudit(db, { userId: user.id, action: "submit", entity: "quote", entityId: q.id, entityLabel: q.number, summary: own ? `見積を確定 (承認不要 · 合計 ${q.total.toLocaleString("ja-JP")}円)` : `見積の承認を申請 (${approverLabel(role, quoteNeedsAdmin(db, q.total), manYen(approvalSettings(db).quoteAdminThreshold))})`, storeId: q.storeId });
   return { role, auto: settleOwnApproval(db, approval, user, `/quotes/${q.id}`) };
 }
 
 /** 申請のあとの案内 (管理者の申請は承認を省略して承認済み) */
-const submittedText = (r: { role: string; auto: boolean }) => (r.auto ? `${AUTO_APPROVAL_NOTE}し、承認済みにしました。` : `${r.role === "admin" ? "管理者" : "店長"}へ承認を申請しました。`);
+const submittedText = (r: { role: string; auto: boolean }) => (r.auto ? "確定しました (承認は不要です)。" : `${r.role === "admin" ? "管理者" : "店長"}へ承認を申請しました。`);
 
 /**
  * 見積の作成の画面へ戻る先。取込書類・問い合わせ・お客様を付けて戻す
@@ -294,7 +298,22 @@ export async function createQuote(formData: FormData) {
     };
     const siteEvents = caseSiteEvents(db, [inquiryId]);
     db.quotes.push(q);
-    addAudit(db, { userId: user.id, action: "create", entity: "quote", entityId: id, entityLabel: q.number, summary: `見積を作成 (${customer.name} 様 / ${title} / ${t.total.toLocaleString("ja-JP")}円)`, storeId });
+    // 登録した内容も変更履歴に残す (お客様のご要望 2026-12-01「■4」: いつ・誰が・何を登録したか)
+    addAudit(db, {
+      userId: user.id,
+      action: "create",
+      entity: "quote",
+      entityId: id,
+      entityLabel: q.number,
+      summary: `見積を作成 (${customer.name} 様 / ${title} / ${t.total.toLocaleString("ja-JP")}円)`,
+      storeId,
+      changes: [
+        { field: "title", before: null, after: title },
+        { field: "total", before: null, after: t.total },
+        { field: "items", before: null, after: items.map((i) => `${i.name}${i.spec ? ` ${i.spec}` : ""} ${i.qty}${i.unit} × ${i.unitPrice.toLocaleString("ja-JP")}円`).join(" / ").slice(0, 500) },
+        ...(q.siteAddress ? [{ field: "siteAddress", before: null, after: q.siteAddress }] : []),
+      ],
+    });
     // 原価・粗利の計算から作った見積 (src/lib/costing/。計画の粗利率を計算の記録に残す)
     const costingId = str(formData, "costingId");
     if (costingId) linkCostingQuote(db, costingId, q, user.id, now, "見積書を作成");
@@ -463,8 +482,9 @@ export async function submitQuote(id: string) {
     const q = db.quotes.find((x) => x.id === id);
     if (!q) fail("/quotes", "見積が見つかりません。");
     assertCaseStore(user, q.storeId, back);
-    if (q.status !== "draft") fail(back, "下書きの見積のみ申請できます。");
-    submitted = submittedText(requestApproval(db, q, user));
+    if (q.status !== "draft") fail(back, "下書きの見積のみ確定できます。");
+    const r = requestApproval(db, q, user);
+    submitted = r.auto ? "見積を確定しました (承認は不要です)。" : submittedText(r);
     approvalId = db.approvals[db.approvals.length - 1].id;
   });
   await notifyNewApprovals([approvalId], user.id);
@@ -576,7 +596,7 @@ export async function convertQuoteToOrder(id: string, formData: FormData) {
       // 見積で入れた畳の仕様 (部屋ごと) を受注へ (なければ受注の画面・畳製造予定は見積の明細から自動で作る)
       ...(q.tatamiRooms?.length ? { tatamiRooms: q.tatamiRooms } : {}),
       plannedPayment: plannedFromSiteInfo(q.siteInfo?.paymentMethod),
-      progressNotes: [{ id: newId("pn"), at: now, userId: user.id, kind: "note", body: str(formData, "note") || "お客様よりご承諾をいただきました。契約承認を申請します。" }],
+      progressNotes: [{ id: newId("pn"), at: now, userId: user.id, kind: "note", body: str(formData, "note") || (skipsApproval(user, "order") ? "お客様よりご承諾をいただきました。" : "お客様よりご承諾をいただきました。契約承認を申請します。") }],
       createdBy: user.id,
       createdAt: now,
       updatedAt: now,
@@ -607,13 +627,29 @@ export async function convertQuoteToOrder(id: string, formData: FormData) {
     approvalId = newId("ap");
     const contract: Approval = { id: approvalId, type: "order", targetId: orderId, title: `${db.orders[db.orders.length - 1].number} ${q.title}`, amount: q.total, storeId: q.storeId, requestedBy: user.id, requiredRole: r, status: "pending", requestComment: str(formData, "note") || undefined, createdAt: now };
     db.approvals.push(contract);
-    addAudit(db, { userId: user.id, action: "create", entity: "order", entityId: orderId, entityLabel: db.orders[db.orders.length - 1].number, summary: `見積 ${q.number} から受注を登録し契約承認を申請${onsite ? " (現場で受注)" : ""}${plan?.length ? ` · 日程 ${plan.length} 品目` : ""}`, storeId: q.storeId });
+    const created2 = db.orders[db.orders.length - 1];
+    addAudit(db, {
+      userId: user.id,
+      action: "create",
+      entity: "order",
+      entityId: orderId,
+      entityLabel: created2.number,
+      summary: `見積 ${q.number} から受注を登録${skipsApproval(user, "order") ? " (契約を確定・承認不要)" : "し契約承認を申請"}${onsite ? " (現場で受注)" : ""}${plan?.length ? ` · 日程 ${plan.length} 品目` : ""}`,
+      storeId: q.storeId,
+      // 登録した内容 (お客様のご要望 2026-12-01「■4」: いつ・誰が・何を登録したかを変更履歴で確かめられるように)
+      changes: [
+        { field: "total", before: null, after: created2.total },
+        { field: "contractDate", before: null, after: created2.contractDate },
+        ...(created2.siteAddress ? [{ field: "siteAddress", before: null, after: created2.siteAddress }] : []),
+        ...(created2.scheduledStart ? [{ field: "scheduledStart", before: null, after: created2.scheduledStart }] : []),
+      ],
+    });
     auto = settleOwnApproval(db, contract, user, back);
   });
   await notifyNewApprovals([...approvalIds, approvalId], user.id);
   revalidatePath("/orders");
   revalidatePath("/schedule");
-  const msg = (auto ? `受注を登録しました。${AUTO_APPROVAL_NOTE}し、契約を確定しました。施工手配へ進めます。` : `受注を登録しました。${role === "admin" ? "管理者" : "店長"}の契約承認後に施工手配へ進めます。`) + quoteNote + visitNote;
+  const msg = (auto ? "受注を登録し、契約を確定しました (承認は不要です)。施工手配へ進めます。" : `受注を登録しました。${role === "admin" ? "管理者" : "店長"}の契約承認後に施工手配へ進めます。`) + quoteNote + visitNote;
   redirect(withMsg(ret || `/orders/${orderId}`, msg, scheduleLink));
 }
 

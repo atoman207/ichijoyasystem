@@ -228,7 +228,7 @@ export function quoteCase(q: Quote, ix: CaseIndex): CaseRow {
     paymentMethod: q.siteInfo?.paymentMethod,
     amount: q.total,
     closed: lost,
-    tasks: lost ? [] : q.status === "draft" ? ["見積の承認申請"] : q.status === "pending_approval" ? ["見積の承認"] : spec === "none" ? ["お客様への提出"] : ["お客様の回答確認"],
+    tasks: lost ? [] : q.status === "draft" ? ["見積の確定"] : q.status === "pending_approval" ? ["見積の承認"] : spec === "none" ? ["お客様への提出"] : ["お客様の回答確認"],
     hasSiteInfo: Boolean(q.siteInfo && Object.keys(q.siteInfo).length),
     text: [q.number, q.title, customer?.name, customer?.kana, customer && customerPhonesText(customer), q.siteAddress, q.receiptName, q.workDetails, q.notes, siteInfoText(q.siteInfo)].filter(Boolean).join(" "),
   };

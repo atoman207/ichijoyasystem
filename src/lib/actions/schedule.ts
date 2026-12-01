@@ -52,7 +52,7 @@ import { isCountsOnlyText, stripKindWords } from "@/lib/work-summary";
 import { sendAndRecord } from "@/lib/notify/send";
 import { addChangeNotice, eventTarget } from "@/lib/change-notices";
 import { fail, requireActionUser, resolveStoreId, str, withMsg } from "./guards";
-import { scheduleCheckLink } from "@/lib/msg-link";
+import { scheduleCheckLink, scheduleWeekHref } from "@/lib/msg-link";
 
 /**
  * 予定表 (全社カレンダー) の業務ロジック
@@ -362,8 +362,8 @@ export async function createScheduleEvent(formData: FormData) {
     autoStarted ? "問い合わせを「対応中」にしました。" : "",
     hits.length ? "担当者の予定と重複しているため、予定表で調整してください。" : "",
   ].join("");
-  // 登録した日程を含む週の予定表 (施工店舗だけ・引き取りの日を基準。お客様のご要望 2026-11-26「■8」)
-  redirect(withMsg(returnTo ?? `/schedule/${firstId}`, msg, scheduleCheckLink([{ date: p.fields.date, pickup: p.fields.kind === "pickup" }], p.fields.companyWide ? undefined : p.fields.storeId)));
+  // 登録した日程を含む週の予定表 (施工店舗だけ・登録した予定に目印。お客様のご要望 2026-11-26「■8」・2026-12-01「■1」)
+  redirect(withMsg(returnTo ?? `/schedule/${firstId}`, msg, scheduleCheckLink([{ date: p.fields.date, pickup: p.fields.kind === "pickup" }], p.fields.companyWide ? undefined : p.fields.storeId, firstId)));
 }
 
 /** 受注の施工予定と連動する予定の変更を、受注 (施工期間・担当・現場住所) へ反映 */
@@ -658,11 +658,11 @@ export async function updateScheduleEvent(id: string, formData: FormData) {
       : hvRequest.applied
         ? "受注の引取・納品の日程に反映しました。"
         : "日時は変わりませんでした (受注の日程にこの予定の品目が見つかりません。受注の画面の「引取・納品の日程」で確かめてください)。";
-    redirect(withMsg(returnTo ?? `/schedule/${id}`, `${hvMsg}${changed ? " 担当・メモなどの変更は保存しました。" : ""}${pair ? pairMsg(pair, pairApplied, pairApproval) : ""}${followUps.join("")}`, scheduleCheckLink([{ date: p.fields.date, pickup: p.fields.kind === "pickup" }], p.fields.storeId)));
+    redirect(withMsg(returnTo ?? `/schedule/${id}`, `${hvMsg}${changed ? " 担当・メモなどの変更は保存しました。" : ""}${pair ? pairMsg(pair, pairApplied, pairApproval) : ""}${followUps.join("")}`, scheduleCheckLink([{ date: p.fields.date, pickup: p.fields.kind === "pickup" }], p.fields.storeId, id)));
   }
   const freed = changed && p.fields.date > current.date && SUGGEST_KINDS.includes(current.kind) ? ` 空いた ${shortDate(current.date)} に入れられる予定は 予定表 →「計画」で確かめられます。` : "";
   const msg = `${changed ? "予定を更新しました。" : pairApplied ? "" : "変更はありませんでした。"}${pair ? pairMsg(pair, pairApplied, pairApproval) : ""}${synced && changed ? "受注の施工予定にも反映しました。" : ""}${hits.length ? "担当者の予定と重複しているため、予定表で調整してください。" : ""}${followUps.join("")}${changed && impacts.length ? ` 注意: ${impacts.join(" / ")}。` : ""}${freed}`;
-  redirect(withMsg(returnTo ?? `/schedule/${id}`, msg, changed || pairApplied ? scheduleCheckLink([{ date: p.fields.date, pickup: p.fields.kind === "pickup" }], p.fields.companyWide ? undefined : p.fields.storeId) : undefined));
+  redirect(withMsg(returnTo ?? `/schedule/${id}`, msg, changed || pairApplied ? scheduleCheckLink([{ date: p.fields.date, pickup: p.fields.kind === "pickup" }], p.fields.companyWide ? undefined : p.fields.storeId, id) : undefined));
 }
 
 /**
@@ -843,7 +843,8 @@ export async function deleteScheduleEvent(id: string, formData: FormData) {
   const e = db.schedule.find((x) => x.id === id);
   if (!e) fail("/schedule", "予定が見つかりません。");
   if (!canEditEvent(user, e)) fail(back, "この予定を削除する権限がありません (登録者・担当者・店舗のメンバーが削除できます)。");
-  const done = returnTo ?? `/schedule?date=${e.date}`;
+  // 戻り先がなければ、その予定の店舗の週の予定表 (お客様のご要望 2026-12-01「■1」)
+  const done = returnTo ?? scheduleWeekHref(e.date, e.companyWide ? undefined : e.storeId);
   // 関連する予定 (引取 ⇄ 納品) もあわせて削除
   const pairIds = str(formData, "withPair") === "1" ? [...new Set(formData.getAll("pairIds").map(String))].filter((x) => x && x !== id) : [];
   const info = pairIds.length ? eventPair(db, e) : undefined;

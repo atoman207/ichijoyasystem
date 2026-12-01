@@ -8,7 +8,6 @@ import { CustomerSearch } from "@/components/features/CustomerSearch";
 import { customerOptionLabel } from "@/lib/duplicates";
 import { addDays, toDateKey } from "@/lib/format";
 import { CATEGORY_LABEL, DOCUMENT_KIND_LABEL } from "@/lib/constants";
-import { quoteApprovalText } from "@/lib/approval-rules";
 import { matchProduct } from "@/lib/product-match";
 import { documentSettings } from "@/lib/doc-settings";
 import { toSiteInfo } from "@/lib/site-info";
@@ -51,7 +50,7 @@ const hasContent = (it: OcrItem | null | undefined): it is OcrItem =>
 export default async function NewQuotePage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
   const user = await requireUser();
-  /** 管理者 (社長) の申請は承認を省略して、そのまま反映される (permissions.ts の skipsApproval) */
+  /** 見積の登録 (確定) は誰でも承認不要 (permissions.ts の skipsApproval・NO_APPROVAL_TYPES) */
   const own = skipsApproval(user, "quote");
   const db = getDb();
   const allStores = canSeeAllStores(user);
@@ -66,7 +65,8 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
   const customer = db.customers.find((c) => c.id === customerId);
   // 問い合わせ・案件の店舗 (入力し直さない。全店舗のロールは変えられる)
   const contextStore = inquiry?.storeId ?? (caseLink?.storeId || undefined);
-  // 見積を作れるお客様: 自店舗 (全店舗ロールは全店舗)、店長は全店舗 (permissions.ts の canEditCaseStore)
+  // 見積を作れるお客様: 全社員が全店舗のお客様 (permissions.ts の canEditCaseStore。お客様の決定 2026-12-01「顧客検索・登録・変更に関する権限」。
+  // 以前は店舗スタッフは自店舗のお客様だけで、ほかの店舗で登録したお客様が選べず見積を作れなかった)
   const choices = customerOptions(db.customers.filter((c) => canEditCaseStore(user, c.storeId)), sp.cq, customerId);
   const customers = choices.options;
 
@@ -329,7 +329,7 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
         </div>
       )}
       <Note tone="accent">
-        見積の確定は{quoteApprovalText(db)}が承認します (本部の案件・承認できる店長がいない店舗は管理者。店長・管理者が作った見積は承認なしで確定)。「承認を申請」すると承認者に通知され、承認後にお客様へ送付できます。
+        見積の登録は承認不要です。「確定 (承認不要)」でその場で確定し、お客様へ送付できます (承認者へのお知らせはありません。登録した内容は変更履歴に残ります)。
         {doc && <> この見積は取込書類「{doc.fileName}」の読取結果を初期値にしています (品名は商品マスタに対応づけ、単価が読み取れない行はマスタの単価)。内容を確認・修正してください。</>}
       </Note>
       {customer?.tradeStopped && (

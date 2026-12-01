@@ -129,15 +129,16 @@ section("1. 案件の候補 (src/lib/case-choice.ts)");
   const a = o.open.find((c) => c.id === "inq_cc_a");
   eq([a.number, a.title, a.storeId, a.media, a.ownerId, a.canAdd, a.href], ["INQ-CC-A", "和室6畳 表替え", "koshi", "flyer", estimator.id, true, "/cases/inq_cc_a"], "案件の番号・工事内容・店舗・媒体・担当 (見積の担当者)・追加できる・案件の画面");
   ok(a.stageLabel && a.amount === 66000, "進み具合と金額");
-  eq(o.open.find((c) => c.id === "o_cc_d").canAdd, false, "ほかの店舗の案件は店舗スタッフは追加できない");
+  eq(o.open.find((c) => c.id === "o_cc_d").canAdd, true, "ほかの店舗の案件にも店舗スタッフが追加できる (お客様の決定 2026-12-01。canEditCaseStore)");
   eq(CC.caseOptionsForCustomer(db(), koshiManager, "cust_cc1", today).open.find((c) => c.id === "o_cc_d").canAdd, true, "店長は全店舗の案件に追加できる (canEditCaseStore)");
   eq(CC.initialCaseChoice(o), "new", "進行中が 2 件なら新規案件のまま (人が選ぶ)");
   eq(CC.initialCaseChoice({ open: [a], past: [] }), "inq_cc_a", "進行中が 1 件だけならその案件を提案");
   eq(CC.initialCaseChoice(o, "o_cc_b"), "o_cc_b", "指定 (案件の画面から・前に選んだ) が候補にあればそれ");
-  eq(CC.initialCaseChoice(o, "o_cc_d"), "new", "追加できない案件は選ばない");
+  eq(CC.initialCaseChoice(o, "o_cc_d"), "o_cc_d", "ほかの店舗の案件も指定どおり選ぶ");
+  eq(CC.caseOptionsForCustomer(db(), { ...koshiStaff, active: false }, "cust_cc1", today).open.find((c) => c.id === "o_cc_d")?.canAdd ?? false, false, "無効のアカウントは追加できない");
   eq(CC.initialCaseChoice({ open: [a], past: [] }, "new"), "new", "前に新規案件を選んでいればそのまま");
-  const bad = CC.caseForAdd(db(), koshiStaff, "o_cc_d");
-  ok("error" in bad && bad.error.includes("追加できません"), "店舗スタッフがほかの店舗の案件に追加しようとすると断る");
+  const otherStoreCase = CC.caseForAdd(db(), koshiStaff, "o_cc_d");
+  ok(!("error" in otherStoreCase) && otherStoreCase.caseId, "店舗スタッフもほかの店舗の案件に追加できる");
   const viaOrder = CC.caseForAdd(db(), koshiStaff, "o_cc_a");
   eq([viaOrder.caseId, viaOrder.target?.id, viaOrder.media, viaOrder.category], ["inq_cc_a", "o_cc_a", "flyer", "tatami"], "記録の ID からも案件が決まる (受注 → 見積 → 問い合わせ)・連絡を残すのはいちばん進んだ記録 (受注)");
   eq(CC.caseForAdd(db(), koshiStaff, "q_cc_a", undefined, { record: true }).target?.id, "q_cc_a", "登録先で記録を選んだときはその記録に残す");
@@ -181,18 +182,24 @@ const newReception = async (user, text, extra = {}) => {
   ok(CG.customerCaseSummaries(db(), "cust_cc1", today).open.some((c) => c.id === "o_cc_b"), "対応中の問い合わせが入った完了の案件は、進行中に戻る");
 }
 {
-  // ほかの店舗の案件・ほかのお客様の案件には追加しない。新規案件は caseId なし
+  // ほかのお客様の案件には追加しない。ほかの店舗の案件には追加できる (お客様の決定 2026-12-01)
   const id = await newReception(koshiStaff, "案件一郎様から電話。090-8301-0001。洋室のクロスの件");
   await act(koshiStaff, () => RA.registerReception(form({ id, quick: "link:cust_cc1", confirmedUncertain: "on" })));
-  let r = await act(koshiStaff, () => RA.registerReception(form({ id, intent: "inquiry", caseId: "o_cc_d", summary: "クロスの件", media: "repeat", confirmedUncertain: "on" })));
-  ok(r.err?.includes("追加できません") && !db().inquiries.some((i) => i.sourceRef === `reception:${id}`), "店舗スタッフはほかの店舗の案件に追加できない (問い合わせも作らない)");
-  eq(R.receptionMetaOf(db().documents.find((d) => d.id === id)).reg.caseId, "o_cc_d", "断っても選んだ値は残す (入力し直さない)");
   await store.mutate((d) => {
     d.orders.push({ id: "o_cc_x", number: "O-CC-X", customerId: "cust_cc2", storeId: "koshi", title: "別人の受注", status: "confirmed", category: "tatami", total: 1000, workerIds: [], progressNotes: [], contractDate: today, createdBy: koshiStaff.id, createdAt: nowIso, updatedAt: nowIso });
   });
-  r = await act(koshiStaff, () => RA.registerReception(form({ id, intent: "inquiry", caseId: "o_cc_x", summary: "クロスの件", media: "repeat", confirmedUncertain: "on" })));
-  ok(/紐付けたお客様の案件ではありません/.test(r.err ?? ""), "紐付けたお客様の案件でなければ断る");
-  r = await act(koshiStaff, () => RA.registerReception(form({ id, intent: "inquiry", caseId: "new", summary: "洋室のクロスの張替え (新しいご依頼)", media: "repeat", storeId: "koshi", storeAuto: "1", confirmedUncertain: "on" })));
+  let r = await act(koshiStaff, () => RA.registerReception(form({ id, intent: "inquiry", caseId: "o_cc_x", summary: "クロスの件", media: "repeat", confirmedUncertain: "on" })));
+  ok(/紐付けたお客様の案件ではありません/.test(r.err ?? "") && !db().inquiries.some((i) => i.sourceRef === `reception:${id}`), "紐付けたお客様の案件でなければ断る (問い合わせも作らない)");
+  eq(R.receptionMetaOf(db().documents.find((d) => d.id === id)).reg.caseId, "o_cc_x", "断っても選んだ値は残す (入力し直さない)");
+  r = await act(koshiStaff, () => RA.registerReception(form({ id, intent: "inquiry", caseId: "o_cc_d", summary: "クロスの件", media: "repeat", confirmedUncertain: "on" })));
+  const added = db().inquiries.find((i) => i.sourceRef === `reception:${id}`);
+  ok(!r.err && added?.caseId && r.path === `/cases/${added.caseId}`, `店舗スタッフもほかの店舗の案件に問い合わせを追加できる (${r.msg ?? r.err})`);
+}
+{
+  // 新規案件は caseId なし
+  const id = await newReception(koshiStaff, "案件一郎様から電話。090-8301-0001。洋室のクロスの張替え");
+  await act(koshiStaff, () => RA.registerReception(form({ id, quick: "link:cust_cc1", confirmedUncertain: "on" })));
+  let r = await act(koshiStaff, () => RA.registerReception(form({ id, intent: "inquiry", caseId: "new", summary: "洋室のクロスの張替え (新しいご依頼)", media: "repeat", storeId: "koshi", storeAuto: "1", confirmedUncertain: "on" })));
   const inq = db().inquiries.find((i) => i.sourceRef === `reception:${id}`);
   ok(!r.err && inq && !inq.caseId && r.path === `/inquiries/${inq.id}` && /新しい案件/.test(r.msg ?? ""), `新規案件として登録 (caseId なし) → 問い合わせの画面へ (${r.msg ?? r.err})`);
   eq(CG.caseIdOf(db(), inq.id), inq.id, "新しい問い合わせが新しい案件の始まり");
@@ -236,7 +243,8 @@ section("4. 案件の予定の二重登録・「予定表で確認」");
   const r = await act(koshiStaff, () => RA.registerReception(form({ id, intent: "inquiry", caseId: "inq_cc_a", summary: "引取の前に下見", media: "flyer", storeId: "koshi", storeAuto: "1", appointments: JSON.stringify(appts), confirmedUncertain: "on" })));
   ok(!r.err && db().schedule.length === events + 1, `案件の受注の予定 (同じ日の引取) は登録せず、下見だけ登録 (${r.msg ?? r.err})`);
   ok(/同じ案件の予定/.test(r.msg ?? ""), "登録しなかった理由を知らせる");
-  const link = `[[予定表で確認]](/schedule?view=day&date=${future(5)}&store=koshi)`;
+  // 予定表へ移るときは該当店舗の週の表示 (お客様のご要望 2026-12-01「■1」。以前 (11-29) は日の表示)
+  const link = `[[予定表で確認]](/schedule?view=week&date=${future(5)}&store=koshi)`;
   ok(r.msg?.endsWith(link), `知らせの最後に「予定表で確認」のリンク (${r.msg?.slice(-80)})`);
 }
 
@@ -315,7 +323,7 @@ section("5. 手入力の問い合わせ (createInquiry)");
   const B = await imp("lib/customer-basics.ts");
   eq(B.missingBasics(c1), ["name", "address"], "未入力の基本情報 (お名前未確認・住所)");
 
-  // あとから追記: 空の項目に入れるのは承認なしで反映、入っている値の変更はこれまでどおり承認
+  // あとから追記: 空の項目に入れるのは承認なしで反映 (お知らせもなし)。入っている値の変更も承認なしで反映し、担当店舗の店長・本部・管理者に知らせる (2026-12-01「■4」)
   const CA = await imp("lib/actions/customers.ts");
   const editForm = (over) => form({ name: c1.name, kana: "", type: "individual", phone: c1.phone, email: "", address: c1.address, postalCode: "", storeId: c1.storeId, assignedUserId: c1.assignedUserId ?? "", preferredChannel: "phone", tags: "", notes: c1.notes ?? "", ...over });
   const ap0 = db().approvals.length;
@@ -324,7 +332,8 @@ section("5. 手入力の問い合わせ (createInquiry)");
   eq([c1b.name, c1b.address, db().approvals.length], ["追記 花子", "テスト市ためし町9-9", ap0], `お名前未確認 → お名前・空の住所に入れるのは承認なしで反映 (${r.msg ?? r.err})`);
   r = await act(koshiStaff, () => CA.updateCustomer(c1.id, editForm({ name: "追記 花子", address: "熊本県テスト市ためし町9-9", phone: "090-8303-7772" })));
   const c1c = db().customers.find((c) => c.id === c1.id);
-  ok(c1c.phone === "090-8303-7771" && db().approvals.some((a) => a.type === "customer_change" && a.targetId === c1.id && a.status === "pending"), `入っている電話番号の変更は承認の申請 (${r.msg ?? r.err})`);
+  ok(c1c.phone === "090-8303-7772" && !db().approvals.some((a) => a.type === "customer_change" && a.targetId === c1.id && a.status === "pending"), `入っている電話番号の変更も承認なしで反映 (${r.msg ?? r.err})`);
+  ok(r.msg?.includes("お知らせしました") && db().threads.some((t) => t.relatedType === "customer" && t.relatedId === c1.id && t.kind === "notice"), "店舗スタッフの重要な情報の変更は社内連絡で知らせる");
 }
 
 /* ================================================================== */

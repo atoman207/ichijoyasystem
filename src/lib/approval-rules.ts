@@ -8,8 +8,9 @@ import { APPROVAL_RULES } from "@/lib/constants";
  * - quoteAdminThreshold: 見積・受注 (契約)・契約内容の変更 で、この金額以上は管理者の承認。0 = 上限なし (既定。金額にかかわらず担当店舗の店長。
  *   お客様の決定 2026-11-29)。判定は quoteNeedsAdmin
  * - expenseAdminThreshold: 経費で、この金額以上は管理者の承認
- * - customerChange: 顧客の重要情報 (氏名・フリガナ・電話・住所など) の変更に承認を必要とする
- *   (承認できる人 = その店舗の店長・管理者 が変更したときは、承認なしで反映して履歴に残す)
+ * - customerChange: 顧客の重要情報 (氏名・フリガナ・電話・住所など) の変更に承認を必要とする (既定 = 不要。お客様の決定 2026-12-01「■4」:
+ *   現場で確かめた住所・電話をすぐに反映する。変更は変更履歴に残し、店舗スタッフの変更は担当店舗の店長・本部・管理者、店長の変更は本部・管理者に知らせる
+ *   = src/lib/customer-change-notice.ts)。オンにすると、店長・管理者以外の変更は承認の申請 (承認されたら反映)
  * - scheduleChange: 予定・引取納品の日程の変更・削除に承認を必要とする (既定 = 不要)
  * - smallChangeLimit: この差額以下の工事金額の変更 (仕様の変更を含む) は承認なし (既定 1 万円)
  * - noticeHq: 案件の変更のお知らせを本部・管理者にも届ける (既定 = 届ける。src/lib/change-notices.ts)
@@ -20,6 +21,7 @@ import { APPROVAL_RULES } from "@/lib/constants";
 export interface ApprovalSettings {
   quoteAdminThreshold: number;
   expenseAdminThreshold: number;
+  /** 顧客の重要情報の変更に承認を必要とする (既定 = 不要。お客様の決定 2026-12-01「■4」) */
   customerChange: boolean;
   /**
    * 予定 (受注の引取・納品の日程と連動する予定を含む) の変更・削除に承認を必要とするか。
@@ -51,7 +53,7 @@ export function approvalSettings(db: Pick<Database, "settings">): ApprovalSettin
     // 0 = 上限なし (金額で管理者の承認にしない)
     quoteAdminThreshold: typeof v.quoteAdminThreshold === "number" && Number.isFinite(v.quoteAdminThreshold) && v.quoteAdminThreshold >= 0 ? Math.round(v.quoteAdminThreshold) : APPROVAL_RULES.quoteAdminThreshold,
     expenseAdminThreshold: money(v.expenseAdminThreshold, APPROVAL_RULES.expenseAdminThreshold),
-    customerChange: v.customerChange === undefined ? true : v.customerChange === true,
+    customerChange: v.customerChange === true,
     scheduleChange: v.scheduleChange === true,
     smallChangeLimit: typeof v.smallChangeLimit === "number" && Number.isFinite(v.smallChangeLimit) && v.smallChangeLimit >= 0 ? Math.round(v.smallChangeLimit) : SMALL_CHANGE_LIMIT,
     noticeHq: v.noticeHq === undefined ? true : v.noticeHq === true,

@@ -6,6 +6,7 @@ import { compareEvents, findConflicts, lastDay, periodLabel } from "@/lib/calend
 import { Card, CardHeader } from "@/components/ui";
 import { ConflictBadge, KindBadge, kindLabel, kindStyle, KindIcon } from "./parts";
 import { ScheduleQuickAdd, type ScheduleQuickAddProps } from "./ScheduleQuickAdd";
+import { eventWeekHref } from "@/lib/msg-link";
 
 /**
  * 案件 (問い合わせ・見積・受注) や顧客の画面に置く「この案件の予定」カード。
@@ -71,7 +72,10 @@ export function CaseScheduleCard({
           </Link>
           <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-ink-3">
             <span>担当: {people.join("・") || "-"}</span>
-            {store && <span>{store.shortName}のカレンダー</span>}
+            {/* その予定の店舗の週の予定表 (予定に目印。お客様のご要望 2026-12-01「■1」) */}
+            <Link href={eventWeekHref(e)} className="text-accent hover:underline" data-testid="case-event-week">
+              {e.companyWide ? "予定表で見る" : `${store?.shortName ?? ""}の予定表で見る`}
+            </Link>
             {e.location && <span className="truncate">{e.location}</span>}
           </div>
         </div>

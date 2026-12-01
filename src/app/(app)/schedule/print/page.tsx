@@ -11,6 +11,7 @@ import { RECEIPT_METHODS, RECEIPT_METHOD_LABEL } from "@/lib/receipts";
 import { ORDER_STATUS } from "@/lib/constants";
 import { Button, Card, Flash, Note, PageHeader, StatusBadge, buttonClass } from "@/components/ui";
 import { Printer } from "lucide-react";
+import { scheduleWeekHref } from "@/lib/msg-link";
 
 export const dynamic = "force-dynamic";
 
@@ -29,12 +30,13 @@ export default async function SchedulePrintPage({ searchParams }: { searchParams
   const storeName = (id: string) => db.stores.find((s) => s.id === id)?.name ?? id;
   const docs = sp.docs ?? "";
   const docCount = docs ? docs.split(",").filter(Boolean).length : 0;
-  const back = `/schedule?view=day&date=${date}${store !== "all" ? `&store=${store}` : ""}`;
+  // 予定表へ戻る: その日を含む週の表示 (お客様のご要望 2026-12-01「■1」)
+  const back = scheduleWeekHref(date, store);
 
   return (
     <div>
       <Flash msg={sp.msg} err={sp.err} />
-      <PageHeader title="帳票をまとめて印刷" description="その日に納品・施工・現場見積の案件の納品書・請求書・領収書・見積書を 1 つの PDF にまとめて印刷します。出力の記録 (誰が・いつ) が残ります。領収書は印刷し直しても「再発行」とは印字しません" back={{ href: back, label: "予定表 (この日)" }} />
+      <PageHeader title="帳票をまとめて印刷" description="その日に納品・施工・現場見積の案件の納品書・請求書・領収書・見積書を 1 つの PDF にまとめて印刷します。出力の記録 (誰が・いつ) が残ります。領収書は印刷し直しても「再発行」とは印字しません" back={{ href: back, label: "予定表" }} />
 
       {docCount > 0 && (
         <Card className="mb-4 border-accent/40 bg-accent-soft/30">

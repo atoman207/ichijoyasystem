@@ -90,10 +90,10 @@ const admin = db().users.find((u) => u.active && u.role === "admin");
 const manager = db().users.find((u) => u.active && u.role === "store_manager");
 const staff = db().users.find((u) => u.active && u.role === "store_staff" && u.storeId === manager.storeId);
 eq(["quote", "quote_amend", "order", "order_change", "handover_change", "customer_change", "expense", "purchase"].map((t) => P.skipsApproval(manager, t)), [true, true, true, true, true, true, false, false], "店長: 顧客・見積・受注は承認不要、経費・仕入の支払は承認");
-eq([P.skipsApproval(manager), P.skipsApproval(admin), P.skipsApproval(staff, "quote")], [false, true, false], "種類なし (文書など) は管理者だけ・店舗スタッフは承認");
+eq([P.skipsApproval(manager), P.skipsApproval(admin), P.skipsApproval(staff, "quote"), P.skipsApproval(staff, "order"), P.skipsApproval(staff, "quote_amend"), P.skipsApproval(staff, "customer_change")], [false, true, true, true, false, false], "種類なし (文書など) は管理者だけ。見積・受注の登録は店舗スタッフも承認なし (2026-12-01「■4」)、変更は承認のまま");
 ok(P.canApplyCustomerChange(manager, "tamana") && P.canApplyCustomerChange(manager, manager.storeId) && !P.canApplyCustomerChange(staff, staff.storeId), "顧客の重要情報: 店長は全店舗で承認なし、店舗スタッフは設定どおり");
 const OS = await imp("lib/ops-settings.ts");
-ok(OS.userCanCreateCustomer(db(), manager) && OS.opsSettings(db()).customerCreators === "office_and_managers", "顧客の新規登録: 初期設定で店長もできる");
+ok(OS.userCanCreateCustomer(db(), manager) && OS.userCanCreateCustomer(db(), staff) && OS.opsSettings(db()).customerCreators === "all", "顧客の新規登録: 初期設定は全員 (店長・店舗スタッフも。2026-12-01「■4」)");
 const QA = await imp("lib/actions/quotes.ts");
 const draft = db().quotes.find((q) => q.status === "draft" && q.storeId === manager.storeId) ?? db().quotes.find((q) => q.status === "draft");
 if (draft) {

@@ -23,6 +23,7 @@ import { cancelLeaveRequest, createLeaveGrant, deleteHolidayWork, deleteLeaveGra
 import { Button, Card, CardHeader, EmptyRow, Field, Input, Note, Select, Stat, StoreTag, Table, Td, Th, Tr, Textarea } from "@/components/ui";
 import { CalendarCheck, CalendarClock, Hourglass, Repeat } from "lucide-react";
 import { CompDateFields, Days, EmployeeOptions, LeaveStatusBadge, LeaveTypeBadge, leaveWhen, type Ctx } from "./parts";
+import { eventWeekHref } from "@/lib/msg-link";
 
 /** 自分 (または選んだ社員) の残日数・申請・付与・休日出勤 */
 export function MeTab({ ctx }: { ctx: Ctx }) {
@@ -143,7 +144,11 @@ export function MeTab({ ctx }: { ctx: Ctx }) {
                         {r.decisionComment && <> · {r.decisionComment}</>}
                         {r.cancelledBy && <> · 取消 {userName(r.cancelledBy)}{r.cancelReason ? ` (${r.cancelReason})` : ""}</>}
                       </div>
-                      {r.eventId && r.status === "approved" && <Link href={`/schedule/${r.eventId}`} className="text-[11px] text-accent hover:underline">予定表で見る</Link>}
+                      {r.eventId && r.status === "approved" && (() => {
+                        // その休暇の予定の週の予定表 (所属店舗・予定に目印。お客様のご要望 2026-12-01「■1」)
+                        const ev = ctx.db.schedule.find((x) => x.id === r.eventId);
+                        return <Link href={ev ? eventWeekHref(ev) : `/schedule/${r.eventId}`} className="text-[11px] text-accent hover:underline">予定表で見る</Link>;
+                      })()}
                     </Td>
                     <Td className="text-xs">
                       {ctx.ready && canCancelLeave(user, r, today) && (

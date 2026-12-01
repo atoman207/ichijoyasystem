@@ -50,7 +50,7 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
       <Flash msg={sp.msg} err={sp.err} />
       <PageHeader title="承認" actions={canExportAudit(user) ? <LinkButton href={`/api/export?${exportQs}`} variant="secondary" size="sm" download>承認履歴 (CSV)</LinkButton> : undefined} />
       <Note>
-        承認ルール: 見積・契約・契約内容の変更は {quoteApprovalText(db)} (本部の案件・店長のいない店舗は管理者。店長の自分の申請は承認なし)。経費は {rules.expenseAdminThreshold.toLocaleString("ja-JP")} 円未満 → 店長、以上と本部分 → 管理者。仕入の支払依頼 → 管理者。顧客の重要情報の変更 → {rules.customerChange ? "店長 (店長・管理者が変更したときは承認なし)" : "承認なし"}。申請者本人は判断できません。判断は「承認」「差戻し (修正して再申請)」「却下」の 3 つで、すべて履歴に残ります。
+        承認ルール: 見積・受注の登録と顧客の登録は承認なし (変更履歴に記録)。確定した見積・契約金額の変更は {quoteApprovalText(db)} (本部の案件・店長のいない店舗は管理者。店長の自分の申請と差額が小さい変更は承認なし)。経費は {rules.expenseAdminThreshold.toLocaleString("ja-JP")} 円未満 → 店長、以上と本部分 → 管理者。仕入の支払依頼 → 管理者。顧客の重要情報の変更 → {rules.customerChange ? "店長 (店長・管理者が変更したときは承認なし)" : "承認なし (変更前と変更後を記録し、店舗スタッフの変更は担当店舗の店長・本部・管理者、店長の変更は本部・管理者にお知らせ)"}。申請者本人は判断できません。判断は「承認」「差戻し (修正して再申請)」「却下」の 3 つで、すべて履歴に残ります。
       </Note>
       <div className="mt-4">
         <LinkTabs

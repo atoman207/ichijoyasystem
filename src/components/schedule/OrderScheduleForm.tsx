@@ -7,6 +7,7 @@ import type { StoreId } from "@/lib/db/types";
 import { isDateKey, toMinutes, type ConflictQuery } from "@/lib/calendar";
 import { Field, Input, buttonClass } from "@/components/ui";
 import { AssigneePicker, ConflictPanel, useConflictReport, type FormStore, type FormUser } from "./form-parts";
+import { scheduleWeekHref } from "@/lib/msg-link";
 
 function SaveButton({ disabled }: { disabled: boolean }) {
   const { pending } = useFormStatus();
@@ -122,7 +123,8 @@ export function OrderScheduleForm({
           <div className="flex flex-wrap items-center gap-2">
             <SaveButton disabled={blocked || Boolean(timeError || endError)} />
             {mainEventId && (
-              <Link href={`/schedule/${mainEventId}`} className="text-xs font-medium text-accent hover:underline">
+              // 施工店舗の週の予定表 (保存している施工開始日の週・予定に目印。お客様のご要望 2026-12-01「■1」)
+              <Link href={isDateKey(initial.start) ? scheduleWeekHref(initial.start, storeId, mainEventId) : `/schedule/${mainEventId}`} className="text-xs font-medium text-accent hover:underline">
                 予定表で開く
               </Link>
             )}

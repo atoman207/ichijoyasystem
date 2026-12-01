@@ -220,7 +220,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
                           <Link href={`/quotes/${q.id}#to-order`} className={buttonClass("primary", "sm")} data-testid="case-quote-order">受注にする</Link>
                         )}
                         {!o && !lost && (q.status === "draft" || q.status === "pending_approval") && (
-                          <Link href={`/quotes/${q.id}`} className={buttonClass("secondary", "sm")}>{q.status === "draft" ? "承認の申請へ" : "承認待ち"}</Link>
+                          <Link href={`/quotes/${q.id}`} className={buttonClass("secondary", "sm")}>{q.status === "draft" ? "見積を確定する" : "承認待ち"}</Link>
                         )}
                       </div>
                     </li>

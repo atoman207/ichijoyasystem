@@ -370,7 +370,7 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
           {/* 場所から訪問の候補日を探す (同じ町名・近くに予定のある日、予定の少ない日。お客様のご要望 2026-11-25「② 予定表からの日程候補検索」) */}
           {(inq.siteAddress || contact.address || inq.area) && !viewOnly && (
             <div className="-mb-2 flex justify-end">
-              <LinkButton href={`/schedule?find=${encodeURIComponent(inq.siteAddress || contact.address || inq.area || "")}&findCase=${encodeURIComponent(inq.id)}`} size="sm" variant="secondary">
+              <LinkButton href={`/schedule?view=week&store=${encodeURIComponent(inq.storeId)}&find=${encodeURIComponent(inq.siteAddress || contact.address || inq.area || "")}&findCase=${encodeURIComponent(inq.id)}`} size="sm" variant="secondary">
                 場所から候補日を探す (予定表)
               </LinkButton>
             </div>

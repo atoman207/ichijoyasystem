@@ -34,6 +34,8 @@ import { needsKatakana, toKatakana } from "@/lib/kana";
 import { addressFixCsv, applyAddressFixTo, planAddressFix } from "@/lib/address-fix";
 import { resetAddressKnowledge } from "@/lib/address-save";
 import { propagateCustomerAddress, setRef } from "@/lib/maps/store";
+import { SCHEDULE_DEFAULT_ID, scheduleDefaultChanges, scheduleDefaultSettings, validScheduleStore, writeScheduleDefault, type ScheduleDefaultSettings } from "@/lib/schedule-default";
+import { CUSTOMER_CREATOR_LABEL, OPS_SETTINGS_ID, opsSettings, type OpsSettings } from "@/lib/ops-settings";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -82,6 +84,11 @@ export const maxDuration = 60;
  *   task = address-formal: 登録済みのお客様の住所を正式な書き方 (熊本県内 = 市・郡から / 県外 = 県名から) にそろえる (お客様のご要望 2026-12-01「■3」。
  *     src/lib/address-fix.ts。1 つに決まる住所だけ。決まらない住所・会社名などの文字は変えない)。町名だけの住所に以前の自動設定で入った遠くの市町村の
  *     郵便番号も直す。既定は確認だけ (件数と例)、csv=1 で全件の一覧、apply=1 で書き込み (お客様ごとに変更履歴・番地までの住所は施工場所と今後の予定にも反映)
+ *   task = schedule-default: 予定表の初期表示の店舗 (お客様のご要望 2026-12-01「■2」: 本部・管理者は合志店、社員ごとの指定。src/lib/schedule-default.ts。
+ *     画面では 予定表 → 仕事量と提案の設定 →「初期表示の店舗」)。社員の名前はコードに書かず、本文 (JSON) = { hq?: 店舗 ID | "all" | "", users?: { 社員 ID: 店舗 ID | "all" | "" (= 決まりどおり) } }
+ *     で受け取る (書いた社員だけ置き換え、ほかの社員の指定は今の値)。既定は確認だけ、apply=1 で書き込み、変更履歴
+ *   task = customer-creators: 顧客の新規登録ができる人 (設定 → 運用。お客様のご要望 2026-12-01「■4」: 顧客の登録は承認不要 = 全員)。mode = all / office_and_managers / office。
+ *     既定は確認だけ、apply=1 で書き込み、変更履歴
  *   task = avatars: 社員の顔写真を登録する (お客様のご要望 2026-11-26「顔写真は弊社ホームページのスタッフ紹介から」)。写真と社員はコードに書かず、
  *     本文 (JSON) = { photos: [{ userId, name (確かめ用。社員の名前と同じ), image (JPEG・PNG・WebP の base64。512 KB まで), note? }] } で受け取る。
  *     今の写真と同じ中身なら何もしない。前の写真は以前の写真に残し、ファイルは消さない (src/lib/avatar-photos.ts)。既定は確認だけ、apply=1 で書き込み、社員ごとに変更履歴
@@ -111,6 +118,8 @@ export async function POST(req: Request) {
   if (task === "test-deliveries") return testDeliveries(url);
   if (task === "doc-titles") return docTitles(url);
   if (task === "address-formal") return addressFormal(url);
+  if (task === "schedule-default") return scheduleDefaultFix(url, req);
+  if (task === "customer-creators") return customerCreatorsFix(url);
   if (task !== "quote-line-units") return NextResponse.json({ error: "unknown task" }, { status: 400 });
   const from = url.searchParams.get("from") ?? "";
   const to = url.searchParams.get("to") ?? from;
@@ -900,4 +909,55 @@ async function addressFormal(url: URL) {
   }
   resetAddressKnowledge();
   return NextResponse.json({ ok: true, applied: true, written, orders, events, ...summary, at: nowIso() });
+}
+
+/** 予定表の初期表示の店舗 (本部・管理者の既定・社員ごとの指定) を本文の内容にする */
+async function scheduleDefaultFix(url: URL, req: Request) {
+  const apply = url.searchParams.get("apply") === "1";
+  const body = (await req.json().catch(() => null)) as { hq?: string; users?: Record<string, string> } | null;
+  if (!body || (body.hq === undefined && !body.users)) return NextResponse.json({ error: "hq か users を JSON で送ってください" }, { status: 400 });
+  const db0 = await syncDb();
+  const before = scheduleDefaultSettings(db0);
+  const next: ScheduleDefaultSettings = { ...(before.hq ? { hq: before.hq } : {}), users: { ...before.users } };
+  if (body.hq !== undefined) {
+    if (body.hq && !validScheduleStore(db0, body.hq)) return NextResponse.json({ error: `店舗 ${body.hq} がありません` }, { status: 400 });
+    if (body.hq) next.hq = body.hq;
+    else delete next.hq;
+  }
+  for (const [id, v] of Object.entries(body.users ?? {})) {
+    if (!db0.users.some((u) => u.id === id && u.active)) return NextResponse.json({ error: `有効な社員 ${id} がありません` }, { status: 400 });
+    if (v && !validScheduleStore(db0, v)) return NextResponse.json({ error: `店舗 ${v} がありません` }, { status: 400 });
+    if (v) next.users[id] = v;
+    else delete next.users[id];
+  }
+  const changes = scheduleDefaultChanges(db0, before, next);
+  if (!apply || !changes.length) return NextResponse.json({ ok: true, applied: false, changes });
+  await mutate((db) => {
+    writeScheduleDefault(db, next, SYSTEM_USER, nowIso());
+    addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "settings", entityId: SCHEDULE_DEFAULT_ID, entityLabel: "予定表の初期表示の店舗", summary: `予定表の初期表示の店舗を変更 (${changes.length} 件)`, changes });
+  });
+  return NextResponse.json({ ok: true, applied: true, changes, at: nowIso() });
+}
+
+/** 顧客の新規登録ができる人 (設定 → 運用) を mode にする */
+async function customerCreatorsFix(url: URL) {
+  const apply = url.searchParams.get("apply") === "1";
+  const mode = url.searchParams.get("mode") as OpsSettings["customerCreators"] | null;
+  if (mode !== "all" && mode !== "office_and_managers" && mode !== "office") return NextResponse.json({ error: "mode = all / office_and_managers / office" }, { status: 400 });
+  const db0 = await syncDb();
+  const before = opsSettings(db0).customerCreators;
+  const saved = (db0.settings ?? []).find((s) => s.id === OPS_SETTINGS_ID)?.value?.customerCreators;
+  const changes = before === mode && saved === mode ? [] : [{ field: "顧客の新規登録ができる人", before: CUSTOMER_CREATOR_LABEL[before], after: CUSTOMER_CREATOR_LABEL[mode] }];
+  if (!apply || !changes.length) return NextResponse.json({ ok: true, applied: false, saved: saved ?? null, changes });
+  await mutate((db) => {
+    const row = db.settings.find((s) => s.id === OPS_SETTINGS_ID);
+    const now = nowIso();
+    if (row) {
+      row.value = { ...(row.value ?? {}), customerCreators: mode };
+      row.updatedBy = SYSTEM_USER;
+      row.updatedAt = now;
+    } else db.settings.push({ id: OPS_SETTINGS_ID, value: { customerCreators: mode }, updatedBy: SYSTEM_USER, updatedAt: now });
+    addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "settings", entityId: OPS_SETTINGS_ID, entityLabel: "運用の設定", summary: `顧客の新規登録ができる人: ${CUSTOMER_CREATOR_LABEL[mode]}`, changes });
+  });
+  return NextResponse.json({ ok: true, applied: true, changes, at: nowIso() });
 }

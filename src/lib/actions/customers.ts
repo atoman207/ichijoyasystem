@@ -15,6 +15,9 @@ import { CHANNEL_LABEL } from "@/lib/constants";
 import { approvalSettings, CUSTOMER_IMPORTANT_FIELDS } from "@/lib/approval-rules";
 import { fieldLabel } from "@/lib/field-labels";
 import { notifyNewApprovals } from "@/lib/notify/approvals";
+import { mentionNotices } from "@/lib/notify/events";
+import { sendAndRecord } from "@/lib/notify/send";
+import { addCustomerChangeNotice, noticeChanges } from "@/lib/customer-change-notice";
 import { contactLine, parseContacts } from "@/lib/customer-contacts";
 import { assertCaseStore, assertStore, choice, fail, requireActionUser, resolveStoreId, safeReturn, str, withMsg } from "./guards";
 import { propagateCustomerAddress } from "@/lib/maps/store";
@@ -124,7 +127,12 @@ export async function createCustomer(formData: FormData) {
     if (!c.contacts?.length) delete c.contacts;
     if (!c.representative) delete c.representative;
     db.customers.push(c);
-    addAudit(db, { userId: user.id, action: "create", entity: "customer", entityId: id, entityLabel: `${c.code} ${c.name}`, summary: `顧客を登録 (${c.name})${dupNote}`, storeId });
+    // 登録した内容も変更履歴に残す (お客様のご要望 2026-12-01「■4」: いつ・誰が・何を登録したか)。顧客の登録は承認・お知らせなし
+    const registered = diffChanges({} as Customer, c, ["name", "kana", "type", "phone", "email", "postalCode", "address", "representative"])
+      .filter((x) => x.after !== undefined && x.after !== null && x.after !== "")
+      .map((x) => ({ ...x, before: null }));
+    if (c.contacts?.length) registered.push({ field: "contacts", before: null, after: contactLines(c) });
+    addAudit(db, { userId: user.id, action: "create", entity: "customer", entityId: id, entityLabel: `${c.code} ${c.name}`, summary: `顧客を登録 (${c.name})${dupNote}`, storeId, changes: registered });
   });
   revalidatePath("/customers");
   const returnTo = safeReturn(str(formData, "returnTo"), "");
@@ -133,9 +141,11 @@ export async function createCustomer(formData: FormData) {
 }
 
 /**
- * 顧客情報の更新。
- * 重要な情報 (氏名・フリガナ・区分・電話・メール・郵便番号・住所) の変更は、設定 → 承認ルール で承認が必要なとき、
- * その店舗の店長・管理者以外の変更を「顧客の重要情報の変更」の承認依頼にする (承認されたら反映)。ほかの項目はすぐに反映する
+ * 顧客情報の更新。すぐに反映して、変更前と変更後を変更履歴に残す (誰が変更しても。お客様のご要望 2026-12-01「■4」)。
+ * 重要な情報 (氏名・フリガナ・区分・電話・ほかの電話番号・メール・郵便番号・住所) の変更は社内連絡で知らせる
+ * (店舗スタッフ → 担当店舗の店長・本部・管理者、店長 → 本部・管理者、本部・管理者 → 知らせない。src/lib/customer-change-notice.ts)。
+ * 設定 → 承認ルール で「顧客の重要情報の変更に承認を必要とする」をオンにしたときだけ、店長・管理者以外の重要な情報の変更を
+ * 「顧客の重要情報の変更」の承認依頼にする (承認されたら反映。既定はオフ)
  */
 export async function updateCustomer(id: string, formData: FormData) {
   const user = await requireActionUser();
@@ -143,6 +153,8 @@ export async function updateCustomer(id: string, formData: FormData) {
   let message = "顧客情報を更新しました。関連する問い合わせ・見積・案件にも反映されます。";
   let approvalId = "";
   let propagated = { orders: 0, events: 0 };
+  // mutate の中で入れる (先に undefined で型を決めると、TypeScript が「ずっと undefined」とみなすため as で決める)
+  let notice = undefined as ReturnType<typeof addCustomerChangeNotice>;
   await mutate((db) => {
     const c = db.customers.find((x) => x.id === id);
     if (!c) fail("/customers", "顧客が見つかりません。");
@@ -194,6 +206,9 @@ export async function updateCustomer(id: string, formData: FormData) {
     if (changes.length) {
       c.updatedAt = nowIso();
       addAudit(db, { userId: user.id, action: "update", entity: "customer", entityId: id, entityLabel: `${c.code} ${c.name}`, summary: `顧客情報を更新 (${changes.map((x) => fieldLabel("customer", x.field)).join("・")})`, storeId: c.storeId, changes });
+      // 重要な情報の変更のお知らせ (店舗スタッフ → 担当店舗の店長・本部・管理者 / 店長 → 本部・管理者 / 本部・管理者 → なし)
+      notice = addCustomerChangeNotice(db, user, c, noticeChanges(changes, isFillingBlank), { reason: str(formData, "changeReason").slice(0, 200) || undefined, now: c.updatedAt });
+      if (notice) message += ` 変更は${user.role === "store_manager" ? "本部・管理者" : "担当店舗の店長・本部・管理者"}にお知らせしました。`;
     }
     if (needsApproval) {
       const role = approverRole(db.users, c.storeId, false, user.id);
@@ -219,6 +234,13 @@ export async function updateCustomer(id: string, formData: FormData) {
     }
   });
   await notifyNewApprovals(approvalId ? [approvalId] : [], user.id);
+  const sent = notice;
+  if (sent) {
+    // 社内連絡のメンション (チャットの「要対応」・プッシュ通知・各自の設定のメール)
+    const db = getDb();
+    const t = db.threads.find((x) => x.id === sent.thread.id);
+    if (t) await sendAndRecord(mentionNotices(db, t, sent.message, `${user.name} さんが顧客情報を変更しました (お知らせ)。`), user.id);
+  }
   if (propagated.orders || propagated.events) message += ` 新しい住所を進行中の案件 ${propagated.orders} 件・今後の予定 ${propagated.events} 件にも反映しました (個別に場所を指定した予定は変えていません)。`;
   revalidatePath("/customers");
   revalidatePath(`/customers/${id}`);

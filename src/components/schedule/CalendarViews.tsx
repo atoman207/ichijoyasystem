@@ -97,6 +97,8 @@ export interface CalendarContext {
   paymentOf?: (e: ScheduleEvent) => string | undefined;
   /** 受注のない案件の引取・納品の予定 (「未受注」の印。お客様のご要望 2026-11-28「■7」) */
   unorderedOf?: (e: ScheduleEvent) => boolean;
+  /** 目印を付ける予定 (ほかの画面の「予定を見る」「予定表で確認」から開いたとき = URL の hl。src/lib/msg-link.ts の scheduleWeekHref) */
+  highlightId?: string;
 }
 
 /** 予定表に出す件名 (「引き取り」「納品」などの言葉は出さない。種類はアイコンと色で表す) */
@@ -232,11 +234,14 @@ export function EventChip({ e, ctx, day, variant, personId }: { e: ScheduleEvent
   const href = eventHref(e);
   const tokens = ctx.workOf?.(e);
   const store = ctx.stores.get(e.storeId);
+  // ほかの画面から開いたときの目印 (予定表の hl)。重複の赤い枠より目立つ太い枠
+  const hl = ctx.highlightId === e.id;
   if (variant === "month" || variant === "staff") {
     return (
       <Link
         href={href}
         data-ev={e.id}
+        data-hl={hl ? "1" : undefined}
         title={label}
         aria-label={label}
         className={clsx(
@@ -245,6 +250,7 @@ export function EventChip({ e, ctx, day, variant, personId }: { e: ScheduleEvent
           s.border,
           isHold(e) && "border-dashed opacity-80",
           conflict && "ring-1 ring-critical/70",
+          hl && "ring-2 ring-accent ring-offset-1",
         )}
       >
         <KindMark kind={e.kind} />
@@ -264,6 +270,7 @@ export function EventChip({ e, ctx, day, variant, personId }: { e: ScheduleEvent
     <Link
       href={href}
       data-ev={e.id}
+      data-hl={hl ? "1" : undefined}
       title={label}
       aria-label={label}
       className={clsx(
@@ -272,6 +279,7 @@ export function EventChip({ e, ctx, day, variant, personId }: { e: ScheduleEvent
         s.border,
         isHold(e) && "border-dashed opacity-80",
         conflict && "ring-1 ring-critical/70",
+        hl && "ring-2 ring-accent ring-offset-1",
       )}
     >
       <span className="flex items-center gap-1">

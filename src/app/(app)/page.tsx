@@ -27,6 +27,7 @@ import { StackedBarChart } from "@/components/charts";
 import { analyzeConflicts, compareInDay, occursOn, shortTime, timeLabel } from "@/lib/calendar";
 import { ConflictBadge, KindBadge, kindStyle } from "@/components/schedule/parts";
 import { NewInquiryButton } from "@/components/features/NewInquiryButton";
+import { scheduleWeekHref } from "@/lib/msg-link";
 
 function greeting(hour: number): string {
   if (hour < 5) return "お疲れさまです";
@@ -187,7 +188,8 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
             title="本日の予定"
             description={allStores ? "全社" : "自店舗・全社共通・自分の担当"}
             icon={<CalendarDays />}
-            action={<MoreLink href={`/schedule?view=day&date=${today}${allStores ? "&store=all" : ""}`}>予定表</MoreLink>}
+            // 予定表は週の表示・見る人の初期表示の店舗で開く (お客様のご要望 2026-12-01「■1」「■2」)
+            action={<MoreLink href={scheduleWeekHref(today)}>予定表</MoreLink>}
           />
           <ul className="space-y-1">
             {todayEvents.length === 0 && <li className="py-8 text-center text-sm text-ink-3">本日の予定はありません</li>}
@@ -210,7 +212,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
             ))}
           </ul>
           {todayMine.length > todayEvents.length && (
-            <Link href={`/schedule?view=list&date=${today}${allStores ? "&store=all" : ""}`} className="mt-2 inline-block px-2 text-xs font-medium text-accent hover:underline">
+            <Link href={scheduleWeekHref(today, allStores ? "all" : undefined)} className="mt-2 inline-block px-2 text-xs font-medium text-accent hover:underline">
               ほか {todayMine.length - todayEvents.length} 件を予定表で見る
             </Link>
           )}
@@ -252,7 +254,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
         </Card>
 
         <Card>
-          <CardHeader title="今日の状況" icon={<Sun />} action={<MoreLink href={`/schedule?view=day&date=${today}${allStores ? "&store=all" : ""}`}>予定表</MoreLink>} />
+          <CardHeader title="今日の状況" icon={<Sun />} action={<MoreLink href={scheduleWeekHref(today)}>予定表</MoreLink>} />
           <div className="grid grid-cols-2 gap-2">
             <div className="rounded-xl border border-line/70 bg-subtle/70 px-3 py-2.5">
               <div className="flex items-center gap-1.5 text-[11px] font-medium text-ink-3">

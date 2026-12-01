@@ -90,8 +90,13 @@ export interface FindResult {
 const OPEN_INQ = new Set(["new", "in_progress", "quoted"]);
 const OPEN_ORDER = new Set(["confirmed", "scheduled", "in_progress", "pending_approval", "returned"]);
 
+/**
+ * 予定を押したときの行き先: その予定の店舗の週の予定表で、予定に目印 (hl) を付けて予定の小さな画面 (qe) を開く
+ * (お客様のご要望 2026-12-01「■1」: 予定表へ移るときは該当店舗の週の表示。以前は日の表示)
+ */
 export function scheduleHref(e: Pick<ScheduleEvent, "id" | "date" | "storeId">): string {
-  return `/schedule?view=day&date=${e.date}&store=${e.storeId}&qe=${encodeURIComponent(e.id)}`;
+  const id = encodeURIComponent(e.id);
+  return `/schedule?view=week&date=${e.date}&store=${e.storeId}&hl=${id}&qe=${id}`;
 }
 
 /** ① 予定と案件を探す (お客様名・ふりがな・住所・町名・電話番号・件名) */

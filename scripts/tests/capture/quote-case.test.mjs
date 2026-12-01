@@ -145,7 +145,7 @@ const oa = await act(admin, () => quotes.convertQuoteToOrder(qa.id, form({ hando
 const orderA = db().orders.find((o) => o.quoteId === qa.id);
 ok(Boolean(orderA) && oa.path === `/orders/${orderA.id}`, `見積 A を受注にする ${oa.err ?? ""}`);
 const link = linkLib.splitMsgLink(oa.msg ?? "").link;
-ok(link?.label === "予定表で確認" && link.href === linkLib.scheduleDayHref("2026-12-03", orderA.storeId), `日程を入れた受注は「予定表で確認」のボタン (引き取りの日の週・受注の店舗) ${link?.href ?? oa.msg}`);
+ok(link?.label === "予定表で確認" && link.href === linkLib.scheduleWeekHref("2026-12-03", orderA.storeId), `日程を入れた受注は「予定表で確認」のボタン (引き取りの日の週・受注の店舗) ${link?.href ?? oa.msg}`);
 const qbAfter = db().quotes.find((q) => q.id === qb.id);
 ok(qbAfter.status === "approved" && !qbAfter.orderId, "ほかの見積 (B) は変えない (失注・期限切れにしない)");
 const ob = await act(admin, () => quotes.convertQuoteToOrder(qb.id, form({})));

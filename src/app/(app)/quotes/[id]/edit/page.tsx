@@ -23,7 +23,7 @@ export default async function EditQuotePage({ params, searchParams }: { params: 
   const { id } = await params;
   const { err } = await searchParams;
   const user = await requireUser();
-  /** 管理者・店長の見積は承認を省略して、そのまま反映される (permissions.ts の skipsApproval) */
+  /** 見積の登録 (確定) は誰でも承認不要 (permissions.ts の skipsApproval・NO_APPROVAL_TYPES)。確定のあとの変更は ownAmend */
   const own = skipsApproval(user, "quote");
   const db = getDb();
   const q = db.quotes.find((x) => x.id === id);

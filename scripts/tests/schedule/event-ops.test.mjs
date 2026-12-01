@@ -244,7 +244,8 @@ ok(d.workText === undefined || typeof d.workText === "string", "仕事内容の�
 section("店長の承認の省略 (顧客・見積・受注)");
 const P = await imp("lib/auth/permissions.ts");
 ok(["quote", "quote_amend", "order", "order_change", "handover_change", "customer_change", "store_change"].every((t) => P.skipsApproval(manager, t)), "店長の顧客・見積・受注・日程・施工店舗の申請は承認を省略");
-ok(!P.skipsApproval(manager, "expense") && !P.skipsApproval(manager, "purchase") && !P.skipsApproval(staffUser, "quote"), "経費・仕入と店舗スタッフは承認のまま");
+ok(!P.skipsApproval(manager, "expense") && !P.skipsApproval(manager, "purchase") && !P.skipsApproval(staffUser, "quote_amend") && !P.skipsApproval(staffUser, "store_change"), "経費・仕入と店舗スタッフの変更は承認のまま");
+ok(P.skipsApproval(staffUser, "quote") && P.skipsApproval(staffUser, "order"), "見積・受注の登録は店舗スタッフも承認なし (2026-12-01「■4」)");
 
 console.log(`\n${pass} passed, ${fails.length} failed`);
 if (fails.length) {

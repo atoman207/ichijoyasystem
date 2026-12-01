@@ -266,7 +266,7 @@ export default async function QuoteDetailPage({ params, searchParams }: { params
           {/* アクション */}
           {q.status === "draft" && (
             <Card>
-              <CardHeader title="次のステップ" description={own ? "承認不要です (管理者・店長の見積)。内容を確認して確定してください" : "内容を確認して承認を申請してください"} />
+              <CardHeader title="次のステップ" description={own ? "見積の登録は承認不要です。内容を確認して確定してください" : "内容を確認して承認を申請してください"} />
               <form className="flex flex-wrap gap-2">
                 <Button type="submit" formAction={submitQuote.bind(null, q.id)}>{own ? "確定する (承認不要)" : "承認を申請する"}</Button>
                 <Button type="submit" variant="danger" formAction={deleteQuote.bind(null, q.id)}>下書きを削除</Button>

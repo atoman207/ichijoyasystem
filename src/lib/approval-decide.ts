@@ -1,7 +1,7 @@
 import "server-only";
 import { addAudit, nowIso } from "@/lib/db/store";
 import type { Approval, AuditChange, Database, User } from "@/lib/db/types";
-import { skipsApproval } from "@/lib/auth/permissions";
+import { NO_APPROVAL_TYPES, skipsApproval } from "@/lib/auth/permissions";
 import { APPROVAL_TYPE_LABEL, INQUIRY_STATUS } from "@/lib/constants";
 import { removeUpcomingOrderEvents, syncOrderEvent } from "@/lib/db/schedule";
 import { followMovedEvents, syncHandoverEvents } from "@/lib/db/handover-events";
@@ -40,6 +40,9 @@ export function applyDecision(db: Database, a: Approval, decision: Decision, use
   const word = decision === "approved" ? "承認" : decision === "returned" ? "差戻し" : "却下";
   const note = comment ? ` (${comment})` : "";
   const action = decision === "approved" ? "approve" : "reject";
+  // 承認不要の登録 (見積の確定・受注の登録。permissions.ts の NO_APPROVAL_TYPES) を登録した本人がその場で確定したとき (settleOwnApproval)。
+  // 登録の変更履歴に「確定 (承認不要)」を残しているので、「承認」の行は重ねない
+  const selfConfirmed = decision === "approved" && a.requestedBy === userId && NO_APPROVAL_TYPES.includes(a.type);
   switch (a.type) {
     case "quote": {
       const q = db.quotes.find((x) => x.id === a.targetId);
@@ -59,7 +62,7 @@ export function applyDecision(db: Database, a: Approval, decision: Decision, use
         q.status = "draft";
       }
       q.updatedAt = now;
-      addAudit(db, { userId, action, entity: "quote", entityId: q.id, entityLabel: q.number, summary: decision === "approved" ? "見積を承認" : `見積を${word}${note}`, storeId: q.storeId });
+      if (!selfConfirmed) addAudit(db, { userId, action, entity: "quote", entityId: q.id, entityLabel: q.number, summary: decision === "approved" ? "見積を承認" : `見積を${word}${note}`, storeId: q.storeId });
       break;
     }
     case "quote_amend": {
@@ -175,7 +178,7 @@ export function applyDecision(db: Database, a: Approval, decision: Decision, use
           const inq = db.inquiries.find((x) => x.id === q.inquiryId);
           if (inq) inq.status = "won";
         }
-        o.progressNotes.push({ id: `pn_${Date.now()}`, at: now, userId, kind: "note", body: "契約が承認されました。施工日の調整・材料手配を進めてください。" });
+        o.progressNotes.push({ id: `pn_${Date.now()}`, at: now, userId, kind: "note", body: selfConfirmed ? "契約を確定しました (承認は不要です)。施工日の調整・材料手配を進めてください。" : "契約が承認されました。施工日の調整・材料手配を進めてください。" });
         // 受注登録時に施工予定日があれば、予定表の施工予定を確定状態で保つ
         if (o.scheduledStart) syncOrderEvent(db, o, userId);
       } else if (decision === "returned") {
@@ -189,7 +192,7 @@ export function applyDecision(db: Database, a: Approval, decision: Decision, use
         releaseQuoteFromOrder(db, o.id);
       }
       o.updatedAt = now;
-      addAudit(db, { userId, action, entity: "order", entityId: o.id, entityLabel: o.number, summary: decision === "approved" ? "受注 (契約) を承認" : `受注 (契約) を${word}${note}`, storeId: o.storeId });
+      if (!selfConfirmed) addAudit(db, { userId, action, entity: "order", entityId: o.id, entityLabel: o.number, summary: decision === "approved" ? "受注 (契約) を承認" : `受注 (契約) を${word}${note}`, storeId: o.storeId });
       break;
     }
     case "expense": {
@@ -476,9 +479,9 @@ export function smallAmountChange(db: Database, a: Pick<Approval, "type" | "targ
 }
 
 /**
- * 管理者 (社長) の申請は承認を省略する (permissions.ts の skipsApproval)。
+ * 管理者 (社長) の申請・見積と受注の登録 (誰でも)・店長の顧客と案件の変更は承認を省略する (permissions.ts の skipsApproval)。
  * 申請を作った直後 (同じ mutate の中) に呼ぶ。申請の記録は残し、申請者本人が承認したものとして、その場で内容を反映する。
- * 省略したら true (呼び出し側は「承認を申請しました」ではなく「反映しました」と伝える)。管理者でなければ何もしない (false)
+ * 省略したら true (呼び出し側は「承認を申請しました」ではなく「反映しました」と伝える)。省略しないときは何もしない (false)
  */
 export function settleOwnApproval(db: Database, a: Approval, user: Pick<User, "id" | "role">, back: string): boolean {
   if (a.requestedBy !== user.id || a.status !== "pending") return false;
@@ -487,7 +490,12 @@ export function settleOwnApproval(db: Database, a: Approval, user: Pick<User, "i
   if (!own && !small) return false;
   // 店長の申請でも、確定した売上・入金に関わる変更は管理者の承認を待つ。ただし売上確定のあとの金額の修正は店長が自分の権限で直せる (2026-11-27)
   if (user.role !== "admin" && touchesConfirmedSales(db, a) && !salesAmountCorrection(a)) return false;
-  const note = small ? `差額が${manYen(approvalSettings(db).smallChangeLimit)}以下の変更のため承認を省略` : `${user.role === "admin" ? "管理者" : "店長"}の申請のため承認を省略`;
+  // 見積・受注の登録は誰でも承認不要 (お客様の決定 2026-12-01「■4」。permissions.ts の NO_APPROVAL_TYPES)
+  const note = small
+    ? `差額が${manYen(approvalSettings(db).smallChangeLimit)}以下の変更のため承認を省略`
+    : NO_APPROVAL_TYPES.includes(a.type)
+      ? `${a.type === "order" ? "受注" : "見積"}の登録は承認不要のため承認を省略`
+      : `${user.role === "admin" ? "管理者" : "店長"}の申請のため承認を省略`;
   const blocked = a.type === "quote_amend" ? quoteInvoiced(db, a.targetId) : undefined;
   if (blocked) fail(back, blocked);
   a.status = "approved";

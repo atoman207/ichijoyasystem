@@ -33,6 +33,8 @@ import { isClosedDay } from "@/lib/schedule-capacity";
 import { scheduleCaseIndex, unorderedHandovers } from "@/lib/case-panel";
 import { paymentShort } from "@/lib/site-info";
 import { scheduleHref } from "@/lib/schedule-find";
+import { AutoApplyForm } from "@/components/schedule/AutoApplyForm";
+import { ScrollToMark } from "@/components/schedule/ScrollToMark";
 
 type View = "month" | "week" | "staff" | "day" | "list";
 
@@ -62,6 +64,8 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
   const userParam = sp.user === "me" ? user.id : sp.user && db.users.some((u) => u.id === sp.user) ? sp.user : "";
   const kindParam = sp.kind === "case" || sp.kind === "internal" || SCHEDULE_KINDS.includes(sp.kind as ScheduleKind) ? (sp.kind as string) : "";
   const onlyConflicts = sp.conflicts === "1";
+  // ほかの画面の「予定を見る」「予定表で確認」から開いたときに目印を付ける予定 (src/lib/msg-link.ts の scheduleWeekHref。お客様のご要望 2026-12-01「■1」)
+  const highlightId = typeof sp.hl === "string" && sp.hl && !sp.hl.startsWith("hold:") ? sp.hl.slice(0, 80) : undefined;
   // 日の表示の形: sheet = 店舗ごとの予定表 (スプレッドシートの形。既定。お客様のご要望 2026-11-25) / staff = 担当者 × 時間
   const layout = sp.layout === "staff" ? "staff" : "sheet";
 
@@ -186,6 +190,7 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
       return p?.length ? paymentShort(p) : undefined;
     },
     unorderedOf: (e) => (e.kind === "pickup" || e.kind === "delivery") && Boolean(e.orderId || e.quoteId || e.inquiryId || e.customerId) && !caseIx(e)?.ordered,
+    highlightId,
     today,
     nowMinutes: now.getHours() * 60 + now.getMinutes(),
     stores: new Map(db.stores.map((s) => [s.id, s])),
@@ -391,7 +396,9 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
           <h2 className="text-base font-semibold tracking-tight text-ink">{periodTitle}</h2>
         </div>
 
-        <form method="get" action="/schedule" className="flex flex-wrap items-center gap-2" aria-label="予定の絞り込み">
+        {/* 日付・担当者・種別・重複のみは選んだらすぐ表示 (「表示」を押さなくてよい。お客様のご要望 2026-12-01「■3」) */}
+        {/* key: 表示が変わったら (前の期間・次の期間・タブ) 欄を今の表示の値で作り直す (前に選んだ日付のまま次の絞り込みで戻らないように) */}
+        <AutoApplyForm action="/schedule" key={here} className="flex flex-wrap items-center gap-2" label="予定の絞り込み">
           <input type="hidden" name="view" value={view} />
           <input type="hidden" name="store" value={storeParam} />
           {layout === "staff" && <input type="hidden" name="layout" value="staff" />}
@@ -425,7 +432,8 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
             <input type="checkbox" name="conflicts" value="1" defaultChecked={onlyConflicts} className="h-4 w-4 accent-[#d03b3b]" />
             重複のみ
           </label>
-          <button type="submit" className="inline-flex h-9 items-center rounded-lg border border-line bg-panel px-3 text-sm font-medium text-ink hover:bg-subtle">
+          {/* Enter キー・読み上げのために残す (画面には出さない) */}
+          <button type="submit" className="sr-only">
             表示
           </button>
           {filtered && (
@@ -433,7 +441,7 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
               絞り込みを解除
             </Link>
           )}
-        </form>
+        </AutoApplyForm>
       </div>
 
       <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-ink-2">
@@ -454,6 +462,7 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
 
       {/* 予定を押すと、予定表の上で日時・内容・種類を変えられる (お客様のご要望 2026-11-24「■4」) */}
       <EventQuickHost key={sp.qe ?? "_"}>
+      {highlightId && (view === "week" || view === "month" || view === "staff") && <ScrollToMark id={highlightId} />}
       {view === "month" && <MonthView days={days} month={anchor.slice(0, 7)} events={shown} ctx={ctx} />}
       {view === "week" && <WeekView days={days} events={shown} ctx={ctx} />}
       {view === "staff" && <StaffView days={days} rows={rowUsers} events={personEvents} unassigned={userParam ? [] : shown.filter((e) => e.assigneeIds.length === 0 && !e.companyWide)} ctx={ctx} />}

@@ -16,11 +16,14 @@ export function CustomerForm({
   cancelHref,
   returnTo,
   changeNote,
+  noticeNote,
 }: {
   action: (formData: FormData) => Promise<void>;
   returnTo?: string;
   /** 重要情報の変更に承認が必要なときの案内 (編集の画面) */
   changeNote?: string;
+  /** 承認なしで反映し、重要な情報の変更を知らせるときの案内 (編集の画面。お客様のご要望 2026-12-01「■4」) */
+  noticeNote?: string;
   customer?: Partial<Customer>;
   stores: Store[];
   users: User[];
@@ -109,6 +112,14 @@ export function CustomerForm({
         </label>
         <Input name="tradeStopNote" defaultValue={customer?.tradeStopNote} placeholder="理由 (例: 未払いのため 2024-03 から取引停止)" className="mt-2" aria-label="取引停止の理由" />
       </div>
+      {noticeNote && !changeNote && (
+        <div className="rounded-lg border border-line bg-subtle/60 px-3 py-2 text-xs text-ink-2" data-testid="customer-notice-note">
+          <p>{noticeNote}</p>
+          <Field label="変更の理由 (任意。お知らせに書きます)" className="mt-2">
+            <Input name="changeReason" placeholder="例: 現場でお客様に確かめて電話番号を変更" />
+          </Field>
+        </div>
+      )}
       {changeNote && (
         <div className="rounded-lg border border-warn/40 bg-warn-soft/40 px-3 py-2 text-xs text-ink-2">
           <p>{changeNote}</p>

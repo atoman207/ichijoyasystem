@@ -7,7 +7,7 @@ import type { Approval, StoreId } from "@/lib/db/types";
 import { AUTO_APPROVAL_NOTE, settleOwnApproval } from "@/lib/approval-decide";
 import { toDateKey } from "@/lib/format";
 import { CATEGORY_LABEL, CHANNEL_LABEL, PROGRESS_KIND_LABEL } from "@/lib/constants";
-import { approverRole, canEditCaseStore, canIssueInvoice, canSeeAllStores, isManagerOrAbove } from "@/lib/auth/permissions";
+import { approverRole, canEditCaseStore, canIssueInvoice, canSeeAllStores, isManagerOrAbove, skipsApproval } from "@/lib/auth/permissions";
 import { buildOrderInvoice } from "@/lib/invoice-issue";
 import { liveInvoicesOfOrder } from "@/lib/billing";
 import { quoteNeedsAdmin } from "@/lib/approval-rules";
@@ -254,14 +254,16 @@ export async function resubmitOrder(id: string, formData: FormData) {
     db.approvals.push(approval);
     o.status = "pending_approval";
     o.updatedAt = now;
-    o.progressNotes.push({ id: newId("pn"), at: now, userId: user.id, kind: "note", body: `契約承認を再申請しました${comment ? ` (${comment})` : ""}` });
-    addAudit(db, { userId: user.id, action: "submit", entity: "order", entityId: o.id, entityLabel: o.number, summary: `契約承認を再申請 (${r === "admin" ? "管理者" : "店長"}承認)${comment ? ` ${comment}` : ""}`, storeId: o.storeId });
+    // 受注の登録は誰でも承認不要 (お客様の決定 2026-12-01「■4」。permissions.ts の NO_APPROVAL_TYPES): 差し戻されていた受注は見直してそのまま確定する
+    const own = skipsApproval(user, "order");
+    o.progressNotes.push({ id: newId("pn"), at: now, userId: user.id, kind: "note", body: own ? `内容を見直して契約を確定しました${comment ? ` (${comment})` : ""}` : `契約承認を再申請しました${comment ? ` (${comment})` : ""}` });
+    addAudit(db, { userId: user.id, action: "submit", entity: "order", entityId: o.id, entityLabel: o.number, summary: own ? `差戻しのあとに内容を見直して契約を確定 (承認不要)${comment ? ` ${comment}` : ""}` : `契約承認を再申請 (${r === "admin" ? "管理者" : "店長"}承認)${comment ? ` ${comment}` : ""}`, storeId: o.storeId });
     auto = settleOwnApproval(db, approval, user, back);
   });
   await notifyNewApprovals([approvalId], user.id);
   revalidatePath(back);
   revalidatePath("/orders");
-  redirect(withMsg(back, auto ? `${AUTO_APPROVAL_NOTE}し、契約を確定しました。` : `${role === "admin" ? "管理者" : "店長"}へ契約承認を再申請しました。`));
+  redirect(withMsg(back, auto ? "契約を確定しました (承認は不要です)。" : `${role === "admin" ? "管理者" : "店長"}へ契約承認を再申請しました。`));
 }
 
 /**

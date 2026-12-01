@@ -257,7 +257,7 @@ const DD = await imp("lib/day-docs.ts");
   eq(db().orders.find((o) => o.id === "o_rc1").receiptWanted, undefined, "空 = 自動 (入金の予定方法から) に戻す");
 }
 {
-  // 現場で受注 (見積は下書き → 見積の承認とあわせて申請)・品目ごとの日程つき
+  // 現場で受注 (見積は下書き → その場で確定。見積・受注の登録は承認不要 = 2026-12-01「■4」)・品目ごとの日程つき
   await store.mutate((x) => {
     x.inquiries.push({ id: "inq_rc2", number: "INQ-2026-9902", customerId: "c_rc", storeId: S, channel: "phone", category: "tatami", summary: "現場見積", detail: "", status: "quoted", receivedAt: now, createdBy: "u_rc_staff", createdAt: now, updatedAt: now, quoteId: "q_rc2", media: "repeat" });
     x.quotes.push({ id: "q_rc2", number: "Q-2026-9902", version: 1, customerId: "c_rc", inquiryId: "inq_rc2", storeId: S, title: "畳 表替え", category: "tatami", items: [{ id: "qi3", name: "畳 表替え", qty: 4, unit: "畳", unitPrice: 10000, amount: 40000 }], subtotal: 40000, discount: 0, tax: 0, total: 40000, taxIncluded: true, status: "draft", createdBy: "u_rc_staff", createdAt: now, updatedAt: now });
@@ -269,20 +269,30 @@ const DD = await imp("lib/day-docs.ts");
   const o = db().orders.find((x) => x.quoteId === "q_rc2");
   const q = db().quotes.find((x) => x.id === "q_rc2");
   ok(Boolean(o), "現場で受注: 承認前の見積から受注を登録");
-  eq([q.status, o.status, r2.path], ["pending_approval", "pending_approval", "/schedule"], "店舗スタッフ: 見積と契約の承認を申請 (予定表の小さな画面に戻る)");
+  eq([q.status, o.status, r2.path], ["accepted", "scheduled", "/schedule"], `店舗スタッフ: 見積の確定と受注の登録は承認なしでその場で確定 (予定表の小さな画面に戻る) (${r2.msg ?? r2.err})`);
   eq([o.handovers?.length, o.scheduledStart, o.scheduledEnd], [1, "2026-12-05", "2026-12-05"], "品目ごとの日程をそのまま受注の日程に");
-  ok(db().schedule.some((e) => e.orderId === o.id && e.source === "order" && e.date === "2026-12-05"), "承認の前でも日程は予定表に載る");
-  ok(/見積の承認も/.test(r2.msg ?? ""), "見積の承認もあわせて申請したことを知らせる");
+  ok(db().schedule.some((e) => e.orderId === o.id && e.source === "order" && e.date === "2026-12-05"), "日程は予定表に載る");
+  ok(!/見積の承認も/.test(r2.msg ?? "") && /承認は不要/.test(r2.msg ?? ""), "承認は不要と知らせる (承認の申請はしない)");
+  const qa0 = db().approvals.find((y) => y.type === "quote" && y.targetId === "q_rc2");
+  const oa0 = db().approvals.find((y) => y.type === "order" && y.targetId === o.id);
+  eq([qa0?.status, oa0?.status, qa0?.decisionComment, oa0?.decisionComment], ["approved", "approved", "見積の登録は承認不要のため承認を省略", "受注の登録は承認不要のため承認を省略"], "承認の記録は「承認不要のため承認を省略」として残る");
+  // 以前 (承認が必要だったころ) に申請した承認待ちの受注: 契約の承認で見積の承認も済む
   const AP = await imp("lib/approval-decide.ts");
   await store.mutate((x) => {
-    const a = x.approvals.find((y) => y.type === "order" && y.targetId === o.id && y.status === "pending");
+    x.quotes.push({ id: "q_rc2b", number: "Q-2026-9912", version: 1, customerId: "c_rc", storeId: S, title: "畳 表替え", category: "tatami", items: [{ id: "qi3b", name: "畳 表替え", qty: 2, unit: "畳", unitPrice: 10000, amount: 20000 }], subtotal: 20000, discount: 0, tax: 0, total: 20000, taxIncluded: true, status: "pending_approval", createdBy: "u_rc_staff", createdAt: now, updatedAt: now, orderId: "o_rc2b" });
+    x.orders.push({ id: "o_rc2b", number: "O-2026-9912", quoteId: "q_rc2b", customerId: "c_rc", storeId: S, title: "畳 表替え", category: "tatami", contractDate: today, total: 20000, status: "pending_approval", workerIds: [], siteAddress: "", progressNotes: [], createdBy: "u_rc_staff", createdAt: now, updatedAt: now });
+    x.approvals.push({ id: "ap_rc2b_q", type: "quote", targetId: "q_rc2b", title: "Q-2026-9912", amount: 20000, storeId: S, requestedBy: "u_rc_staff", requiredRole: "store_manager", status: "pending", createdAt: now });
+    x.approvals.push({ id: "ap_rc2b_o", type: "order", targetId: "o_rc2b", title: "O-2026-9912", amount: 20000, storeId: S, requestedBy: "u_rc_staff", requiredRole: "store_manager", status: "pending", createdAt: now });
+  });
+  await store.mutate((x) => {
+    const a = x.approvals.find((y) => y.id === "ap_rc2b_o");
     a.status = "approved";
     a.decidedBy = "u_rc_mgr";
     a.decidedAt = now;
     AP.applyDecision(x, a, "approved", "u_rc_mgr", "");
   });
-  const qa = db().approvals.find((y) => y.type === "quote" && y.targetId === "q_rc2");
-  eq([db().quotes.find((x) => x.id === "q_rc2").status, qa?.status], ["accepted", "approved"], "契約の承認で見積の承認も済む");
+  const qa = db().approvals.find((y) => y.id === "ap_rc2b_q");
+  eq([db().quotes.find((x) => x.id === "q_rc2b").status, qa?.status, db().orders.find((x) => x.id === "o_rc2b").status], ["accepted", "approved", "confirmed"], "以前の承認待ち: 契約の承認で見積の承認も済む");
   // 店長は承認なし
   await store.mutate((x) => {
     x.quotes.push({ id: "q_rc3", number: "Q-2026-9903", version: 1, customerId: "c_rc", storeId: S, title: "網戸", category: "amido", items: [{ id: "qi4", name: "網戸 張替え", qty: 2, unit: "枚", unitPrice: 3000, amount: 6000 }], subtotal: 6000, discount: 0, tax: 0, total: 6000, taxIncluded: true, status: "draft", createdBy: "u_rc_mgr", createdAt: now, updatedAt: now });

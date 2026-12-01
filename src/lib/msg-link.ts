@@ -20,27 +20,36 @@ export function splitMsgLink(msg: string): { text: string; link?: { href: string
   return { text: msg.slice(0, m.index).trimEnd(), link: { label: m[1], href: m[2] } };
 }
 
-/** 予定表の週の表示 (その日を含む週・その店舗だけ) */
-export function scheduleWeekHref(date: string, storeId?: string): string {
+/**
+ * 予定表の週の表示 (その日を含む週・その店舗。店舗がなければ見る人の初期表示の店舗 = src/lib/schedule-default.ts)。
+ * ほかの画面から予定表へ移るときはすべてこの形で開く (お客様のご要望 2026-12-01「■1」: 「予定を見る」などは該当店舗の週の表示)。
+ * highlightId = 目印を付けて見える位置まで動かす予定 (予定表の hl。予定の小さな画面は開かない)
+ */
+export function scheduleWeekHref(date: string, storeId?: string, highlightId?: string): string {
   const q = new URLSearchParams({ view: "week", date });
   if (storeId) q.set("store", storeId);
+  if (highlightId) q.set("hl", highlightId);
   return `/schedule?${q.toString()}`;
 }
 
-/** 予定表の日の表示 (その日・その店舗の表。店舗がなければ全店舗) */
-export function scheduleDayHref(date: string, storeId?: string): string {
-  const q = new URLSearchParams({ view: "day", date, store: storeId || "all" });
-  return `/schedule?${q.toString()}`;
+/** 予定の店舗 (全社共通の予定は店舗を決めない = 見る人の初期表示の店舗。全社共通の予定はどの店舗の予定表にも出る) */
+export function eventStoreOf(e: { storeId?: string; companyWide?: boolean }): string | undefined {
+  return e.companyWide ? undefined : e.storeId || undefined;
+}
+
+/** 予定の週の予定表 (その予定の店舗・その予定に目印) */
+export function eventWeekHref(e: { id: string; date: string; storeId?: string; companyWide?: boolean }): string {
+  return scheduleWeekHref(e.date, eventStoreOf(e), e.id);
 }
 
 /**
  * 日程を登録・変更したあとの「予定表で確認」 (いくつもの日程のときは引き取りの日 → いちばん早い日)。
- * 登録した日の「日」の表示で開く (お客様のご要望 2026-11-29: 登録した予定とその日のほかの予定をすぐに確かめる)
+ * その日を含む週の、その店舗の予定表で開く (お客様のご要望 2026-12-01「■1」。以前 (2026-11-29) は日の表示)。highlightId = 登録した予定に目印
  */
-export function scheduleCheckLink(dates: { date?: string; pickup?: boolean }[], storeId?: string): { href: string; label: string } | undefined {
+export function scheduleCheckLink(dates: { date?: string; pickup?: boolean }[], storeId?: string, highlightId?: string): { href: string; label: string } | undefined {
   const ok = dates.filter((d): d is { date: string; pickup?: boolean } => Boolean(d.date && /^\d{4}-\d{2}-\d{2}$/.test(d.date)));
   if (!ok.length) return undefined;
   const pickups = ok.filter((d) => d.pickup).map((d) => d.date).sort();
   const date = pickups[0] ?? ok.map((d) => d.date).sort()[0];
-  return { href: scheduleDayHref(date, storeId), label: "予定表で確認" };
+  return { href: scheduleWeekHref(date, storeId, highlightId), label: "予定表で確認" };
 }

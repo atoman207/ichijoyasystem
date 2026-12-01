@@ -252,7 +252,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
 
       {tab === "ops" && (
         <Card>
-          <CardHeader title="顧客の新規登録ができる人" description="重複登録を防ぐため、見積の訪問前に事務担当が顧客を登録する運用です。運用を始めてから店長にも広げられます" />
+          <CardHeader title="顧客の新規登録ができる人" description="初期設定は全員です (現場で確かめたお客様をその場で登録できます)。登録のときに既存のお客様との重複を確かめ、登録は変更履歴に残ります。事務担当・店長だけに絞ることもできます" />
           <form action={updateOpsSettings} className="space-y-3">
             <fieldset disabled={!admin} className="space-y-2">
               {(Object.keys(CUSTOMER_CREATOR_LABEL) as (keyof typeof CUSTOMER_CREATOR_LABEL)[]).map((k) => (
@@ -275,23 +275,22 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
       {tab === "rules" && (
         <div className="grid grid-cols-1 gap-4 @2xl:grid-cols-2">
           <Card>
-            <CardHeader title="承認ルール" description="安全性と効率の両立: 日常的な登録は即時反映、重要な情報は承認を経て反映" />
+            <CardHeader title="承認ルール" description="安全性と効率の両立: 日常的な登録・変更は即時反映 (変更前と変更後を変更履歴に記録)、確定した金額の大きな変更・経費・支払は承認を経て反映" />
             <table className="w-full text-sm">
               <thead><tr className="bg-subtle text-xs text-ink-2"><th className="px-3 py-1.5 text-left font-medium">対象</th><th className="px-3 py-1.5 text-left font-medium">条件</th><th className="px-3 py-1.5 text-left font-medium">承認者</th></tr></thead>
               <tbody className="text-xs">
                 <tr className="border-t border-line"><td className="px-3 py-2">問い合わせ・現場情報・顧客のその他の項目の登録/変更</td><td className="px-3 py-2">-</td><td className="px-3 py-2">不要 (即時反映・履歴記録)</td></tr>
                 <tr className="border-t border-line"><td className="px-3 py-2">予定の変更・削除 (受注の引取・納品の日程を含む)</td><td className="px-3 py-2">{rules.scheduleChange ? "店舗スタッフの変更" : "-"}</td><td className="px-3 py-2">{rules.scheduleChange ? "店長" : "不要 (即時反映・担当店舗にお知らせ)"}</td></tr>
                 <tr className="border-t border-line"><td className="px-3 py-2">確定した見積・契約金額の変更 (仕様の変更・明細の追加・部分キャンセル)</td><td className="px-3 py-2">{rules.smallChangeLimit > 0 ? `差額 ${yen(rules.smallChangeLimit)} 以下 (仕様だけの変更を含む)` : "-"}</td><td className="px-3 py-2">{rules.smallChangeLimit > 0 ? "不要 (即時反映・担当店舗にお知らせ。施工完了・売上確定の案件は管理者)" : "下の基準のとおり"}</td></tr>
-                <tr className="border-t border-line"><td className="px-3 py-2">顧客の重要情報 (氏名・フリガナ・区分・電話・メール・住所) の変更</td><td className="px-3 py-2">{rules.customerChange ? "店舗スタッフ・本部スタッフの変更" : "承認なし (設定で変更可)"}</td><td className="px-3 py-2">{rules.customerChange ? "店長 (店長・管理者の変更は即時反映)" : "不要"}</td></tr>
-                <tr className="border-t border-line"><td className="px-3 py-2">見積の確定</td><td className="px-3 py-2">{rules.quoteAdminThreshold > 0 ? `${yen(rules.quoteAdminThreshold)} 未満` : "金額にかかわらず"}</td><td className="px-3 py-2">担当店舗の店長</td></tr>
-                <tr className="border-t border-line"><td className="px-3 py-2">見積の確定</td><td className="px-3 py-2">{rules.quoteAdminThreshold > 0 ? `${yen(rules.quoteAdminThreshold)} 以上 / 本部案件` : "本部案件"}</td><td className="px-3 py-2">管理者</td></tr>
+                <tr className="border-t border-line"><td className="px-3 py-2">顧客の登録</td><td className="px-3 py-2">-</td><td className="px-3 py-2">不要 (即時反映・変更履歴に記録。お知らせなし)</td></tr>
+                <tr className="border-t border-line"><td className="px-3 py-2">顧客の重要情報 (氏名・フリガナ・区分・電話・メール・住所) の変更</td><td className="px-3 py-2">{rules.customerChange ? "店舗スタッフ・本部スタッフの変更" : "-"}</td><td className="px-3 py-2">{rules.customerChange ? "店長 (店長・管理者の変更は即時反映)" : "不要 (即時反映・変更前と変更後を記録。店舗スタッフの変更は担当店舗の店長・本部・管理者、店長の変更は本部・管理者に社内連絡でお知らせ)"}</td></tr>
+                <tr className="border-t border-line"><td className="px-3 py-2">見積の登録 (確定)・受注 (契約) の登録</td><td className="px-3 py-2">金額にかかわらず</td><td className="px-3 py-2">不要 (即時反映・変更履歴に記録。お知らせなし)</td></tr>
                 <tr className="border-t border-line"><td className="px-3 py-2">確定後の金額変更</td><td className="px-3 py-2">{rules.quoteAdminThreshold > 0 ? "変更前後の高い方で判定" : "金額にかかわらず"}</td><td className="px-3 py-2">{rules.quoteAdminThreshold > 0 ? "店長 / 管理者" : "担当店舗の店長"}</td></tr>
-                <tr className="border-t border-line"><td className="px-3 py-2">受注 (契約) の確定</td><td className="px-3 py-2">{rules.quoteAdminThreshold > 0 ? "見積と同じ基準額" : "金額にかかわらず"}</td><td className="px-3 py-2">{rules.quoteAdminThreshold > 0 ? "店長 / 管理者" : "担当店舗の店長"}</td></tr>
                 <tr className="border-t border-line"><td className="px-3 py-2">契約内容 (契約日・契約金額) の変更</td><td className="px-3 py-2">{rules.quoteAdminThreshold > 0 ? "変更前後の高い方で判定" : "金額にかかわらず (売上計上日・施工完了日の変更は管理者)"}</td><td className="px-3 py-2">{rules.quoteAdminThreshold > 0 ? "店長 / 管理者" : "担当店舗の店長"}</td></tr>
                 <tr className="border-t border-line"><td className="px-3 py-2">経費精算</td><td className="px-3 py-2">{yen(rules.expenseAdminThreshold)} 未満</td><td className="px-3 py-2">店長</td></tr>
                 <tr className="border-t border-line"><td className="px-3 py-2">経費精算</td><td className="px-3 py-2">{yen(rules.expenseAdminThreshold)} 以上 / 本部分</td><td className="px-3 py-2">管理者</td></tr>
                 <tr className="border-t border-line"><td className="px-3 py-2">仕入の支払依頼</td><td className="px-3 py-2">全件</td><td className="px-3 py-2">管理者</td></tr>
-                <tr className="border-t border-line"><td className="px-3 py-2">見積・契約・経費 (店舗分)</td><td className="px-3 py-2">店長の申請 (自店舗・ほかの店舗の案件とも)・承認できる店長がいない店舗</td><td className="px-3 py-2">管理者</td></tr>
+                <tr className="border-t border-line"><td className="px-3 py-2">見積・契約金額の変更・経費 (店舗分)</td><td className="px-3 py-2">承認できる店長がいない店舗・本部の案件 (店長の経費・確定した売上の変更も)</td><td className="px-3 py-2">管理者</td></tr>
                 <tr className="border-t border-line"><td className="px-3 py-2">すべての申請</td><td className="px-3 py-2">申請者本人</td><td className="px-3 py-2">承認できない (ほかの承認者が判断)</td></tr>
                 <tr className="border-t border-line"><td className="px-3 py-2">請求書の無効化</td><td className="px-3 py-2">-</td><td className="px-3 py-2">本部 / 管理者のみ操作可</td></tr>
                 <tr className="border-t border-line"><td className="px-3 py-2">ユーザー・店舗・商品マスタの変更</td><td className="px-3 py-2">-</td><td className="px-3 py-2">管理者のみ操作可</td></tr>
@@ -302,10 +301,10 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
               <form action={updateApprovalSettings} className="mt-4 space-y-3 border-t border-line pt-4">
                 <div className="text-sm font-medium text-ink">承認ルールを変更する</div>
                 <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
-                  <Field label="見積・契約: 管理者の承認になる金額 (以上。0 = 上限なし)" hint="0 (既定) = 金額にかかわらず担当店舗の店長が承認します"><Input name="quoteAdminThreshold" type="number" min={0} step={1000} defaultValue={rules.quoteAdminThreshold} required /></Field>
+                  <Field label="確定した見積・契約金額の変更: 管理者の承認になる金額 (以上。0 = 上限なし)" hint="見積・受注の登録は金額にかかわらず承認不要です。0 (既定) = 変更は金額にかかわらず担当店舗の店長が承認します"><Input name="quoteAdminThreshold" type="number" min={0} step={1000} defaultValue={rules.quoteAdminThreshold} required /></Field>
                   <Field label="経費: 管理者の承認になる金額 (以上)"><Input name="expenseAdminThreshold" type="number" min={1000} step={1000} defaultValue={rules.expenseAdminThreshold} required /></Field>
                 </div>
-                <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="customerChange" defaultChecked={rules.customerChange} className="h-4 w-4" /> 顧客の重要情報 (氏名・フリガナ・区分・電話・メール・住所) の変更に承認を必要とする</label>
+                <label className="flex items-start gap-2 text-sm"><input type="checkbox" name="customerChange" defaultChecked={rules.customerChange} className="mt-0.5 h-4 w-4" /> <span>顧客の重要情報 (氏名・フリガナ・区分・電話・メール・住所) の変更に承認を必要とする <span className="block text-[11px] text-ink-3">オフ (既定) = すぐに反映し、店舗スタッフの変更は担当店舗の店長・本部・管理者、店長の変更は本部・管理者に社内連絡でお知らせします。本部・管理者の変更はお知らせしません</span></span></label>
                 <Field label="承認なしで反映する工事金額の変更の差額 (以下。0 = 使わない)" hint="確定した見積・契約金額の変更で、変更前と変更後の差がこの金額以下なら、誰の承認もなしでその場で反映します (仕様だけの変更を含む)"><Input name="smallChangeLimit" type="number" min={0} step={1000} defaultValue={rules.smallChangeLimit} required /></Field>
                 <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="scheduleChange" defaultChecked={rules.scheduleChange} className="h-4 w-4" /> 予定 (受注の引取・納品の日程を含む) の変更・削除に店長の承認を必要とする (オフ = 承認なしで反映し、担当店舗にお知らせ)</label>
                 <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="noticeHq" defaultChecked={rules.noticeHq} className="h-4 w-4" /> 案件の変更のお知らせを、担当店舗に加えて本部と管理者にも届ける</label>

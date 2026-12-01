@@ -106,7 +106,7 @@ export default async function CostingPage({ params }: { params: Promise<{ id: st
           )}
           <div className="flex flex-wrap gap-2">
             <PendingButton type="submit" name="intent" value="save" className={buttonClass("primary", "sm")}>見積書に反映 (下書き)</PendingButton>
-            {!(view.quoteId && view.quoteEditable) && <PendingButton type="submit" name="intent" value="submit" className={buttonClass("secondary", "sm")}>見積書を作成して承認を申請</PendingButton>}
+            {!(view.quoteId && view.quoteEditable) && <PendingButton type="submit" name="intent" value="submit" className={buttonClass("secondary", "sm")}>見積書を作成して確定 (承認不要)</PendingButton>}
           </div>
         </form>
         {view.quoteId && (

@@ -16,6 +16,7 @@ import { roomsFromSheetMemo } from "@/lib/tatami-spec";
 import { quoteRooms } from "@/lib/tatami-rooms";
 import { carryTarget, productionByDay, productionMaterials, productionRows, productionView, type ProductionRow } from "@/lib/production/plan";
 import { productionTableReady } from "@/lib/production/tables";
+import { scheduleWeekHref } from "@/lib/msg-link";
 
 /**
  * 畳製造予定 (お客様のご要望 2026-11-23「■3. 畳製造予定表」)
@@ -320,7 +321,8 @@ export default async function ProductionPage({ searchParams }: { searchParams: P
       .map((s) => ({ href: link({ store: s.id }), label: s.name, count: all.filter((r) => r.storeId === s.id && r.status !== "cancelled" && r.date && r.date >= from && r.date <= to).length })),
   ];
   const periodTitle = days === 1 ? longDate(from) : `${shortDate(from)} 〜 ${shortDate(to)}`;
-  const scheduleHref = `/schedule?view=${days === 1 ? "day" : "week"}&date=${from}${storeFilter ? `&store=${storeFilter}` : ""}`;
+  // 予定表は週の表示 (選んでいる店舗。全店舗のときは全社。お客様のご要望 2026-12-01「■1」)
+  const scheduleHref = scheduleWeekHref(from, storeFilter ?? "all");
 
   return (
     <div>
@@ -506,8 +508,8 @@ export default async function ProductionPage({ searchParams }: { searchParams: P
                     ))}
                   </span>
                 )}
-                <Link href={`/schedule?view=day&date=${d}${storeFilter ? `&store=${storeFilter}` : ""}`} className="ml-auto text-[11px] text-accent hover:underline">
-                  この日の予定表
+                <Link href={scheduleWeekHref(d, storeFilter ?? "all")} className="ml-auto text-[11px] text-accent hover:underline">
+                  予定表で見る
                 </Link>
               </div>
               {list.length > 0 && <Materials rows={list} />}
