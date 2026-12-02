@@ -26,8 +26,13 @@ import { assertCaseStore, choice, fail, requireActionUser, resolveStoreId, safeR
 import { caseSiteEvents, propagateOrderSite, refreshSiteEvents } from "@/lib/maps/store";
 import { quoteCompletedLock, completedLockMessage } from "@/lib/case-access";
 import { autoUnit } from "@/lib/line-kind";
-import { buildCaseMap, quoteLinkForCase } from "@/lib/case-group";
+import { buildCaseMap, caseHref, caseIdOf, quoteLinkForCase } from "@/lib/case-group";
 import { scheduleCheckLink } from "@/lib/msg-link";
+import { clearQuoteNext, markQuoteNext } from "@/lib/quote-next";
+import { applyCustomerBasics, customerBasicsView, type CustomerBasicsResult, type CustomerBasicsView } from "@/lib/customer-basics-update";
+import { canLinkToCustomer } from "@/lib/customer-link";
+import { mentionNotices } from "@/lib/notify/events";
+import { sendAndRecord } from "@/lib/notify/send";
 import { adoptPlaceholderCase, resolvePlaceholderCustomer } from "@/lib/placeholder-customer";
 import { isPlaceholderCustomer } from "@/lib/placeholder-match";
 import { amendBlockedByInvoice } from "@/lib/invoice-sync";
@@ -210,6 +215,8 @@ export async function createQuote(formData: FormData) {
   let submitted = "";
   let customerNote = "";
   const approvalIds: string[] = [];
+  // 見積の登録の画面で直したお客様の情報 (お客様のご要望 2026-12-02「■3」。src/lib/customer-basics-update.ts)
+  let basics = undefined as CustomerBasicsResult | undefined;
   await mutate((db) => {
     const documentId = str(formData, "documentId");
     const doc = documentId ? db.documents.find((d) => d.id === documentId) : undefined;
@@ -235,6 +242,14 @@ export async function createQuote(formData: FormData) {
     if (!customer) fail(back, "お客様が見つかりません。");
     // 店舗のロールは自店舗のお客様だけ (一覧で見えないお客様の見積を作らない)。店長は全店舗のお客様 (permissions.ts の canEditCaseStore)
     assertCaseStore(user, customer.storeId, back);
+    // お客様の情報の確認・更新の欄 (選んだお客様の欄のときだけ。仮のお客様は上の紐付け・登録で済んでいる)
+    if (!placeholderId && str(formData, "custFor") === customer.id) {
+      const r = applyCustomerBasics(db, user, customer, { name: str(formData, "custName"), kana: str(formData, "custKana"), address: str(formData, "custAddress"), addPhone: str(formData, "custAddPhone") }, { reason: "見積の登録のときに見積書の内容に合わせて更新" });
+      if (r.error) fail(back, r.error);
+      basics = r;
+      if (r.note) customerNote = [customerNote, r.note].filter(Boolean).join(" ");
+      if (r.approvalId) approvalIds.push(r.approvalId);
+    }
     // 案件から作る見積 (caseId): 問い合わせのある案件はその問い合わせ、ない案件は案件の ID でつなぐ
     // "new" = お客様の画面・見積の一覧などから開いて「新しい案件として作成」を選んだ (src/components/features/QuoteCaseChoice.tsx)
     const caseIdIn = str(formData, "caseId") === "new" ? "" : str(formData, "caseId");
@@ -298,6 +313,8 @@ export async function createQuote(formData: FormData) {
     };
     const siteEvents = caseSiteEvents(db, [inquiryId]);
     db.quotes.push(q);
+    // 登録した人が「受注登録する / 見積のみ」を選ぶまで、見積の画面に選択の画面を出す (お客様のご要望 2026-12-02「■1」。src/lib/quote-next.ts)
+    markQuoteNext(db, id, user.id, now);
     // 登録した内容も変更履歴に残す (お客様のご要望 2026-12-01「■4」: いつ・誰が・何を登録したか)
     addAudit(db, {
       userId: user.id,
@@ -337,12 +354,50 @@ export async function createQuote(formData: FormData) {
     }
   });
   await notifyNewApprovals(approvalIds, user.id);
+  const sent = basics?.notice;
+  if (sent) {
+    // お客様の重要な情報の変更のお知らせ (顧客の変更の画面と同じ。社内連絡のメンション)
+    const db = getDb();
+    const t = db.threads.find((x) => x.id === sent.thread.id);
+    if (t) await sendAndRecord(mentionNotices(db, t, sent.message, `${user.name} さんが顧客情報を変更しました (お知らせ)。`), user.id);
+    revalidatePath(`/customers/${customerId}`);
+  }
   revalidatePath("/quotes");
-  // 予定表の小さな画面から撮影して作った見積は、その画面に戻る (お客様のご要望 2026-11-25「②」)
+  // 予定表の小さな画面などから作った見積の戻り先 (returnTo) は、「受注登録する / 見積のみ」を選んだあとに戻る
   const ret = safeReturn(str(formData, "returnTo"), "");
-  // 見積の画面では「受注登録へ進む」「見積のみで終了する」を出す (?next=1。お客様のご要望 2026-11-26「②」受注登録のし忘れを防ぐ)
+  // 見積の画面で「受注登録する」「見積のみ」のどちらかを必ず選ぶ (?next=1。お客様のご要望 2026-11-26「②」・2026-12-02「■1」受注登録のし忘れを防ぐ)
   const lead = customerNote ? `${customerNote} ` : "";
-  redirect(withMsg(ret || `/quotes/${id}?next=1`, lead + (intent === "submit" ? `見積を作成し、${submitted}` : ret ? "見積を下書き保存しました。続けて「受注にする」で受注と日程を登録できます。" : "見積を下書き保存しました。")));
+  redirect(withMsg(`/quotes/${id}?next=1${ret ? `&returnTo=${encodeURIComponent(ret)}` : ""}`, lead + (intent === "submit" ? `見積を作成し、${submitted}` : "見積を下書き保存しました。") + "「受注登録する」か「見積のみ」を選んでください。"));
+}
+
+/**
+ * 見積を登録したあとの「見積のみ」(受注はまだ。お客様のご要望 2026-12-02「■1」)。選んだことを変更履歴に残し、元の画面 (returnTo)・案件の画面へ戻る。
+ * あとで受注になったら、見積の画面・案件の画面・TEL待ち一覧の「受注にする」から
+ */
+export async function finishQuoteOnly(id: string, formData: FormData) {
+  const user = await requireActionUser();
+  const ret = safeReturn(str(formData, "returnTo"), "");
+  let number = "";
+  await mutate((db) => {
+    const q = db.quotes.find((x) => x.id === id);
+    if (!q) fail("/quotes", "見積が見つかりません。");
+    number = q.number;
+    assertCaseStore(user, q.storeId, `/quotes/${id}`);
+    if (clearQuoteNext(db, id, user.id, nowIso())) addAudit(db, { userId: user.id, action: "status", entity: "quote", entityId: id, entityLabel: q.number, summary: "見積の登録のあと「見積のみ」を選択 (受注はまだ)", storeId: q.storeId });
+  });
+  revalidatePath(`/quotes/${id}`);
+  const db = getDb();
+  const root = caseIdOf(db, id);
+  redirect(withMsg(ret || (root ? caseHref(root) : `/quotes/${id}`), `見積 ${number} を「見積のみ」で登録しました (受注はまだです)。受注が決まったら、見積・案件の画面の「受注にする」から登録できます。`));
+}
+
+/** 見積の登録の画面の「お客様の情報の確認」に出す、選んだお客様の登録内容 (紐付けできるお客様だけ。src/components/features/QuoteCustomerCheck.tsx) */
+export async function loadCustomerBasics(customerId: string): Promise<CustomerBasicsView | null> {
+  const user = await requireActionUser();
+  const db = getDb();
+  const c = db.customers.find((x) => x.id === customerId);
+  if (!c || !canLinkToCustomer(db, user, c)) return null;
+  return customerBasicsView(c);
 }
 
 export async function updateQuote(id: string, formData: FormData) {
@@ -526,7 +581,8 @@ export async function sendQuote(id: string, formData: FormData) {
 export async function convertQuoteToOrder(id: string, formData: FormData) {
   const user = await requireActionUser();
   const ret = safeReturn(str(formData, "returnTo"), "");
-  const back = ret || `/quotes/${id}`;
+  // 入力の誤りで戻る先 (見積の登録のあとの選択の画面から開いたときは、その画面に戻る = errorTo)
+  const back = safeReturn(str(formData, "errorTo"), "") || ret || `/quotes/${id}`;
   const onsite = str(formData, "onsite") === "1";
   let orderId = "";
   let role = "";
@@ -603,6 +659,8 @@ export async function convertQuoteToOrder(id: string, formData: FormData) {
     });
     q.orderId = orderId;
     q.updatedAt = now;
+    // 見積の登録のあとの「受注登録する / 見積のみ」は選び終わった (src/lib/quote-next.ts)
+    clearQuoteNext(db, q.id, user.id, now);
     // 施工予定日を入れて受注登録した場合は、契約承認前でも予定表に施工予定を載せて日程を押さえる
     const created = db.orders[db.orders.length - 1];
     // 畳・襖・障子・網戸の見積: 入れた日を引取日にして品目ごとの日程を作る (表替え・裏返しは当日納品、ほかの納品日は手書きの日時か後で入れる。src/lib/handover.ts)
@@ -644,7 +702,7 @@ export async function convertQuoteToOrder(id: string, formData: FormData) {
         ...(created2.scheduledStart ? [{ field: "scheduledStart", before: null, after: created2.scheduledStart }] : []),
       ],
     });
-    auto = settleOwnApproval(db, contract, user, back);
+    auto = settleOwnApproval(db, contract, user, ret || `/quotes/${id}`);
   });
   await notifyNewApprovals([...approvalIds, approvalId], user.id);
   revalidatePath("/orders");

@@ -5,6 +5,7 @@ import type { OrderHandover } from "@/lib/db/types";
 import { handoverGroups } from "@/lib/handover";
 import { convertQuoteToOrder } from "@/lib/actions/quotes";
 import { HandoverEditor } from "./HandoverEditor";
+import { Button } from "@/components/ui";
 import type { QuoteOrderPlan } from "./quick-types";
 
 /**
@@ -13,6 +14,9 @@ import type { QuoteOrderPlan } from "./quick-types";
  * - 日程の案は 手書きの日時 → 同じ案件の登録済みの引き取り・納品の予定 (引き継ぐ) → 訪問の日。引取日・納品日はそれぞれ「未定」にもできる
  * - 同じ案件の登録済みの予定 (訪問・引き取り・納品) をどう使うかを出す。既定は使い回す (二重にしない)。
  *   「登録済みの予定はそのまま残して新しく追加する」を選ぶと existingEvents = add (src/lib/db/handover-events.ts の noAdopt)
+ * - 「日程未定」(お客様のご要望 2026-12-02「■2」: 受注していても日程が決まっていないことがある): 日程の欄を出さずに、品目だけ (日付なし) で受注登録する。
+ *   予定表には載せず、登録済みの予定にも触れない。日程が決まったら受注の画面の「引取・納品の日程」で入れる
+ * - errorTo = 入力の誤りで戻る先 (見積の登録のあとの選択の画面 QuoteNextGate から開いたとき)
  */
 
 const yen = (n: number) => `¥${Math.round(n).toLocaleString("ja-JP")}`;
@@ -71,9 +75,48 @@ function ExistingNote({ rows, existing, addNew }: { rows: OrderHandover[]; exist
   );
 }
 
-export function QuoteToOrderForm({ plan, returnTo, submitLabel }: { plan: QuoteOrderPlan; returnTo?: string; submitLabel?: string }) {
+export function QuoteToOrderForm({ plan, returnTo, submitLabel, errorTo }: { plan: QuoteOrderPlan; returnTo?: string; submitLabel?: string; errorTo?: string }) {
   const [addNew, setAddNew] = useState(false);
+  const [undecided, setUndecided] = useState(false);
+  const base = { ...(returnTo ? { returnTo } : {}), ...(errorTo ? { errorTo } : {}), onsite: plan.onsite ? "1" : "0" };
+  const tab = (on: boolean) => `flex-1 rounded-lg border px-3 py-2 text-sm font-medium transition ${on ? "border-accent bg-accent text-white" : "border-line bg-panel text-ink hover:bg-subtle"}`;
+  const choice = (
+    <div className="mb-3 flex gap-2" role="group" aria-label="日程" data-testid="order-date-choice">
+      <button type="button" className={tab(!undecided)} aria-pressed={!undecided} onClick={() => setUndecided(false)} data-testid="order-date-set">
+        日程を登録する
+      </button>
+      <button type="button" className={tab(undecided)} aria-pressed={undecided} onClick={() => setUndecided(true)} data-testid="order-date-undecided">
+        日程未定
+      </button>
+    </div>
+  );
+  if (undecided)
+    return (
+      <div>
+        {choice}
+        <form action={convertQuoteToOrder.bind(null, plan.quoteId)} className="space-y-3" data-testid="order-undecided-form">
+          {Object.entries(base).map(([k, v]) => (
+            <input key={k} type="hidden" name={k} value={v} />
+          ))}
+          {/* 品目だけ (日付なし)。日程が決まったら受注の画面で入れる */}
+          <input type="hidden" name="handovers" value={JSON.stringify(plan.initial.map((r) => ({ id: r.id, item: r.item, label: r.label })))} />
+          <input type="hidden" name="siteAddress" value={plan.siteAddress} />
+          <p className="rounded-lg bg-info-soft px-3 py-2 text-[11px] leading-relaxed text-info-ink">
+            見積 {plan.quoteNumber} ({yen(plan.total)}) を、日程未定のまま受注にします。{plan.approvalNote} 予定表にはまだ載りません。日程が決まったら、受注の画面の「引取・納品の日程」で登録してください (案件・予定表の画面からも開けます)。
+          </p>
+          <label className="block">
+            <span className="label">メモ (任意)</span>
+            <input name="note" maxLength={300} placeholder="例: 日程はお客様からのご連絡待ち" className="field" />
+          </label>
+          <Button type="submit" data-testid="order-undecided-submit">
+            {plan.own ? "日程未定のまま受注を登録する" : "日程未定のまま受注を登録 (承認を申請) する"}
+          </Button>
+        </form>
+      </div>
+    );
   return (
+    <div>
+    {choice}
     <HandoverEditor
       action={convertQuoteToOrder.bind(null, plan.quoteId)}
       initial={plan.initial}
@@ -87,7 +130,7 @@ export function QuoteToOrderForm({ plan, returnTo, submitLabel }: { plan: QuoteO
       storeId={plan.storeId}
       currentUserId={plan.currentUserId}
       submitLabel={submitLabel ?? (plan.own ? "受注を登録して予定表に載せる" : "受注を登録 (承認を申請) して予定表に載せる")}
-      hidden={{ ...(returnTo ? { returnTo } : {}), onsite: plan.onsite ? "1" : "0", existingEvents: addNew ? "add" : "reuse" }}
+      hidden={{ ...base, existingEvents: addNew ? "add" : "reuse" }}
       planNote={(rows) => (
         <>
           <VisitNote rows={rows} visits={addNew ? [] : plan.visits} />
@@ -119,5 +162,6 @@ export function QuoteToOrderForm({ plan, returnTo, submitLabel }: { plan: QuoteO
         </div>
       }
     />
+    </div>
   );
 }

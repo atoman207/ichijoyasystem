@@ -17,6 +17,9 @@ import { kouteisFor } from "@/lib/costing/koutei-store";
 import { sheetsForQuote } from "@/lib/costing/store";
 import { quoteOrderPlan } from "@/lib/quote-order-plan";
 import { QuoteToOrderForm } from "@/components/schedule/QuoteToOrderForm";
+import { QuoteNextGate } from "@/components/quotes/QuoteNextGate";
+import { quoteNextPending } from "@/lib/quote-next";
+import { isSitePath } from "@/lib/site-path";
 import { caseHref, caseIdOf } from "@/lib/case-group";
 import { TatamiRoomsCard } from "@/components/schedule/TatamiRoomsCard";
 import { saveQuoteTatamiRooms } from "@/lib/actions/tatami-rooms";
@@ -53,9 +56,9 @@ import { RecordDocDrafts } from "@/components/features/DocDrafts";
 /** 見積書の PDF を作ってメールで送る (送信の応答を待つ) ため */
 export const maxDuration = 60;
 
-export default async function QuoteDetailPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ msg?: string; err?: string; next?: string }> }) {
+export default async function QuoteDetailPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ msg?: string; err?: string; next?: string; returnTo?: string }> }) {
   const { id } = await params;
-  const { msg, err, next } = await searchParams;
+  const { msg, err, next, returnTo: returnToIn } = await searchParams;
   const user = await requireUser();
   /** 管理者 (社長) の申請は承認を省略して、そのまま反映される (permissions.ts の skipsApproval) */
   const own = skipsApproval(user, "quote");
@@ -84,6 +87,9 @@ export default async function QuoteDetailPage({ params, searchParams }: { params
   const planOrBlocked = canCase ? quoteOrderPlan(db, user, q) : undefined;
   const orderPlan = planOrBlocked && !("blocked" in planOrBlocked) ? planOrBlocked : undefined;
   const caseRoot = caseIdOf(db, q.id);
+  // 見積を登録した人が「受注登録する / 見積のみ」をまだ選んでいない: 選ぶまで選択の画面を出す (お客様のご要望 2026-12-02「■1」。src/lib/quote-next.ts)
+  const gateReturn = isSitePath(returnToIn) ? returnToIn : undefined;
+  const gate = orderPlan && !q.deleted && quoteNextPending(db, user, q) ? orderPlan : undefined;
 
   return (
     <div>
@@ -116,7 +122,15 @@ export default async function QuoteDetailPage({ params, searchParams }: { params
       <CaseFlowBar flow={caseFlow(db, { quoteId: q.id }, new Date())} />
       {/* 現場住所・顧客住所とそれぞれの地図 (お客様のご要望 2026-12-01「■1」) */}
       {placesView && <CasePlaces view={placesView} returnTo={returnTo} className="mb-4 rounded-2xl border border-line/70 bg-panel p-3 shadow-card" />}
-      {next === "1" && !q.orderId && (
+      {gate && (
+        <QuoteNextGate
+          plan={gate}
+          summary={{ number: q.number, customer: customer?.name ?? "", title: q.title, total: q.total }}
+          returnTo={gateReturn}
+          errorTo={`/quotes/${q.id}?next=1${gateReturn ? `&returnTo=${encodeURIComponent(gateReturn)}` : ""}`}
+        />
+      )}
+      {next === "1" && !q.orderId && !gate && (
         // 見積を登録したあとの次の操作 (お客様のご要望 2026-11-26「② 見積登録から受注登録への動線」: 受注登録のし忘れを防ぐ)
         <Card className="mb-4 border-accent/40 bg-accent-soft/40" data-testid="quote-next-step">
           <CardHeader title="見積を登録しました。次の操作を選んでください" description="その場で受注になったときは「受注登録へ進む」で、引き取り日・納品日と一緒に登録します。まだ受注でなければ「見積のみで終了する」(TEL待ちの一覧から後で受注にできます)" />

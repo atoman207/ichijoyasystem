@@ -39,6 +39,8 @@ import { Button, Card, CardHeader, Field, Flash, FormActions, Input, LinkButton,
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { sampleAllowed } from "@/lib/ai/sample";
 import { isSitePath } from "@/lib/site-path";
+import { QuoteCustomerCheck } from "@/components/features/QuoteCustomerCheck";
+import { customerBasicsView } from "@/lib/customer-basics-update";
 
 /** 手書きの見積書の撮影から開くとき、AI の読み取り (最大 50 秒・行が足りなければ読み直し) を待つ */
 export const maxDuration = 60;
@@ -214,6 +216,8 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
             <Input name="validUntil" type="date" defaultValue={addDays(toDateKey(new Date()), settings.quoteValidDays)} />
           </Field>
         </div>
+        {/* お客様の情報の確認・更新 (登録内容と見積書の読み取りを比べる。別の画面に移らずに直せる。お客様のご要望 2026-12-02「■3」) */}
+        {!placeholder && <QuoteCustomerCheck initial={customer ? customerBasicsView(customer) : undefined} read={placeholderRead} />}
         {/* 案件を決めずに開いたとき: どの案件の見積か (同じ案件の予定にひも付けて、受注にしたときに予定を二重にしない。お客様のご要望 2026-11-26「①」) */}
         {!inquiry && !caseRoot && <QuoteCaseChoice initialCustomerId={customer?.id} initialCustomerName={customer?.name} />}
         <div>
