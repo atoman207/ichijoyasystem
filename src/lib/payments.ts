@@ -4,10 +4,14 @@ import { addAudit, newId, nowIso } from "@/lib/db/store";
 import { PAYMENT_METHOD_LABEL } from "@/lib/constants";
 import { bookStartOf, inBook, postCash } from "@/lib/cashbook";
 import { allocatePaid, invoiceOrderIds, isBatchInvoice, settleInvoiceOrders } from "@/lib/billing";
-import { awaitsDeposit, awaitsSettlement } from "@/lib/payment-status";
+import { awaitsDeposit, awaitsSettlement, bookAmountOf, uncollectedAmount, uncollectedKind, type UncollectedKind } from "@/lib/payment-status";
+import { SETTLEMENTS_ID, settlementsOf, type SettlementBatch } from "@/lib/settlements";
 import { expectedCashOf } from "@/lib/cash-expected";
 
 const yen = (n: number) => `¥${n.toLocaleString("ja-JP")}`;
+
+/** その場で販売した自社の商品券の現金 (販売した額) の現金出納帳の科目 */
+export const VOUCHER_SALE_ACCOUNT = "商品券";
 
 /**
  * 入金の記録 (請求書の画面の「入金を登録」と、領収書の内訳からの入金の記録で共通。mutate の中で呼ぶ)。
@@ -20,7 +24,7 @@ export function applyPayment(
   db: Database,
   userId: string,
   inv: Invoice,
-  p: { date: string; amount: number; method: PaymentMethod; memo?: string; voucher?: PaymentVoucher; heldBy?: string },
+  p: { date: string; amount: number; method: PaymentMethod; memo?: string; voucher?: PaymentVoucher; heldBy?: string; adoptCashId?: string },
 ): string | undefined {
   if (inv.status === "void") return "無効化された請求書には入金できません。";
   const { amount, method, date } = p;
@@ -31,12 +35,42 @@ export function applyPayment(
   const now = nowIso();
   const paymentId = newId("pay");
   const held = method === "cash" && p.heldBy ? p.heldBy : undefined;
-  const voucher = method === "voucher" ? { kind: p.voucher?.kind === "own" ? ("own" as const) : ("external" as const), ...(p.voucher?.kind === "own" && p.voucher.bookAmount !== undefined ? { bookAmount: Math.round(p.voucher.bookAmount) } : {}), ...(p.voucher?.issuer?.trim() ? { issuer: p.voucher.issuer.trim().slice(0, 60) } : {}) } : undefined;
+  const own = method === "voucher" && p.voucher?.kind === "own";
+  const voucher: PaymentVoucher | undefined =
+    method === "voucher"
+      ? {
+          kind: own ? "own" : "external",
+          ...(own && p.voucher?.bookAmount !== undefined ? { bookAmount: Math.round(p.voucher.bookAmount) } : {}),
+          ...(p.voucher?.issuer?.trim() ? { issuer: p.voucher.issuer.trim().slice(0, 60) } : {}),
+          // その場で販売して現金で受け取った・プレミアム分は後日入金 (お客様のご説明 2026-12-02「■5」)。プレミアム分のない商品券には付けない
+          ...(own && p.voucher?.soldCash ? { soldCash: true } : {}),
+          ...(own && p.voucher?.premiumWait && p.voucher.bookAmount !== undefined && p.voucher.bookAmount < amount ? { premiumWait: true } : {}),
+        }
+      : undefined;
   db.payments.push({ id: paymentId, invoiceId: inv.id, date, amount, method, memo: p.memo, ...(voucher ? { voucher } : {}), ...(held ? { heldBy: held } : {}), recordedBy: userId, createdAt: now });
   // 現金の入金は店舗の現金出納帳に記帳する (現場で受け取った現金は、店舗で確認したときに記帳する)
   if (method === "cash" && !held) {
     const name = db.customers.find((c) => c.id === inv.customerId)?.name;
-    postCash(db, { storeId: inv.storeId, date, direction: "in", amount, account: "売掛金回収 (現金入金)", counterparty: name, description: `${inv.number} の入金`, source: "payment", sourceId: paymentId, userId });
+    // adoptCashId: 現金出納帳に手で記帳済みの入金の行を、この入金の行にする (行を増やさない。現金出納帳にあるのに売掛金が消えていない入金の消込)
+    const adopt = p.adoptCashId ? db.cashEntries.find((c) => c.id === p.adoptCashId && c.source === "manual" && c.direction === "in" && c.storeId === inv.storeId && c.amount === amount) : undefined;
+    if (p.adoptCashId && !adopt) {
+      db.payments.pop();
+      return "現金出納帳の記帳が見つからないか、金額・店舗が合いません (画面を開き直してください)。";
+    }
+    if (adopt) {
+      adopt.source = "payment";
+      adopt.sourceId = paymentId;
+      adopt.account = "売掛金回収 (現金入金)";
+      adopt.counterparty = adopt.counterparty || name;
+      adopt.description = `${inv.number} の入金${adopt.description ? ` (${adopt.description})` : ""}`.slice(0, 200);
+      adopt.updatedAt = now;
+    } else postCash(db, { storeId: inv.storeId, date, direction: "in", amount, account: "売掛金回収 (現金入金)", counterparty: name, description: `${inv.number} の入金`, source: "payment", sourceId: paymentId, userId });
+  }
+  // その場で販売した自社の商品券: 販売した額 (受け取った現金) を現金出納帳に「商品券」の入金として記帳する (お客様のご説明 2026-12-02「■5」)
+  if (voucher?.soldCash) {
+    const name = db.customers.find((c) => c.id === inv.customerId)?.name;
+    const book = bookAmountOf({ amount, method, voucher });
+    postCash(db, { storeId: inv.storeId, date, direction: "in", amount: book, account: VOUCHER_SALE_ACCOUNT, counterparty: name, description: `${inv.number} 商品券の販売 (額面 ${yen(amount)}・その場で使用)`, source: "payment", sourceId: paymentId, userId });
   }
   // 入金予定: 全額の入金・予定額を満たす入金で消す。予定額の一部の入金は予定額を減らす (予定額なし = 残高の全額の予定は、一部の入金では残す)
   if (inv.expectedDate) {
@@ -52,7 +86,7 @@ export function applyPayment(
   inv.updatedAt = now;
   // 受注の状態: 入金を割り当てた額 (まとめ請求は売上計上日の古い順) が受注の金額に届いた案件を入金済みに
   settleInvoiceOrders(db, inv, now);
-  const what = method === "voucher" ? `商品券${voucher?.kind === "own" ? ` (自社${voucher.bookAmount !== undefined ? `・会計上 ${yen(voucher.bookAmount)}` : ""})` : " (換金待ち)"}` : PAYMENT_METHOD_LABEL[method];
+  const what = method === "voucher" ? `商品券${voucher?.kind === "own" ? ` (自社${voucher.bookAmount !== undefined ? `・会計上 ${yen(voucher.bookAmount)}` : ""}${voucher.soldCash ? "・その場で販売 (現金出納帳に記帳)" : ""}${voucher.premiumWait ? "・プレミアム分は入金待ち" : ""})` : " (換金待ち)"}` : PAYMENT_METHOD_LABEL[method];
   addAudit(db, { userId, action: "create", entity: "payment", entityId: inv.id, entityLabel: inv.number, summary: `入金を登録 (${yen(amount)} / ${what}${held ? ` / 現場で受領・${db.users.find((u) => u.id === held)?.name ?? ""}さんが預かり中` : ""})${inv.status === "paid" ? " → 入金完了" : ""}${p.memo ? ` · ${p.memo}` : ""}`, storeId: inv.storeId });
   return undefined;
 }
@@ -88,42 +122,125 @@ export function depositCash(db: Database, userId: string, paymentIds: string[], 
  * 領収書を発行済みの現金は memo に領収書の番号を残す (領収書の修正で入金も直せるように = receiptLinkedPayments)。
  * どれか 1 件でも記帳できなければ理由を返す (呼ぶ側で全体を取りやめる)
  */
-export function postExpectedCash(db: Database, userId: string, items: { invoiceId: string; amount: number }[], date: string): { count: number; amount: number; paid: number; error?: string } {
+export interface PostPart {
+  method: PaymentMethod;
+  amount: number;
+  voucher?: PaymentVoucher;
+}
+
+/**
+ * items の cash = 現金出納帳に記帳する現金 (0 でもよい)、others = 一緒に受け取ったほかの支払方法 (カード・電子決済・商品券・振込など。
+ * お客様のご要望 2026-12-02「■4」: 売上 30 万円 = 現金 10 万円 + カード 20 万円 → 現金出納帳には 10 万円だけ、カードは未収入金へ)
+ */
+export function postExpectedCash(db: Database, userId: string, items: { invoiceId: string; amount: number; others?: PostPart[] }[], date: string): { count: number; amount: number; other: number; paid: number; error?: string } {
   let count = 0;
   let amount = 0;
+  let other = 0;
   let paid = 0;
+  const out = (error?: string) => ({ count, amount, other, paid, error });
   for (const it of items) {
     const inv = db.invoices.find((i) => i.id === it.invoiceId);
-    if (!inv) return { count, amount, paid, error: "請求書が見つかりません (画面を開き直してください)。" };
-    if (!Number.isInteger(it.amount) || it.amount <= 0) return { count, amount, paid, error: `${inv.number} の受け取った金額を 1 円以上で入れてください。` };
+    if (!inv) return out("請求書が見つかりません (画面を開き直してください)。");
+    const others = (it.others ?? []).filter((x) => x.amount !== 0);
+    if (!Number.isInteger(it.amount) || it.amount < 0 || others.some((x) => !Number.isInteger(x.amount) || x.amount < 0)) return out(`${inv.number} の金額を正しく入れてください。`);
+    if (it.amount === 0 && !others.length) return out(`${inv.number} の受け取った金額を 1 円以上で入れてください。`);
+    if (others.some((x) => x.method === "cash")) return out(`${inv.number}: 現金は「現金」の欄に入れてください。`);
+    const sum = it.amount + others.reduce((a, x) => a + x.amount, 0);
+    if (sum > inv.total - inv.paidAmount) return out(`${inv.number}: 内訳の合計 (${yen(sum)}) が請求の残り (${yen(inv.total - inv.paidAmount)}) を超えています。`);
     const exp = expectedCashOf(db, inv);
     const receipt = exp?.basis === "receipt" ? exp.receipts[exp.receipts.length - 1] : undefined;
-    const err = applyPayment(db, userId, inv, { date, amount: it.amount, method: "cash", memo: receipt ? `領収書 ${receipt.number} (現金)` : "現金出納帳で記帳" });
-    if (err) return { count, amount, paid, error: `${inv.number}: ${err}` };
+    if (it.amount > 0) {
+      const err = applyPayment(db, userId, inv, { date, amount: it.amount, method: "cash", memo: receipt ? `領収書 ${receipt.number} (現金)` : "現金出納帳で記帳" });
+      if (err) return out(`${inv.number}: ${err}`);
+      amount += it.amount;
+    }
+    for (const x of others) {
+      const err = applyPayment(db, userId, inv, { date, amount: x.amount, method: x.method, memo: "現金出納帳の入金予定で内訳を登録", voucher: x.method === "voucher" ? x.voucher : undefined });
+      if (err) return out(`${inv.number}: ${err}`);
+      other += x.amount;
+    }
     count += 1;
-    amount += it.amount;
     if (inv.status === "paid") paid += 1;
   }
-  return count ? { count, amount, paid } : { count, amount, paid, error: "記帳する現金を選んでください。" };
+  return count ? out() : out("記帳する現金を選んでください。");
+}
+
+/**
+ * 現金出納帳に手で記帳した入金の行を、請求書の入金にする (お客様のご要望 2026-12-02「■3」: 現金出納帳に入金の記載があるのに
+ * 売掛金が消し込まれていない、を防ぐ)。行は増やさず、その行が入金の記録の行になる (applyPayment の adoptCashId)
+ */
+export function linkCashEntry(db: Database, userId: string, cashId: string, invoiceId: string): { error?: string; number?: string } {
+  const c = db.cashEntries.find((x) => x.id === cashId);
+  if (!c || c.source !== "manual" || c.direction !== "in") return { error: "消し込む記帳 (手で記帳した入金) が見つかりません。" };
+  const inv = db.invoices.find((i) => i.id === invoiceId);
+  if (!inv) return { error: "請求書が見つかりません。" };
+  if (inv.storeId !== c.storeId) return { error: "この店舗の請求書を選んでください。" };
+  const err = applyPayment(db, userId, inv, { date: c.date, amount: c.amount, method: "cash", memo: `現金出納帳 ${c.number} を消込`, adoptCashId: c.id });
+  return err ? { error: err } : { number: inv.number };
 }
 
 /**
  * 決済会社からの入金・商品券の換金をまとめて消し込む (お客様のご要望 2026-11-29: 複数案件分がまとめて入金される。手数料は通帳でまとめて仕訳するので案件には付けない)。
  * deposit = 通帳に入った額 (任意)。選んだ入金の合計との差 = 手数料などとしてメモに残す
  */
-export function settlePayments(db: Database, userId: string, paymentIds: string[], settledOn: string, deposit?: number): { count: number; amount: number; note: string; error?: string } {
+export function settlePayments(db: Database, userId: string, paymentIds: string[], settledOn: string, deposit?: number, memo?: string): { count: number; amount: number; note: string; fee?: number; error?: string } {
   const picked = paymentIds.map((id) => db.payments.find((x) => x.id === id)).filter((p): p is Payment => Boolean(p && awaitsSettlement(p)));
   if (!picked.length) return { count: 0, amount: 0, note: "", error: "消し込む入金 (決済会社からの入金待ち・換金待ち) を選んでください。" };
-  const amount = picked.reduce((a, p) => a + p.amount, 0);
+  // 入金の対象額 = 未収入金の額 (自社の商品券はプレミアム分だけ)
+  const amount = picked.reduce((a, p) => a + uncollectedAmount(p), 0);
+  if (deposit !== undefined && deposit > amount) return { count: 0, amount, note: "", error: `通帳に入った金額 (${yen(deposit)}) が、選んだ入金の合計 (${yen(amount)}) より多くなっています。選び忘れた入金がないか確かめてください。` };
   const fee = deposit !== undefined && deposit >= 0 ? amount - deposit : undefined;
-  const note = `${settledOn} に ${picked.length} 件 ${yen(amount)} をまとめて消込${deposit !== undefined ? ` (通帳の入金 ${yen(deposit)}${fee ? `・差額 ${yen(fee)} は手数料など (通帳でまとめて仕訳)` : ""})` : ""}`;
+  const note = `${settledOn} に ${picked.length} 件 ${yen(amount)} をまとめて消込${deposit !== undefined ? ` (通帳の入金 ${yen(deposit)}${fee ? `・差額 ${yen(fee)} は支払手数料など` : ""})` : ""}`;
+  const now = nowIso();
+  // 1 回の振込の記録 (入金の対象額・手数料・実際の銀行入金額。お客様のご要望 2026-12-02「■6」)
+  const batch: SettlementBatch = {
+    id: newId("stl"),
+    date: settledOn,
+    kinds: [...new Set(picked.map((p) => uncollectedKind(p)).filter((k): k is UncollectedKind => Boolean(k)))],
+    gross: amount,
+    ...(deposit !== undefined ? { deposit } : {}),
+    fee: fee ?? 0,
+    paymentIds: picked.map((p) => p.id),
+    storeIds: [...new Set(picked.map((p) => db.invoices.find((i) => i.id === p.invoiceId)?.storeId).filter((x): x is string => Boolean(x)))],
+    ...(memo?.trim() ? { note: memo.trim().slice(0, 200) } : {}),
+    by: userId,
+    at: now,
+  };
+  const list = [...settlementsOf(db.settings), batch];
+  const row = db.settings.find((x) => x.id === SETTLEMENTS_ID);
+  if (row) Object.assign(row, { value: { list }, updatedBy: userId, updatedAt: now });
+  else db.settings.push({ id: SETTLEMENTS_ID, value: { list }, updatedBy: userId, updatedAt: now });
   for (const p of picked) {
     p.settledOn = settledOn;
+    p.settleId = batch.id;
     p.settleNote = note.slice(0, 300);
     const inv = db.invoices.find((i) => i.id === p.invoiceId);
-    if (inv) addAudit(db, { userId, action: "update", entity: "payment", entityId: inv.id, entityLabel: inv.number, summary: `${PAYMENT_METHOD_LABEL[p.method]} の入金を確認 (${yen(p.amount)} / ${settledOn} · まとめて消込 ${picked.length} 件)`, storeId: inv.storeId });
+    if (inv) addAudit(db, { userId, action: "update", entity: "payment", entityId: inv.id, entityLabel: inv.number, summary: `${uncollectedKind(p) === "premium" ? "商品券のプレミアム分" : PAYMENT_METHOD_LABEL[p.method]} の入金を確認 (${yen(uncollectedAmount(p))} / ${settledOn} · まとめて消込 ${picked.length} 件)`, storeId: inv.storeId });
   }
-  return { count: picked.length, amount, note };
+  return { count: picked.length, amount, note, fee };
+}
+
+/**
+ * まとめて消し込んだ入金の取消し (日付・金額・選んだ入金の間違い。お客様のご要望 2026-12-02「■6」: 修正できること)。
+ * 入金待ちに戻し、消込の記録を消す (変更履歴に残す)
+ */
+export function unsettleBatch(db: Database, userId: string, batchId: string, reason: string): { count: number; error?: string } {
+  const list = settlementsOf(db.settings);
+  const b = list.find((x) => x.id === batchId);
+  if (!b) return { count: 0, error: "消込の記録が見つかりません。" };
+  let count = 0;
+  for (const p of db.payments) {
+    if (p.settleId !== b.id) continue;
+    p.settledOn = undefined;
+    p.settleId = undefined;
+    p.settleNote = undefined;
+    count += 1;
+  }
+  const now = nowIso();
+  const row = db.settings.find((x) => x.id === SETTLEMENTS_ID);
+  if (row) Object.assign(row, { value: { list: list.filter((x) => x.id !== b.id) }, updatedBy: userId, updatedAt: now });
+  addAudit(db, { userId, action: "delete", entity: "settings", entityId: SETTLEMENTS_ID, entityLabel: `消込 ${b.date}`, summary: `決済会社からの入金・換金の消込を取消し (${b.date} · ${count} 件 ${yen(b.gross)}${b.deposit !== undefined ? ` · 通帳 ${yen(b.deposit)}` : ""}) · 理由: ${reason}`, changes: [{ field: "deletedRecord", before: { ...b }, after: null }] });
+  return { count };
 }
 
 /**

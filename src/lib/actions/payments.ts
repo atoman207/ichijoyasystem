@@ -5,7 +5,10 @@ import { revalidatePath } from "next/cache";
 import { getDb, mutate } from "@/lib/db/store";
 import { toDateKey } from "@/lib/format";
 import { canConfirmCashDeposit, canCorrectPayment, canSettlePayments } from "@/lib/auth/permissions";
-import { depositCash, postExpectedCash, settlePayments, voidPayment } from "@/lib/payments";
+import { depositCash, postExpectedCash, settlePayments, unsettleBatch, voidPayment, type PostPart } from "@/lib/payments";
+import { settlementsOf } from "@/lib/settlements";
+import { PAYMENT_METHOD_LABEL } from "@/lib/constants";
+import type { PaymentMethod, PaymentVoucher } from "@/lib/db/types";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
 
 /**
@@ -39,7 +42,7 @@ export async function cancelPayment(paymentId: string, formData: FormData) {
   revalidatePath("/invoices");
   revalidatePath("/cashbook");
   revalidatePath("/finance");
-  redirect(withMsg(back, `入金 ${yen(p0.amount)} (${p0.date}) を取り消しました。${cashNote}正しい内容は「入金を登録」で登録し直してください。`));
+  redirect(withMsg(back, `入金 ${yen(p0.amount)} (${p0.date}) を取り消しました。売掛金の消込も戻しました。${cashNote}${back.startsWith("/cashbook") ? "正しい内容は「現金の入金予定」から記帳し直してください。" : "正しい内容は「入金を登録」で登録し直してください。"}`));
 }
 
 /** 現場で受け取った現金を店舗で確認する (選んだ入金をまとめて。現金出納帳に記帳) */
@@ -78,8 +81,32 @@ export async function postCashReceipts(formData: FormData) {
   const date = str(formData, "date") || toDateKey(new Date());
   if (!isDate(date)) fail(back, "記帳の日を正しく入力してください。");
   if (date > toDateKey(new Date())) fail(back, "記帳の日に先の日付は入れられません (現金を受け取ってから記帳します)。");
-  const items = ids.map((invoiceId) => ({ invoiceId, amount: Math.round(Number(str(formData, `amount:${invoiceId}`).normalize("NFKC").replace(/[,，円¥\s]/g, ""))) }));
-  let done = { count: 0, amount: 0, paid: 0 };
+  const num = (k: string) => {
+    const raw = str(formData, k).normalize("NFKC").replace(/[,，円¥\s]/g, "");
+    return raw ? Math.round(Number(raw)) : 0;
+  };
+  // 内訳 (お客様のご要望 2026-12-02「■4」「■5」): 現金 + ほかの支払方法 2 つまで。商品券は 自社 (販売した額・その場で販売・プレミアム分は後日入金) / 自治体など
+  const items = ids.map((invoiceId) => {
+    const others: PostPart[] = [];
+    for (const n of ["1", "2"]) {
+      const method = str(formData, `om${n}:${invoiceId}`) as PaymentMethod;
+      const amount = num(`oa${n}:${invoiceId}`);
+      if (!amount) continue;
+      if (!(method in PAYMENT_METHOD_LABEL) || method === "cash") fail(back, "ほかの支払方法を選んでください (カード・電子決済・商品券・振込・その他)。");
+      const own = str(formData, `vk:${invoiceId}`) !== "external";
+      const bookRaw = str(formData, `vb:${invoiceId}`);
+      const voucher: PaymentVoucher | undefined =
+        method === "voucher"
+          ? own
+            ? { kind: "own", ...(bookRaw ? { bookAmount: num(`vb:${invoiceId}`) } : {}), ...(str(formData, `vs:${invoiceId}`) === "1" ? { soldCash: true } : {}), ...(str(formData, `vp:${invoiceId}`) === "1" ? { premiumWait: true } : {}) }
+            : { kind: "external", ...(str(formData, `vi:${invoiceId}`) ? { issuer: str(formData, `vi:${invoiceId}`) } : {}) }
+          : undefined;
+      others.push({ method, amount, voucher });
+    }
+    return { invoiceId, amount: num(`amount:${invoiceId}`), others };
+  });
+  if (items.some((it) => !Number.isFinite(it.amount) || it.others.some((o) => !Number.isFinite(o.amount)))) fail(back, "金額は数字で入れてください。");
+  let done = { count: 0, amount: 0, other: 0, paid: 0 };
   await mutate((db) => {
     for (const it of items) {
       const inv = db.invoices.find((i) => i.id === it.invoiceId);
@@ -93,7 +120,9 @@ export async function postCashReceipts(formData: FormData) {
   revalidatePath("/invoices");
   revalidatePath("/finance");
   revalidatePath("/");
-  redirect(withMsg(back, `現金 ${done.count} 件 ${yen(done.amount)} を現金出納帳に記帳し、入金を確定しました (${date})。売掛金を消し込みました${done.paid < done.count ? ` (一部入金 ${done.count - done.paid} 件は残りが入金予定のままです)` : ""}。`));
+  const cashPart = done.amount > 0 ? `現金 ${yen(done.amount)} を現金出納帳に記帳し、入金を確定しました (${date})。` : "";
+  const otherPart = done.other > 0 ? `現金以外 ${yen(done.other)} の入金も登録しました (カード・電子決済・商品券の換金は入金待ち = 未収入金)。` : "";
+  redirect(withMsg(back, `${done.count} 件: ${cashPart}${otherPart}売掛金を消し込みました${done.paid < done.count ? ` (一部入金 ${done.count - done.paid} 件は残りが未入金のままです)` : ""}。`));
 }
 
 /** 決済会社からの入金・商品券の換金をまとめて消し込む */
@@ -114,11 +143,31 @@ export async function settlePaymentsBulk(formData: FormData) {
       const inv = p ? db.invoices.find((i) => i.id === p.invoiceId) : undefined;
       if (inv && !canSettlePayments(user, inv.storeId)) fail(back, "この入金を消し込む権限がありません (本部・管理者と、その店舗の店長が消し込めます)。");
     }
-    const r = settlePayments(db, user.id, ids, settledOn, deposit);
+    const r = settlePayments(db, user.id, ids, settledOn, deposit, str(formData, "memo"));
     if (r.error) fail(back, r.error);
     note = r.note;
   });
   revalidatePath("/finance");
   revalidatePath("/invoices");
   redirect(withMsg(back, `${note}。案件の入金の状況を「入金完了」にしました。`));
+}
+
+/** まとめて消し込んだ入金の取消し (日付・金額・選んだ入金の間違い)。入金待ちに戻る。理由は必須 */
+export async function cancelSettlement(batchId: string, formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), "/finance?tab=settlement");
+  const reason = str(formData, "reason").slice(0, 200);
+  if (!reason) fail(back, "取り消す理由を入力してください (例: 通帳の金額の入力の誤り・選んだ入金の誤り)。");
+  let count = 0;
+  await mutate((db) => {
+    const b = settlementsOf(db.settings).find((x) => x.id === batchId);
+    if (!b) fail(back, "消込の記録が見つかりません (すでに取り消された可能性があります)。");
+    if (!b.storeIds.every((id) => canSettlePayments(user, id)) || !canSettlePayments(user)) fail(back, "この消込を取り消す権限がありません (本部・管理者と、その店舗の店長)。");
+    const r = unsettleBatch(db, user.id, batchId, reason);
+    if (r.error) fail(back, r.error);
+    count = r.count;
+  });
+  revalidatePath("/finance");
+  revalidatePath("/invoices");
+  redirect(withMsg(back, `消込を取り消しました。${count} 件の入金を「入金待ち」に戻しました。正しい内容で消し込み直してください。`));
 }

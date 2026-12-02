@@ -1,16 +1,19 @@
 import Link from "@/components/ui/Link";
 import { CashExtras } from "@/components/finance/CashExtras";
 import { AutoApplyForm } from "@/components/schedule/AutoApplyForm";
+import { ArMatchPicker } from "@/components/finance/ArMatchPicker";
+import { arCandidates, unlinkedCashReceipts } from "@/lib/cash-ar-match";
+import { cancelPayment } from "@/lib/actions/payments";
 import { CashEntryFields, type CashAccountChoice } from "@/components/finance/CashEntryFields";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canEditCashEntry, canExportAccounting, canManageCashAccounts, canSeeAllStores } from "@/lib/auth/permissions";
+import { canCorrectPayment, canEditCashEntry, canExportAccounting, canManageCashAccounts, canSeeAllStores, canViewCashbook } from "@/lib/auth/permissions";
 import { userName } from "@/lib/db/queries";
 import { fmtDate, fmtMonth, toDateKey, yen } from "@/lib/format";
 import { CASH_SOURCE_LABEL } from "@/lib/constants";
 import { accountChoices, cashAccountsOf, recentDescriptions, type CashAccountMaster, type CashDirection } from "@/lib/cash-accounts";
 import { cashBalance, cashMonth } from "@/lib/cashbook";
-import { createCashEntry, deleteCashEntry, updateCashEntry } from "@/lib/actions/cashbook";
+import { createCashEntry, deleteCashEntry, reconcileCashEntry, updateCashEntry } from "@/lib/actions/cashbook";
 import type { CashEntry, StoreId } from "@/lib/db/types";
 import { Badge, Button, Card, CardHeader, EmptyRow, Field, Flash, Input, LinkButton, Note, PageHeader, Select, Stat, Table, Td, Th, Tr } from "@/components/ui";
 
@@ -38,6 +41,11 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
   // 勘定科目・摘要のマスター (お客様のご要望 2026-12-01「■2」): 科目を選ぶと摘要の候補が出る
   const master = cashAccountsOf(db.settings);
   const choicesOf = (d: CashDirection, current?: string) => accountOptions(master, db.cashEntries, storeId, d, current);
+  const canFix = canCorrectPayment(user, storeId);
+  const paymentIds = new Set(db.payments.map((p) => p.id));
+  // 売掛金に反映されていない入金 (手で記帳した「売掛金回収」で、請求書の入金になっていない行。お客様のご要望 2026-12-02「■3」)
+  const unlinked = unlinkedCashReceipts(db, storeId);
+  const canBook = canViewCashbook(user, storeId);
 
   return (
     <div>
@@ -84,6 +92,35 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
         <Stat label="月末の残高" value={yen(book.closing)} tone={book.closing < 0 ? "critical" : undefined} />
         <Stat label="今日の残高" value={yen(cashBalance(db.cashEntries, storeId, today))} />
       </div>
+      {unlinked.length > 0 && (
+        <Card id="cash-unlinked" className="mb-4 border-critical/40">
+          <CardHeader title={`売掛金に反映されていない入金 (${unlinked.length} 件 ${yen(unlinked.reduce((a, c) => a + c.amount, 0))})`} description="現金出納帳に「売掛金回収」として手で記帳した入金のうち、請求書の入金になっていないもの (売掛金が残ったままです)。請求書を選んで「消し込む」と、この行が請求書の入金になります (行は増えません)" />
+          <ul className="divide-y divide-line rounded-lg border border-line text-sm">
+            {unlinked.map((c) => {
+              const found = arCandidates(db, storeId, { name: c.counterparty ?? c.description, amount: c.amount });
+              return (
+                <li key={c.id} className="flex flex-wrap items-center gap-2 px-3 py-2" data-testid="cash-unlinked-row">
+                  <span className="text-xs tnum text-ink-2">{fmtDate(c.date)}</span>
+                  <span className="font-mono text-[11px] text-ink-3">{c.number}</span>
+                  <span className="min-w-0 flex-1">{c.counterparty ?? "(相手先なし)"} <span className="text-xs text-ink-3">{c.description}</span></span>
+                  <span className="font-semibold tnum">{yen(c.amount)}</span>
+                  {canBook && (
+                    <form action={reconcileCashEntry.bind(null, c.id)} className="flex w-full flex-wrap items-center gap-1.5 @3xl:w-auto">
+                      <input type="hidden" name="returnTo" value={returnTo} />
+                      <select name="invoiceId" defaultValue={found.length === 1 || found[0]?.amountMatch ? found[0].invoiceId : ""} className="field h-8 w-auto max-w-full py-1 text-xs" aria-label="消し込む請求書">
+                        <option value="">{found.length ? "請求書を選ぶ" : "候補の請求書がありません"}</option>
+                        {found.map((f) => <option key={f.invoiceId} value={f.invoiceId}>{f.customer} 様 {f.number} 残り {yen(f.remaining)}{f.amountMatch ? " (金額が一致)" : ""}</option>)}
+                      </select>
+                      <button type="submit" className="rounded-lg border border-accent/40 px-2 py-1 text-xs font-medium text-accent hover:bg-accent-soft">消し込む</button>
+                      <button type="submit" name="none" value="1" className="rounded-lg border border-line px-2 py-1 text-xs text-ink-2 hover:bg-subtle">請求書なし (以前の売掛金)</button>
+                    </form>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </Card>
+      )}
       {/* 現金の入金予定 (記帳すると入金確定。お客様のご要望 2026-12-02「■2」)・金種表 (2026-11-29「■1」) */}
       <CashExtras db={db} user={user} storeId={storeId} today={today} returnTo={returnTo} />
       <div className="grid grid-cols-1 gap-4 @4xl:grid-cols-3">
@@ -122,6 +159,18 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
                   <Td className="text-xs">
                     <Badge tone={c.source === "manual" ? "neutral" : c.source === "opening" ? "accent" : "info"} dot={false}>{CASH_SOURCE_LABEL[c.source]}</Badge>
                     <div className="text-[11px] text-ink-3">{userName(c.recordedBy)}</div>
+                    {/* 入金から記帳した行の訂正 (お客様のご要望 2026-12-02「■3」: 誤って記帳した・金額や支払方法が違った)。
+                        入金を取り消し、売掛金の消込も戻す (打ち消しの行を入れる)。「現金の入金予定」に戻るので、正しい内容で記帳し直す */}
+                    {c.source === "payment" && c.sourceId && canFix && paymentIds.has(c.sourceId) && (
+                      <details className="mt-1 text-[11px]">
+                        <summary className="cursor-pointer text-accent">訂正 (取り消してやり直す)</summary>
+                        <form action={cancelPayment.bind(null, c.sourceId)} className="mt-1 space-y-1">
+                          <input type="hidden" name="returnTo" value={`${returnTo}#cash-expected`} />
+                          <input name="reason" required maxLength={200} placeholder="理由 (例: 金額の誤り)" className="field h-7 py-0.5 text-[11px]" aria-label="取り消す理由" />
+                          <button type="submit" className="rounded border border-critical/40 px-1.5 py-0.5 text-critical-ink hover:bg-critical-soft">入金を取り消す</button>
+                        </form>
+                      </details>
+                    )}
                     {canEditCashEntry(user, c) && (
                       <div className="mt-1 flex gap-2">
                         {(c.source === "manual" || c.source === "opening") && <Link href={`${returnTo}&edit=${c.id}`} className="text-[11px] text-accent hover:underline">修正</Link>}
@@ -175,6 +224,8 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
               <input type="hidden" name="direction" value="in" />
               <input type="hidden" name="returnTo" value={returnTo} />
               <CashEntryFields direction="in" accounts={choicesOf("in")} today={today} placeholder="例: 本部から小口現金を補充" />
+              {/* 相手先・金額から未入金の請求書の候補 (売掛金の消込。お客様のご要望 2026-12-02「■3」) */}
+              <ArMatchPicker storeId={storeId} />
               <Button type="submit" size="sm">入金を記帳</Button>
             </form>
           </Card>

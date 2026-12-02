@@ -19,6 +19,8 @@ export type PaymentStateKey =
   | "voucher_wait"
   | "voucher_redeemed"
   | "voucher_own"
+  | "premium_wait"
+  | "premium_in"
   | "other";
 
 export const PAYMENT_STATE: Record<PaymentStateKey, { label: string; tone: "neutral" | "info" | "accent" | "warn" | "good" | "critical"; done: boolean }> = {
@@ -31,14 +33,38 @@ export const PAYMENT_STATE: Record<PaymentStateKey, { label: string; tone: "neut
   voucher_wait: { label: "商品券を受領・換金待ち", tone: "warn", done: false },
   voucher_redeemed: { label: "商品券の換金も完了", tone: "good", done: true },
   voucher_own: { label: "自社の商品券を受領 (換金なし)", tone: "good", done: true },
+  premium_wait: { label: "自社の商品券を受領・プレミアム分の入金待ち", tone: "warn", done: false },
+  premium_in: { label: "自社の商品券・プレミアム分の入金も完了", tone: "good", done: true },
   other: { label: "その他の方法で入金", tone: "neutral", done: true },
 };
 
-/** カード・電子決済・自治体などの商品券 = あとで決済会社・発行元からの入金 (換金) を確かめる */
-export const isDeferredPayment = (p: Pick<Payment, "method" | "voucher">): boolean => p.method === "card" || p.method === "paypay" || (p.method === "voucher" && p.voucher?.kind !== "own");
+/** 会計上の金額 (自社の商品券は販売した額。ほかは入金額) */
+export const bookAmountOf = (p: Pick<Payment, "amount" | "method" | "voucher">): number =>
+  p.method === "voucher" && p.voucher?.kind === "own" && typeof p.voucher.bookAmount === "number" && p.voucher.bookAmount >= 0 && p.voucher.bookAmount <= p.amount ? p.voucher.bookAmount : p.amount;
+
+/** 自社の商品券のプレミアム分 (額面 − 販売した額) が後日、銀行口座に入金される額 (お客様のご説明 2026-12-02「■5」)。なければ 0 */
+export const premiumWaitOf = (p: Pick<Payment, "amount" | "method" | "voucher">): number => (p.method === "voucher" && p.voucher?.kind === "own" && p.voucher.premiumWait ? Math.max(0, p.amount - bookAmountOf(p)) : 0);
+
+/**
+ * 未収入金の種類 (お客様からの支払いは済み、お金があとで銀行口座に入るもの。お客様のご要望 2026-12-02「■6」「■7」):
+ * card = カード (決済会社) / paypay = 電子決済 / voucher = 自治体などの商品券 (換金) / premium = 自社の商品券のプレミアム分。なければ undefined
+ */
+export type UncollectedKind = "card" | "paypay" | "voucher" | "premium";
+export const UNCOLLECTED_LABEL: Record<UncollectedKind, string> = { card: "カード", paypay: "電子決済 (PayPay など)", voucher: "商品券 (換金)", premium: "商品券のプレミアム分" };
+export function uncollectedKind(p: Pick<Payment, "amount" | "method" | "voucher">): UncollectedKind | undefined {
+  if (p.method === "card") return "card";
+  if (p.method === "paypay") return "paypay";
+  if (p.method === "voucher") return p.voucher?.kind === "own" ? (premiumWaitOf(p) > 0 ? "premium" : undefined) : "voucher";
+  return undefined;
+}
+/** 未収入金として待つ額 (カード・電子決済・自治体などの商品券は入金額。自社の商品券はプレミアム分だけ) */
+export const uncollectedAmount = (p: Pick<Payment, "amount" | "method" | "voucher">): number => (uncollectedKind(p) === "premium" ? premiumWaitOf(p) : uncollectedKind(p) ? p.amount : 0);
+
+/** カード・電子決済・自治体などの商品券・自社の商品券のプレミアム分 = あとで決済会社・発行元からの入金 (換金) を確かめる */
+export const isDeferredPayment = (p: Pick<Payment, "amount" | "method" | "voucher">): boolean => Boolean(uncollectedKind(p));
 
 /** 決済会社からの入金・商品券の換金を待っている */
-export const awaitsSettlement = (p: Pick<Payment, "method" | "voucher" | "settledOn">): boolean => isDeferredPayment(p) && !p.settledOn;
+export const awaitsSettlement = (p: Pick<Payment, "amount" | "method" | "voucher" | "settledOn">): boolean => isDeferredPayment(p) && !p.settledOn;
 
 /** 現場で受け取り、まだ店舗で確認していない現金 */
 export const awaitsDeposit = (p: Pick<Payment, "method" | "heldBy" | "depositedAt">): boolean => p.method === "cash" && Boolean(p.heldBy) && !p.depositedAt;
@@ -49,14 +75,14 @@ export const awaitsDeposit = (p: Pick<Payment, "method" | "heldBy" | "depositedA
  * 自治体などの商品券の換金・現場で受け取った現金の店舗での確認が済むまでは「カード決済済・入金待ち」などと出す
  * (お客様のご連絡 2026-12-01「■2」: カード払いの案件が入金管理の画面で「入金済み」と出ていた)。待っている入金がなければ undefined
  */
-export function receiptWait(payments: Pick<Payment, "method" | "voucher" | "settledOn" | "heldBy" | "depositedAt">[]): { label: string; tone: "warn" } | undefined {
+export function receiptWait(payments: Pick<Payment, "amount" | "method" | "voucher" | "settledOn" | "heldBy" | "depositedAt">[]): { label: string; tone: "warn" } | undefined {
   const p = payments.find((x) => awaitsSettlement(x) || awaitsDeposit(x));
   if (!p) return undefined;
-  const label = p.method === "card" ? "カード決済済・入金待ち" : p.method === "paypay" ? "電子決済済・入金待ち" : p.method === "voucher" ? "商品券受領・換金待ち" : "現金受領・店舗確認待ち";
+  const label = p.method === "card" ? "カード決済済・入金待ち" : p.method === "paypay" ? "電子決済済・入金待ち" : p.method === "voucher" ? (p.voucher?.kind === "own" ? "商品券受領・プレミアム分の入金待ち" : "商品券受領・換金待ち") : "現金受領・店舗確認待ち";
   return { label, tone: "warn" };
 }
 
-export function paymentState(p: Pick<Payment, "method" | "voucher" | "settledOn" | "heldBy" | "depositedAt">): PaymentStateKey {
+export function paymentState(p: Pick<Payment, "amount" | "method" | "voucher" | "settledOn" | "heldBy" | "depositedAt">): PaymentStateKey {
   switch (p.method) {
     case "cash":
       return awaitsDeposit(p) ? "cash_held" : "cash_in";
@@ -66,15 +92,12 @@ export function paymentState(p: Pick<Payment, "method" | "voucher" | "settledOn"
     case "paypay":
       return p.settledOn ? "settled" : "settle_wait";
     case "voucher":
-      return p.voucher?.kind === "own" ? "voucher_own" : p.settledOn ? "voucher_redeemed" : "voucher_wait";
+      if (p.voucher?.kind === "own") return premiumWaitOf(p) > 0 ? (p.settledOn ? "premium_in" : "premium_wait") : "voucher_own";
+      return p.settledOn ? "voucher_redeemed" : "voucher_wait";
     default:
       return "other";
   }
 }
-
-/** 会計上の金額 (自社の商品券は販売した額。ほかは入金額) */
-export const bookAmountOf = (p: Pick<Payment, "amount" | "method" | "voucher">): number =>
-  p.method === "voucher" && p.voucher?.kind === "own" && typeof p.voucher.bookAmount === "number" && p.voucher.bookAmount >= 0 && p.voucher.bookAmount <= p.amount ? p.voucher.bookAmount : p.amount;
 
 /**
  * 前受金: 売上計上日 (施工完了日) より前の入金 (まだ売上計上していない案件への入金を含む)。

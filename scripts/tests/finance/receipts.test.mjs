@@ -253,7 +253,7 @@ const DD = await imp("lib/day-docs.ts");
   const far = await act(u("u_rc_staff"), () => PA.postCashReceipts(form({ invoiceId: inv.id, [`amount:${inv.id}`]: "50000", date: "2099-01-01" })));
   ok(/先の日付/.test(far.err ?? ""), "先の日付では記帳できない");
   const over = await act(u("u_rc_staff"), () => PA.postCashReceipts(form({ invoiceId: inv.id, [`amount:${inv.id}`]: "60000", date: today })));
-  ok(/残高/.test(over.err ?? ""), "請求の残りを超える額は記帳できない");
+  ok(/請求の残り/.test(over.err ?? ""), "請求の残りを超える額は記帳できない");
   const posted = await act(u("u_rc_staff"), () => PA.postCashReceipts(form({ invoiceId: inv.id, [`amount:${inv.id}`]: "50,000", date: today })));
   ok(/入金を確定/.test(posted.msg ?? ""), `現金出納帳に記帳して入金を確定 (${posted.msg ?? posted.err})`);
   inv2 = db().invoices.find((i) => i.id === inv.id);

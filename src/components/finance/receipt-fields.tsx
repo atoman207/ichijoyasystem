@@ -1,5 +1,6 @@
 "use client";
 
+import { VoucherOwnOptions } from "./VoucherOwnOptions";
 import { useState } from "react";
 import clsx from "clsx";
 import { Plus, TriangleAlert, X } from "lucide-react";
@@ -178,7 +179,10 @@ export function RecordExtras({ parts, cash = true, voucher = true }: { parts: Re
           </label>
         </div>
         {voucherKind === "own" ? (
-          <input name="voucherBook" inputMode="numeric" placeholder="会計上の金額 (販売した額。例: 100000。空欄 = 額面)" className="field" aria-label="商品券の会計上の金額" />
+          <>
+            <input name="voucherBook" inputMode="numeric" placeholder="会計上の金額 (販売した額。例: 100000。空欄 = 額面)" className="field" aria-label="商品券の会計上の金額" />
+            <VoucherOwnOptions compact />
+          </>
         ) : (
           <input name="voucherIssuer" maxLength={60} placeholder="商品券の名前・発行元 (例: 〇〇市プレミアム商品券)" className="field" aria-label="商品券の発行元" />
         )}

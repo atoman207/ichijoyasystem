@@ -1,5 +1,6 @@
 import type { CashEntry, Database, Invoice, PurchasePayMethod, StoreId } from "@/lib/db/types";
-import { bookAmountOf } from "@/lib/payment-status";
+import { bookAmountOf, premiumWaitOf } from "@/lib/payment-status";
+import { settlementsOf } from "@/lib/settlements";
 import { CASH_IN_ACCOUNTS, CASH_OUT_ACCOUNTS, EXPENSE_ACCOUNTS, EXPENSE_METHOD_LABEL, PAYMENT_METHOD_LABEL, PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
 import { encodeShiftJis } from "@/lib/sjis";
 import { awaitsCompletion, invoiceOrderIds, isRecognizedSale, liveInvoicesOfOrder, orderTaxIndex } from "@/lib/billing";
@@ -39,6 +40,8 @@ export interface AccountingSettings {
   voucherPremium: string;
   /** 自治体などの商品券 (換金するまでの未収) */
   voucherReceivable: string;
+  /** 決済会社の支払手数料 (カード・電子決済の振込の 対象額 − 実際の銀行入金額) */
+  settleFee: string;
   sales: string;
   payable: string;
   accrued: string;
@@ -64,6 +67,7 @@ export const DEFAULT_ACCOUNTING: AccountingSettings = {
   voucherOwn: "前受金",
   voucherPremium: "売上値引高",
   voucherReceivable: "未収入金",
+  settleFee: "支払手数料",
   sales: "売上高",
   payable: "買掛金",
   accrued: "未払金",
@@ -85,7 +89,8 @@ export const ACCOUNTING_LABEL: Record<Exclude<keyof AccountingSettings, "storeAs
   advance: "前受金 (施工完了 = 売上計上の前の入金)",
   voucherOwn: "自社の商品券 (販売したときの科目)",
   voucherPremium: "自社の商品券のプレミアム分 (額面と販売額の差)",
-  voucherReceivable: "自治体などの商品券の未換金",
+  voucherReceivable: "自治体などの商品券の未換金・自社の商品券のプレミアム分の入金待ち",
+  settleFee: "決済会社の支払手数料 (カード・電子決済の振込の差額)",
   sales: "売上",
   payable: "買掛金",
   accrued: "未払金 (経費の立替・カード)",
@@ -249,7 +254,10 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
         // 自社の商品券: 販売した額 (会計上の金額) は販売したときの科目と相殺し、額面との差 (プレミアム分) は別の科目
         const book = bookAmountOf(p);
         if (book > 0) rows.push({ date: p.date, kind: "receipt", ref: inv.number, partner: name, memo, debit: side(s.voucherOwn, s.taxNone, book, inv.storeId), credit: side(cr, s.taxNone, book, inv.storeId) });
-        if (p.amount - book > 0) rows.push({ date: p.date, kind: "receipt", ref: inv.number, partner: name, memo: `${memo} プレミアム分`, debit: side(s.voucherPremium, s.taxNone, p.amount - book, inv.storeId), credit: side(cr, s.taxNone, p.amount - book, inv.storeId) });
+        // その場で販売した商品券: 受け取った現金 (販売した額) を 現金 / 商品券の科目 で受ける (現金出納帳の「商品券」の入金と同じ。お客様のご説明 2026-12-02「■5」)
+        if (p.voucher?.soldCash && book > 0) rows.push({ date: p.date, kind: "receipt", ref: inv.number, partner: name, memo: `${inv.number} ${name} 様 商品券の販売 (現金)`, debit: side(s.cash, s.taxNone, book, inv.storeId), credit: side(s.voucherOwn, s.taxNone, book, inv.storeId) });
+        // プレミアム分: 後日、銀行口座に入金されるものは未収入金 (入金待ち)。ほかはプレミアム分の科目
+        if (p.amount - book > 0) rows.push({ date: p.date, kind: "receipt", ref: inv.number, partner: name, memo: `${memo} プレミアム分${premiumWaitOf(p) > 0 ? " (入金待ち)" : ""}`, debit: side(premiumWaitOf(p) > 0 ? s.voucherReceivable : s.voucherPremium, s.taxNone, p.amount - book, inv.storeId), credit: side(cr, s.taxNone, p.amount - book, inv.storeId) });
       } else {
         const dr = p.method === "cash" ? s.cash : card ? s.cardReceivable : extVoucher ? s.voucherReceivable : p.method === "transfer" ? s.bank : s.suspenseIn;
         rows.push({ date: p.date, kind: "receipt", ref: inv.number, partner: name, memo, debit: side(dr, s.taxNone, p.amount, inv.storeId), credit: side(cr, s.taxNone, p.amount, inv.storeId) });
@@ -258,9 +266,24 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
     if (want("settle") && (card || extVoucher) && inRange(p.settledOn, q)) {
       rows.push({ date: p.settledOn!, kind: "settle", ref: inv.number, partner: name, memo: extVoucher ? `${inv.number} 商品券の換金${p.voucher?.issuer ? ` (${p.voucher.issuer})` : ""}` : `${inv.number} ${PAYMENT_METHOD_LABEL[p.method]} の入金 (決済会社から)`, debit: side(s.bank, s.taxNone, p.amount, inv.storeId), credit: side(extVoucher ? s.voucherReceivable : s.cardReceivable, s.taxNone, p.amount, inv.storeId) });
     }
+    // 自社の商品券のプレミアム分の入金 (後日、銀行口座へ。お客様のご説明 2026-12-02「■5」)
+    if (want("settle") && ownVoucher && premiumWaitOf(p) > 0 && inRange(p.settledOn, q)) {
+      rows.push({ date: p.settledOn!, kind: "settle", ref: inv.number, partner: name, memo: `${inv.number} 商品券のプレミアム分の入金`, debit: side(s.bank, s.taxNone, premiumWaitOf(p), inv.storeId), credit: side(s.voucherReceivable, s.taxNone, premiumWaitOf(p), inv.storeId) });
+    }
     // 前受金の充当 (振替): 売上計上日に 前受金 → 売掛金
     if (want("transfer") && advance && saleDate && inRange(saleDate, q)) {
       rows.push({ date: saleDate, kind: "transfer", ref: inv.number, partner: name, memo: `${inv.number} ${name} 様 前受金 (${p.date} 入金) を売上に充当`, debit: side(s.advance, s.taxNone, p.amount, inv.storeId), credit: side(s.receivable, s.taxNone, p.amount, inv.storeId) });
+    }
+  }
+  // 決済会社の支払手数料など (まとめて消し込んだ振込の 対象額 − 実際の銀行入金額。お客様のご要望 2026-12-02「■6」):
+  // 入金ごとの行は対象額で 普通預金 / 未収入金、ここで 支払手数料 / 普通預金 を 1 行 (通帳の入金額 = 対象額 − 手数料 になる)
+  if (want("settle")) {
+    for (const b of settlementsOf(db.settings)) {
+      if (!(b.fee > 0) || !inRange(b.date, q)) continue;
+      const storeId = b.storeIds.length === 1 ? b.storeIds[0] : undefined;
+      if (q.storeId && storeId !== q.storeId) continue;
+      const d = storeId ?? b.storeIds[0] ?? "hq";
+      rows.push({ date: b.date, kind: "settle", ref: b.id, memo: `決済会社などからの入金の手数料 (対象 ${b.gross.toLocaleString("ja-JP")} 円・入金 ${(b.deposit ?? b.gross).toLocaleString("ja-JP")} 円)`, debit: { ...side(s.settleFee, s.taxNone, b.fee, d), ...(storeId ? {} : { dept: undefined }) }, credit: { ...side(s.bank, s.taxNone, b.fee, d), ...(storeId ? {} : { dept: undefined }) } });
     }
   }
   for (const e of db.expenses) {

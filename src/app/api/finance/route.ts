@@ -7,6 +7,7 @@ import { encodeShiftJis } from "@/lib/sjis";
 import { AGING_BUCKETS, AP_METHOD_LABEL, apMethodFilter, payablesAsOf, receivablesAsOf } from "@/lib/ar-ap";
 import { PURCHASE_PAY_METHOD_LABEL, PURCHASE_STATUS } from "@/lib/constants";
 import type { StoreId } from "@/lib/db/types";
+import { arMonthly, arMonthlyCsv } from "@/lib/ar-monthly";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,6 +15,7 @@ export const maxDuration = 60;
 
 const KIND_LABEL: Record<string, string> = {
   ar: "売掛一覧",
+  ar_monthly: "売掛金・未収入金の月次の表",
   ar_lines: "売掛明細",
   ap: "買掛一覧",
   ap_lines: "買掛明細",
@@ -36,7 +38,10 @@ export async function GET(req: Request) {
   if (!KIND_LABEL[kind]) return NextResponse.json({ error: "unknown kind" }, { status: 400 });
   const ar = kind.startsWith("ar");
   if (ar ? !canViewReceivables(user) : !canViewPayables(user)) return NextResponse.json({ error: "forbidden" }, { status: 403 });
-  const asOfRaw = p.get("asOf");
+  // 月次の表 (kind = ar_monthly) は month = YYYY-MM (基準日 = 月末)
+  const monthRaw = p.get("month") ?? "";
+  const monthOk = kind === "ar_monthly" && /^\d{4}-\d{2}$/.test(monthRaw);
+  const asOfRaw = monthOk ? `${monthRaw}-28` : p.get("asOf");
   if (!isDate(asOfRaw)) return NextResponse.json({ error: "asOf (YYYY-MM-DD) is required" }, { status: 400 });
   const asOf = asOfRaw;
   const db = await syncDb();
@@ -63,6 +68,11 @@ export async function GET(req: Request) {
 
   if (ar) {
     const inScope = (id: StoreId) => canAccessStore(user, id) && (!store || id === store);
+    if (kind === "ar_monthly") {
+      if (!monthOk) return NextResponse.json({ error: "month (YYYY-MM) is required" }, { status: 400 });
+      const names = new Map(db.customers.map((c) => [c.id, c.name]));
+      return file(arMonthlyCsv(arMonthly(db, monthRaw, inScope), (id) => names.get(id) ?? ""), `売掛金・未収入金の月次_${monthRaw.replace("-", "")}${store ? `_${store}` : ""}.csv`);
+    }
     const { customers } = receivablesAsOf(db, asOf, inScope);
     if (kind === "ar") {
       const rows: (string | number)[][] = [["基準日", "得意先コード", "得意先名", "区分", "まとめ請求", "店舗", "売掛残高", "うち請求済み", "うち未請求", "うち支払期限超過", ...AGING_BUCKETS.map((b) => `売上計上日から${b.label}`), "最も古い売上計上日", "件数"]];

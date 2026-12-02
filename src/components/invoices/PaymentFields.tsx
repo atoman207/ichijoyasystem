@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { PaymentMethod } from "@/lib/db/types";
 import { PAYMENT_METHOD_LABEL } from "@/lib/constants";
+import { VoucherOwnOptions } from "@/components/finance/VoucherOwnOptions";
 
 /**
  * 入金の登録の「方法」と、方法ごとの追加の欄 (お客様のご要望 2026-11-29「■1」「■3」)
@@ -45,6 +46,7 @@ export function VoucherFields({ kind, setKind }: { kind: "own" | "external"; set
           自治体などの商品券 (発行元に換金する)
         </label>
       </div>
+      {kind === "own" && <VoucherOwnOptions />}
       {kind === "own" ? (
         <label className="mt-2 block">
           <span className="text-[11px] text-ink-3">会計上の金額 (お客様に販売した額。例: 額面 12 万円を 10 万円で販売 → 100000。空欄 = 額面と同じ)</span>

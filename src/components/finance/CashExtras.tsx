@@ -4,7 +4,8 @@ import { Card, CardHeader, buttonClass } from "@/components/ui";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { canConfirmCashDeposit } from "@/lib/auth/permissions";
 import { awaitsDeposit } from "@/lib/payment-status";
-import { confirmCashDeposits, postCashReceipts } from "@/lib/actions/payments";
+import { confirmCashDeposits } from "@/lib/actions/payments";
+import { CashExpectedForm } from "./CashExpectedForm";
 import { expectedCash } from "@/lib/cash-expected";
 import { bookStartOf, cashBalance, inBook, signed } from "@/lib/cashbook";
 import { cashCountsOf, countVerdict, latestCount } from "@/lib/cash-count";
@@ -87,57 +88,21 @@ export function CashExtras({ db, user, storeId, today, returnTo }: { db: Databas
         {expected.length === 0 ? (
           <p className="text-sm text-ink-3">入金予定の現金はありません。</p>
         ) : (
-          <form action={postCashReceipts} className="space-y-2" data-testid="cash-expected-form">
-            <input type="hidden" name="returnTo" value={`${returnTo}#cash-expected`} />
-            <ul className="divide-y divide-line rounded-lg border border-line text-sm">
-              {expected.map((e) => {
-                const customer = db.customers.find((c) => c.id === e.customerId)?.name ?? "";
-                return (
-                  <li key={e.invoiceId} className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2" data-testid="cash-expected-row">
-                    {canConfirm && <input type="checkbox" name="invoiceId" value={e.invoiceId} aria-label={`${e.number} の現金を記帳する`} />}
-                    <div className="min-w-0 flex-1">
-                      <Link href={`/invoices/${e.invoiceId}`} className="font-medium text-ink hover:underline">
-                        {customer} 様 <span className="text-xs font-normal text-ink-3">{e.number}</span>
-                      </Link>
-                      <div className="text-[11px] text-ink-3">
-                        {e.basis === "receipt" ? (
-                          <span className="text-warn-ink">
-                            領収書を発行済み ({e.receipts.map((r) => `${r.number} ${fmtDate(r.issueDate)}・${name(r.createdBy)}`).join(" / ")})
-                          </span>
-                        ) : (
-                          <span>現金払いの予定 (領収書はまだ)</span>
-                        )}
-                        {e.remaining !== e.amount && ` · 請求の残り ${yen(e.remaining)}`}
-                      </div>
-                    </div>
-                    {canConfirm ? (
-                      <label className="flex items-center gap-1 text-xs text-ink-3">
-                        受け取った額
-                        <input name={`amount:${e.invoiceId}`} inputMode="numeric" defaultValue={e.amount} className="field w-28 text-right tnum" aria-label={`${e.number} の受け取った額`} />
-                      </label>
-                    ) : (
-                      <span className="font-semibold tnum">{yen(e.amount)}</span>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-            {canConfirm && (
-              <div className="flex flex-wrap items-end gap-2">
-                <label className="block">
-                  <span className="label">記帳の日 (現金を受け取った日)</span>
-                  <input type="date" name="date" defaultValue={today} max={today} className="field w-auto" />
-                </label>
-                <PendingButton type="submit" className={buttonClass("primary", "sm")}>
-                  選んだ現金を記帳して入金を確定
-                </PendingButton>
-              </div>
-            )}
-            <p className="text-[11px] leading-relaxed text-ink-3">
-              受け取った分だけ選びます (後日集金・集金できなかった分はそのまま残ります)。一部だけ受け取ったときは額を直してください。カード・振込などに変わったときは、請求書の画面の「入金を登録」でその方法を登録すると、この一覧から消えます
-              (領収書を発行済みなら、領収書の内訳も直してください)。
-            </p>
-          </form>
+          <CashExpectedForm
+            today={today}
+            returnTo={`${returnTo}#cash-expected`}
+            canPost={canConfirm}
+            rows={expected.map((e) => ({
+              invoiceId: e.invoiceId,
+              number: e.number,
+              customer: db.customers.find((c) => c.id === e.customerId)?.name ?? "",
+              basis: e.basis,
+              basisText: e.basis === "receipt" ? `領収書を発行済み (${e.receipts.map((r) => `${r.number} ${fmtDate(r.issueDate)}・${name(r.createdBy)}`).join(" / ")})` : "現金払いの予定 (領収書はまだ)",
+              amount: e.amount,
+              remaining: e.remaining,
+              others: e.others,
+            }))}
+          />
         )}
       </Card>
 

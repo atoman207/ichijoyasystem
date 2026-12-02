@@ -1,6 +1,6 @@
-import type { Database, Invoice, Order, StoreId } from "@/lib/db/types";
+import type { Database, Invoice, Order, PaymentMethod, StoreId } from "@/lib/db/types";
 import { invoiceOrderIds } from "@/lib/billing";
-import { activeReceipts, pendingReceiptCash } from "@/lib/receipts";
+import { activeReceipts, pendingReceiptCash, unrecordedByMethod } from "@/lib/receipts";
 import { paymentMethodsOf } from "@/lib/site-info";
 
 /**
@@ -28,6 +28,8 @@ export interface ExpectedCash {
   remaining: number;
   /** 領収書 (現金の内訳のあるもの) */
   receipts: { id: string; number: string; issueDate: string; cash: number; createdBy: string }[];
+  /** 領収書に書いた現金以外の内訳で、まだ入金に記録していない分 (記帳の画面の「ほかの支払方法」の初期値。お客様のご要望 2026-12-02「■4」) */
+  others: { method: PaymentMethod; amount: number }[];
   /** 並べる日 (領収日 → 請求書の発行日) */
   date: string;
 }
@@ -45,8 +47,18 @@ export function expectedCashOf(db: Pick<Database, "receipts" | "payments" | "ord
   if (inv.status === "void" || inv.status === "draft") return undefined;
   const remaining = inv.total - inv.paidAmount;
   if (remaining <= 0) return undefined;
-  const base = { invoiceId: inv.id, number: inv.number, storeId: inv.storeId, customerId: inv.customerId, orderId: inv.orderId, remaining };
   const pending = pendingReceiptCash(db, inv);
+  // 領収書の現金以外の内訳でまだ記録していない分 (現金と合わせて請求の残りまで)
+  let room = remaining - pending;
+  const others: ExpectedCash["others"] = [];
+  for (const [method, v] of unrecordedByMethod(db, inv.id)) {
+    if (method === "cash") continue;
+    const amount = Math.min(v, room);
+    if (amount <= 0) continue;
+    others.push({ method, amount });
+    room -= amount;
+  }
+  const base = { invoiceId: inv.id, number: inv.number, storeId: inv.storeId, customerId: inv.customerId, orderId: inv.orderId, remaining, others };
   if (pending > 0) {
     const receipts = activeReceipts(db, inv.id)
       .map((r) => ({ id: r.id, number: r.number, issueDate: r.issueDate, cash: r.parts.filter((p) => p.method === "cash").reduce((a, p) => a + p.amount, 0), createdBy: r.createdBy }))

@@ -9,7 +9,8 @@ import { buttonClass } from "@/components/ui";
 /**
  * 決済会社からの入金・商品券の換金のまとめての消込 (お客様のご要望 2026-11-29「■1 入金状況・消込処理」)
  * 決済会社 (カード・電子決済) は複数の案件分をまとめて振り込むので、通帳の 1 回の入金に含まれる案件を選んで一度に消し込む。
- * 手数料は案件ごとに登録しない (通帳の入金単位でまとめて仕訳する) ため、選んだ合計と通帳の入金の差は「手数料など」として表示とメモだけ
+ * 手数料は案件ごとに登録しない。選んだ合計 (入金の対象額) と実際に通帳に入った金額の差 = 支払手数料などとして、1 回の振込の記録に残す
+ * (src/lib/settlements.ts。お客様のご要望 2026-12-02「■6」: 対象額・手数料・実際の銀行入金額が分かること)
  */
 export interface SettleRow {
   id: string;
@@ -18,18 +19,19 @@ export interface SettleRow {
   invoiceNumber: string;
   customer: string;
   store: string;
-  method: "card" | "paypay" | "voucher";
+  method: "card" | "paypay" | "voucher" | "premium";
   methodLabel: string;
   amount: number;
   canSettle: boolean;
 }
 
 const yen = (n: number) => `¥${Math.round(n).toLocaleString("ja-JP")}`;
-const GROUPS: { id: "all" | "card" | "paypay" | "voucher"; label: string }[] = [
+const GROUPS: { id: "all" | "card" | "paypay" | "voucher" | "premium"; label: string }[] = [
   { id: "all", label: "すべて" },
   { id: "card", label: "クレジットカード" },
   { id: "paypay", label: "電子決済 (PayPay など)" },
   { id: "voucher", label: "商品券 (換金待ち)" },
+  { id: "premium", label: "商品券のプレミアム分" },
 ];
 
 export function SettleBulk({ rows, today, returnTo }: { rows: SettleRow[]; today: string; returnTo: string }) {
@@ -112,10 +114,18 @@ export function SettleBulk({ rows, today, returnTo }: { rows: SettleRow[]; today
           <input type="date" name="settledOn" defaultValue={today} className="field w-auto" />
         </label>
         <label className="block">
-          <span className="label">通帳に入った金額 (任意)</span>
-          <input name="deposit" inputMode="numeric" value={deposit} onChange={(e) => setDeposit(e.target.value)} placeholder="例: 123456" className="field w-36 text-right tnum" />
+          <span className="label">実際に通帳に入った金額</span>
+          <input name="deposit" inputMode="numeric" value={deposit} onChange={(e) => setDeposit(e.target.value)} placeholder="例: 600000" className="field w-36 text-right tnum" />
         </label>
-        {fee !== undefined && <div className={`text-xs ${fee === 0 ? "text-good-ink" : "text-warn-ink"}`}>{fee === 0 ? "選んだ合計と一致" : `差額 ${yen(fee)} (手数料など。通帳でまとめて仕訳します)`}</div>}
+        <label className="block">
+          <span className="label">メモ (任意)</span>
+          <input name="memo" maxLength={200} placeholder="例: 11 月後半分の支払明細" className="field w-56" />
+        </label>
+        {fee !== undefined && (
+          <div className={`text-xs ${fee === 0 ? "text-good-ink" : fee < 0 ? "font-medium text-critical-ink" : "text-warn-ink"}`} data-testid="settle-fee">
+            {fee === 0 ? "入金の対象額と一致 (手数料なし)" : fee < 0 ? `通帳の金額が選んだ合計より ${yen(-fee)} 多くなっています (選び忘れた入金がないか確かめてください)` : `入金の対象額 ${yen(sum)} − 銀行入金額 ${yen(dep)} = 支払手数料など ${yen(fee)} (記録に残し、月次の表・会計データに出します)`}
+          </div>
+        )}
         <PendingButton type="submit" disabled={!sel.length} className={buttonClass("primary", "md")}>
           選んだ入金をまとめて消し込む
         </PendingButton>

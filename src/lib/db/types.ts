@@ -788,6 +788,13 @@ export interface PaymentVoucher {
   bookAmount?: number;
   /** 商品券の名前・発行元 (例: 〇〇市プレミアム商品券) */
   issuer?: string;
+  /**
+   * その場で販売して現金で受け取った自社の商品券 (お客様のご説明 2026-12-02「■5」: 5 万円で 6 万円分を販売し、その場で使用)。
+   * 販売した額 (bookAmount) を現金出納帳に「商品券」の入金として記帳する (入金の記録 1 件につき 1 行)
+   */
+  soldCash?: boolean;
+  /** プレミアム分 (額面 − 販売した額) は後日、銀行口座に入金される (入金待ち = 未収入金。入金を確認した日 = Payment.settledOn) */
+  premiumWait?: boolean;
 }
 
 export interface Payment {
@@ -799,6 +806,8 @@ export interface Payment {
   memo?: string;
   /** カード・電子決済の入金 (決済会社からの振込) を確認した日・自治体などの商品券を換金した日。未設定は「決済入金待ち」「換金待ち」 */
   settledOn?: string;
+  /** まとめて消し込んだ入金の記録 (src/lib/settlements.ts の SettlementBatch.id。入金の対象額・手数料・通帳の入金額) */
+  settleId?: string;
   /** 決済会社からの入金の消込のメモ (まとめて消し込んだ入金の日・金額。手数料は通帳でまとめて仕訳するので案件には付けない) */
   settleNote?: string;
   /** 商品券の内容 (method = voucher) */

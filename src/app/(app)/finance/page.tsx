@@ -3,8 +3,11 @@ import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canSettlePayments, canPay, canRegisterPurchase, canViewExpense, canViewPayables, canViewPurchase, canViewReceivables, scopeByStore } from "@/lib/auth/permissions";
 import { ReceivablesTab } from "./tab-ar";
+import { MonthlyTab } from "./tab-monthly";
 import { SettleBulk } from "@/components/finance/SettleBulk";
-import { awaitsSettlement } from "@/lib/payment-status";
+import { UNCOLLECTED_LABEL, awaitsSettlement, uncollectedAmount, uncollectedKind, type UncollectedKind } from "@/lib/payment-status";
+import { batchDeposit, settlementsOf, uncollectedAsOf } from "@/lib/settlements";
+import { cancelSettlement } from "@/lib/actions/payments";
 import { PayablesTab } from "./tab-ap";
 import { customerName, supplierName, userName } from "@/lib/db/queries";
 import { addDays, fmtDate, toDateKey, yen } from "@/lib/format";
@@ -24,7 +27,7 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
   // 売掛一覧・買掛一覧 (基準日の残高。税理士事務所へ渡す一覧と CSV。src/lib/ar-ap.ts)
   const showAr = canViewReceivables(user);
   const showAp = canViewPayables(user);
-  const tab = sp.tab === "payables" && showPayables ? "payables" : sp.tab === "settlement" ? "settlement" : sp.tab === "ar" && showAr ? "ar" : sp.tab === "ap" && showAp ? "ap" : "receivables";
+  const tab = sp.tab === "payables" && showPayables ? "payables" : sp.tab === "settlement" ? "settlement" : sp.tab === "ar" && showAr ? "ar" : sp.tab === "monthly" && showAr ? "monthly" : sp.tab === "ap" && showAp ? "ap" : "receivables";
 
   // 未入金
   const unpaid = scopeByStore(user, db.invoices)
@@ -39,6 +42,10 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
     .map((p) => ({ p, inv: db.invoices.find((i) => i.id === p.invoiceId) }))
     .filter((r): r is { p: typeof r.p; inv: NonNullable<typeof r.inv> } => Boolean(r.inv) && scopeByStore(user, [r.inv!]).length > 0)
     .sort((a, b) => a.p.date.localeCompare(b.p.date));
+  // 未収入金の残高 (種類ごと) と、銀行への入金の記録 (お客様のご要望 2026-12-02「■6」)
+  const inMyStores = (id: string) => scopeByStore(user, [{ storeId: id }]).length > 0;
+  const uncollected = uncollectedAsOf(db, today, inMyStores);
+  const batches = settlementsOf(db.settings).filter((b) => b.storeIds.some(inMyStores)).sort((a, b) => b.date.localeCompare(a.date) || b.at.localeCompare(a.at)).slice(0, 30);
   // 支払待ち
   const purchases = db.purchases.filter((p) => canViewPurchase(user, p) && isOpenPurchase(p) && p.status !== "disputed").sort((a, b) => payDateOf(a).localeCompare(payDateOf(b)));
   const expenses = scopeByStore(user, db.expenses).filter((e) => e.status === "approved" && canViewExpense(user, e)).sort((a, b) => a.date.localeCompare(b.date));
@@ -66,11 +73,13 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
           { href: `${base}?tab=settlement`, label: "決済会社・商品券の入金待ち (消込)", count: settlements.length },
           ...(showPayables ? [{ href: `${base}?tab=payables`, label: "支払待ち・支払依頼中", count: purchases.length + expenses.length }] : []),
           ...(showAr ? [{ href: `${base}?tab=ar`, label: "売掛一覧 (基準日)" }] : []),
+          ...(showAr ? [{ href: `${base}?tab=monthly`, label: "月次の売掛・未収入金" }] : []),
           ...(showAp ? [{ href: `${base}?tab=ap`, label: "買掛一覧 (基準日)" }] : []),
         ]}
       />
 
       {tab === "ar" && <ReceivablesTab db={db} user={user} sp={sp} />}
+      {tab === "monthly" && <MonthlyTab db={db} user={user} sp={sp} />}
       {tab === "ap" && <PayablesTab db={db} user={user} sp={sp} />}
 
       {tab === "receivables" && (
@@ -110,7 +119,13 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
 
       {tab === "settlement" && (
         <>
-          <p className="mb-3 text-xs text-ink-2">決済会社 (カード・電子決済) からの入金と、自治体などの商品券の換金を、通帳の 1 回の入金ごとにまとめて消し込みます。手数料は案件ごとに登録しません (選んだ合計と通帳の入金の差は手数料などとして表示し、通帳でまとめて仕訳します)。</p>
+          <p className="mb-3 text-xs text-ink-2">お客様の支払いは済み、あとで銀行口座に入金されるもの (未収入金) です。決済会社 (カード・電子決済) からの振込・商品券の換金・商品券のプレミアム分の入金を、通帳の 1 回の入金ごとにまとめて消し込みます。支払明細の対象の入金を選び、実際に通帳に入った金額を入れると、差額を支払手数料などとして記録します。消し込むまでは「入金待ち」のままで、入金済みにはなりません。</p>
+          <div className="mb-4 grid grid-cols-2 gap-3 @3xl:grid-cols-5" data-testid="uncollected-stats">
+            <Stat label="未収入金の残高" value={yen(uncollected.total)} sub={`${uncollected.items.length} 件`} />
+            {(Object.keys(UNCOLLECTED_LABEL) as UncollectedKind[]).map((k) => (
+              <Stat key={k} label={UNCOLLECTED_LABEL[k]} value={yen(uncollected.byKind[k].amount)} sub={`${uncollected.byKind[k].count} 件`} />
+            ))}
+          </div>
           <SettleBulk
             today={today}
             returnTo={`${base}?tab=settlement`}
@@ -121,12 +136,50 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
               invoiceNumber: inv.number,
               customer: customerName(inv.customerId),
               store: storeMap.get(inv.storeId)?.shortName ?? inv.storeId,
-              method: p.method === "voucher" ? "voucher" : p.method === "paypay" ? "paypay" : "card",
-              methodLabel: p.method === "voucher" ? `商品券${p.voucher?.issuer ? ` (${p.voucher.issuer})` : ""}` : PAYMENT_METHOD_LABEL[p.method],
-              amount: p.amount,
+              method: uncollectedKind(p) ?? "card",
+              methodLabel: uncollectedKind(p) === "premium" ? "商品券のプレミアム分" : p.method === "voucher" ? `商品券${p.voucher?.issuer ? ` (${p.voucher.issuer})` : ""}` : PAYMENT_METHOD_LABEL[p.method],
+              amount: uncollectedAmount(p),
               canSettle: canSettlePayments(user, inv.storeId),
             }))}
           />
+          <h2 className="mb-2 mt-6 text-sm font-semibold text-ink">銀行への入金の記録 (最近 30 件)</h2>
+          <Table minWidth="min-w-[760px]">
+            <thead>
+              <tr>
+                <Th>通帳に入った日</Th>
+                <Th>種類</Th>
+                <Th align="right">入金の対象額</Th>
+                <Th align="right">支払手数料など</Th>
+                <Th align="right">実際の銀行入金額</Th>
+                <Th>記録</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {batches.length === 0 && <EmptyRow colSpan={6}>まだ消込の記録はありません</EmptyRow>}
+              {batches.map((b) => (
+                <Tr key={b.id}>
+                  <Td className="text-xs tnum">{fmtDate(b.date)}</Td>
+                  <Td className="text-xs">{b.kinds.map((k) => UNCOLLECTED_LABEL[k]).join("・")} ({b.paymentIds.length} 件){b.note ? <div className="text-ink-3">{b.note}</div> : null}</Td>
+                  <Td align="right">{yen(b.gross)}</Td>
+                  <Td align="right" className={b.fee > 0 ? "text-warn-ink" : "text-ink-3"}>{b.deposit === undefined ? "記録なし" : yen(b.fee)}</Td>
+                  <Td align="right" className="font-medium">{yen(batchDeposit(b))}</Td>
+                  <Td className="text-xs">
+                    {userName(b.by)}
+                    {b.storeIds.every((id) => canSettlePayments(user, id)) && (
+                      <details className="mt-0.5">
+                        <summary className="cursor-pointer text-critical-ink">取り消す (入金待ちに戻す)</summary>
+                        <form action={cancelSettlement.bind(null, b.id)} className="mt-1 flex flex-wrap items-center gap-1">
+                          <input type="hidden" name="returnTo" value={`${base}?tab=settlement`} />
+                          <input name="reason" required maxLength={200} placeholder="理由 (例: 金額の誤り)" className="field h-7 w-40 py-0.5 text-[11px]" aria-label="取り消す理由" />
+                          <button type="submit" className="rounded border border-critical/40 px-1.5 py-0.5 text-critical-ink hover:bg-critical-soft">取り消す</button>
+                        </form>
+                      </details>
+                    )}
+                  </Td>
+                </Tr>
+              ))}
+            </tbody>
+          </Table>
         </>
       )}
 

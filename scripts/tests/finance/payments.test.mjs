@@ -207,7 +207,7 @@ section("5. 決済会社からの入金のまとめての消込");
   ok(/差額 ¥7,000/.test(r.note) && db.payments.every((p) => p.settleNote === r.note), `通帳の入金との差 (手数料) はメモだけ (${r.note})`);
   ok(P.settlePayments(db, "u_mgr", db.payments.map((p) => p.id), "2031-03-26").error, "消込済みは選べない");
   const st = A.buildJournal(db, { from: "2031-03-01", to: "2031-03-31" }).filter((x) => x.kind === "settle");
-  eq(st.map((x) => x.debit.amount), [300000, 50000], "会計: 決済会社からの入金は案件ごとに (手数料は通帳でまとめて仕訳)");
+  eq(st.map((x) => `${x.debit.account}:${x.debit.amount}`).sort(), ["支払手数料:7000", "普通預金:300000", "普通預金:50000"], "会計: 決済会社からの入金は案件ごとに対象額で、手数料は 1 回の振込ごとに 支払手数料 / 普通預金 (通帳の入金 = 343,000)");
 }
 
 /* ================================================================== */
@@ -357,6 +357,106 @@ section("10. 現金は現金出納帳への記帳で入金が確定する (現�
   const del = await act(admin, () => CA.deleteCashEntry(line.id, form({ returnTo: `/cashbook?store=${sid}` })));
   eq([/入金予定/.test(del.msg ?? ""), inv().paidAmount, inv().status, db().payments.some((p) => p.invoiceId === "i_ce_cash"), db().cashEntries.some((c) => c.source === "payment_void" && c.storeId === sid && c.amount === 10000)], [true, 0, "issued", false, false], "現金出納帳の入金の行を消すと入金の確定も取り消す (未入金に戻る・打ち消しの行は作らない)");
   eq(mine().find((e) => e.invoiceId === "i_ce_cash")?.amount, 22000, "もう一度入金予定に出る");
+}
+
+/* ================================================================== */
+section("11. 複数の支払方法・商品券のその場の販売・手で記帳した入金の消込・決済手数料・月次の表 (2026-12-02 ■3〜■7)");
+{
+  const store = await imp("lib/db/store.ts");
+  const CE = await imp("lib/cash-expected.ts");
+  const CA = await imp("lib/actions/cashbook.ts");
+  const PA = await imp("lib/actions/payments.ts");
+  const AM = await imp("lib/cash-ar-match.ts");
+  const ST = await imp("lib/settlements.ts");
+  const MO = await imp("lib/ar-monthly.ts");
+  const now = new Date().toISOString();
+  const today = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
+  const month = today.slice(0, 7);
+  const first = `${month}-01`;
+  let sid = "";
+  await store.mutate((x) => {
+    sid = x.stores.find((s) => s.kind === "store")?.id ?? x.stores[0].id;
+    x.customers.push({ id: "c_mx", code: "C-9911", name: "架空 山田", kana: "カクウ ヤマダ", phone: "", address: "", storeId: sid, type: "individual", preferredChannel: "phone", tags: [], createdAt: now, updatedAt: now });
+    const add = (n, total) => {
+      x.orders.push({ id: `o_mx${n}`, number: `O-MX-${n}`, customerId: "c_mx", storeId: sid, title: "畳", status: "invoiced", total, salesDate: first, completedAt: first, plannedPayment: "cash", source: "system", createdBy: "u_cb_admin", createdAt: now, updatedAt: now });
+      x.invoices.push({ id: `i_mx${n}`, number: `I-MX-${n}`, customerId: "c_mx", storeId: sid, orderId: `o_mx${n}`, total, tax: Math.floor(total / 11), paidAmount: 0, status: "issued", issueDate: first, dueDate: today, items: [], createdBy: "u_cb_admin", createdAt: now, updatedAt: now });
+    };
+    add(1, 300000); // 現金 10 万 + カード 20 万
+    add(2, 160000); // 現金 10 万 + 商品券 6 万 (5 万で販売・プレミアム 1 万は後日入金)
+    add(3, 44000); // 現金出納帳から直接入金
+    add(4, 33000); // 手で記帳した売掛金回収の行をあとから消込
+  });
+  const db = () => store.getDb();
+  const admin = db().users.find((x) => x.id === "u_cb_admin");
+  const inv = (n) => db().invoices.find((i) => i.id === `i_mx${n}`);
+  const pays = (n) => db().payments.filter((p) => p.invoiceId === `i_mx${n}`);
+  const lines = (n) => db().cashEntries.filter((c) => c.source === "payment" && pays(n).some((p) => p.id === c.sourceId));
+  const before = MO.arMonthly(db(), month);
+  eq(before.diff, 0, "月次の表: はじめの状態で 計算した月末残高 = 一覧の月末残高");
+
+  // ■4 現金 10 万 + カード 20 万
+  const over = await act(admin, () => PA.postCashReceipts(form({ invoiceId: "i_mx1", "amount:i_mx1": "100000", "om1:i_mx1": "card", "oa1:i_mx1": "250000", date: today })));
+  ok(/請求の残り/.test(over.err ?? ""), "内訳の合計が請求の残りを超えると記帳しない");
+  const mix = await act(admin, () => PA.postCashReceipts(form({ invoiceId: "i_mx1", "amount:i_mx1": "100,000", "om1:i_mx1": "card", "oa1:i_mx1": "200000", date: today })));
+  eq([Boolean(mix.msg), inv(1).status, pays(1).map((p) => `${p.method}:${p.amount}`).sort(), lines(1).map((c) => c.amount)], [true, "paid", ["card:200000", "cash:100000"], [100000]], "売上 30 万 = 現金 10 万 + カード 20 万: 現金出納帳には 10 万だけ・売掛金は 30 万消える");
+  eq(S.awaitsSettlement(pays(1).find((p) => p.method === "card")), true, "カード 20 万は決済会社からの入金待ち (未収入金)");
+
+  // ■5 売上 16 万 = 現金 10 万 + 商品券 6 万 (5 万で販売・その場で使用・プレミアム 1 万は後日入金)
+  await act(admin, () => PA.postCashReceipts(form({ invoiceId: "i_mx2", "amount:i_mx2": "100000", "om1:i_mx2": "voucher", "oa1:i_mx2": "60000", "vk:i_mx2": "own", "vb:i_mx2": "50000", "vs:i_mx2": "1", "vp:i_mx2": "1", date: today })));
+  const v = pays(2).find((p) => p.method === "voucher");
+  eq([inv(2).status, inv(2).paidAmount, v?.voucher], ["paid", 160000, { kind: "own", bookAmount: 50000, soldCash: true, premiumWait: true }], "売掛金の回収 16 万 (現金 10 万 + 商品券 6 万)");
+  eq(lines(2).map((c) => `${c.account}:${c.amount}`).sort(), ["商品券:50000", "売掛金回収 (現金入金):100000"], "現金出納帳: 商品券 5 万 + 売掛金 10 万 = 実際の現金 15 万");
+  eq([S.paymentState(v), S.uncollectedKind(v), S.uncollectedAmount(v)], ["premium_wait", "premium", 10000], "プレミアム分 1 万は入金待ち (未収入金)");
+  const j = A.buildJournal(db(), { from: today, to: today }).filter((r) => r.ref === "I-MX-2");
+  const set = A.accountingSettings(db());
+  eq(j.map((r) => `${r.debit.account}/${r.credit.account}:${r.debit.amount}`).sort(), [`${set.cash}/${set.receivable}:100000`, `${set.cash}/${set.voucherOwn}:50000`, `${set.voucherOwn}/${set.receivable}:50000`, `${set.voucherReceivable}/${set.receivable}:10000`].sort(), "仕訳: 現金 15 万・商品券の充当 5 万・プレミアム分 1 万は未収入金");
+
+  // ■3 現金出納帳から直接入金 → 候補 → 消込
+  eq(AM.arCandidates(db(), sid, { name: "山田", amount: 44000 }).slice(0, 1).map((c) => [c.number, c.nameMatch, c.amountMatch]), [["I-MX-3", true, true]], "相手先・金額から売掛金の候補 (名前も金額も合うものが先)");
+  const noPick = await act(admin, () => CA.createCashEntry(form({ storeId: sid, direction: "in", date: today, amount: "44000", accountIn: "売掛金回収 (現金入金)", counterparty: "山田", description: "", returnTo: `/cashbook?store=${sid}` })));
+  ok(/請求書を選んで/.test(noPick.err ?? "") && /I-MX-3/.test(noPick.err ?? ""), "売掛金回収を請求書なしで記帳しようとすると断る (候補を知らせる)");
+  const direct = await act(admin, () => CA.createCashEntry(form({ storeId: sid, direction: "in", date: today, amount: "44000", accountIn: "雑収入", counterparty: "山田", description: "", arInvoiceId: "i_mx3", returnTo: `/cashbook?store=${sid}` })));
+  eq([/消し込みました/.test(direct.msg ?? ""), inv(3).status, lines(3).map((c) => `${c.account}:${c.amount}`)], [true, "paid", ["売掛金回収 (現金入金):44000"]], "請求書を選んで記帳 → 入金の記録と現金出納帳の行が同時にでき、売掛金が消える");
+  // 請求書のない売掛金
+  const none = await act(admin, () => CA.createCashEntry(form({ storeId: sid, direction: "in", date: today, amount: "5000", accountIn: "売掛金回収 (現金入金)", counterparty: "以前のお客様", description: "", arNone: "1", returnTo: `/cashbook?store=${sid}` })));
+  ok(Boolean(none.msg) && !AM.unlinkedCashReceipts(db(), sid).some((c) => c.amount === 5000), "請求書のない売掛金の回収は確かめたうえで記帳 (反映されていない入金に出さない)");
+  // 以前に手で記帳した行 (売掛金に反映されていない入金) の消込
+  await store.mutate((x) => x.cashEntries.push({ id: "cash_old1", number: "CASH-OLD-1", storeId: sid, date: today, direction: "in", amount: 33000, account: "売掛金回収 (現金入金)", counterparty: "架空 山田", description: "", source: "manual", recordedBy: "u_cb_admin", createdAt: now, updatedAt: now }));
+  eq(AM.unlinkedCashReceipts(db(), sid).map((c) => c.id), ["cash_old1"], "手で記帳した売掛金回収で、請求書の入金になっていない行を見つける");
+  const count = db().cashEntries.length;
+  const rec = await act(admin, () => CA.reconcileCashEntry("cash_old1", form({ invoiceId: "i_mx4", returnTo: `/cashbook?store=${sid}` })));
+  const old = db().cashEntries.find((c) => c.id === "cash_old1");
+  eq([Boolean(rec.msg), inv(4).status, db().cashEntries.length, old.source, old.sourceId === pays(4)[0]?.id, AM.unlinkedCashReceipts(db(), sid).length], [true, "paid", count, "payment", true, 0], "消し込む: その行が請求書の入金になる (行は増えない・売掛金が消える)");
+
+  // ■3 訂正: 入金を取り消すと売掛金の消込も戻る
+  const fix = await act(admin, () => PA.cancelPayment(pays(3)[0].id, form({ reason: "金額の誤り", returnTo: `/cashbook?store=${sid}` })));
+  eq([/売掛金の消込も戻しました/.test(fix.msg ?? ""), inv(3).status, inv(3).paidAmount, CE.expectedCash(db(), sid).some((e) => e.invoiceId === "i_mx3")], [true, "issued", 0, true], "記帳の訂正 (取消し): 売掛金の消込も戻り、現金の入金予定に戻る");
+  await act(admin, () => PA.postCashReceipts(form({ invoiceId: "i_mx3", "amount:i_mx3": "44000", date: today })));
+
+  // ■6 決済会社からの入金 (対象額 20 万・手数料 6,400・通帳 193,600)
+  const card = pays(1).find((p) => p.method === "card");
+  const tooMuch = await act(admin, () => PA.settlePaymentsBulk(form({ paymentId: card.id, settledOn: today, deposit: "210000", returnTo: "/finance?tab=settlement" })));
+  ok(/より多く/.test(tooMuch.err ?? ""), "通帳の金額が選んだ合計より多いときは消し込まない");
+  await act(admin, () => PA.settlePaymentsBulk(form({ paymentId: card.id, settledOn: today, deposit: "193600", memo: "支払明細 1", returnTo: "/finance?tab=settlement" })));
+  const b = ST.settlementsOf(db().settings).at(-1);
+  eq([b.gross, b.fee, b.deposit, b.kinds, pays(1).find((p) => p.method === "card").settleId === b.id], [200000, 6400, 193600, ["card"], true], "1 回の振込の記録: 入金の対象額・支払手数料・実際の銀行入金額");
+  const sj = A.buildJournal(db(), { from: today, to: today, kinds: ["settle"] }).filter((r) => r.ref === "I-MX-1" || r.ref === b.id);
+  eq(sj.map((r) => `${r.debit.account}/${r.credit.account}:${r.debit.amount}`).sort(), [`${set.bank}/${set.cardReceivable}:200000`, `${set.settleFee}/${set.bank}:6400`].sort(), "仕訳: 普通預金 / 未収入金 20 万 + 支払手数料 / 普通預金 6,400 (通帳の入金 = 193,600)");
+  const uc = ST.uncollectedAsOf(db(), today, (id) => id === sid);
+  eq([uc.byKind.card.amount >= 0, uc.items.some((x) => x.payment.id === card.id), uc.items.find((x) => x.invoiceId === "i_mx2")?.amount], [true, false, 10000], "未収入金の残高: 消し込んだカードは消え、プレミアム分 1 万が残る");
+
+  // ■7 月次の表
+  const m = MO.arMonthly(db(), month);
+  eq(m.diff, 0, `月次の表: 計算した月末残高 = 一覧の月末残高 (差 ${m.diff}・不一致 ${JSON.stringify(m.mismatches.slice(0, 3))})`);
+  eq([m.sales - before.sales, m.receipts.cash - before.receipts.cash, m.receipts.voucherCash - before.receipts.voucherCash, m.receipts.settled - before.receipts.settled, m.adjust.fee - before.adjust.fee, m.uncollected.closing.premium - before.uncollected.closing.premium], [0, 100000 + 100000 + 44000 + 33000, 50000, 193600, 6400, 10000], "月次の表: 現金・商品券の販売・決済会社からの銀行入金 (手数料を引いたあと)・手数料・プレミアム分の残高");
+  ok(MO.arMonthlyCsv(m, () => "x").some((r) => r[0] === "差 (一覧 − 計算)" && r[1] === 0), "月次の表の CSV に差の行");
+  // 消込の取消し → 入金待ちに戻る
+  const cancel = await act(admin, () => PA.cancelSettlement(b.id, form({ reason: "金額の誤り", returnTo: "/finance?tab=settlement" })));
+  eq([Boolean(cancel.msg), S.awaitsSettlement(pays(1).find((p) => p.method === "card")), ST.settlementsOf(db().settings).some((x) => x.id === b.id), MO.arMonthly(db(), month).diff], [true, true, false, 0], "消込の取消し: 入金待ちに戻り、記録が消える (月次の表も一致のまま)");
+  // 商品券の現金の行を消すと商品券の入金ごと取り消す
+  const vline = lines(2).find((c) => c.account === "商品券");
+  await act(admin, () => CA.deleteCashEntry(vline.id, form({ returnTo: `/cashbook?store=${sid}` })));
+  eq([pays(2).map((p) => p.method), inv(2).paidAmount, inv(2).status], [["cash"], 100000, "partially_paid"], "商品券の現金の行を消すと、商品券の入金 (売掛金の消込 6 万) も取り消す");
 }
 
 console.log(`\n${pass} passed, ${fails.length} failed`);

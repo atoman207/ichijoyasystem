@@ -9,7 +9,9 @@ import { canEditCashEntry, canManageCashAccounts, canViewCashbook } from "@/lib/
 import { fieldLabel } from "@/lib/field-labels";
 import { fail, numField, requireActionUser, resolveStoreId, safeReturn, str, withMsg } from "./guards";
 import { cashBalance } from "@/lib/cashbook";
-import { voidPayment } from "@/lib/payments";
+import { applyPayment, linkCashEntry, voidPayment } from "@/lib/payments";
+import { AR_ACCOUNT, CASH_AR_CHECKED_ID, arCandidates, arCheckedIds } from "@/lib/cash-ar-match";
+import type { Database } from "@/lib/db/types";
 import { CASH_COUNT_ID, cashCountsOf, countTotal, parseCounts, withCount } from "@/lib/cash-count";
 import { CASH_ACCOUNTS_ID, cashAccountsOf, cleanCashAccounts, describeMasterChange, isSelectableAccount, type CashAccountMaster } from "@/lib/cash-accounts";
 
@@ -40,6 +42,30 @@ export async function createCashEntry(formData: FormData) {
   const back = safeReturn(str(formData, "returnTo"), `/cashbook?store=${storeId}`);
   if (!canViewCashbook(user, storeId)) fail(back, "この店舗の現金出納帳に記帳する権限がありません。");
   const f = readEntry(formData, back, str(formData, "kind") === "opening", cashAccountsOf(getDb().settings));
+  // 売掛金の回収 (お客様のご要望 2026-12-02「■3」): 請求書を選んだ入金は、入金の記録 + 現金出納帳の行を同時に作る (売掛金を消し込む)。
+  // 科目が「売掛金回収」なのに請求書を選んでいない入金は断る (現金出納帳に入金があるのに売掛金が消えていない、を作らない)。
+  // 請求書のない売掛金 (以前のシステムの分など) は arNone = 1 で手入力の行として記帳し、「請求書なし」の印を付ける
+  const arInvoiceId = f.direction === "in" && !f.opening ? str(formData, "arInvoiceId") : "";
+  const arNone = str(formData, "arNone") === "1";
+  if (arInvoiceId) {
+    let number = "";
+    let paid = false;
+    await mutate((db) => {
+      const inv = db.invoices.find((i) => i.id === arInvoiceId);
+      if (!inv || inv.storeId !== storeId) fail(back, "選んだ請求書が見つかりません (この店舗の請求書を選んでください)。");
+      const err = applyPayment(db, user.id, inv, { date: f.date, amount: f.amount, method: "cash", memo: `現金出納帳で記帳${f.description ? ` (${f.description})` : ""}`.slice(0, 200) });
+      if (err) fail(back, err);
+      number = inv.number;
+      paid = inv.status === "paid";
+    });
+    revalidatePath("/cashbook");
+    revalidatePath("/invoices");
+    redirect(withMsg(back, `記帳しました。${number} の入金として売掛金を消し込みました${paid ? " (入金済み)" : " (一部入金。残りは未入金のままです)"}。`));
+  }
+  if (f.direction === "in" && !f.opening && f.account === AR_ACCOUNT && !arNone) {
+    const found = arCandidates(getDb(), storeId as StoreId, { name: f.counterparty, amount: f.amount });
+    fail(back, found.length ? `売掛金の回収は、消し込む請求書を選んで記帳してください (候補: ${found.slice(0, 3).map((c) => `${c.customer} 様 ${c.number} 残り ¥${c.remaining.toLocaleString("ja-JP")}`).join(" / ")})。請求書のない売掛金のときは「請求書のない売掛金の回収」を選びます。` : "売掛金の回収は、消し込む請求書を選んで記帳してください。相手先 (お客様のお名前) か金額を入れると候補が出ます。請求書のない売掛金のときは「請求書のない売掛金の回収」を選びます。");
+  }
   await mutate((db) => {
     if (f.opening && db.cashEntries.some((c) => c.storeId === storeId && c.source === "opening")) fail(back, "この店舗の繰越 (残高の起点) はすでに登録されています。金額を直すときは、その行を修正してください。");
     const now = nowIso();
@@ -59,10 +85,50 @@ export async function createCashEntry(formData: FormData) {
       updatedAt: now,
     };
     db.cashEntries.push(e);
-    addAudit(db, { userId: user.id, action: "create", entity: "cash", entityId: e.id, entityLabel: e.number, summary: `現金出納を記帳 (${f.opening ? "繰越" : f.direction === "in" ? "入金" : "出金"} ¥${f.amount.toLocaleString("ja-JP")} / ${f.account}${f.description ? ` / ${f.description}` : ""})`, storeId: e.storeId });
+    if (arNone && e.account === AR_ACCOUNT) markArChecked(db, user.id, e.id);
+    addAudit(db, { userId: user.id, action: "create", entity: "cash", entityId: e.id, entityLabel: e.number, summary: `現金出納を記帳 (${f.opening ? "繰越" : f.direction === "in" ? "入金" : "出金"} ¥${f.amount.toLocaleString("ja-JP")} / ${f.account}${f.description ? ` / ${f.description}` : ""}${arNone && e.account === AR_ACCOUNT ? " / 請求書のない売掛金の回収" : ""})`, storeId: e.storeId });
   });
   revalidatePath("/cashbook");
   redirect(withMsg(back, "記帳しました。"));
+}
+
+/** 「請求書なし」と確かめた印 (売掛金に反映されていない入金の一覧に出さない。mutate の中) */
+function markArChecked(db: Database, userId: string, cashId: string) {
+  const ids = [...arCheckedIds(db.settings), cashId].slice(-2000);
+  const now = nowIso();
+  const row = db.settings.find((s) => s.id === CASH_AR_CHECKED_ID);
+  if (row) Object.assign(row, { value: { ids }, updatedBy: userId, updatedAt: now });
+  else db.settings.push({ id: CASH_AR_CHECKED_ID, value: { ids }, updatedBy: userId, updatedAt: now });
+}
+
+/**
+ * 売掛金に反映されていない入金 (手で記帳した「売掛金回収」の行) の消込 (お客様のご要望 2026-12-02「■3」)。
+ * invoiceId = 請求書を選ぶ → その行を請求書の入金にする (行は増やさない) / none = 1 → 請求書のない売掛金の回収として確かめた印
+ */
+export async function reconcileCashEntry(id: string, formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), "/cashbook");
+  const invoiceId = str(formData, "invoiceId");
+  const none = str(formData, "none") === "1";
+  if (!invoiceId && !none) fail(back, "消し込む請求書を選んでください (請求書のない売掛金のときは「請求書なし」)。");
+  let msg = "";
+  await mutate((db) => {
+    const e = db.cashEntries.find((x) => x.id === id);
+    if (!e) fail(back, "記帳が見つかりません。");
+    if (!canViewCashbook(user, e.storeId)) fail(back, "この店舗の現金出納帳は扱えません。");
+    if (none) {
+      markArChecked(db, user.id, e.id);
+      addAudit(db, { userId: user.id, action: "update", entity: "cash", entityId: e.id, entityLabel: e.number, summary: `売掛金回収の記帳を「請求書のない売掛金の回収」と確認 (¥${e.amount.toLocaleString("ja-JP")} / ${e.date})`, storeId: e.storeId });
+      msg = `${e.number} を「請求書のない売掛金の回収」として確かめました。`;
+      return;
+    }
+    const r = linkCashEntry(db, user.id, e.id, invoiceId);
+    if (r.error) fail(back, r.error);
+    msg = `${e.number} (¥${e.amount.toLocaleString("ja-JP")}) を ${r.number} の入金として消し込みました。`;
+  });
+  revalidatePath("/cashbook");
+  revalidatePath("/invoices");
+  redirect(withMsg(back, msg));
 }
 
 export async function updateCashEntry(id: string, formData: FormData) {
@@ -108,7 +174,8 @@ export async function deleteCashEntry(id: string, formData: FormData) {
     }
     // 現金の入金の記帳を消したら、その入金の確定も取り消す (お客様のご要望 2026-12-02「■2」: 現金出納帳への記帳 = 入金の確定。
     // 帳簿に行がないのに入金済みのまま、という食い違いを残さない)。請求書は未入金に戻り、「現金の入金予定」からもう一度記帳できる
-    const booked = !held && e.source === "payment" ? db.payments.find((p) => p.id === e.sourceId && p.method === "cash") : undefined;
+    // その場で販売した商品券の現金の行 (source = payment・入金は商品券) も同じ: 行を消したら商品券の入金ごと取り消す
+    const booked = !held && e.source === "payment" ? db.payments.find((p) => p.id === e.sourceId && (p.method === "cash" || (p.method === "voucher" && p.voucher?.soldCash))) : undefined;
     if (booked) {
       const v = voidPayment(db, user.id, booked.id, `現金出納帳の記帳 ${e.number} を削除`, toDateKey(new Date()));
       if (v.error) fail(back, v.error);

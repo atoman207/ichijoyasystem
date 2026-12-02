@@ -9,6 +9,7 @@ import { approverRole, canManageFinance, canSettlePayments, isManagerOrAbove } f
 import { applyCaseDelete, caseChangeRule, caseDeletePlan, pendingCaseDelete } from "@/lib/case-delete";
 import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { PAYMENT_METHOD_LABEL } from "@/lib/constants";
+import { settlePayments } from "@/lib/payments";
 import { toDateKey } from "@/lib/format";
 import { netAmount } from "@/lib/quote-calc";
 import { SITE_FIELDS, SITE_PANEL_KEYS, siteInfoFromForm, siteInfoLines, toSiteInfo } from "@/lib/site-info";
@@ -326,9 +327,11 @@ export async function settlePayment(paymentId: string, formData: FormData) {
     if (!awaitsSettlement(p)) fail(back, "この入金は、決済会社からの入金・換金を待つ入金ではありません。");
     const on = str(formData, "settledOn");
     if (on && !/^\d{4}-\d{2}-\d{2}$/.test(on)) fail(back, "入金を確認した日を正しく入れてください。");
-    p.settledOn = on || toDateKey(new Date());
     voucher = p.method === "voucher";
-    addAudit(db, { userId: user.id, action: "update", entity: "payment", entityId: inv.id, entityLabel: inv.number, summary: `${voucher ? "商品券の換金" : `${PAYMENT_METHOD_LABEL[p.method]} の入金`}を確認 (¥${p.amount.toLocaleString("ja-JP")} / ${p.settledOn})`, storeId: inv.storeId });
+    // 1 件ずつの確認も、まとめての消込と同じ記録にする (入金の対象額・通帳の入金額・手数料。src/lib/settlements.ts)
+    const depRaw = str(formData, "deposit").normalize("NFKC").replace(/[,，円¥\s]/g, "");
+    const r = settlePayments(db, user.id, [p.id], on || toDateKey(new Date()), depRaw ? Math.round(Number(depRaw)) : undefined);
+    if (r.error) fail(back, r.error);
   });
   revalidatePath(back);
   revalidatePath("/cases");
