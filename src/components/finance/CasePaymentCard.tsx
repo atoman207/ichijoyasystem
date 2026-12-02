@@ -6,6 +6,7 @@ import { liveInvoicesOfOrder } from "@/lib/billing";
 import { paymentMethodsOf } from "@/lib/site-info";
 import { PLANNED_PAYMENT_LABEL } from "@/lib/case-status";
 import { PAYMENT_STATE, casePayments } from "@/lib/payment-status";
+import { pendingReceiptCash } from "@/lib/receipts";
 import { PAYMENT_METHOD_LABEL } from "@/lib/constants";
 import { fmtDate, yen } from "@/lib/format";
 
@@ -33,7 +34,7 @@ export function plannedMethodsOf(db: Database, o: Order): string[] {
 export function CasePaymentCard({ db, order, editHref }: { db: Database; order: Order; editHref?: string }) {
   const invoices = liveInvoicesOfOrder(db.invoices, order);
   const ids = new Set(invoices.map((i) => i.id));
-  const s = casePayments(order, invoices, db.payments.filter((p) => ids.has(p.invoiceId)), plannedMethodsOf(db, order));
+  const s = casePayments(order, invoices, db.payments.filter((p) => ids.has(p.invoiceId)), plannedMethodsOf(db, order), invoices.reduce((a, i) => a + pendingReceiptCash(db, i), 0));
   const name = (id?: string) => db.users.find((u) => u.id === id)?.name ?? "-";
   return (
     <Card id="payment-status">

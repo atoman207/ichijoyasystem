@@ -3,6 +3,7 @@ import { CATEGORY_LABEL } from "@/lib/constants";
 import { fmtDate } from "@/lib/format";
 import { invoiceOfOrder, liveInvoicesOfOrder } from "@/lib/billing";
 import { casePayments, receiptWait } from "@/lib/payment-status";
+import { pendingReceiptCash } from "@/lib/receipts";
 import { parseLedgerItems } from "@/lib/assistant/facts";
 import { TAX_MODE_LABEL, taxModeOf } from "@/lib/quote-calc";
 import { buildCaseMap, summarizeCase } from "@/lib/case-group";
@@ -229,7 +230,7 @@ function groupPayment(db: Database, orders: Order[]): CaseGroupRow["payment"] {
     const invoices = liveInvoicesOfOrder(db.invoices, o);
     if (!invoices.length && !["completed", "invoiced", "paid"].includes(o.status)) continue;
     const ids = new Set(invoices.map((i) => i.id));
-    const r = casePayments(o, invoices, db.payments.filter((p) => ids.has(p.invoiceId)), []).overall;
+    const r = casePayments(o, invoices, db.payments.filter((p) => ids.has(p.invoiceId)), [], invoices.reduce((a, i) => a + pendingReceiptCash(db, i), 0)).overall;
     if (!best || rank[r.tone] < rank[best.tone]) best = r;
   }
   return best;

@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { getDb, mutate } from "@/lib/db/store";
 import { toDateKey } from "@/lib/format";
 import { canConfirmCashDeposit, canCorrectPayment, canSettlePayments } from "@/lib/auth/permissions";
-import { depositCash, settlePayments, voidPayment } from "@/lib/payments";
+import { depositCash, postExpectedCash, settlePayments, voidPayment } from "@/lib/payments";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
 
 /**
@@ -64,6 +64,36 @@ export async function confirmCashDeposits(formData: FormData) {
   revalidatePath("/cashbook");
   revalidatePath("/finance");
   redirect(withMsg(back, `現場で受け取った現金 ${done.count} 件 ${yen(done.amount)} を店舗で確認し、現金出納帳に記帳しました (${date})。`));
+}
+
+/**
+ * 現金の入金予定を現金出納帳に記帳して入金を確定する (現金出納帳の画面の「現金の入金予定」。お客様のご要望 2026-12-02「■2」)。
+ * フォーム: invoiceId (選んだ請求書。複数)・amount:<請求書 ID> (受け取った額)・date (記帳の日 = 店舗で現金を受け取った日)
+ */
+export async function postCashReceipts(formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), "/cashbook");
+  const ids = [...new Set(formData.getAll("invoiceId").map(String))].filter(Boolean);
+  if (!ids.length) fail(back, "記帳する現金 (受け取った請求書) を選んでください。");
+  const date = str(formData, "date") || toDateKey(new Date());
+  if (!isDate(date)) fail(back, "記帳の日を正しく入力してください。");
+  if (date > toDateKey(new Date())) fail(back, "記帳の日に先の日付は入れられません (現金を受け取ってから記帳します)。");
+  const items = ids.map((invoiceId) => ({ invoiceId, amount: Math.round(Number(str(formData, `amount:${invoiceId}`).normalize("NFKC").replace(/[,，円¥\s]/g, ""))) }));
+  let done = { count: 0, amount: 0, paid: 0 };
+  await mutate((db) => {
+    for (const it of items) {
+      const inv = db.invoices.find((i) => i.id === it.invoiceId);
+      if (inv && !canConfirmCashDeposit(user, inv.storeId)) fail(back, "ほかの店舗の現金は記帳できません (その店舗の社員・本部・管理者が記帳します)。");
+    }
+    const r = postExpectedCash(db, user.id, items, date);
+    if (r.error) fail(back, r.error);
+    done = r;
+  });
+  revalidatePath("/cashbook");
+  revalidatePath("/invoices");
+  revalidatePath("/finance");
+  revalidatePath("/");
+  redirect(withMsg(back, `現金 ${done.count} 件 ${yen(done.amount)} を現金出納帳に記帳し、入金を確定しました (${date})。売掛金を消し込みました${done.paid < done.count ? ` (一部入金 ${done.count - done.paid} 件は残りが入金予定のままです)` : ""}。`));
 }
 
 /** 決済会社からの入金・商品券の換金をまとめて消し込む */

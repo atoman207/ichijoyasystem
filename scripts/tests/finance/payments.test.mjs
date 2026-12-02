@@ -221,7 +221,7 @@ section("6. 金種表・入金のフォームの読み取り");
   fd.set("voucherKind", "own");
   fd.set("voucherBook", "100,000");
   fd.set("fieldCash", "1");
-  eq(FORM.paymentExtrasOf(fd, { id: "u_staff" }), { voucher: { kind: "own", bookAmount: 100000 }, heldBy: "u_staff" }, "フォーム: 自社の商品券の会計上の金額・現場で受け取った現金");
+  eq(FORM.paymentExtrasOf(fd), { voucher: { kind: "own", bookAmount: 100000 } }, "フォーム: 自社の商品券の会計上の金額 (「現場で受け取った現金」は 2026-12-02 にやめた)");
 }
 
 /* ================================================================== */
@@ -305,6 +305,58 @@ section("9. 現場で受け取った現金の記帳を消すと「店舗での�
   ok(r.msg && !r.err, `記帳を削除 (${r.msg ?? r.err})`);
   eq([S.awaitsDeposit(pay()), pay().depositedAt ?? null, store.getDb().cashEntries.some((c) => c.sourceId === pay().id)], [true, null, false], "入金は「店舗での確認待ち」に戻る (もう一度確認して記帳できる)");
   ok(/確認待ち」に戻しました/.test(store.getDb().auditLogs.at(-1)?.summary ?? ""), "変更履歴にも残す");
+}
+
+/* ================================================================== */
+section("10. 現金は現金出納帳への記帳で入金が確定する (現金の入金予定)");
+{
+  const store = await imp("lib/db/store.ts");
+  const CE = await imp("lib/cash-expected.ts");
+  const CA = await imp("lib/actions/cashbook.ts");
+  const PA = await imp("lib/actions/payments.ts");
+  const now = new Date().toISOString();
+  const today = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
+  let sid = "";
+  await store.mutate((x) => {
+    sid = x.stores.find((s) => s.kind === "store")?.id ?? x.stores[0].id;
+    const other = x.stores.find((s) => s.kind === "store" && s.id !== sid)?.id ?? "hq";
+    x.users.push({ id: "u_ce_other", name: "試験 他店", email: "u_ce_other@example.test", role: "store_staff", storeId: other, active: true, createdAt: now, updatedAt: now });
+    const order = (id, plannedPayment, siteInfo) => x.orders.push({ id, number: id, customerId: "c_cb", storeId: sid, title: "畳", status: "invoiced", total: 22000, plannedPayment, siteInfo, source: "system", createdBy: "u_cb_admin", createdAt: now, updatedAt: now });
+    const invoice = (id, orderId) => x.invoices.push({ id, number: id.toUpperCase(), customerId: "c_cb", storeId: sid, orderId, total: 22000, tax: 2000, paidAmount: 0, status: "issued", issueDate: "2031-12-02", dueDate: "2031-12-31", items: [], createdBy: "u_cb_admin", createdAt: now, updatedAt: now });
+    order("o_ce_cash", "cash");
+    order("o_ce_card", "card");
+    order("o_ce_site", "transfer", { paymentMethods: ["現金", "カード"] });
+    invoice("i_ce_cash", "o_ce_cash");
+    invoice("i_ce_card", "o_ce_card");
+    invoice("i_ce_site", "o_ce_site");
+    x.receipts ??= [];
+    x.receipts.push({ id: "rc_ce1", number: "R-CE-1", invoiceId: "i_ce_card", orderId: "o_ce_card", customerId: "c_cb", storeId: sid, issueDate: "2031-12-02", addressee: "架空", honorific: "様", purpose: "畳代として", amount: 22000, tax: 2000, parts: [{ method: "cash", amount: 12000 }, { method: "card", amount: 10000 }], status: "issued", createdBy: "u_cb_admin", createdAt: now, updatedAt: now });
+  });
+  const db = () => store.getDb();
+  const mine = () => CE.expectedCash(db(), sid).filter((e) => e.invoiceId.startsWith("i_ce_"));
+  eq(mine().map((e) => [e.invoiceId, e.basis, e.amount]), [["i_ce_card", "receipt", 12000], ["i_ce_cash", "plan", 22000], ["i_ce_site", "plan", 22000]], "入金予定: 領収書を発行した現金が先・現金払いの予定 (受注の入金の予定方法・現場の情報の支払い方法)");
+  const admin = db().users.find((x) => x.id === "u_cb_admin");
+  const no = await act(db().users.find((x) => x.id === "u_ce_other"), () => PA.postCashReceipts(form({ invoiceId: "i_ce_cash", "amount:i_ce_cash": "22000", date: today })));
+  ok(/ほかの店舗/.test(no.err ?? ""), "ほかの店舗の社員は記帳できない");
+  const none = await act(admin, () => PA.postCashReceipts(form({ date: today })));
+  ok(/選んでください/.test(none.err ?? ""), "選ばなければ記帳しない");
+  // 一部だけ集金 (残りは入金予定のまま)
+  const part = await act(admin, () => PA.postCashReceipts(form({ invoiceId: "i_ce_cash", "amount:i_ce_cash": "10000", date: today })));
+  const inv = () => db().invoices.find((i) => i.id === "i_ce_cash");
+  eq([Boolean(part.msg), inv().paidAmount, inv().status, mine().find((e) => e.invoiceId === "i_ce_cash")?.amount], [true, 10000, "partially_paid", 12000], "一部だけ受け取った: 受け取った額で入金確定・残りは入金予定のまま");
+  const line = db().cashEntries.find((c) => c.source === "payment" && c.sourceId === db().payments.find((p) => p.invoiceId === "i_ce_cash")?.id);
+  eq([line?.amount, line?.direction, line?.date, line?.storeId], [10000, "in", today, sid], "現金出納帳に 1 件 1 行 (記帳の日・請求書の店舗)");
+  // 領収書の現金: memo に領収書の番号
+  await act(admin, () => PA.postCashReceipts(form({ invoiceId: "i_ce_card", "amount:i_ce_card": "12000", date: today })));
+  eq(db().payments.filter((p) => p.invoiceId === "i_ce_card").map((p) => [p.method, p.amount, p.memo]), [["cash", 12000, "領収書 R-CE-1 (現金)"]], "領収書を発行した現金の記帳は領収書とつながる");
+  eq(mine().some((e) => e.invoiceId === "i_ce_card"), false, "領収書の現金を記帳したあと、残り (カード) は現金の予定にしない");
+  // 現金からカードに変わった: 請求書の画面でカードの入金 → 入金予定から消える
+  await store.mutate((x) => P.applyPayment(x, "u_cb_admin", x.invoices.find((i) => i.id === "i_ce_site"), { date: today, amount: 22000, method: "card" }));
+  eq(mine().some((e) => e.invoiceId === "i_ce_site"), false, "カードで支払われた請求書は現金の入金予定から消える");
+  // 記帳の行を消す = 入金の確定の取消し
+  const del = await act(admin, () => CA.deleteCashEntry(line.id, form({ returnTo: `/cashbook?store=${sid}` })));
+  eq([/入金予定/.test(del.msg ?? ""), inv().paidAmount, inv().status, db().payments.some((p) => p.invoiceId === "i_ce_cash"), db().cashEntries.some((c) => c.source === "payment_void" && c.storeId === sid && c.amount === 10000)], [true, 0, "issued", false, false], "現金出納帳の入金の行を消すと入金の確定も取り消す (未入金に戻る・打ち消しの行は作らない)");
+  eq(mine().find((e) => e.invoiceId === "i_ce_cash")?.amount, 22000, "もう一度入金予定に出る");
 }
 
 console.log(`\n${pass} passed, ${fails.length} failed`);

@@ -12,7 +12,7 @@ import { useRouter } from "next/navigation";
  * - Enter・「表示」(画面には出さない。読み上げとキーボードのため残す) でも移る
  * 移るのは画面の中の移動 (router.push)。空の値は URL に入れない (予定表の link() と同じ形)
  */
-export function AutoApplyForm({ action, className, label, children }: { action: string; className?: string; label: string; children: ReactNode }) {
+export function AutoApplyForm({ action, className, label, children, testId = "schedule-filter" }: { action: string; className?: string; label: string; children: ReactNode; testId?: string }) {
   const router = useRouter();
   const ref = useRef<HTMLFormElement>(null);
   const typedAt = useRef(0);
@@ -21,9 +21,10 @@ export function AutoApplyForm({ action, className, label, children }: { action: 
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
-  const isDate = (el: EventTarget | null): el is HTMLInputElement => el instanceof HTMLInputElement && el.type === "date";
+  // 月の欄 (現金出納帳。type = month) も日付と同じ扱い
+  const isDate = (el: EventTarget | null): el is HTMLInputElement => el instanceof HTMLInputElement && (el.type === "date" || el.type === "month");
   const okDate = (v: string) => {
-    const m = v.match(/^(\d{4})-\d{2}-\d{2}$/);
+    const m = v.match(/^(\d{4})-\d{2}(-\d{2})?$/);
     return Boolean(m && Number(m[1]) >= 2000 && Number(m[1]) <= 2099);
   };
 
@@ -33,7 +34,7 @@ export function AutoApplyForm({ action, className, label, children }: { action: 
     const f = ref.current;
     if (!f) return;
     // 打っている途中の日付 (「202701-08-21」など) では移らない
-    const day = f.querySelector<HTMLInputElement>('input[type="date"]');
+    const day = f.querySelector<HTMLInputElement>('input[type="date"], input[type="month"]');
     if (day && day.value && !okDate(day.value)) return;
     const q = new URLSearchParams();
     for (const [k, v] of new FormData(f)) if (typeof v === "string" && v) q.set(k, v);
@@ -81,7 +82,7 @@ export function AutoApplyForm({ action, className, label, children }: { action: 
       onChange={onChange}
       onKeyDown={onKeyDown}
       onBlur={onBlur}
-      data-testid="schedule-filter"
+      data-testid={testId}
     >
       {children}
       {pending && (

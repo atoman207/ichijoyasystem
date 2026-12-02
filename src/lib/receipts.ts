@@ -30,6 +30,24 @@ export function activeReceipts(db: Pick<Database, "receipts">, invoiceId: string
   return (db.receipts ?? []).filter((r) => r.invoiceId === invoiceId && r.status === "issued").sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
+/**
+ * 領収書に書いた額のうち、まだ入金に記録していない額 (支払方法ごと。領収書の内訳の合計 − その方法の入金の記録)。
+ * 現金は領収書を発行しても入金にしない: 現金出納帳に記帳したときに入金が確定する (お客様のご要望 2026-12-02「■2」)
+ */
+export function unrecordedByMethod(db: Pick<Database, "receipts" | "payments">, invoiceId: string): Map<PaymentMethod, number> {
+  const m = new Map<PaymentMethod, number>();
+  for (const r of activeReceipts(db, invoiceId)) for (const p of r.parts) m.set(RECEIPT_TO_PAYMENT[p.method], (m.get(RECEIPT_TO_PAYMENT[p.method]) ?? 0) + p.amount);
+  for (const p of db.payments) if (p.invoiceId === invoiceId && m.has(p.method)) m.set(p.method, (m.get(p.method) ?? 0) - p.amount);
+  for (const [k, v] of m) if (v <= 0) m.delete(k);
+  return m;
+}
+
+/** 領収書を発行した現金のうち、まだ現金出納帳に記帳していない額 (= 現金の入金予定。請求の残りまで) */
+export function pendingReceiptCash(db: Pick<Database, "receipts" | "payments">, inv: Pick<Invoice, "id" | "total" | "paidAmount" | "status">): number {
+  if (inv.status === "void") return 0;
+  return Math.max(0, Math.min(unrecordedByMethod(db, inv.id).get("cash") ?? 0, inv.total - inv.paidAmount));
+}
+
 export const receiptedTotal = (db: Pick<Database, "receipts">, invoiceId: string): number => activeReceipts(db, invoiceId).reduce((a, r) => a + r.amount, 0);
 
 export interface ReceiptWanted {
@@ -129,7 +147,12 @@ export function receiptChecks(db: Pick<Database, "receipts" | "payments">, inv: 
   const done = activeReceipts(db, inv.id);
   const receipted = done.reduce((a, r) => a + r.amount, 0);
   const out: ReceiptCheck[] = [];
-  if (receipted > inv.paidAmount) out.push({ tone: "warn", text: `領収書 ${yen(receipted)} を発行済みですが、入金の記録は ${yen(inv.paidAmount)} です (未記録 ${yen(receipted - inv.paidAmount)})。お預かりしたら入金を記録してください。` });
+  if (receipted > inv.paidAmount) {
+    const cash = pendingReceiptCash(db, inv);
+    const rest = receipted - inv.paidAmount - cash;
+    if (cash > 0) out.push({ tone: "warn", text: `領収書の現金 ${yen(cash)} は入金予定です (まだ入金は確定していません)。お預かりした現金を現金出納帳に記帳すると、入金が確定して売掛金が消し込まれます。` });
+    if (rest > 0) out.push({ tone: "warn", text: `領収書 ${yen(receipted)} を発行済みですが、入金の記録は ${yen(inv.paidAmount)} です (${cash > 0 ? `現金のほかに未記録 ${yen(rest)}` : `未記録 ${yen(rest)}`})。お預かりしたら入金を記録してください。` });
+  }
   if (receipted > 0 && inv.paidAmount >= receipted) {
     const byMethod = (pairs: [ReceiptMethod, number][]) => {
       const m = new Map<PaymentMethod, number>();

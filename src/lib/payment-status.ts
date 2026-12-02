@@ -24,7 +24,7 @@ export type PaymentStateKey =
 export const PAYMENT_STATE: Record<PaymentStateKey, { label: string; tone: "neutral" | "info" | "accent" | "warn" | "good" | "critical"; done: boolean }> = {
   unpaid: { label: "お客様からの支払いがまだ", tone: "critical", done: false },
   cash_held: { label: "現金を受領 (店舗での確認待ち)", tone: "warn", done: false },
-  cash_in: { label: "現金 入金済み", tone: "good", done: true },
+  cash_in: { label: "現金 入金済み (現金出納帳に記帳)", tone: "good", done: true },
   bank: { label: "銀行振込 入金確認済み", tone: "good", done: true },
   settle_wait: { label: "決済完了・決済会社からの入金待ち", tone: "warn", done: false },
   settled: { label: "決済会社からの入金も完了", tone: "good", done: true },
@@ -111,8 +111,8 @@ export interface CasePayments {
   overall: { label: string; tone: (typeof PAYMENT_STATE)[PaymentStateKey]["tone"] };
 }
 
-/** 案件 (受注) の入金のまとめ。invoices = その受注の有効な請求書、payments = その請求書の入金 */
-export function casePayments(o: Pick<Order, "total" | "salesDate" | "plannedPayment" | "status">, invoices: Pick<Invoice, "id" | "total" | "status">[], payments: Payment[], planned: string[]): CasePayments {
+/** 案件 (受注) の入金のまとめ。invoices = その受注の有効な請求書、payments = その請求書の入金、receiptCash = 領収書を発行したがまだ記帳していない現金 (receipts.ts の pendingReceiptCash の合計) */
+export function casePayments(o: Pick<Order, "total" | "salesDate" | "plannedPayment" | "status">, invoices: Pick<Invoice, "id" | "total" | "status">[], payments: Payment[], planned: string[], receiptCash = 0): CasePayments {
   const live = invoices.filter((i) => i.status !== "void");
   const billed = live.length ? live.reduce((a, i) => a + i.total, 0) : o.total;
   const ids = new Set(live.map((i) => i.id));
@@ -128,9 +128,13 @@ export function casePayments(o: Pick<Order, "total" | "salesDate" | "plannedPaym
   });
   const pending = lines.find((l) => !PAYMENT_STATE[l.state].done);
   const advanceOpen = lines.some((l) => l.advance === "advance");
+  // 領収書を発行した現金でまだ現金出納帳に記帳していない額 (receiptCash)。現金は記帳で入金が確定する (お客様のご要望 2026-12-02「■2」)
+  const cashWait = !pending && remaining > 0 && receiptCash > 0 ? { label: `現金 ¥${Math.min(receiptCash, remaining).toLocaleString("ja-JP")} は入金予定 (領収書を発行済み・現金出納帳への記帳待ち)`, tone: "warn" as const } : undefined;
   const overall =
     o.status === "cancelled"
       ? { label: "キャンセル", tone: "neutral" as const }
+      : cashWait
+        ? cashWait
       : !mine.length
         ? remaining > 0
           ? { label: PAYMENT_STATE.unpaid.label, tone: PAYMENT_STATE.unpaid.tone }

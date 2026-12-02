@@ -8,6 +8,9 @@ import { categoryName } from "@/lib/mgmt/categories";
 import { applyLineFixes, planLineFixes } from "@/lib/quote-line-normalize";
 import { isDateKey } from "@/lib/calendar";
 import { addDays, toDateKey } from "@/lib/format";
+import { awaitsDeposit } from "@/lib/payment-status";
+import { unrecordedByMethod } from "@/lib/receipts";
+import { voidPayment } from "@/lib/payments";
 import { isOnsiteQuoteText, isSiteSurveyText, placeholderKind } from "@/lib/schedule-sheet/parse";
 import { SHEET_REF_PREFIX, eventFingerprint, sheetSettings, writeSheetSettings } from "@/lib/schedule-sheet/plan";
 import { applyAreaImport, planAreaImport, storeIdOfName } from "@/lib/mgmt/areas";
@@ -89,6 +92,9 @@ export const maxDuration = 60;
  *     で受け取る (書いた社員だけ置き換え、ほかの社員の指定は今の値)。既定は確認だけ、apply=1 で書き込み、変更履歴
  *   task = customer-creators: 顧客の新規登録ができる人 (設定 → 運用。お客様のご要望 2026-12-01「■4」: 顧客の登録は承認不要 = 全員)。mode = all / office_and_managers / office。
  *     既定は確認だけ、apply=1 で書き込み、変更履歴
+ *   task = held-cash: 以前の方法で「現場で受け取った (店舗での確認待ち)」と記録したまま、まだ現金出納帳に記帳していない現金の入金を、入金予定に戻す
+ *     (お客様のご要望 2026-12-02「■2」: 現金出納帳への記帳をもって入金確定・売掛金の消込)。入金の記録を取り消し (変更履歴に内容と理由。現金出納帳の行はないので
+ *     打ち消しの行は作らない)、請求書・案件の状態を戻す。領収書はそのまま = 現金出納帳の「現金の入金予定」に出る。既定は確認だけ、apply=1 で書き込み
  *   task = avatars: 社員の顔写真を登録する (お客様のご要望 2026-11-26「顔写真は弊社ホームページのスタッフ紹介から」)。写真と社員はコードに書かず、
  *     本文 (JSON) = { photos: [{ userId, name (確かめ用。社員の名前と同じ), image (JPEG・PNG・WebP の base64。512 KB まで), note? }] } で受け取る。
  *     今の写真と同じ中身なら何もしない。前の写真は以前の写真に残し、ファイルは消さない (src/lib/avatar-photos.ts)。既定は確認だけ、apply=1 で書き込み、社員ごとに変更履歴
@@ -120,6 +126,7 @@ export async function POST(req: Request) {
   if (task === "address-formal") return addressFormal(url);
   if (task === "schedule-default") return scheduleDefaultFix(url, req);
   if (task === "customer-creators") return customerCreatorsFix(url);
+  if (task === "held-cash") return heldCashFix(url);
   if (task !== "quote-line-units") return NextResponse.json({ error: "unknown task" }, { status: 400 });
   const from = url.searchParams.get("from") ?? "";
   const to = url.searchParams.get("to") ?? from;
@@ -960,4 +967,30 @@ async function customerCreatorsFix(url: URL) {
     addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "settings", entityId: OPS_SETTINGS_ID, entityLabel: "運用の設定", summary: `顧客の新規登録ができる人: ${CUSTOMER_CREATOR_LABEL[mode]}`, changes });
   });
   return NextResponse.json({ ok: true, applied: true, changes, at: nowIso() });
+}
+
+
+/** 以前の「現場で受け取った現金 (店舗での確認待ち)」を入金予定に戻す (task = held-cash) */
+async function heldCashFix(url: URL) {
+  const apply = url.searchParams.get("apply") === "1";
+  const db0 = await syncDb();
+  const rows = db0.payments
+    .filter((p) => awaitsDeposit(p))
+    .map((p) => {
+      const inv = db0.invoices.find((i) => i.id === p.invoiceId);
+      return { id: p.id, invoice: inv?.number ?? p.invoiceId, store: inv?.storeId ?? "", date: p.date, amount: p.amount, invoiceStatus: inv?.status ?? "", receiptCash: inv ? unrecordedByMethod(db0, inv.id).get("cash") ?? 0 : 0 };
+    });
+  if (!apply || !rows.length) return NextResponse.json({ ok: true, applied: false, count: rows.length, rows });
+  const done: { invoice: string; amount: number; status: string }[] = [];
+  const today = toDateKey(new Date());
+  await mutate((db) => {
+    for (const row of rows) {
+      const p = db.payments.find((x) => x.id === row.id);
+      if (!p || !awaitsDeposit(p)) continue;
+      const r = voidPayment(db, SYSTEM_USER, p.id, "現金は現金出納帳への記帳で入金を確定する運用に変更 (入金予定に戻す)", today);
+      if (r.error || !r.invoice) continue;
+      done.push({ invoice: r.invoice.number, amount: p.amount, status: r.invoice.status });
+    }
+  });
+  return NextResponse.json({ ok: true, applied: true, count: done.length, done, at: nowIso() });
 }

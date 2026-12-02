@@ -155,19 +155,15 @@ export function HeadingFields({ addressee, honorific, purpose, nameHint, custome
   );
 }
 
-/** 入金も記録するときの 現場で受け取った現金・商品券の種類 (src/lib/payment-form.ts の paymentExtrasOf が読む) */
+/** 入金も記録するときの 現金の案内 (現金は現金出納帳への記帳で確定)・商品券の種類 (src/lib/payment-form.ts の paymentExtrasOf が読む) */
 export function RecordExtras({ parts, cash = true, voucher = true }: { parts: ReceiptPart[]; cash?: boolean; voucher?: boolean }) {
   const [voucherKind, setVoucherKind] = useState<"own" | "external">("own");
   return (
     <>
     {cash && parts.some((x) => x.method === "cash") && (
-      <label className="mt-1.5 flex items-start gap-2 pl-6">
-        <input type="checkbox" name="fieldCash" value="1" defaultChecked className="mt-1" />
-        <span>
-          現金は現場で受け取り、店舗に持ち帰るまで自分が預かる
-          <span className="block text-[11px] text-ink-3">店舗に戻ったら、現金出納帳の画面の「店舗での確認待ちの現金」で確認すると記帳します。</span>
-        </span>
-      </label>
+      <p className="mt-1.5 pl-6 text-[11px] leading-relaxed text-ink-3" data-testid="receipt-cash-note">
+        現金はここでは入金にしません (入金予定)。お預かりした現金を現金出納帳に記帳すると、入金が確定して売掛金が消し込まれます。
+      </p>
     )}
     {voucher && parts.some((x) => x.method === "voucher") && (
       <div className="mt-1.5 space-y-1 pl-6 text-[13px]">

@@ -18,7 +18,6 @@ export async function recordPayment(invoiceId: string, formData: FormData) {
   const amount = numField(formData, "amount");
   if (amount <= 0) fail(back, "入金額を入力してください。");
   let method = "transfer" as PaymentMethod;
-  let held = false;
   await mutate((db) => {
     const inv = db.invoices.find((x) => x.id === invoiceId);
     if (!inv) fail("/invoices", "請求書が見つかりません。");
@@ -26,16 +25,15 @@ export async function recordPayment(invoiceId: string, formData: FormData) {
     const date = str(formData, "date") || toDateKey(new Date());
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) fail(back, "入金日を正しく入力してください。");
     method = choice(formData, "method", PAYMENT_METHOD_LABEL, "transfer");
-    // 商品券 (自社・自治体など) と、現場で受け取った現金 (店舗で確認するまで現金出納帳に入れない)。src/lib/payment-form.ts
-    const extra = paymentExtrasOf(formData, user);
-    held = method === "cash" && Boolean(extra.heldBy);
-    const err = applyPayment(db, user.id, inv, { date, amount, method, memo: str(formData, "memo") || undefined, voucher: method === "voucher" ? extra.voucher : undefined, heldBy: method === "cash" ? extra.heldBy : undefined });
+    // 商品券 (自社・自治体など)。src/lib/payment-form.ts。現金はここで現金出納帳に記帳する = 入金の確定 (お客様のご要望 2026-12-02「■2」)
+    const extra = paymentExtrasOf(formData);
+    const err = applyPayment(db, user.id, inv, { date, amount, method, memo: str(formData, "memo") || undefined, voucher: method === "voucher" ? extra.voucher : undefined });
     if (err) fail(back, err);
   });
   revalidatePath("/invoices");
   revalidatePath("/cashbook");
   revalidatePath("/");
-  const cashNote = method !== "cash" ? "" : held ? " 現金は現場で受け取った分として「店舗での確認待ち」にしました (現金出納帳の画面で確認すると記帳します)。" : " 現金は現金出納帳にも記帳しました。";
+  const cashNote = method !== "cash" ? "" : " 現金は現金出納帳に記帳し、入金を確定しました。";
   redirect(withMsg(back, `入金を登録しました。売掛残高と案件の状態に反映されています。${cashNote}`));
 }
 

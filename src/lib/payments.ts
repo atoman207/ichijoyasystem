@@ -5,13 +5,15 @@ import { PAYMENT_METHOD_LABEL } from "@/lib/constants";
 import { bookStartOf, inBook, postCash } from "@/lib/cashbook";
 import { allocatePaid, invoiceOrderIds, isBatchInvoice, settleInvoiceOrders } from "@/lib/billing";
 import { awaitsDeposit, awaitsSettlement } from "@/lib/payment-status";
+import { expectedCashOf } from "@/lib/cash-expected";
 
 const yen = (n: number) => `¥${n.toLocaleString("ja-JP")}`;
 
 /**
  * 入金の記録 (請求書の画面の「入金を登録」と、領収書の内訳からの入金の記録で共通。mutate の中で呼ぶ)。
  * 現金は店舗の現金出納帳に記帳し、入金予定を消し、請求書・案件の状態を進める。問題があれば理由の文を返す (書かない)
- * - heldBy (現場で受け取った現金を持っている社員): 店舗に持ち帰って確認するまで現金出納帳に入れない (depositCash で記帳)
+ * 現金の入金 = 現金出納帳への記帳 (お客様のご要望 2026-12-02「■2」)。現金払いの予定・領収書の発行だけでは入金にしない (src/lib/cash-expected.ts)
+ * - heldBy (以前の「現場で受け取った現金」。2026-12-02 から画面では使わない。残っている記録の確認 depositCash のために読む)
  * - voucher (商品券): 自社の商品券は会計上の金額 (販売した額)、自治体などの商品券は換金待ち (お客様のご要望 2026-11-29「■1」「■3」)
  */
 export function applyPayment(
@@ -78,6 +80,31 @@ export function depositCash(db: Database, userId: string, paymentIds: string[], 
     amount += p.amount;
   }
   return count ? { count, amount } : { count, amount, error: "確認する現金 (現場で受け取り、まだ店舗で確認していない現金) が見つかりません。" };
+}
+
+/**
+ * 現金の入金予定を現金出納帳に記帳して、入金を確定する (お客様のご要望 2026-12-02「■2」: 現金出納帳への記帳をもって入金確定・売掛金の消込)。
+ * 請求書ごとに 受け取った額 (予定と違ってもよい。請求の残りまで) を、入金の記録 + 現金出納帳の行 (1 件 1 行) にする。
+ * 領収書を発行済みの現金は memo に領収書の番号を残す (領収書の修正で入金も直せるように = receiptLinkedPayments)。
+ * どれか 1 件でも記帳できなければ理由を返す (呼ぶ側で全体を取りやめる)
+ */
+export function postExpectedCash(db: Database, userId: string, items: { invoiceId: string; amount: number }[], date: string): { count: number; amount: number; paid: number; error?: string } {
+  let count = 0;
+  let amount = 0;
+  let paid = 0;
+  for (const it of items) {
+    const inv = db.invoices.find((i) => i.id === it.invoiceId);
+    if (!inv) return { count, amount, paid, error: "請求書が見つかりません (画面を開き直してください)。" };
+    if (!Number.isInteger(it.amount) || it.amount <= 0) return { count, amount, paid, error: `${inv.number} の受け取った金額を 1 円以上で入れてください。` };
+    const exp = expectedCashOf(db, inv);
+    const receipt = exp?.basis === "receipt" ? exp.receipts[exp.receipts.length - 1] : undefined;
+    const err = applyPayment(db, userId, inv, { date, amount: it.amount, method: "cash", memo: receipt ? `領収書 ${receipt.number} (現金)` : "現金出納帳で記帳" });
+    if (err) return { count, amount, paid, error: `${inv.number}: ${err}` };
+    count += 1;
+    amount += it.amount;
+    if (inv.status === "paid") paid += 1;
+  }
+  return count ? { count, amount, paid } : { count, amount, paid, error: "記帳する現金を選んでください。" };
 }
 
 /**

@@ -103,7 +103,7 @@ export default async function InvoiceDetailPage({ params, searchParams }: { para
 
           {remaining > 0 && inv.status !== "void" && (
             <Card id="payment">
-              <CardHeader title="入金を登録" description="現金・振込・カード・PayPay・商品券など。支払方法を併用したときは方法ごとに登録します。登録すると売掛残高と案件の状態に反映され、現金は店舗の現金出納帳にも記帳します (現場で受け取った現金は、店舗で確認したときに記帳)" />
+              <CardHeader title="入金を登録" description="現金・振込・カード・PayPay・商品券など。支払方法を併用したときは方法ごとに登録します。登録すると売掛残高と案件の状態に反映されます。現金は登録と同時に店舗の現金出納帳に記帳し、入金が確定します (現金出納帳の「現金の入金予定」からも記帳できます)" />
               <form action={recordPayment.bind(null, inv.id)} className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @5xl:grid-cols-4">
                 <Field label="入金日"><Input type="date" name="date" defaultValue={today} /></Field>
                 <Field label="金額"><Input type="number" name="amount" defaultValue={inv.expectedAmount ?? remaining} min={1} max={remaining} /></Field>

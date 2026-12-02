@@ -9,6 +9,7 @@ import { canEditCashEntry, canManageCashAccounts, canViewCashbook } from "@/lib/
 import { fieldLabel } from "@/lib/field-labels";
 import { fail, numField, requireActionUser, resolveStoreId, safeReturn, str, withMsg } from "./guards";
 import { cashBalance } from "@/lib/cashbook";
+import { voidPayment } from "@/lib/payments";
 import { CASH_COUNT_ID, cashCountsOf, countTotal, parseCounts, withCount } from "@/lib/cash-count";
 import { CASH_ACCOUNTS_ID, cashAccountsOf, cleanCashAccounts, describeMasterChange, isSelectableAccount, type CashAccountMaster } from "@/lib/cash-accounts";
 
@@ -91,6 +92,7 @@ export async function updateCashEntry(id: string, formData: FormData) {
 export async function deleteCashEntry(id: string, formData: FormData) {
   const user = await requireActionUser();
   const back = safeReturn(str(formData, "returnTo"), "/cashbook");
+  let unconfirmed = false;
   await mutate((db) => {
     const idx = db.cashEntries.findIndex((x) => x.id === id);
     if (idx < 0) fail(back, "記帳が見つかりません。");
@@ -104,10 +106,19 @@ export async function deleteCashEntry(id: string, formData: FormData) {
       held.depositedAt = undefined;
       held.depositedBy = undefined;
     }
-    addAudit(db, { userId: user.id, action: "delete", entity: "cash", entityId: e.id, entityLabel: e.number, summary: `現金出納の記帳を削除 (${e.direction === "in" ? "入金" : "出金"} ¥${e.amount.toLocaleString("ja-JP")} / ${e.account} / ${e.date})${held ? " · 現場で受け取った現金を「店舗での確認待ち」に戻しました" : ""}`, storeId: e.storeId });
+    // 現金の入金の記帳を消したら、その入金の確定も取り消す (お客様のご要望 2026-12-02「■2」: 現金出納帳への記帳 = 入金の確定。
+    // 帳簿に行がないのに入金済みのまま、という食い違いを残さない)。請求書は未入金に戻り、「現金の入金予定」からもう一度記帳できる
+    const booked = !held && e.source === "payment" ? db.payments.find((p) => p.id === e.sourceId && p.method === "cash") : undefined;
+    if (booked) {
+      const v = voidPayment(db, user.id, booked.id, `現金出納帳の記帳 ${e.number} を削除`, toDateKey(new Date()));
+      if (v.error) fail(back, v.error);
+      unconfirmed = true;
+    }
+    addAudit(db, { userId: user.id, action: "delete", entity: "cash", entityId: e.id, entityLabel: e.number, summary: `現金出納の記帳を削除 (${e.direction === "in" ? "入金" : "出金"} ¥${e.amount.toLocaleString("ja-JP")} / ${e.account} / ${e.date})${held ? " · 現場で受け取った現金を「店舗での確認待ち」に戻しました" : ""}${booked ? " · 入金の確定を取り消し、入金予定に戻しました" : ""}`, storeId: e.storeId });
   });
   revalidatePath("/cashbook");
-  redirect(withMsg(back, "記帳を削除しました。"));
+  revalidatePath("/invoices");
+  redirect(withMsg(back, unconfirmed ? "記帳を削除しました。この現金の入金の確定も取り消し、請求書を未入金 (入金予定) に戻しました。" : "記帳を削除しました。"));
 }
 
 /**

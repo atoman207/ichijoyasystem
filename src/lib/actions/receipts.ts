@@ -8,7 +8,8 @@ import { paymentExtrasOf } from "@/lib/payment-form";
 import { canAccessStore, canEditCaseStore, canVoidReceipt } from "@/lib/auth/permissions";
 import { isDateKey } from "@/lib/calendar";
 import { toDateKey } from "@/lib/format";
-import { RECEIPT_TO_PAYMENT, activeReceipts, cleanParts, partLabel } from "@/lib/receipts";
+import { RECEIPT_TO_PAYMENT, cleanParts, partLabel, pendingReceiptCash, unrecordedByMethod } from "@/lib/receipts";
+import { msgWithLink } from "@/lib/msg-link";
 import { makeReceipt, reviseReceipt as reviseReceiptIn } from "@/lib/receipt-issue";
 import { applyPayment } from "@/lib/payments";
 import { BACKEND } from "@/lib/db/store";
@@ -17,6 +18,7 @@ import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
 
 /**
  * 領収書の発行・取り消し・入金の記録 (お客様のご要望 2026-11-25「⑦」「⑧」。計算と確かめは src/lib/receipts.ts)
+ * 現金は領収書を発行しても入金にしない (入金予定)。現金出納帳に記帳したときに入金が確定する (お客様のご要望 2026-12-02「■2」)
  * 発行は請求書を見られる社員 (canIssueReceipt。現場で集金した社員が発行する)、取り消しは請求書の店舗の社員と発行した本人 (canVoidReceipt)、
  * 入金の記録は請求書の店舗の社員 (請求書の画面の「入金を登録」と同じ)
  */
@@ -30,26 +32,31 @@ async function assertTable(back: string) {
 
 /**
  * 領収書の内訳で、まだ記録していない分の入金を記録する (mutate の中)。領収書の取り消し・再発行では入金を記録し直さないので二重にならない:
- * 記録する額 = この領収書の額・有効な領収書の合計 − 入金済み・請求の残り のいちばん小さい額。
- * extra = 現場で受け取った現金 (店舗で確認するまで現金出納帳に入れない)・商品券の種類 (src/lib/payment-form.ts)
+ * 支払方法ごとに 記録する額 = この領収書のその方法の額・(有効な領収書のその方法の合計 − その方法の入金の記録)・請求の残り のいちばん小さい額。
+ * 現金は記録しない (お客様のご要望 2026-12-02「■2」: 現金は現金出納帳に記帳したときに入金が確定する。領収書の発行の時点では入金予定 =
+ * 現金出納帳の画面の「現金の入金予定」に出る)。返す cash = 入金予定のままの現金。extra = 商品券の種類 (src/lib/payment-form.ts)
  */
-function recordForReceipt(db: Database, userId: string, r: Receipt, date: string, extra: ReturnType<typeof paymentExtrasOf> | undefined, back: string): number {
+function recordForReceipt(db: Database, userId: string, r: Receipt, date: string, extra: ReturnType<typeof paymentExtrasOf> | undefined, back: string): { total: number; cash: number } {
   const inv = db.invoices.find((x) => x.id === r.invoiceId);
   if (!inv) fail(back, "請求書が見つかりません。");
-  const receipted = activeReceipts(db, inv.id).reduce((a, x) => a + x.amount, 0);
-  let left = Math.min(r.amount, Math.max(0, receipted - inv.paidAmount), inv.total - inv.paidAmount);
   let total = 0;
   for (const p of r.parts) {
-    const amount = Math.min(p.amount, left);
-    if (amount <= 0) continue;
     const method = RECEIPT_TO_PAYMENT[p.method];
-    const err = applyPayment(db, userId, inv, { date, amount, method, memo: `領収書 ${r.number} (${partLabel(p)})`, voucher: method === "voucher" ? extra?.voucher : undefined, heldBy: method === "cash" ? extra?.heldBy : undefined });
+    if (method === "cash") continue;
+    const amount = Math.min(p.amount, unrecordedByMethod(db, inv.id).get(method) ?? 0, inv.total - inv.paidAmount);
+    if (amount <= 0) continue;
+    const err = applyPayment(db, userId, inv, { date, amount, method, memo: `領収書 ${r.number} (${partLabel(p)})`, voucher: method === "voucher" ? extra?.voucher : undefined });
     if (err) fail(back, err);
-    left -= amount;
     total += amount;
   }
-  return total;
+  return { total, cash: pendingReceiptCash(db, inv) };
 }
+
+/** 現金の入金予定の知らせ (領収書を発行した現金は、現金出納帳に記帳すると入金が確定する) */
+const cashNote = (cash: number, storeId: string) => ({
+  text: cash > 0 ? ` 現金 ${yen(cash)} は入金予定です。お預かりした現金を現金出納帳に記帳すると、入金が確定して売掛金が消し込まれます。` : "",
+  link: cash > 0 ? { href: `/cashbook?store=${storeId}#cash-expected`, label: "現金出納帳で記帳" } : undefined,
+});
 
 /** 領収書の発行 (請求書の画面・受注の画面・予定表の小さな画面)。発行のあとは同じ画面に戻り、「印刷」を押す */
 export async function issueReceipt(formData: FormData) {
@@ -68,24 +75,27 @@ export async function issueReceipt(formData: FormData) {
   if (!isDateKey(issueDate)) fail(back, "領収日を正しく入力してください。");
   const honorific = str(formData, "honorific");
   let number = "";
-  // 「この内訳で入金も記録する」(現場で受け取ったその場で。お客様のご要望 2026-11-29「■1 現金の入金処理」の ③⑤)
+  // 「現金以外 (カード・電子決済・商品券・振込) の入金も記録する」。現金は現金出納帳への記帳で確定する
   const alsoRecord = str(formData, "alsoRecord") === "1" || formData.get("alsoRecord") === "on";
-  const extra = alsoRecord ? paymentExtrasOf(formData, user) : undefined;
-  let recorded = 0;
+  const extra = alsoRecord ? paymentExtrasOf(formData) : undefined;
+  let recorded = { total: 0, cash: 0 };
+  let storeId = "";
   await mutate((db) => {
     const res = makeReceipt(db, user, { invoiceId, amount, parts, issueDate, addressee: str(formData, "addressee"), honorific: honorific === "様" || honorific === "御中" ? honorific : undefined, purpose: str(formData, "purpose"), note: str(formData, "note") });
     if (res.error) fail(back, res.error);
     number = res.receipt!.number;
+    const inv = db.invoices.find((x) => x.id === invoiceId);
+    storeId = inv?.storeId ?? "";
     if (alsoRecord) {
-      const inv = db.invoices.find((x) => x.id === invoiceId);
       if (inv && !canAccessStore(user, inv.storeId)) fail(back, "入金の記録は請求書の店舗の社員・本部・管理者が行えます (領収書だけを発行するときはチェックを外してください)。");
       recorded = recordForReceipt(db, user.id, res.receipt!, issueDate, extra, back);
-    }
+    } else if (inv) recorded.cash = pendingReceiptCash(db, inv);
   });
   revalidatePath(`/invoices/${invoiceId}`);
   revalidatePath("/cashbook");
-  const recNote = recorded > 0 ? ` 入金 ${yen(recorded)} も記録しました${extra?.heldBy && parts.some((p) => p.method === "cash") ? " (現金は「店舗での確認待ち」。店舗に持ち帰ったら現金出納帳の画面で確認してください)" : ""}。` : "";
-  redirect(withMsg(back, `領収書 ${number} を発行しました。${recNote}「印刷」を押して PDF を出してください。`));
+  const recNote = recorded.total > 0 ? ` 現金以外の入金 ${yen(recorded.total)} も記録しました。` : "";
+  const cash = cashNote(recorded.cash, storeId);
+  redirect(withMsg(back, msgWithLink(`領収書 ${number} を発行しました。${recNote}${cash.text}「印刷」を押して PDF を出してください。`, cash.link)));
 }
 
 /** 領収書の取り消し (書き損じ・金額や内訳の誤り。理由は必須。取り消した領収書は残り、印刷できなくなる) */
@@ -124,16 +134,17 @@ export async function recordReceiptPayments(id: string, formData: FormData) {
   if (!canAccessStore(user, r0.storeId)) fail(back, "入金の記録は請求書の店舗の社員・本部・管理者が行えます。");
   const date = str(formData, "date") || r0.issueDate;
   if (!isDateKey(date)) fail(back, "入金日を正しく入力してください。");
-  let total = 0;
-  const extra = paymentExtrasOf(formData, user);
+  let done = { total: 0, cash: 0 };
+  const extra = paymentExtrasOf(formData);
   await mutate((db) => {
     const r = db.receipts.find((x) => x.id === id)!;
-    total = recordForReceipt(db, user.id, r, date, extra, back);
-    if (total <= 0) fail(back, "この領収書の分の入金はすでに記録されています。");
+    done = recordForReceipt(db, user.id, r, date, extra, back);
+    if (done.total <= 0 && done.cash <= 0) fail(back, "この領収書の分の入金はすでに記録されています。");
   });
   revalidatePath(`/invoices/${r0.invoiceId}`);
   revalidatePath("/cashbook");
-  redirect(withMsg(back, `領収書 ${r0.number} の内訳で入金 ${yen(total)} を記録しました${extra.heldBy && r0.parts.some((p) => p.method === "cash") ? " (現金は「店舗での確認待ち」)" : " (現金は現金出納帳にも記帳しました)"}。`));
+  const cash = cashNote(done.cash, r0.storeId);
+  redirect(withMsg(back, msgWithLink(`${done.total > 0 ? `領収書 ${r0.number} の内訳で入金 ${yen(done.total)} を記録しました。` : `領収書 ${r0.number} の現金以外の入金は記録済みです。`}${cash.text}`.trim(), cash.link)));
 }
 
 /**
@@ -165,7 +176,7 @@ export async function reviseReceipt(id: string, formData: FormData) {
   const h = str(formData, "honorific");
   const honorific = h === "様" || h === "御中" ? h : r0.honorific;
   const fixPayments = str(formData, "fixPayments") === "1" || formData.get("fixPayments") === "on";
-  const extra = fixPayments ? paymentExtrasOf(formData, user) : undefined;
+  const extra = fixPayments ? paymentExtrasOf(formData) : undefined;
   const today = toDateKey(new Date());
   let res: ReturnType<typeof reviseReceiptIn> | undefined;
   await mutate((db) => {
@@ -178,7 +189,13 @@ export async function reviseReceipt(id: string, formData: FormData) {
   const what = out.changes!.map((c) => c.field).join("・");
   const head = out.mode === "edit" ? `領収書 ${out.receipt!.number} の${what}を直しました (まだ印刷していないため同じ番号のままです)。` : `${what}を直した領収書 ${out.receipt!.number} を発行しました。前の領収書 ${out.previous} は取り消しました。お客様にお渡しした前の領収書は回収してください。`;
   const pay = out.payments ? ` 入金の記録も直しました (取り消し ${yen(out.payments.voided)} → 新しい内訳で ${yen(out.payments.recorded)})。` : out.paymentsLeft ? ` この領収書の内訳で記録した入金 ${yen(out.paymentsLeft)} はそのままです (入金の記録の訂正は請求書の画面の入金履歴で)。` : "";
-  redirect(withMsg(back, `${head}${pay}「印刷」を押して PDF を出してください。`));
+  // 直したあとの内訳で、まだ入金にしていない分の案内 (現金 = 現金出納帳への記帳で確定 / 現金以外 = 「現金以外の内訳で入金を記録」)
+  const dbNow = getDb();
+  const invNow = dbNow.invoices.find((x) => x.id === r0.invoiceId);
+  const cash = cashNote(invNow ? pendingReceiptCash(dbNow, invNow) : 0, r0.storeId);
+  const others = invNow && invNow.paidAmount < invNow.total ? [...unrecordedByMethod(dbNow, invNow.id)].filter(([m]) => m !== "cash").reduce((a, [, v]) => a + v, 0) : 0;
+  const otherNote = others > 0 ? ` 現金以外の ${yen(others)} は、領収書の欄の「現金以外の内訳で入金を記録」で記録してください。` : "";
+  redirect(withMsg(back, msgWithLink(`${head}${pay}${otherNote}${cash.text}「印刷」を押して PDF を出してください。`, cash.link)));
 }
 
 /** 領収書を発行する・しない (案件ごと。空 = 入金の予定方法から自動)。お客様のご要望 2026-11-25「⑦」 */

@@ -31,7 +31,7 @@ export function CashCountForm({
   deltas: [string, number][];
   /** 前回数えた枚数 (入力欄の初期値) */
   initial: Partial<Record<Denomination, number>>;
-  /** 店舗での確認待ちの現金 (まだ帳簿に入っていない) */
+  /** 領収書を発行したがまだ記帳していない現金 (入金予定。まだ帳簿に入っていない) */
   heldTotal: number;
 }) {
   const [vals, setVals] = useState<Record<string, string>>(() => Object.fromEntries(DENOMINATION_INPUT_ORDER.map((d) => [d, initial[d] ? String(initial[d]) : ""])));
@@ -136,7 +136,7 @@ export function CashCountForm({
         {touched && v.state !== "match" && (
           <p className="text-xs text-critical-ink @xl:col-span-3">
             記帳漏れ・記帳の金額の間違い・数え間違いがないか確かめてください。
-            {heldTotal > 0 && ` 店舗での確認待ちの現金 (${yen(heldTotal)}) を一緒に数えた場合は、その分が帳簿にまだ入っていません。`}
+            {heldTotal > 0 && ` まだ記帳していない現金 (入金予定 ${yen(heldTotal)}) を一緒に数えた場合は、その分が帳簿にまだ入っていません。`}
           </p>
         )}
       </div>

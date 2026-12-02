@@ -102,9 +102,9 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
             <div className="mb-4"><Note>
               お客様の支払いは済み、お金がまだ会社の口座・店舗に届いていない請求書です。カード・電子決済 (PayPay など) は決済会社から口座に入金されたら、商品券は換金したら{" "}
               <Link href="/finance?tab=settlement" className="text-accent hover:underline">入出金の予定 →「決済会社・商品券の入金待ち (消込)」</Link>
-              で消し込みます。現場で受け取った現金は{" "}
-              <Link href="/cashbook#held-cash" className="text-accent hover:underline">現金出納帳 →「店舗での確認待ちの現金」</Link>
-              で確認します。済むと「入金済」に移ります。
+              で消し込みます。済むと「入金済」に移ります。現金は、現金出納帳に記帳したときに入金が確定します ({" "}
+              <Link href="/cashbook#cash-expected" className="text-accent hover:underline">現金出納帳 →「現金の入金予定」</Link>
+              )。
             </Note></div>
           )}
           <form method="get" className="mb-4 flex flex-wrap items-end gap-2">

@@ -1,5 +1,6 @@
 import Link from "@/components/ui/Link";
 import { CashExtras } from "@/components/finance/CashExtras";
+import { AutoApplyForm } from "@/components/schedule/AutoApplyForm";
 import { CashEntryFields, type CashAccountChoice } from "@/components/finance/CashEntryFields";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
@@ -24,7 +25,9 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
   const user = await requireUser();
   const db = getDb();
   const all = canSeeAllStores(user);
-  const storeId = (all && db.stores.some((s) => s.id === sp.store) ? sp.store : all ? "hq" : user.storeId) as StoreId;
+  // 管理者・本部の初期表示は店舗の並びの最初の店舗 (= 合志店。お客様のご要望 2026-12-02「■1」。以前は本部)。店舗を選ぶとすぐ切り替わる
+  const firstStore = db.stores.find((s) => s.kind !== "hq")?.id ?? "hq";
+  const storeId = (all && db.stores.some((s) => s.id === sp.store) ? sp.store : all ? firstStore : user.storeId) as StoreId;
   const today = toDateKey(new Date());
   const month = /^\d{4}-\d{2}$/.test(sp.month ?? "") ? sp.month! : today.slice(0, 7);
   const book = cashMonth(db.cashEntries, storeId, month);
@@ -41,7 +44,7 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
       <Flash msg={sp.msg} err={sp.err} />
       <PageHeader
         title="現金出納帳"
-        description="店舗の手元現金の入出金。現金の入金 (請求・集金。現場で受け取った現金は店舗で確認したとき)、現金の経費の精算、仕入の現金払いは自動で記帳されます。銀行への預け入れ・小口現金の補充などはここで記帳します"
+        description="店舗の手元現金の入出金。お客様からの現金は、ここに記帳したときに入金が確定し、売掛金が消し込まれます (下の「現金の入金予定」から記帳)。現金の経費の精算、仕入の現金払いは自動で記帳されます。銀行への預け入れ・小口現金の補充などもここで記帳します"
         actions={
           <>
             <LinkButton href={`/cashbook/accounts?returnTo=${encodeURIComponent(returnTo)}`} variant="secondary" size="sm">
@@ -51,21 +54,25 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
           </>
         }
       />
-      <form method="get" className="mb-4 flex flex-wrap items-end gap-2">
-        {all && (
+      {/* 店舗・月は選んだらすぐ表示する (「表示」を押さない。お客様のご要望 2026-12-02「■1」) */}
+      <AutoApplyForm action="/cashbook" key={`${storeId}:${month}`} className="mb-4 flex flex-wrap items-end gap-2" label="現金出納帳の店舗と月" testId="cashbook-filter">
+        {all ? (
           <Field label="店舗">
             <Select name="store" defaultValue={storeId}>
               {db.stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
             </Select>
           </Field>
+        ) : (
+          <input type="hidden" name="store" value={storeId} />
         )}
         <Field label="月"><Input type="month" name="month" defaultValue={month} /></Field>
-        <Button type="submit" variant="secondary">表示</Button>
-        <span className="ml-2 flex gap-2 text-xs">
+        {/* Enter キー・読み上げのために残す (画面には出さない) */}
+        <button type="submit" className="sr-only">表示</button>
+        <span className="ml-2 flex gap-2 pb-2 text-xs">
           <Link href={`/cashbook?store=${storeId}&month=${shiftMonth(month, -1)}`} className="text-accent hover:underline">← 前月</Link>
           <Link href={`/cashbook?store=${storeId}&month=${shiftMonth(month, 1)}`} className="text-accent hover:underline">翌月 →</Link>
         </span>
-      </form>
+      </AutoApplyForm>
       {!hasOpening && <Note tone="warn">{store?.name} の残高の起点 (繰越) が未登録です。帳簿を始める日の手元現金の額を「繰越」で登録すると、残高が実際の現金と合います。</Note>}
       {book.start && book.rows.some((r) => r.beforeStart) && (
         <Note>{store?.name} の帳簿は {fmtDate(book.start)} の繰越から始まります。それより前の日付の記帳 (灰色の行) は繰越の額に含まれているため、残高・合計に数えていません。</Note>
@@ -77,7 +84,7 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
         <Stat label="月末の残高" value={yen(book.closing)} tone={book.closing < 0 ? "critical" : undefined} />
         <Stat label="今日の残高" value={yen(cashBalance(db.cashEntries, storeId, today))} />
       </div>
-      {/* 店舗での確認待ちの現金 (現場で受け取った現金)・金種表 (お客様のご要望 2026-11-29「■1」) */}
+      {/* 現金の入金予定 (記帳すると入金確定。お客様のご要望 2026-12-02「■2」)・金種表 (2026-11-29「■1」) */}
       <CashExtras db={db} user={user} storeId={storeId} today={today} returnTo={returnTo} />
       <div className="grid grid-cols-1 gap-4 @4xl:grid-cols-3">
         <div className="@4xl:col-span-2">
@@ -162,7 +169,7 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
             return null;
           })()}
           <Card>
-            <CardHeader title="入金を記帳" description="例: 小口現金の補充・銀行からの引き出し・現金の売上" />
+            <CardHeader title="入金を記帳" description="例: 小口現金の補充・銀行からの引き出し。請求書のあるお客様からの現金は、上の「現金の入金予定」から記帳します (売掛金が消し込まれます)" />
             <form action={createCashEntry} className="space-y-2">
               <input type="hidden" name="storeId" value={storeId} />
               <input type="hidden" name="direction" value="in" />
