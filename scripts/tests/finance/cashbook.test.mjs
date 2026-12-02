@@ -112,6 +112,44 @@ const deltas = [["2031-11-30", 10000], ["2031-12-01", 5000], ["2031-12-03", -200
 eq([CC.bookOn(deltas, "2031-11-29"), CC.bookOn(deltas, "2031-12-01"), CC.bookOn(deltas, "2031-12-02"), CC.bookOn(deltas, "2031-12-31")], [0, 15000, 15000, 13000], "数えた日までの帳簿の残高");
 eq(CC.countTotal(CC.parseCounts((k) => ({ d10000: "1", d2000: "２", d1: "3枚" })[k] ?? "")), 14003, "保存の読み取りも同じ (2,000円札を含む)");
 
+console.log("\n■ これまでの現金出納帳から科目・摘要を引き継ぐ (お客様のご要望 2026-12-02。cash-accounts-import.ts)");
+{
+  const IM = await imp("lib/cash-accounts-import.ts");
+  const sheet = [
+    ["現金出納帳", "", "", "", "", ""],
+    ["日付", "勘定科目", "摘要", "入金", "出金", "残高"],
+    ["", "", "前月繰越", "", "", "50,000"],
+    ["4/1", "車両費", "ガソリン代", "", "5,000", "45,000"],
+    ["4/2", "車両費", "ガソリン代", "", "4,000", "41,000"],
+    ["4/2", "売掛金", "集金 架空様", "30,000", "", "71,000"],
+    ["4/3", "研修費", "講習会", "", "3,000", "68,000"],
+    ["4/3", "研修費", "講習会", "", "3,000", "65,000"],
+    ["4/4", "消耗品費", "ゴミ袋", "", "500", "64,500"],
+    ["4/5", "普通預金", "売上金預入", "", "20,000", "44,500"],
+    ["4/6", "雑収入", "古畳の引取", "1,000", "", "45,500"],
+    ["", "合計", "", "31,000", "35,500", ""],
+  ];
+  const read = IM.readCashbookSheets([{ name: "4月", rows: sheet }, { name: "メモ", rows: [["覚え書き"], ["科目の表ではない"]] }]);
+  eq([read.sheets.map((x) => x.name), read.skipped], [["4月"], ["メモ"]], "「科目」と「摘要」の見出しのあるシートだけ読む");
+  ok(!read.pairs.some((p) => /繰越|合計/.test(p.account + p.description)), "繰越・合計の行は読まない");
+  eq(read.pairs.find((p) => p.account === "車両費"), { direction: "out", account: "車両費", description: "ガソリン代", count: 2 }, "金額の列から入金・出金を分け、同じ摘要は回数を数える");
+  const def2 = CA.defaultCashAccounts();
+  const merged = IM.mergeImported({ in: def2.in, out: def2.out }, read.pairs, () => "new_t1");
+  eq(merged.addedAccounts, [{ direction: "out", name: "研修費" }], "今の科目にない科目だけを足す (車両費・売掛金・普通預金は既定の科目に読み替え)");
+  eq(merged.lists.out.find((a) => a.name === "研修費").descriptions, ["講習会"], "足した科目の摘要");
+  ok(merged.lists.out.find((a) => a.name === "車両費 (ガソリン代)").descriptions.filter((d) => d === "ガソリン代").length === 1, "登録済みの摘要は重ねない");
+  ok(merged.lists.out.find((a) => a.name === "消耗品費").descriptions.includes("ゴミ袋") && merged.lists.out.find((a) => a.name === "銀行預入").descriptions.includes("売上金預入"), "既定の科目に摘要を足す (普通預金の出金 = 銀行預入)");
+  ok(merged.lists.in.find((a) => a.name === "売掛金回収 (現金入金)").descriptions.includes("集金 架空様") && merged.lists.in.find((a) => a.name === "雑収入").descriptions.includes("古畳の引取"), "入金の科目の摘要");
+  eq(def2.out.find((a) => a.name === "消耗品費").descriptions.includes("ゴミ袋"), false, "元の一覧は書き換えない");
+  const saved2 = CA.cleanCashAccounts(merged.lists, { prev: def2, newId: () => "acc_imp0001" });
+  eq([saved2.errors, saved2.master.known.out], [[], ["研修費"]], "取り込んだ結果はそのまま保存できる");
+  eq(IM.mergeImported(merged.lists, read.pairs).addedDescriptions, [], "同じファイルをもう一度読んでも増えない");
+  // 金額の列のない表: 今の科目にあればその向き・なければ出金
+  const noAmt = IM.readCashbookSheet([["科目", "摘要"], ["雑収入", "自販機"], ["会場費", "展示会"]]);
+  const m2 = IM.mergeImported({ in: def2.in, out: def2.out }, noAmt);
+  eq([m2.lists.in.find((a) => a.name === "雑収入").descriptions.includes("自販機"), m2.addedAccounts, m2.guessed], [true, [{ direction: "out", name: "会場費" }], ["会場費"]], "入金・出金の分からない科目は出金にして知らせる");
+}
+
 console.log(`\n${pass} passed, ${fails.length} failed`);
 if (fails.length) {
   console.log("FAILED:\n - " + fails.join("\n - "));

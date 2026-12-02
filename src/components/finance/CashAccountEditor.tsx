@@ -1,12 +1,14 @@
 "use client";
 
-import { useState } from "react";
-import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
+import { useRef, useState } from "react";
+import { ArrowDown, ArrowUp, FileUp, Plus, Trash2 } from "lucide-react";
 import { buttonClass } from "@/components/ui";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { saveCashAccounts } from "@/lib/actions/cashbook";
 import { ACCOUNT_NAME_MAX, type CashAccountDef, type CashDirection } from "@/lib/cash-accounts";
+import { mergeImported, type ImportRead } from "@/lib/cash-accounts-import";
+import { toast } from "@/components/ui/toast";
 
 type Lists = Record<CashDirection, CashAccountDef[]>;
 
@@ -23,6 +25,45 @@ export function CashAccountEditor({ initial, usage, canEdit, returnTo }: { initi
   const [newName, setNewName] = useState("");
   const [dirty, setDirty] = useState(false);
   const list = lists[tab];
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [reading, setReading] = useState(false);
+  const [imported, setImported] = useState<string[]>([]);
+
+  /** これまでの現金出納帳 (.xlsx・.csv) の科目・摘要を読み取って、編集の欄に足す (保存はまだ) */
+  const importFile = async (file: File) => {
+    setReading(true);
+    try {
+      const body = new FormData();
+      body.set("file", file);
+      const res = await fetch("/api/cashbook/accounts-import", { method: "POST", body });
+      const data = (await res.json().catch(() => ({}))) as Partial<ImportRead> & { error?: string };
+      if (!res.ok || !data.pairs) {
+        toast.error(data.error ?? "ファイルを読み取れませんでした。");
+        return;
+      }
+      const m = mergeImported(lists, data.pairs);
+      const descs = m.addedDescriptions.reduce((a, x) => a + x.count, 0);
+      if (!m.addedAccounts.length && !descs) {
+        toast.info("このファイルの科目・摘要は、すべて登録済みです。");
+        return;
+      }
+      setLists(m.lists);
+      setDirty(true);
+      const label = (d: CashDirection) => (d === "in" ? "入金" : "出金");
+      setImported([
+        `「${file.name}」から読み取りました (${(data.sheets ?? []).length} シート)。内容を確かめて、下の「保存する」を押すと登録されます。`,
+        ...(m.addedAccounts.length ? [`足した科目: ${m.addedAccounts.map((a) => `${a.name} (${label(a.direction)})`).join("、")}`] : []),
+        ...(descs ? [`摘要を足した科目: ${m.addedDescriptions.map((a) => `${a.name} +${a.count}`).join("、")}`] : []),
+        ...(m.guessed.length ? [`入金・出金が分からず出金の科目にしたもの: ${m.guessed.join("、")} (入金の科目なら、削除して入金の科目に追加してください)`] : []),
+      ]);
+      toast.success(`科目 ${m.addedAccounts.length} 件・摘要 ${descs} 件を欄に足しました。確かめて保存してください。`);
+    } catch {
+      toast.error("ファイルを読み取れませんでした。通信の状態を確かめて、もう一度お試しください。");
+    } finally {
+      setReading(false);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  };
 
   const update = (fn: (rows: CashAccountDef[]) => CashAccountDef[]) => {
     setLists((prev) => ({ ...prev, [tab]: fn(prev[tab]) }));
@@ -131,6 +172,24 @@ export function CashAccountEditor({ initial, usage, canEdit, returnTo }: { initi
 
       {canEdit && (
         <>
+          <div className="rounded-xl border border-dashed border-line p-3">
+            <p className="label">これまでの現金出納帳から引き継ぐ</p>
+            <p className="mt-0.5 text-xs text-ink-3">
+              これまで使っていた現金出納帳 (Excel の .xlsx・CSV。Google スプレッドシートは「ファイル → ダウンロード → Microsoft Excel」) を選ぶと、「科目」と「摘要」の列を読み取り、まだ登録のない科目・摘要を欄に足します。金額・日付は取り込みません。店舗ごとのファイルは続けて読み込めます。
+            </p>
+            <input ref={fileRef} type="file" accept=".xlsx,.xlsm,.csv,.txt" className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => e.target.files?.[0] && importFile(e.target.files[0])} />
+            <button type="button" disabled={reading} onClick={() => fileRef.current?.click()} className={`${buttonClass("secondary", "sm")} mt-2`}>
+              <FileUp className="h-4 w-4" aria-hidden />
+              {reading ? "読み取っています…" : "出納帳のファイルを選ぶ"}
+            </button>
+            {imported.length > 0 && (
+              <ul className="mt-2 space-y-0.5 rounded-lg bg-subtle p-2 text-xs text-ink-2" role="status">
+                {imported.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            )}
+          </div>
           <div className="flex flex-wrap items-end gap-2 rounded-xl border border-dashed border-line p-3">
             <label className="block min-w-[14rem] flex-1">
               <span className="label">{LABEL[tab]}を追加</span>

@@ -11,6 +11,7 @@ import { addDays, toDateKey } from "@/lib/format";
 import { awaitsDeposit } from "@/lib/payment-status";
 import { unrecordedByMethod } from "@/lib/receipts";
 import { voidPayment } from "@/lib/payments";
+import { applyVoucherFix, planVoucherFix, type VoucherFixInput } from "@/lib/voucher-fix";
 import { isOnsiteQuoteText, isSiteSurveyText, placeholderKind } from "@/lib/schedule-sheet/parse";
 import { SHEET_REF_PREFIX, eventFingerprint, sheetSettings, writeSheetSettings } from "@/lib/schedule-sheet/plan";
 import { applyAreaImport, planAreaImport, storeIdOfName } from "@/lib/mgmt/areas";
@@ -127,6 +128,7 @@ export async function POST(req: Request) {
   if (task === "schedule-default") return scheduleDefaultFix(url, req);
   if (task === "customer-creators") return customerCreatorsFix(url);
   if (task === "held-cash") return heldCashFix(url);
+  if (task === "voucher-case") return voucherCaseFix(url);
   if (task !== "quote-line-units") return NextResponse.json({ error: "unknown task" }, { status: 400 });
   const from = url.searchParams.get("from") ?? "";
   const to = url.searchParams.get("to") ?? from;
@@ -993,4 +995,18 @@ async function heldCashFix(url: URL) {
     }
   });
   return NextResponse.json({ ok: true, applied: true, count: done.length, done, at: nowIso() });
+}
+
+/**
+ * 「全額を現金」で記録した入金を 現金 + その場で販売した自社の商品券 に直す (お客様のご依頼 2026-12-02。src/lib/voucher-fix.ts)。
+ * ?invoice=INV-…&cash=CASH-…&sale=CASH-…&face=60000&premiumWait=1 (確認だけ) → apply=1 で反映
+ */
+async function voucherCaseFix(url: URL) {
+  const q = url.searchParams;
+  const input: VoucherFixInput = { invoice: q.get("invoice") ?? "", cashLine: q.get("cash") ?? "", saleLine: q.get("sale") ?? "", face: Number(q.get("face") ?? ""), premiumWait: q.get("premiumWait") === "1" };
+  const plan = planVoucherFix(await syncDb(), input);
+  if (q.get("apply") !== "1" || !plan.ok) return NextResponse.json({ ...plan, applied: false });
+  const today = toDateKey(new Date());
+  const done = await mutate((db) => applyVoucherFix(db, SYSTEM_USER, input, today));
+  return NextResponse.json({ ...done, applied: done.ok, at: nowIso() });
 }

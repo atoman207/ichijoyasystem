@@ -459,6 +459,39 @@ section("11. 複数の支払方法・商品券のその場の販売・手で記�
   eq([pays(2).map((p) => p.method), inv(2).paidAmount, inv(2).status], [["cash"], 100000, "partially_paid"], "商品券の現金の行を消すと、商品券の入金 (売掛金の消込 6 万) も取り消す");
 }
 
+/* ================================================================== */
+section("12. 「全額を現金」の入金を 現金 + その場で販売した商品券 に直す (お客様のご依頼 2026-12-02。voucher-fix.ts)");
+{
+  const VF = await imp("lib/voucher-fix.ts");
+  const db = makeDb();
+  db.receipts = [];
+  const inv = db.invoices[0];
+  inv.total = 158400;
+  db.orders[0].total = 158400;
+  // いまの状態: 領収書・入金は現金 158,400 (現場で受領・店舗の確認待ち)、現金出納帳には手で 2 行
+  P.applyPayment(db, "u_staff", inv, { date: "2031-03-10", amount: 158400, method: "cash", memo: "領収書 R-1 (現金)", heldBy: "u_staff" });
+  db.receipts.push({ id: "r1", number: "R-1", invoiceId: "i1", orderId: "o1", customerId: "c1", storeId: "tamana", issueDate: "2031-03-10", addressee: "テスト 永田", honorific: "様", purpose: "畳代として", amount: 158400, tax: 14400, parts: [{ method: "cash", amount: 158400 }], status: "issued", createdBy: "u_staff", createdAt: at, updatedAt: at });
+  const line = (id, number, amount, account, description, counterparty) => ({ id, number, storeId: "tamana", date: "2031-03-10", direction: "in", amount, account, description, counterparty, source: "manual", recordedBy: "u_staff", createdAt: at, updatedAt: at });
+  db.cashEntries.push(line("ce1", "CASH-1", 50000, "その他の入金", "永田様", "商品券6万"), line("ce2", "CASH-2", 98400, "売掛金回収 (現金入金)", "永田様"));
+  const input = { invoice: "I-1", cashLine: "CASH-2", saleLine: "CASH-1", face: 60000, premiumWait: true };
+  ok(!VF.planVoucherFix(db, { ...input, face: 70000 }).ok, "現金 + 額面が請求の金額と合わなければ直さない");
+  const plan = VF.planVoucherFix(db, input);
+  eq([plan.ok, plan.steps.length], [true, 4], "確認: 4 つの手順 (入金の取消し・現金の行・商品券・領収書の内訳)");
+  const done = VF.applyVoucherFix(db, "system", input, "2031-03-11");
+  ok(done.ok, "訂正を反映");
+  eq([inv.status, inv.paidAmount, db.orders[0].status], ["paid", 158400, "paid"], "請求書・案件は入金済みのまま");
+  eq(db.payments.map((p) => `${p.method}:${p.amount}`).sort(), ["cash:98400", "voucher:60000"], "入金 = 現金 98,400 + 商品券 60,000");
+  eq(db.payments.find((p) => p.method === "voucher").voucher, { kind: "own", bookAmount: 50000, soldCash: true, premiumWait: true }, "商品券 = 自社・販売した額 5 万・その場で販売・プレミアム分は入金待ち");
+  eq(db.cashEntries.map((c) => `${c.number}:${c.account}:${c.amount}:${c.source}`).sort(), ["CASH-1:商品券:50000:payment", "CASH-2:売掛金回収 (現金入金):98400:payment"], "現金出納帳: 行は増やさず、同じ番号の 2 行が入金の行になる (残高は変わらない)");
+  ok(/I-1 商品券の販売/.test(db.cashEntries[0].description) && /商品券6万/.test(db.cashEntries[0].description), "商品券の行の摘要に請求書の番号と元の書き込みを残す");
+  eq(db.receipts[0].parts.map((p) => `${p.method}:${p.amount}`), ["cash:98400", "voucher:60000"], "領収書の内訳 (番号・金額はそのまま)");
+  eq([db.receipts[0].number, db.receipts[0].amount, db.receipts[0].status], ["R-1", 158400, "issued"], "領収書の番号・領収金額は変えない");
+  const set = A.accountingSettings(db);
+  const j = A.buildJournal(db, { from: "2031-03-01", to: "2031-03-31" }).filter((r) => r.kind !== "sales" && r.ref === "I-1");
+  eq(j.map((r) => `${r.debit.account}/${r.credit.account}:${r.debit.amount}`).sort(), [`${set.cash}/${set.receivable}:98400`, `${set.cash}/${set.voucherOwn}:50000`, `${set.voucherOwn}/${set.receivable}:50000`, `${set.voucherReceivable}/${set.receivable}:10000`].sort(), "仕訳: 現金 98,400 / 売掛金・現金 5 万 / 商品券・商品券 5 万 / 売掛金・未収入金 1 万 / 売掛金");
+  ok(!VF.planVoucherFix(db, input).ok, "2 回目は何もしない (すでに直した)");
+}
+
 console.log(`\n${pass} passed, ${fails.length} failed`);
 if (fails.length) {
   console.log("FAILED:\n - " + fails.join("\n - "));

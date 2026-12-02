@@ -24,7 +24,7 @@ export function applyPayment(
   db: Database,
   userId: string,
   inv: Invoice,
-  p: { date: string; amount: number; method: PaymentMethod; memo?: string; voucher?: PaymentVoucher; heldBy?: string; adoptCashId?: string },
+  p: { date: string; amount: number; method: PaymentMethod; memo?: string; voucher?: PaymentVoucher; heldBy?: string; adoptCashId?: string; adoptSaleCashId?: string },
 ): string | undefined {
   if (inv.status === "void") return "無効化された請求書には入金できません。";
   const { amount, method, date } = p;
@@ -70,7 +70,22 @@ export function applyPayment(
   if (voucher?.soldCash) {
     const name = db.customers.find((c) => c.id === inv.customerId)?.name;
     const book = bookAmountOf({ amount, method, voucher });
-    postCash(db, { storeId: inv.storeId, date, direction: "in", amount: book, account: VOUCHER_SALE_ACCOUNT, counterparty: name, description: `${inv.number} 商品券の販売 (額面 ${yen(amount)}・その場で使用)`, source: "payment", sourceId: paymentId, userId });
+    // adoptSaleCashId: 商品券の販売の現金を、現金出納帳に手で記帳済みの入金の行 (別の科目で記帳した行) で済ませる (行を増やさない。記帳の訂正)
+    const sale = p.adoptSaleCashId ? db.cashEntries.find((c) => c.id === p.adoptSaleCashId && c.source === "manual" && c.direction === "in" && c.storeId === inv.storeId && c.amount === book) : undefined;
+    if (p.adoptSaleCashId && !sale) {
+      db.payments.pop();
+      return "商品券の販売の記帳が見つからないか、金額 (販売した額)・店舗が合いません。";
+    }
+    if (sale) {
+      const was = [sale.description, sale.counterparty].filter(Boolean).join("・");
+      sale.source = "payment";
+      sale.sourceId = paymentId;
+      sale.account = VOUCHER_SALE_ACCOUNT;
+      sale.counterparty = name ?? sale.counterparty;
+      sale.description = `${inv.number} 商品券の販売 (額面 ${yen(amount)}・その場で使用)${was ? ` (${was})` : ""}`.slice(0, 200);
+      sale.updatedAt = now;
+    } else
+      postCash(db, { storeId: inv.storeId, date, direction: "in", amount: book, account: VOUCHER_SALE_ACCOUNT, counterparty: name, description: `${inv.number} 商品券の販売 (額面 ${yen(amount)}・その場で使用)`, source: "payment", sourceId: paymentId, userId });
   }
   // 入金予定: 全額の入金・予定額を満たす入金で消す。予定額の一部の入金は予定額を減らす (予定額なし = 残高の全額の予定は、一部の入金では残す)
   if (inv.expectedDate) {
