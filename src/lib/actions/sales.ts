@@ -39,7 +39,13 @@ export async function saveSales(orderId: string, formData: FormData) {
   const user = await requireActionUser();
   const ret = safeReturn(str(formData, "returnTo"), "");
   const page = `/orders/${orderId}/sales`;
-  const back = ret ? `${page}?returnTo=${encodeURIComponent(ret)}` : page;
+  // 入れた売上日・請求書の発行日は、断られて戻ったとき (担当者・ポスティングの未入力など) も画面に残す。
+  // 今日の日付に戻ると、気づかずに今日の売上として確定してしまう (売上確定の前の画面だけが読む)
+  const qs = new URLSearchParams();
+  if (ret) qs.set("returnTo", ret);
+  for (const k of ["salesDate", "issueDate"]) if (isDateKey(str(formData, k))) qs.set(k, str(formData, k));
+  const query = qs.toString();
+  const back = query ? `${page}?${query}` : page;
   // confirm = 売上確定 (と請求書の発行) / invoice = 売上確定済みで請求書がない受注の請求書の発行 / save = 確定せずに保存・確定のあとの修正
   const intentRaw = str(formData, "intent");
   const intent = intentRaw === "confirm" ? "confirm" : intentRaw === "invoice" ? "invoice" : "save";

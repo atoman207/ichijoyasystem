@@ -250,6 +250,10 @@ section("9. 売上日と請求書の発行日を別々に決める (前日に翌
   r = await act(u("u_sc_staff"), () => SA.saveSales("o_sd_i", form({ intent: "confirm", salesDate: today, issueDate: "2026-13-01", ...staffFields, ...posting })));
   ok(/発行日/.test(r.err ?? "") && ord("o_sd_i").status === "scheduled" && !ord("o_sd_i").invoiceId, `実在しない発行日は断る (${r.err})`);
 
+  // 断られて戻ったとき (ポスティングの未入力など) も、入れていた売上日・請求書の発行日を画面に残す (今日の日付に戻さない)
+  r = await act(u("u_sc_staff"), () => SA.saveSales("o_sd_i", form({ intent: "confirm", salesDate: day(1), issueDate: day(2), returnTo: "/schedule?qe=ev_y", ...staffFields })));
+  eq([/ポスティング/.test(r.err ?? ""), r.path, r.sp?.get("salesDate"), r.sp?.get("issueDate"), r.sp?.get("returnTo"), ord("o_sd_i").status], [true, "/orders/o_sd_i/sales", day(1), day(2), "/schedule?qe=ev_y", "scheduled"], `断られても入れた日付と戻り先は残る (${r.err})`);
+
   // 売上確定済みで請求書のない案件の発行 (発行日を選ぶ)
   await store.mutate((x) => {
     const y = x.orders.find((z) => z.id === "o_sd_j");

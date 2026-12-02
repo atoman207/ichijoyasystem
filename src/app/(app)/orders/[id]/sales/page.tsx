@@ -29,6 +29,7 @@ import { DocTitleInput } from "@/components/features/DocTitleInput";
 import { invoiceTitleOf } from "@/lib/doc-title-sync";
 import { activeReceipts } from "@/lib/receipts";
 import { isSitePath } from "@/lib/site-path";
+import { isDateKey } from "@/lib/calendar";
 
 export const metadata: Metadata = { title: "売上確定・請求書発行" };
 
@@ -40,7 +41,7 @@ export const metadata: Metadata = { title: "売上確定・請求書発行" };
  * 売上日 (売上計上日) と請求書の発行日は別々の欄 (お客様のご要望 2026-12-02: 前日に翌日の納品分の請求書を準備することがある)。
  * 売上日は今日より先・前の日付も選べ、確定のあとも同じ画面で直せる (承認の決まりは受注の「契約内容の変更」と同じ。src/lib/sales-date.ts)
  */
-export default async function SalesClosePage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ msg?: string; err?: string; returnTo?: string }> }) {
+export default async function SalesClosePage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ msg?: string; err?: string; returnTo?: string; salesDate?: string; issueDate?: string }> }) {
   const { id } = await params;
   const sp = await searchParams;
   const user = await requireUser();
@@ -74,6 +75,9 @@ export default async function SalesClosePage({ params, searchParams }: { params:
   const receipt = invoice ? activeReceipts(db, invoice.id).at(-1) : undefined;
   const receiptLabel = receipt ? `領収書 ${receipt.number} (印刷・修正)` : "領収書を発行";
   const today = toDateKey(new Date());
+  // 売上確定の前: 断られて戻ったとき (担当者・ポスティングの未入力など) は、入れていた売上日・請求書の発行日を残す (今日の日付に戻さない)
+  const salesDateDefault = !confirmed && isDateKey(sp.salesDate) ? sp.salesDate : today;
+  const issueDateDefault = isDateKey(sp.issueDate) ? sp.issueDate : today;
   const step = withPosting ? "⑤" : "④";
   // 売上確定のあとの売上日の修正: 承認待ちの契約内容の変更があるあいだ・月次確定した月は直せない。
   // 管理者はその場で反映、ほかの人は承認のあと (店長 → 管理者、一般社員 → 店長。approval-decide.ts の touchesConfirmedSales)
@@ -211,11 +215,11 @@ export default async function SalesClosePage({ params, searchParams }: { params:
               />
               <div className="flex flex-wrap items-start gap-3">
                 <Field label="売上日 (売上計上日)" hint="売上の集計・月次の集計に入る日">
-                  <Input type="date" name="salesDate" defaultValue={today} data-testid="sales-date" />
+                  <Input type="date" name="salesDate" defaultValue={salesDateDefault} data-testid="sales-date" />
                 </Field>
                 {willIssue && (
                   <Field label="請求書の発行日" hint="請求書に印字する日付">
-                    <Input type="date" name="issueDate" defaultValue={today} data-testid="sales-issue-date" />
+                    <Input type="date" name="issueDate" defaultValue={issueDateDefault} data-testid="sales-issue-date" />
                   </Field>
                 )}
                 {!ready.ok && <p className="w-full text-[11px] text-warn-ink">{withPosting ? "③ 担当者と ④ ポスティングを入れてから確定してください (作業ごとに担当者か「なし」、ポスティングは枚数か「配れてない」)。" : "③ 担当者を入れてから確定してください (作業ごとに担当者か「なし」)。"}</p>}
@@ -260,7 +264,7 @@ export default async function SalesClosePage({ params, searchParams }: { params:
                 )}
                 {o.status === "completed" && willIssue && (
                   <Field label="請求書の発行日 (これから発行する請求書)" hint="請求書に印字する日付">
-                    <Input type="date" name="issueDate" defaultValue={today} data-testid="sales-issue-date" />
+                    <Input type="date" name="issueDate" defaultValue={issueDateDefault} data-testid="sales-issue-date" />
                   </Field>
                 )}
               </div>
