@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import clsx from "clsx";
-import { CalendarPlus, CalendarX2, Send } from "lucide-react";
+import { CalendarPlus, CalendarX2, MessageSquareText, Send } from "lucide-react";
 import type { StoreId } from "@/lib/db/types";
 import { Button } from "@/components/ui";
 import { DUE_CHOICES, REQUEST_PURPOSE, type DueChoice, type RequestPurpose } from "@/lib/inquiry-flow";
@@ -11,16 +11,19 @@ import { ScheduleQuickAdd, type ScheduleQuickAddProps } from "@/components/sched
 /**
  * 問い合わせの画面の「次にやること」の操作 (お客様のご要望 2026-11-24「■ 問い合わせ受付後の業務フロー ①②③⑤⑦」)
  * 担当へ依頼 (店舗・担当者・依頼の種類・期限) / 日程を登録 (見積・現見・現調・引取・納品…) / 日程未定 (お客様都合・次回の連絡予定日) を
- * 同じ場所に並べ、案件の画面だけで日程の確定まで進められるようにする
+ * 同じ場所に並べ、案件の画面だけで日程の確定まで進められるようにする。
+ * 問い合わせのみ (お客様のご要望 2026-12-02 夜「■4」: 日程未定の横に): 見積・訪問などの対応に進まない問い合わせ。履歴として残し、未対応に含めない
  */
 
-export type ActionTab = "request" | "schedule" | "hold";
+export type ActionTab = "request" | "schedule" | "hold" | "only";
 
 export interface InquiryActionsProps {
   defaultTab: ActionTab;
   requestAction: (fd: FormData) => Promise<void>;
   holdAction: (fd: FormData) => Promise<void>;
   clearHoldAction: (fd: FormData) => Promise<void>;
+  /** 問い合わせのみにする (履歴として残し、未対応に含めない) */
+  onlyAction: (fd: FormData) => Promise<void>;
   returnTo: string;
   stores: { id: StoreId; name: string }[];
   /** 依頼できる店舗 (ほかの店舗への依頼は本部・店長) */
@@ -40,15 +43,16 @@ export function InquiryActions(p: InquiryActionsProps) {
     { id: "request", label: "担当へ依頼", icon: Send, note: "店舗・担当者に、日程の打ち合わせなどを期限つきで依頼" },
     { id: "schedule", label: "日程を登録", icon: CalendarPlus, note: "決まった日時と内容 (見積・現見・現調・引取・納品…) を予定表へ" },
     { id: "hold", label: "日程未定", icon: CalendarX2, note: "お客様都合ですぐに決められないとき" },
+    { id: "only", label: "問い合わせのみ", icon: MessageSquareText, note: "見積・訪問などの対応に進まない問い合わせ (履歴として残し、未対応に含めません)" },
   ];
   return (
     <div data-testid="inquiry-actions">
-      <div role="tablist" className="grid grid-cols-3 gap-2">
+      <div role="tablist" className="grid grid-cols-2 gap-2 @xl:grid-cols-4">
         {tabs.map((t) => {
           const Icon = t.icon;
           const on = tab === t.id;
           return (
-            <button key={t.id} type="button" role="tab" aria-selected={on} onClick={() => setTab(t.id)} title={t.note} className={clsx("flex flex-col items-center gap-1 rounded-xl border px-2 py-2.5 text-sm font-medium transition", on ? "border-accent bg-accent-soft text-accent-ink" : "border-line bg-panel text-ink-2 hover:border-accent/50")}>
+            <button key={t.id} type="button" role="tab" aria-selected={on} onClick={() => setTab(t.id)} title={t.note} data-testid={`inquiry-tab-${t.id}`} className={clsx("flex flex-col items-center gap-1 rounded-xl border px-2 py-2.5 text-sm font-medium transition", on ? "border-accent bg-accent-soft text-accent-ink" : "border-line bg-panel text-ink-2 hover:border-accent/50")}>
               <Icon className="h-5 w-5" aria-hidden />
               {t.label}
             </button>
@@ -60,7 +64,34 @@ export function InquiryActions(p: InquiryActionsProps) {
       {tab === "schedule" &&
         (p.schedule ? <ScheduleQuickAdd {...p.schedule} /> : <p className="rounded-lg bg-subtle px-3 py-2 text-xs text-ink-2">この案件の店舗の予定は登録できません (自店舗の予定を登録できます)。担当の店舗へ「担当へ依頼」で依頼してください。</p>)}
       {tab === "hold" && <HoldForm {...p} />}
+      {tab === "only" && <OnlyForm {...p} />}
     </div>
+  );
+}
+
+function OnlyForm(p: InquiryActionsProps) {
+  return (
+    <form action={p.onlyAction} className="space-y-3" data-testid="inquiry-only-form">
+      <input type="hidden" name="returnTo" value={p.returnTo} />
+      <p className="rounded-lg bg-subtle px-3 py-2 text-xs leading-relaxed text-ink-2">
+        お問い合わせだけで、見積・訪問などの対応に進まないときに選びます。問い合わせの履歴として残り、未対応・期限超過の件数には含めません。
+        日程の打ち合わせの依頼が残っていれば完了にします。あとで「対応を再開する」で戻せます。
+      </p>
+      <label className="block">
+        <span className="label">メモ (任意)</span>
+        <input name="note" maxLength={200} list="only-notes" className="field" placeholder="例: 料金のお問い合わせのみ" />
+        <datalist id="only-notes">
+          <option value="料金・内容のお問い合わせのみ" />
+          <option value="ご検討のうえ、お客様から改めてご連絡" />
+          <option value="対応できない内容のためお断り" />
+          <option value="ほかの案件のご連絡 (対応済み)" />
+        </datalist>
+      </label>
+      <Button type="submit" size="sm" variant="secondary">
+        <MessageSquareText />
+        問い合わせのみにする (未対応から外す)
+      </Button>
+    </form>
   );
 }
 

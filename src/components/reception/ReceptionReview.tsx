@@ -291,9 +291,12 @@ export function ReceptionReview({
             </label>
           )}
           {registering && (
-            <label className="flex items-start gap-2 text-sm @xl:col-span-2" data-testid="reception-no-action">
+            <label className="flex items-start gap-2 rounded-lg border border-line bg-subtle px-3 py-2 text-sm @xl:col-span-2" data-testid="reception-no-action">
               <input type="checkbox" name="noAction" value="1" className="mt-1" />
-              <span>次の対応は不要 (お客様への連絡・訪問などがいらない問い合わせ。「完了」として登録し、担当者・店舗に通知しません)</span>
+              <span>
+                <span className="font-medium text-ink">問い合わせのみ</span>
+                <span className="block text-xs text-ink-2">見積・訪問などの対応がいらない問い合わせ。履歴として残し、未対応には含めません (担当者・店舗に通知しません)。あとで問い合わせの画面の「対応を再開する」で戻せます</span>
+              </span>
             </label>
           )}
           {fields.uncertainFields.length > 0 && (

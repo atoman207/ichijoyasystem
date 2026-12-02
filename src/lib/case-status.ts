@@ -3,6 +3,8 @@ import { awaitsDeposit, awaitsSettlement } from "@/lib/payment-status";
 import { siteInfoText } from "@/lib/site-info";
 import { customerPhonesText } from "@/lib/customer-contacts";
 import { allocatePaid, invoiceOrderIds, usesBatchBilling } from "@/lib/billing";
+import { isInquiryOnly } from "@/lib/inquiry-flow";
+import { progressIndex, type ProgressIndex } from "@/lib/inquiry-progress";
 
 /**
  * 案件の状態 (進捗・見積と仕様・工事日程・請求・入金・事務処理を分けて持つ)
@@ -113,9 +115,14 @@ export interface CaseIndex {
   invoicesByOrder: Map<string, Invoice[]>;
   paymentsByInvoice: Map<string, Payment[]>;
   visitsByInquiry: Map<string, string[]>;
+  /**
+   * 見積・受注・施工完了まで進んだ問い合わせ / 受注済みになった見積 の判定 (src/lib/inquiry-progress.ts。お客様のご要望 2026-12-02 夜「■2」「■3」)。
+   * 案件の一覧・お客様の案件の一覧 (進行中 / 過去) で使う (opts.progress)。閲覧の範囲の判定 (case-access.ts) には使わない
+   */
+  progress?: ProgressIndex;
 }
 
-export function caseIndex(db: Pick<Database, "customers" | "quotes" | "invoices" | "payments" | "schedule">): CaseIndex {
+export function caseIndex(db: Pick<Database, "customers" | "quotes" | "invoices" | "payments" | "schedule"> & Partial<Pick<Database, "inquiries" | "orders" | "threads">>, opts: { progress?: boolean } = {}): CaseIndex {
   const invoicesByOrder = new Map<string, Invoice[]>();
   // まとめ請求の請求書は、対象の受注すべてにつなぐ (src/lib/billing.ts)
   for (const i of db.invoices) if (i.status !== "void") for (const id of invoiceOrderIds(i)) invoicesByOrder.set(id, [...(invoicesByOrder.get(id) ?? []), i]);
@@ -123,7 +130,8 @@ export function caseIndex(db: Pick<Database, "customers" | "quotes" | "invoices"
   for (const p of db.payments) paymentsByInvoice.set(p.invoiceId, [...(paymentsByInvoice.get(p.invoiceId) ?? []), p]);
   const visitsByInquiry = new Map<string, string[]>();
   for (const e of db.schedule) if (e.inquiryId && ["visit", "measure", "survey", "site_survey", "onsite_quote"].includes(e.kind)) visitsByInquiry.set(e.inquiryId, [...(visitsByInquiry.get(e.inquiryId) ?? []), e.date]);
-  return { customers: new Map(db.customers.map((c) => [c.id, c])), quotesById: new Map(db.quotes.map((q) => [q.id, q])), invoicesByOrder, paymentsByInvoice, visitsByInquiry };
+  const progress = opts.progress && db.inquiries && db.orders ? progressIndex({ inquiries: db.inquiries, quotes: db.quotes, orders: db.orders, customers: db.customers, threads: db.threads, schedule: db.schedule }) : undefined;
+  return { customers: new Map(db.customers.map((c) => [c.id, c])), quotesById: new Map(db.quotes.map((q) => [q.id, q])), invoicesByOrder, paymentsByInvoice, visitsByInquiry, progress };
 }
 
 const md = (d?: string) => (d ? `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}` : "");
@@ -207,7 +215,9 @@ export function quoteCase(q: Quote, ix: CaseIndex): CaseRow {
   const lost = q.status === "rejected" || q.status === "expired";
   const spec: SpecState = q.status === "accepted" ? "fixed" : q.specStatus === "discussing" ? "discussing" : q.status === "sent" || q.handedOver ? "waiting" : "none";
   const stage: Stage = lost ? "lost" : "quoted";
-  const detail = lost ? "失注" : q.status === "draft" ? `見積作成中${q.handedOver ? " (手書き見積書をお渡し済み・TEL待ち)" : ""}` : q.status === "pending_approval" ? "見積の承認待ち" : spec === "waiting" ? "見積済・TEL待ち (検討中)" : spec === "discussing" ? "見積済・打合せ中" : "見積承認済・未提出";
+  // 同じお客様に、この見積より後に登録した受注があり、日程が決まっている・施工完了 → 受注済み (TEL待ち一覧からも外れる。src/lib/tel-wait.ts)
+  const by = lost ? undefined : ix.progress?.supersededBy(q);
+  const detail = lost ? "失注" : by ? `受注済み (同じお客様の受注 ${by.number})` : q.status === "draft" ? `見積作成中${q.handedOver ? " (手書き見積書をお渡し済み・TEL待ち)" : ""}` : q.status === "pending_approval" ? "見積の承認待ち" : spec === "waiting" ? "見積済・TEL待ち (検討中)" : spec === "discussing" ? "見積済・打合せ中" : "見積承認済・未提出";
   return {
     key: `q:${q.id}`,
     kind: "quote",
@@ -227,8 +237,8 @@ export function quoteCase(q: Quote, ix: CaseIndex): CaseRow {
     payment: "na",
     paymentMethod: q.siteInfo?.paymentMethod,
     amount: q.total,
-    closed: lost,
-    tasks: lost ? [] : q.status === "draft" ? ["見積の確定"] : q.status === "pending_approval" ? ["見積の承認"] : spec === "none" ? ["お客様への提出"] : ["お客様の回答確認"],
+    closed: lost || Boolean(by),
+    tasks: lost || by ? [] : q.status === "draft" ? ["見積の確定"] : q.status === "pending_approval" ? ["見積の承認"] : spec === "none" ? ["お客様への提出"] : ["お客様の回答確認"],
     hasSiteInfo: Boolean(q.siteInfo && Object.keys(q.siteInfo).length),
     text: [q.number, q.title, customer?.name, customer?.kana, customer && customerPhonesText(customer), q.siteAddress, q.receiptName, q.workDetails, q.notes, siteInfoText(q.siteInfo)].filter(Boolean).join(" "),
   };
@@ -240,7 +250,11 @@ export function inquiryCase(i: Inquiry, ix: CaseIndex, today: string): CaseRow {
   const visits = (ix.visitsByInquiry.get(i.id) ?? []).sort();
   const next = visits.find((d) => d >= today);
   const stage: Stage = lost ? "lost" : visits.length ? "visit_planned" : "inquiry";
-  const detail = lost ? "失注・対応終了" : next ? `見積日程決定・訪問前 (${md(next)})` : visits.length ? "訪問済・見積作成待ち" : customer ? "基本情報あり・見積日程未定" : "顧客情報未登録 (やり取りのみ)";
+  // 問い合わせのみ (履歴として残す)・つながっていない見積や受注で進んだ問い合わせは、残っている処理に出さない (src/lib/inquiry-flow.ts・inquiry-progress.ts)
+  const only = isInquiryOnly(i);
+  const p = lost ? undefined : ix.progress?.of(i);
+  const moved = p ? `${p.order ? `受注 ${p.order.number}` : `見積 ${p.quote?.number ?? ""}`}${p.stage === "completed" ? " で施工完了" : " を登録済み"} (${p.via === "customer" ? "同じお客様" : "同じ案件"})` : "";
+  const detail = only ? "問い合わせのみ (対応不要)" : lost ? "失注・対応終了" : moved ? moved : next ? `見積日程決定・訪問前 (${md(next)})` : visits.length ? "訪問済・見積作成待ち" : customer ? "基本情報あり・見積日程未定" : "顧客情報未登録 (やり取りのみ)";
   return {
     key: `i:${i.id}`,
     kind: "inquiry",
@@ -259,16 +273,16 @@ export function inquiryCase(i: Inquiry, ix: CaseIndex, today: string): CaseRow {
     scheduleDate: next,
     billing: "na",
     payment: "na",
-    closed: lost || i.status === "won" || (i.source === "import" && i.status !== "new" && i.status !== "in_progress"),
-    tasks: lost ? [] : [customer ? "" : "顧客の登録・紐づけ", visits.length ? "見積の作成" : "見積日程の決定"].filter(Boolean),
+    closed: lost || Boolean(p) || i.status === "won" || (i.source === "import" && i.status !== "new" && i.status !== "in_progress"),
+    tasks: lost || p ? [] : [customer ? "" : "顧客の登録・紐づけ", visits.length ? "見積の作成" : "見積日程の決定"].filter(Boolean),
     hasSiteInfo: false,
     text: [i.number, i.summary, i.detail, i.contactName, i.contactPhone, customer?.name, customer?.kana].filter(Boolean).join(" "),
   };
 }
 
 /** 案件の一覧 (受注 → 受注になっていない見積 → 見積のない問い合わせ) */
-export function buildCases(db: Pick<Database, "orders" | "quotes" | "inquiries" | "customers" | "invoices" | "payments" | "schedule">, inScope: (storeId: StoreId) => boolean, today: string): CaseRow[] {
-  const ix = caseIndex(db);
+export function buildCases(db: Pick<Database, "orders" | "quotes" | "inquiries" | "customers" | "invoices" | "payments" | "schedule"> & Partial<Pick<Database, "threads">>, inScope: (storeId: StoreId) => boolean, today: string): CaseRow[] {
+  const ix = caseIndex(db, { progress: true });
   const rows: CaseRow[] = [];
   const orderedQuotes = new Set<string>();
   for (const o of db.orders) {

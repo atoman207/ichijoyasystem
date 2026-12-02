@@ -284,10 +284,24 @@ export interface Inquiry {
   /** お客様都合で日程未定 (お客様のご要望 2026-11-24「⑤」。次回の連絡予定日。予定を登録すると外す。src/lib/inquiry-flow.ts) */
   scheduleHold?: InquiryScheduleHold;
   /**
+   * 問い合わせのみ (お客様のご要望 2026-12-02 夜「■4」: 見積・訪問などの対応がいらない問い合わせ)。履歴として残し、未対応・件数の知らせに含めない。
+   * 状態は「完了」にし、前の状態は prevStatus に残す (「対応を再開する」で戻す)。登録のときに選ぶか、問い合わせの画面の「問い合わせのみ」で。src/lib/inquiry-flow.ts の isInquiryOnly
+   */
+  inquiryOnly?: InquiryOnly;
+  /**
    * 施工現場の住所 (依頼主 = お客様の住所と違うとき。業者からの依頼の現場・ご実家など)。空 = お客様の住所。
    * 見積・受注の施工場所に引き継ぎ、予定表の町名・地図 (Google マップ・住宅地図) はこの住所を使う (お客様のご要望 2026-11-25「⑨」)
    */
   siteAddress?: string;
+}
+
+export interface InquiryOnly {
+  at: string;
+  by: string;
+  /** メモ (任意。例: 価格の問い合わせだけ) */
+  note?: string;
+  /** 問い合わせのみにする前の状態 (登録のときに選んだときは空) */
+  prevStatus?: InquiryStatus;
 }
 
 export interface InquiryScheduleHold {

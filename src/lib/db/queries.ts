@@ -1,5 +1,6 @@
 import "server-only";
 import { inquiriesWithSchedule, inquiryNeedsNotice } from "@/lib/inquiry-notice";
+import { progressIndex } from "@/lib/inquiry-progress";
 import { getDb } from "./store";
 import type {
   Approval,
@@ -133,7 +134,11 @@ export function notificationsFor(user: User): NotificationSummary {
   const overdueInvoiceIds = invoices.filter((i) => i.status === "overdue" || (i.status === "issued" && i.dueDate < today)).map((i) => i.id);
   // 担当者の対応が必要な新しい問い合わせだけ (日程の決まったもの・次の対応が不要なものは知らせない。src/lib/inquiry-notice.ts)
   const scheduledInquiries = inquiriesWithSchedule(db);
-  const newInquiryIds = scopeByStore(user, db.inquiries).filter((i) => inquiryNeedsNotice(db, i, scheduledInquiries)).map((i) => i.id);
+  // 見積・受注・施工完了まで進んだ問い合わせ (つながっていない記録も同じ案件・同じお客様から判定) は未対応に数えない
+  // (お客様のご要望 2026-12-02 夜「■3」。src/lib/inquiry-progress.ts。候補があるときだけ計算する)
+  const newCandidates = scopeByStore(user, db.inquiries).filter((i) => inquiryNeedsNotice(db, i, scheduledInquiries));
+  const progress = newCandidates.length ? progressIndex(db) : undefined;
+  const newInquiryIds = newCandidates.filter((i) => !progress?.of(i)).map((i) => i.id);
   const overdueInvoices = overdueInvoiceIds.length;
   const newInquiries = newInquiryIds.length;
   const allStores = canSeeAllStores(user);
@@ -230,6 +235,9 @@ export function storeKpis(db: Database, now = new Date()): StoreKpi[] {
   const lastMonth = toMonthKey(new Date(now.getFullYear(), now.getMonth() - 1, 1));
   const year = String(now.getFullYear());
   const today = toDateKey(now);
+  // 未対応・対応中の問い合わせ: 見積・受注・施工完了まで進んだもの (自動の判定) は数えない (src/lib/inquiry-progress.ts)
+  const progress = progressIndex(db);
+  const openInquiries = db.inquiries.filter((i) => !i.deleted && (i.status === "new" || i.status === "in_progress") && !progress.of(i));
   return db.stores.map((s) => {
     const orders = db.orders.filter((o) => o.storeId === s.id);
     const invoices = db.invoices.filter((i) => i.storeId === s.id);
@@ -241,7 +249,7 @@ export function storeKpis(db: Database, now = new Date()): StoreKpi[] {
       salesLastMonth: orders.filter((o) => o.salesDate && toMonthKey(o.salesDate) === lastMonth).reduce((a, o) => a + o.total, 0),
       salesYtd: orders.filter((o) => o.salesDate && o.salesDate.startsWith(year)).reduce((a, o) => a + o.total, 0),
       orderCount: orders.filter((o) => o.contractDate && toMonthKey(o.contractDate) === thisMonth && o.status !== "cancelled").length,
-      openInquiries: db.inquiries.filter((i) => i.storeId === s.id && (i.status === "new" || i.status === "in_progress")).length,
+      openInquiries: openInquiries.filter((i) => i.storeId === s.id).length,
       pendingApprovals: db.approvals.filter((a) => a.storeId === s.id && a.status === "pending").length,
       receivables: invoices.filter((i) => ["issued", "partially_paid", "overdue"].includes(i.status)).reduce((a, i) => a + (i.total - i.paidAmount), 0),
       overdue: invoices.filter((i) => i.status === "overdue" || (i.status === "issued" && i.dueDate < today)).reduce((a, i) => a + (i.total - i.paidAmount), 0),

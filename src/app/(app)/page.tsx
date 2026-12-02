@@ -28,6 +28,7 @@ import { analyzeConflicts, compareInDay, occursOn, shortTime, timeLabel } from "
 import { ConflictBadge, KindBadge, kindStyle } from "@/components/schedule/parts";
 import { NewInquiryButton } from "@/components/features/NewInquiryButton";
 import { scheduleWeekHref } from "@/lib/msg-link";
+import { progressIndex } from "@/lib/inquiry-progress";
 
 function greeting(hour: number): string {
   if (hour < 5) return "お疲れさまです";
@@ -78,8 +79,10 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   const todayConflicts = analyzeConflicts(todayAll).byEvent;
   const todayMine = todayAll.filter((e) => allStores || e.storeId === user.storeId || e.companyWide || e.assigneeIds.includes(user.id)).sort(compareInDay);
   const todayEvents = todayMine.slice(0, 8);
+  // 見積・受注・施工完了まで進んだ問い合わせ (自動の判定) は未対応・対応中に出さない (お客様のご要望 2026-12-02 夜「■3」。src/lib/inquiry-progress.ts)
+  const inquiryProgress = progressIndex(db);
   const openInquiries = scopeByStore(user, db.inquiries)
-    .filter((i) => i.status === "new" || i.status === "in_progress")
+    .filter((i) => !i.deleted && (i.status === "new" || i.status === "in_progress") && !inquiryProgress.of(i))
     .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt))
     .slice(0, 6);
   const activeJobs = scopeByStore(user, db.orders)

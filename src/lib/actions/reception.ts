@@ -1,6 +1,6 @@
 "use server";
 
-import { NO_ACTION_NOTE, NO_ACTION_STATUS, inquiryNeedsNotice } from "@/lib/inquiry-notice";
+import { NO_ACTION_STATUS, inquiryNeedsNotice } from "@/lib/inquiry-notice";
 import { basicsMissingError, nameOrUnknown } from "@/lib/customer-basics";
 import { sameCaseSameDay } from "@/lib/case-duplicates";
 import { buildCaseMap, caseSummary } from "@/lib/case-group";
@@ -581,7 +581,7 @@ export async function registerReception(formData: FormData) {
     // 担当者: 選んだ人 → (案件番号で追加するとき) 知らせる担当者 → 案件の担当 → 自分
     const pickedAssignee = str(formData, "assignedUserId") || (intent === "case" ? str(formData, "notifyUserId") : "");
     const handoff = formData.get("handoff") === "on" || (intent === "case" && formData.get("notifyOwner") === "on");
-    // 次の対応は不要 (完了として登録し、担当者・店舗に知らせない。お客様のご要望 2026-11-29。src/lib/inquiry-notice.ts)
+    // 問い合わせのみ (履歴として残し、未対応に含めない・担当者と店舗に知らせない。お客様のご要望 2026-11-29「次の対応は不要」→ 2026-12-02 夜「■4 問い合わせのみ」)
     const noAction = formData.get("noAction") === "on" || formData.get("noAction") === "1";
     const inqId = newId("inq");
     newInquiryId = inqId;
@@ -701,8 +701,9 @@ export async function registerReception(formData: FormData) {
       const planned = registerAppointments(d, user, inq, f.appointments, { assigneeId: assignee.id, customerId: customer.id, noticeId: add?.target?.id });
       appointmentNote = planned.lines.length ? ` 予定表に ${planned.lines.join("・")} を登録しました。` : "";
       if (noAction) {
+        // 問い合わせのみ (履歴として残し、未対応に含めない。お客様のご要望 2026-12-02 夜「■4」。src/lib/inquiry-flow.ts の isInquiryOnly)
         inq.status = NO_ACTION_STATUS;
-        inq.detail = [inq.detail, NO_ACTION_NOTE].filter(Boolean).join("\n");
+        inq.inquiryOnly = { at: now, by: user.id };
         inq.nextAction = undefined;
         inq.nextActionDue = undefined;
       }
@@ -714,7 +715,7 @@ export async function registerReception(formData: FormData) {
       addAudit(d, { userId: user.id, action: "update", entity: "document", entityId: id, entityLabel: doc.fileName, summary: `受付を問い合わせ ${inq.number} に登録${add ? ` (既存の案件 ${add.number} に追加)` : ""}`, storeId: doc.storeId });
       // 担当者がほかの人なら業務依頼で引き継ぐ (依頼 → 確認 → 報告で進める)
       // 日程が決まっている (メモの日程を予定表に登録した)・次の対応が不要な問い合わせは引き継ぎの通知を送らない (担当者は予定表の予定で分かる)
-      quietNote = handoff && assignee.id !== user.id && !inquiryNeedsNotice(d, inq) ? (noAction ? " 次の対応は不要として登録しました (担当者・店舗への通知はしていません)。" : " 日程が決まっているため、担当者への引き継ぎの通知 (メンション) は送っていません。") : noAction ? " 次の対応は不要として登録しました (通知はしていません)。" : "";
+      quietNote = handoff && assignee.id !== user.id && !inquiryNeedsNotice(d, inq) ? (noAction ? " 「問い合わせのみ」として登録しました (未対応に含めません。担当者・店舗への通知はしていません)。" : " 日程が決まっているため、担当者への引き継ぎの通知 (メンション) は送っていません。") : noAction ? " 「問い合わせのみ」として登録しました (未対応に含めません。通知はしていません)。" : "";
       if (handoff && assignee.id !== user.id && inquiryNeedsNotice(d, inq)) {
         const callback = inq.nextAction?.includes("折返し");
         notifyNote = `${urgent ? "【至急】" : ""}${add ? `案件 ${add.number} (${add.title}) について、お客様から連絡がありました (問い合わせ ${inq.number})。` : "受付から問い合わせを登録しました。"}内容を確認して、お客様へ${callback ? "折返し" : "連絡"}してください。対応したら「報告」で結果を書いてください。\n\n${detail}\n\n問い合わせ: /inquiries/${inqId}${add ? `\n案件: ${add.href}` : ""}`;

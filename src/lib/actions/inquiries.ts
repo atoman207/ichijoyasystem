@@ -1,7 +1,7 @@
 "use server";
 
 import { BASIC_LABEL, basicsMissingError, missingBasics, nameOrUnknown } from "@/lib/customer-basics";
-import { NO_ACTION_NOTE, NO_ACTION_STATUS, inquiryNeedsNotice } from "@/lib/inquiry-notice";
+import { NO_ACTION_STATUS, inquiryNeedsNotice } from "@/lib/inquiry-notice";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { addAudit, diffChanges, getDb, mutate, newId, nextNumber, nowIso, nextCustomerCode } from "@/lib/db/store";
@@ -13,7 +13,7 @@ import { applyInquiryDelete, inquiryDeleteBlocker, pendingInquiryDelete, restore
 import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { candidateLabel, findDuplicateCustomers, needsConfirmation } from "@/lib/duplicates";
 import { linkInquiryLogs } from "@/lib/ai-intake";
-import { DUE_CHOICES, REQUEST_PURPOSE, dueAtFrom, dueLabel, type DueChoice } from "@/lib/inquiry-flow";
+import { DUE_CHOICES, REQUEST_PURPOSE, dueAtFrom, dueLabel, isInquiryOnly, type DueChoice } from "@/lib/inquiry-flow";
 import { closeScheduleRequests, createInquiryRequest } from "@/lib/inquiry-requests";
 import { addInquiryPhone, canLinkToCustomer, detachFromOtherCustomerCase, isPlaceholderCustomer, moveInquiryToCustomer, moveWholeCaseToCustomer, relinkBlocker, wholeCaseOf } from "@/lib/customer-link";
 import { adoptPlaceholderCase } from "@/lib/placeholder-customer";
@@ -175,9 +175,11 @@ export async function createInquiry(formData: FormData) {
       storeId,
       category: choice(formData, "category", CATEGORY_LABEL, "tatami"),
       summary,
-      // 次の対応は不要 (完了として登録し、担当者・店舗に知らせない。お客様のご要望 2026-11-29。src/lib/inquiry-notice.ts)
-      detail: noAction ? [str(formData, "detail"), NO_ACTION_NOTE].filter(Boolean).join("\n") : str(formData, "detail"),
+      // 問い合わせのみ (見積・訪問などの対応がいらない問い合わせ。履歴として残し、未対応に含めない・担当者と店舗に知らせない。
+      // お客様のご要望 2026-11-29「次の対応は不要」→ 2026-12-02 夜「■4 問い合わせのみ」。状態は完了・印は inquiryOnly。src/lib/inquiry-flow.ts)
+      detail: str(formData, "detail"),
       status: noAction ? NO_ACTION_STATUS : "new",
+      ...(noAction ? { inquiryOnly: { at: now, by: user.id } } : {}),
       assignedUserId: pickedAssignee(formData, user.id),
       receivedAt: receivedAt.toISOString(),
       nextAction: noAction ? undefined : str(formData, "nextAction") || undefined,
@@ -216,7 +218,7 @@ export async function createInquiry(formData: FormData) {
     revalidatePath(caseDone.href);
     redirect(withMsg(caseDone.href, `問い合わせ ${inqNo} を ${caseDone.customer} 様の案件 ${caseDone.number}${caseDone.open ? "" : " (完了した案件)"} に追加しました。${adoptNote}`));
   }
-  redirect(withMsg(`/inquiries/${id}`, `問い合わせを登録しました${createdCode ? ` (新規顧客 ${createdCode} も登録し、このお客様の履歴として保存しました)` : ""}。${areaNote}届いた書類・写真は下の「資料・写真」から添付できます。`));
+  redirect(withMsg(`/inquiries/${id}`, `問い合わせを登録しました${createdCode ? ` (新規顧客 ${createdCode} も登録し、このお客様の履歴として保存しました)` : ""}。${noAction ? "「問い合わせのみ」として登録しました (未対応に含めません。担当者・店舗への通知はしていません)。" : ""}${areaNote}届いた書類・写真は下の「資料・写真」から添付できます。`));
 }
 
 export async function updateInquiry(id: string, formData: FormData) {
@@ -234,6 +236,8 @@ export async function updateInquiry(id: string, formData: FormData) {
     const siteEvents = caseSiteEvents(db, [inq.id]);
     const status = str(formData, "status") as InquiryStatus;
     if (status && isKeyOf(INQUIRY_STATUS, status)) inq.status = status;
+    // 状態を「完了」から変えたら「問い合わせのみ」の印を外す (対応を再開した問い合わせ。src/lib/inquiry-flow.ts の isInquiryOnly)
+    if (inq.inquiryOnly && inq.status !== "closed") inq.inquiryOnly = undefined;
     const assigneeBefore = inq.assignedUserId;
     inq.assignedUserId = pickedAssignee(formData, inq.assignedUserId);
     inq.category = choice(formData, "category", CATEGORY_LABEL, inq.category);
@@ -292,6 +296,8 @@ export async function setInquiryStatus(id: string, status: InquiryStatus) {
     assertCaseStore(user, inq.storeId, back);
     const before = inq.status;
     inq.status = status;
+    // 状態を「完了」から変えたら「問い合わせのみ」の印を外す
+    if (inq.inquiryOnly && status !== "closed") inq.inquiryOnly = undefined;
     inq.updatedAt = nowIso();
     addAudit(db, { userId: user.id, action: "status", entity: "inquiry", entityId: id, entityLabel: inq.number, summary: `問い合わせの状態を「${INQUIRY_STATUS[status].label}」に変更`, storeId: inq.storeId, changes: [{ field: "status", before, after: status }] });
   });
@@ -579,6 +585,80 @@ export async function setInquiryScheduleHold(id: string, formData: FormData) {
   revalidatePath(`/inquiries/${id}`);
   revalidatePath("/inquiries");
   redirect(withMsg(back, `日程未定 (${reason}) にしました。${nextContact ? `次回の連絡予定日 (${nextContact}) の朝に担当者へ知らせます。` : ""}日程が決まったら「日程を登録」で予定に入れてください。`));
+}
+
+/**
+ * 問い合わせのみにする (お客様のご要望 2026-12-02 夜「■4」: 問い合わせだけで、見積・訪問などの対応に進まない問い合わせが未対応に残り続けないように)。
+ * 履歴として残し (状態は完了・印 inquiryOnly に 誰・いつ・メモ・前の状態)、未対応・件数の知らせ・期限超過に含めない。
+ * 日程の打ち合わせの依頼は完了にし、日程未定・次のアクションは外す。「対応を再開する」(clearInquiryOnly) で前の状態に戻せる
+ */
+export async function setInquiryOnly(id: string, formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), `/inquiries/${id}`);
+  const note = str(formData, "note").slice(0, 200);
+  await mutate((db) => {
+    const inq = db.inquiries.find((x) => x.id === id);
+    if (!inq) fail("/inquiries", "問い合わせが見つかりません。");
+    assertCaseStore(user, inq.storeId, back);
+    if (inq.deleted) fail(back, "削除した問い合わせです。");
+    if (isInquiryOnly(inq)) fail(back, "すでに「問い合わせのみ」です。");
+    if (inq.status !== "new" && inq.status !== "in_progress") fail(back, `状態が「${INQUIRY_STATUS[inq.status].label}」の問い合わせは「問い合わせのみ」にできません (新規・対応中の問い合わせで選べます)。`);
+    if (inq.quoteId && db.quotes.some((q) => q.id === inq.quoteId && !q.deleted)) fail(back, "見積のある問い合わせです。見積の画面で受注・失注を登録してください。");
+    const now = nowIso();
+    const before = { status: inq.status, nextAction: inq.nextAction ?? null, nextActionDue: inq.nextActionDue ?? null, scheduleHold: inq.scheduleHold ?? null };
+    inq.inquiryOnly = { at: now, by: user.id, prevStatus: inq.status, ...(note ? { note } : {}) };
+    inq.status = NO_ACTION_STATUS;
+    inq.nextAction = undefined;
+    inq.nextActionDue = undefined;
+    inq.scheduleHold = undefined;
+    inq.updatedAt = now;
+    addAudit(db, {
+      userId: user.id,
+      action: "status",
+      entity: "inquiry",
+      entityId: inq.id,
+      entityLabel: inq.number,
+      summary: `「問い合わせのみ」にしました (履歴として残し、未対応に含めません)${note ? ` / ${note}` : ""}`,
+      storeId: inq.storeId,
+      changes: [
+        { field: "status", before: before.status, after: inq.status },
+        { field: "inquiryOnly", before: null, after: inq.inquiryOnly },
+        ...(before.nextActionDue ? [{ field: "nextActionDue", before: before.nextActionDue, after: null }] : []),
+        ...(before.scheduleHold ? [{ field: "scheduleHold", before: before.scheduleHold, after: null }] : []),
+      ],
+    });
+    closeScheduleRequests(db, inq.id, user.id, `問い合わせのみ${note ? ` (${note})` : ""}`);
+  });
+  revalidatePath(`/inquiries/${id}`);
+  revalidatePath("/inquiries");
+  redirect(withMsg(back, "「問い合わせのみ」にしました。履歴として残り、未対応には含めません (「対応を再開する」で戻せます)。"));
+}
+
+/** 問い合わせのみを外す (対応を再開する。前の状態に戻す) */
+export async function clearInquiryOnly(id: string, formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), `/inquiries/${id}`);
+  await mutate((db) => {
+    const inq = db.inquiries.find((x) => x.id === id);
+    if (!inq) fail("/inquiries", "問い合わせが見つかりません。");
+    assertCaseStore(user, inq.storeId, back);
+    if (inq.deleted) fail(back, "削除した問い合わせです。");
+    if (!isInquiryOnly(inq)) fail(back, "「問い合わせのみ」ではありません。");
+    const before = { status: inq.status, inquiryOnly: inq.inquiryOnly ?? null };
+    const prev = inq.inquiryOnly?.prevStatus;
+    inq.status = prev === "new" || prev === "in_progress" ? prev : "in_progress";
+    inq.inquiryOnly = undefined;
+    // 以前の「次の対応は不要」で登録した問い合わせは、詳細に残した文を外す (もう一度「問い合わせのみ」と判定しないように)
+    inq.detail = (inq.detail ?? "")
+      .split("\n")
+      .filter((line) => !isInquiryOnly({ status: "closed", detail: line }))
+      .join("\n");
+    inq.updatedAt = nowIso();
+    addAudit(db, { userId: user.id, action: "status", entity: "inquiry", entityId: inq.id, entityLabel: inq.number, summary: "「問い合わせのみ」を外しました (対応を再開)", storeId: inq.storeId, changes: [{ field: "status", before: before.status, after: inq.status }, { field: "inquiryOnly", before: before.inquiryOnly, after: null }] });
+  });
+  revalidatePath(`/inquiries/${id}`);
+  revalidatePath("/inquiries");
+  redirect(withMsg(back, "「問い合わせのみ」を外しました。下の「次にやること」から対応を続けてください。"));
 }
 
 /** 日程未定を外す (日程の打ち合わせを再開する) */

@@ -33,7 +33,9 @@ const md = (d: string) => (d.slice(0, 4) === toDateKey(new Date()).slice(0, 4) ?
  *
  * 売上日と請求書の発行日 (お客様のご要望 2026-12-02「売上日は任意の日付・請求書の作成日と売上日を別々に・売上確定のあとも売上日を修正」):
  * - 売上確定: salesDate = 売上日 (売上計上日。今日より先・前の日付も可。施工完了日も同じ日)、issueDate = 請求書の発行日 (どちらも空なら今日。互いに関係なく決められる)
- * - 売上確定のあと: salesDate が今の売上日と違えば売上日の変更 (src/lib/sales-date.ts の changeSalesDate。承認の決まりは受注の「契約内容の変更」と同じ)
+ * - 売上確定のあと: salesDate が今の売上日と違えば売上日の変更 (src/lib/sales-date.ts の changeSalesDate)。
+ *   お客様のご指示 2026-12-02 夜: 管理者・店長・一般社員とも承認なしでその場で反映・変更履歴に残すだけ (通知なし)・月次確定した月は直せない。
+ *   入金済みなどでほかの内容を変えられない案件は、売上日だけを changeOrderSalesDate で直す (この関数は入金済みの案件を断る)
  */
 export async function saveSales(orderId: string, formData: FormData) {
   const user = await requireActionUser();
@@ -124,10 +126,7 @@ export async function saveSales(orderId: string, formData: FormData) {
     // 売上日 (売上計上日) の修正: 売上確定のあとだけ (確定のときは下で決める)。売上の集計・月次の集計は売上日で数えるので、反映と同時に変わる
     if (wasConfirmed && str(formData, "salesDate")) {
       const r = changeSalesDate(db, user, o, str(formData, "salesDate"), str(formData, "salesDateReason").slice(0, 200), back);
-      if (r.state !== "same") {
-        approvalIds.push(r.approvalId);
-        done.push(salesDateMessage(r));
-      }
+      if (r.state !== "same") done.push(salesDateMessage(r));
     }
 
     // 請求書の発行日 (請求書に印字する日付。売上日とは別に決められる。空なら今日)
@@ -193,4 +192,31 @@ export async function saveSales(orderId: string, formData: FormData) {
   revalidatePath("/schedule");
   // 予定表の小さな画面から開いたときは、確定のあとその画面に戻る (ボタンが「請求書」に変わる)
   redirect(withMsg(confirmedNow && ret ? ret : back, msg));
+}
+
+/**
+ * 売上日 (売上計上日) だけを直す (お客様のご指示 2026-12-02 夜「入金済みの案件も含め、その場で修正内容が反映されるように」)。
+ * 入金済み・全処理完了の案件は、ほかの内容 (明細・担当者など) は管理者だけが変えられる (completedCaseLock) ので、売上日だけをこの操作で直す。
+ * できる人 = この案件の売上確定ができる人 (担当店舗の社員・本部・管理者)。承認なし・通知なし・変更履歴に残す。月次確定した月は直せない (src/lib/sales-date.ts)
+ */
+export async function changeOrderSalesDate(orderId: string, formData: FormData) {
+  const user = await requireActionUser();
+  const ret = safeReturn(str(formData, "returnTo"), "");
+  const page = `/orders/${orderId}/sales`;
+  const back = ret ? `${page}?returnTo=${encodeURIComponent(ret)}` : page;
+  let msg = "";
+  await mutate((db) => {
+    const o = db.orders.find((x) => x.id === orderId);
+    if (!o) fail("/orders", "受注が見つかりません。");
+    if (!canConfirmSales(user, o.storeId)) fail(back, "この案件の売上日の修正は、担当店舗の社員・本部・管理者が行えます。");
+    if (o.status === "cancelled") fail(back, "キャンセルした受注は売上日を直せません。");
+    if (!salesConfirmed(o)) fail(back, "売上確定のあとに売上日を直せます。");
+    const r = changeSalesDate(db, user, o, str(formData, "salesDate"), str(formData, "salesDateReason").slice(0, 200), back);
+    msg = r.state === "same" ? "売上日は変わっていません。" : salesDateMessage(r);
+  });
+  revalidatePath(`/orders/${orderId}`);
+  revalidatePath(page);
+  revalidatePath("/invoices");
+  revalidatePath("/kpi");
+  redirect(withMsg(back, msg));
 }

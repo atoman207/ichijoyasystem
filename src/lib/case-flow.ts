@@ -155,6 +155,8 @@ export function caseFlow(db: FlowDb, from: { inquiryId?: string; quoteId?: strin
       default:
         next = flow.next ? { text: flow.next, who: flow.who.join("・") || undefined } : undefined;
     }
+    // 自動の消し込み (つながっていない見積・受注で進んだ問い合わせ。src/lib/inquiry-progress.ts): その見積・受注を開く
+    if (flow.auto) next = { text: flow.next, href: flow.auto.href, button: flow.auto.kind === "order" ? "受注を開く" : "見積を開く" };
   }
   // 案件 (問い合わせ・見積・受注をまとめた箱) の画面へのリンク (お客様のご要望 2026-11-26「■4」)
   const map = buildCaseMap(db);

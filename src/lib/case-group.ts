@@ -166,7 +166,8 @@ export function summarizeCase(m: CaseMembers, ix: ReturnType<typeof caseIndex>, 
 
 /** お客様の案件 (進行中 → 過去。どちらも新しい順) */
 export function customerCaseSummaries(db: Database, customerId: string, today: string, map: CaseMap = buildCaseMap(db)): { open: CaseSummary[]; past: CaseSummary[] } {
-  const ix = caseIndex(db);
+  // つながっていない見積・受注で進んだ問い合わせ・受注済みになった見積は過去の案件にする (src/lib/inquiry-progress.ts)
+  const ix = caseIndex(db, { progress: true });
   const ids = new Set<string>();
   for (const i of db.inquiries) if (i.customerId === customerId && !i.deleted) ids.add(map.caseOf(i.id)!);
   for (const q of db.quotes) if (q.customerId === customerId) ids.add(map.caseOf(q.id)!);
@@ -180,7 +181,7 @@ export function customerCaseSummaries(db: Database, customerId: string, today: s
 export function caseSummary(db: Database, id: string, today: string, map: CaseMap = buildCaseMap(db)): CaseSummary | undefined {
   const caseId = map.caseOf(id);
   const m = caseId ? map.members(caseId) : undefined;
-  return m ? summarizeCase(m, caseIndex(db), today) : undefined;
+  return m ? summarizeCase(m, caseIndex(db, { progress: true }), today) : undefined;
 }
 
 /**

@@ -17,7 +17,8 @@ import { inquiryMapMark } from "@/lib/maps/list-marks";
 import { mapIndex } from "@/lib/maps/resolve";
 import { MapMarkIcon } from "@/components/maps/MapMarkIcon";
 import { isPlaceholderCustomer } from "@/lib/customer-link";
-import { FLOW_STATE, FLOW_TABS, dueLabel, flowIndex, inquiryFlow, type FlowState } from "@/lib/inquiry-flow";
+import { FLOW_STATE, FLOW_TABS, dueLabel, effectiveInquiryStatus, flowIndex, inquiryFlow, isUndatedState, type FlowState } from "@/lib/inquiry-flow";
+import { isUndatedOrder } from "@/lib/order-dates";
 import { Badge } from "@/components/ui";
 import { canDeleteInquiryDirect, canRequestInquiryDelete } from "@/lib/auth/permissions";
 import { deletedLabel, inquiryDeleteBlocker, inquiryOnlyEvents, isDeletedInquiry, isLiveInquiry, pendingInquiryDelete } from "@/lib/inquiry-delete";
@@ -39,10 +40,15 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
   const fix = flowIndex(db);
   const flowOf = new Map(scoped.map((i) => [i.id, inquiryFlow(i, fix, now)]));
   const flowParam = FLOW_TABS.includes(sp.flow as FlowState) ? (sp.flow as FlowState) : undefined;
+  // 受注前の日程未定 (依頼待ち・日程調整中・期限超過・お客様都合で日程未定 をまとめて。お客様のご要望 2026-12-02 夜「■1」。受注済みの日程未定は受注一覧)
+  const undatedOnly = sp.flow === "undated";
+  // 状態の絞り込みは、つながっていない見積・受注で進んだ問い合わせを「見積提出済」「受注」として数える (未対応の自動の消し込み。「■3」)
+  const statusOf = (i: (typeof scoped)[number]) => effectiveInquiryStatus(i, flowOf.get(i.id));
   let rows = scoped;
   if (flowParam) rows = rows.filter((i) => flowOf.get(i.id)?.state === flowParam);
-  if (status === "open") rows = rows.filter((i) => i.status === "new" || i.status === "in_progress" || i.status === "quoted");
-  else if (status && INQUIRY_STATUS[status as InquiryStatus]) rows = rows.filter((i) => i.status === status);
+  if (undatedOnly) rows = rows.filter((i) => isUndatedState(flowOf.get(i.id)?.state));
+  if (status === "open") rows = rows.filter((i) => ["new", "in_progress", "quoted"].includes(statusOf(i)));
+  else if (status && INQUIRY_STATUS[status as InquiryStatus]) rows = rows.filter((i) => statusOf(i) === status);
   if (sp.channel) rows = rows.filter((i) => i.channel === sp.channel);
   if (allStores && sp.store) rows = rows.filter((i) => i.storeId === sp.store);
   // お客様の電話・住所 (顧客にひも付いていれば顧客の情報、なければ受付で聞いた情報。お客様のご要望 2026-11-24「■5」)
@@ -51,7 +57,7 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
   const q = (sp.q ?? "").trim().toLowerCase();
   const qDigits = q.replace(/[^0-9]/g, "");
   // 検索のときは削除済みも探す (状態・入口などの絞り込みは同じ)
-  if (q) rows = [...rows, ...withDeleted.filter((i) => isDeletedInquiry(i) && (!flowParam || flowParam === "closed") && (!status || status === "closed") && (!sp.channel || i.channel === sp.channel) && (!allStores || !sp.store || i.storeId === sp.store))];
+  if (q) rows = [...rows, ...withDeleted.filter((i) => isDeletedInquiry(i) && !undatedOnly && (!flowParam || flowParam === "closed") && (!status || status === "closed") && (!sp.channel || i.channel === sp.channel) && (!allStores || !sp.store || i.storeId === sp.store))];
   if (q)
     rows = rows.filter((i) => {
       const c = i.customerId ? customerMap.get(i.customerId) : undefined;
@@ -88,10 +94,13 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
   const storeMap = new Map(db.stores.map((s) => [s.id, s]));
   const base = "/inquiries";
   const pendingReceptions = pendingReceptionCount(db, user);
-  const current = flowParam ? `${base}?flow=${flowParam}` : status ? `${base}?status=${status}` : base;
+  const current = flowParam ? `${base}?flow=${flowParam}` : undatedOnly ? `${base}?flow=undated` : status ? `${base}?status=${status}` : base;
   const flowCount = (f: FlowState) => scoped.filter((i) => flowOf.get(i.id)?.state === f).length;
   const overdueCount = flowCount("overdue");
   const waitingCount = flowCount("request_waiting");
+  // 日程未定の案件: 受注前 (この一覧) と 受注済み (受注一覧) を分けて数える
+  const preOrderUndated = scoped.filter((i) => isUndatedState(flowOf.get(i.id)?.state)).length;
+  const orderedUndated = scopeByStore(user, db.orders).filter(isUndatedOrder).length;
 
   return (
     <div>
@@ -123,6 +132,17 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
           )}
         </div>
       )}
+      {(preOrderUndated > 0 || orderedUndated > 0) && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-sm" data-testid="inquiry-undated-strip">
+          <span className="text-xs text-ink-3">日程未定の案件:</span>
+          <Link href={`${base}?flow=undated`} className={`rounded-lg px-3 py-1.5 hover:underline ${undatedOnly ? "bg-accent-soft font-medium text-accent-ink" : "bg-subtle text-ink-2"}`} data-testid="inquiry-undated-link">
+            受注前 (問い合わせ) {preOrderUndated} 件
+          </Link>
+          <Link href="/orders?status=undated" className={`rounded-lg px-3 py-1.5 hover:underline ${orderedUndated ? "bg-warn-soft font-medium text-warn-ink" : "bg-subtle text-ink-3"}`} data-testid="inquiry-ordered-undated-link">
+            受注済み {orderedUndated} 件 → 受注一覧
+          </Link>
+        </div>
+      )}
       <LinkTabs
         current={current}
         items={[
@@ -130,10 +150,16 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
           ...FLOW_TABS.map((f) => ({ href: `${base}?flow=${f}`, label: f === "visited" ? "訪問済み" : FLOW_STATE[f].label, count: flowCount(f) })),
         ]}
       />
+      {undatedOnly && (
+        <p className="mb-2 text-xs text-ink-3">
+          受注前の日程未定 (担当者への依頼待ち・日程調整中・期限超過・お客様都合で日程未定) を表示しています。受注済みで引取・納品・施工の日程が未定の案件は<Link href="/orders?status=undated" className="text-accent hover:underline">受注一覧の「日程未定 (受注済み)」</Link>です。<Link href={base} className="text-accent hover:underline">解除</Link>
+        </p>
+      )}
       {status && <p className="mb-2 text-xs text-ink-3">状態「{status === "open" ? "対応中のすべて" : INQUIRY_STATUS[status as InquiryStatus]?.label}」で絞り込んでいます。<Link href={base} className="text-accent hover:underline">解除</Link></p>}
       <form method="get" className="mb-4 flex flex-wrap items-end gap-2">
         {status && <input type="hidden" name="status" value={status} />}
         {flowParam && <input type="hidden" name="flow" value={flowParam} />}
+        {undatedOnly && <input type="hidden" name="flow" value="undated" />}
         <div className="w-full @xl:w-72"><Input name="q" defaultValue={sp.q} placeholder="番号・お客様名・電話・住所・内容で検索" /></div>
         <Select name="channel" defaultValue={sp.channel ?? ""} className="w-auto">
           <option value="">すべての入口</option>
@@ -179,7 +205,7 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
           {paged.items.map((i) => {
             const customer = i.customerId ? customerMap.get(i.customerId) : undefined;
             const ct = contactOf(i);
-            const overdue = i.nextActionDue && i.nextActionDue < today && ["new", "in_progress"].includes(i.status);
+            const overdue = i.nextActionDue && i.nextActionDue < today && ["new", "in_progress"].includes(statusOf(i));
             const deleted = isDeletedInquiry(i);
             const delMode = deleted ? undefined : canDeleteInquiryDirect(user, i.storeId) ? "direct" : canRequestInquiryDelete(user, i.storeId) ? "request" : undefined;
             const delBlocked = delMode ? inquiryDeleteBlocker(db, i) : undefined;
@@ -199,6 +225,12 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
                       <div className="space-y-0.5">
                         <Link href={`/inquiries/${i.id}#actions`}><Badge tone={f.tone}>{f.label}</Badge></Link>
                         {f.next && f.state !== "closed" && <div className="text-[11px] leading-snug text-ink-2">{f.next}</div>}
+                        {/* 自動の消し込み: つながっていない見積・受注で進んだ問い合わせ。どの記録で判定したかを開ける (「■3」) */}
+                        {f.auto && (
+                          <Link href={f.auto.href} className="block text-[11px] text-accent hover:underline" data-testid="inquiry-auto-link">
+                            {f.auto.kind === "order" ? "受注" : "見積"} {f.auto.number} を開く
+                          </Link>
+                        )}
                         {(f.who.length > 0 || f.dueAt) && (
                           <div className={`text-[11px] ${f.overdue ? "font-medium text-critical-ink" : "text-ink-3"}`}>
                             {f.who.join("・")}

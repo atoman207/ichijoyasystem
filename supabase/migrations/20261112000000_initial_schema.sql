@@ -132,7 +132,8 @@ create table if not exists inquiries (
   site_address text,
   case_id text,
   add_kind text,
-  site_info jsonb
+  site_info jsonb,
+  inquiry_only jsonb
 );
 comment on table inquiries is '問い合わせ';
 
@@ -1947,6 +1948,7 @@ alter table inquiries add column if not exists site_address text;
 alter table inquiries add column if not exists case_id text;
 alter table inquiries add column if not exists add_kind text;
 alter table inquiries add column if not exists site_info jsonb;
+alter table inquiries add column if not exists inquiry_only jsonb;
 alter table products add column if not exists category text not null;
 alter table products add column if not exists name text not null;
 alter table products add column if not exists grade text;

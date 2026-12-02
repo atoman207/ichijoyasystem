@@ -264,12 +264,12 @@ section("4b. 日程の決まった・次の対応が不要な問い合わせは�
   eq([Boolean(r.err), db().threads.length - threads0, i1?.status], [false, 0, "in_progress"], `日程の決まった問い合わせは引き継ぎのメンションを作らない (予定を登録したので対応中) (${r.msg ?? r.err})`);
   ok(/日程が決まっているため/.test(r.msg ?? ""), "知らせなかった理由を伝える");
   ok(i1 && !NT.inquiryNeedsNotice(db(), i1), "日程があれば「知らせる」の対象外");
-  // 次の対応は不要: 完了で登録・引き継ぎなし
+  // 問い合わせのみ (以前の「次の対応は不要」): 完了で登録・引き継ぎなし・「問い合わせのみ」の印
   const id2 = await newReception(koshiStaff, "別人二郎様 090-8302-0002 先日の工事のお礼の電話");
   await act(koshiStaff, () => RA.registerReception(form({ id: id2, quick: "link:cust_cc2", confirmedUncertain: "on" })));
   r = await act(koshiStaff, () => RA.registerReception(form({ id: id2, intent: "inquiry", caseId: "new", summary: "お礼の電話", media: "repeat", storeId: "koshi", storeAuto: "1", assignedUserId: other.id, handoff: "on", handoffSent: "1", noAction: "1", confirmedUncertain: "on" })));
   const i2 = db().inquiries.find((i) => i.id === r.path?.split("/").pop());
-  eq([Boolean(r.err), db().threads.length - threads0, i2?.status, i2?.nextAction], [false, 0, "closed", undefined], `次の対応は不要: 完了として登録し、メンションしない (${r.msg ?? r.err})`);
+  eq([Boolean(r.err), db().threads.length - threads0, i2?.status, i2?.nextAction, i2?.inquiryOnly?.by, /問い合わせのみ/.test(r.msg ?? "")], [false, 0, "closed", undefined, koshiStaff.id, true], `問い合わせのみ: 完了として登録し、メンションしない (${r.msg ?? r.err})`);
   // 日程も次の対応もない: これまでどおり引き継ぐ
   const id3 = await newReception(koshiStaff, "別人二郎様 090-8302-0002 網戸の見積がほしい");
   await act(koshiStaff, () => RA.registerReception(form({ id: id3, quick: "link:cust_cc2", confirmedUncertain: "on" })));
@@ -279,10 +279,10 @@ section("4b. 日程の決まった・次の対応が不要な問い合わせは�
   // ヘッダーのベル (未対応の問い合わせ) にも対応が必要なものだけ
   const n = Q.notificationsFor(admin);
   ok(n.newInquiryIds.includes(i3.id) && !n.newInquiryIds.includes(i1.id) && !n.newInquiryIds.includes(i2.id), "ベルの「未対応の問い合わせ」は対応が必要なものだけ");
-  // 手入力の「次の対応は不要」
+  // 手入力の「問い合わせのみ」
   r = await act(koshiStaff, () => IA.createInquiry(form({ customerId: "cust_cc2", caseId: "new", channel: "phone", media: "repeat", summary: "連絡だけ", category: "tatami", storeId: "koshi", noAction: "1" })));
   const i4 = db().inquiries.at(-1);
-  ok(!r.err && i4.status === "closed" && i4.detail.includes("次の対応は不要"), `手入力でも「次の対応は不要」は完了で登録 (${r.msg ?? r.err})`);
+  ok(!r.err && i4.status === "closed" && i4.inquiryOnly?.by === koshiStaff.id && !i4.detail.includes("次の対応は不要") && /問い合わせのみ/.test(r.msg ?? ""), `手入力でも「問い合わせのみ」は完了で登録し、印を付ける (${r.msg ?? r.err})`);
 }
 
 /* ================================================================== */

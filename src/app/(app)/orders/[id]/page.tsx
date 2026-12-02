@@ -772,16 +772,13 @@ export default async function OrderDetailPage({ params, searchParams }: { params
 
           {o.status !== "cancelled" && !pendingChange && !lock.locked && (
             <Card>
-              <CardHeader title={ownChange ? "契約内容の変更 (承認不要)" : "契約内容の変更 (承認が必要)"} description={`${chain.quote ? "契約日を変更できます。金額は見積の画面の「変更を申請」で直します (版として残ります)" : "契約日・契約金額の変更を申請します。承認されると反映し、変更前後を履歴に残します"}${o.completedAt ? "。施工完了日・売上日 (売上計上日) もここで直せます (会計データ・経営ダッシュボードの月が変わります。売上日は「売上・請求書の修正」の画面でも直せます)" : ""}`} />
+              <CardHeader title={ownChange ? "契約内容の変更 (承認不要)" : "契約内容の変更 (承認が必要)"} description={`${chain.quote ? "契約日を変更できます。金額は見積の画面の「変更を申請」で直します (版として残ります)" : "契約日・契約金額の変更を申請します。承認されると反映し、変更前後を履歴に残します"}${o.completedAt ? "。施工完了日もここで直せます。売上日 (売上計上日) は「売上・請求書の修正」の画面で直します (承認はいりません。その場で反映します)" : ""}`} />
               <form action={requestOrderChange.bind(null, o.id)} className="space-y-2">
                 <div className="grid grid-cols-2 gap-2">
                   <Field label="契約日"><Input type="date" name="contractDate" defaultValue={o.contractDate} /></Field>
                   {!chain.quote && <Field label="契約金額 (税込)"><Input type="number" name="total" defaultValue={o.total} min={1} /></Field>}
                   {o.completedAt && ["completed", "invoiced", "paid"].includes(o.status) && (
-                    <>
-                      <Field label="施工完了日" hint="直すと売上計上日も合わせます"><Input type="date" name="completedAt" defaultValue={o.completedAt} /></Field>
-                      <Field label="売上日 (売上計上日)" hint="売上の集計に入る日。請求書の発行日は変わりません"><Input type="date" name="salesDate" defaultValue={o.salesDate} /></Field>
-                    </>
+                    <Field label="施工完了日" hint="売上日 (売上計上日) は変わりません"><Input type="date" name="completedAt" defaultValue={o.completedAt} /></Field>
                   )}
                 </div>
                 <Field label="変更の理由" required><Input name="reason" required placeholder="例: お客様のご要望で追加工事" /></Field>

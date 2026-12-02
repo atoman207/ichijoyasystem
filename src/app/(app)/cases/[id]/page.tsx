@@ -67,7 +67,9 @@ export default async function CasePage({ params, searchParams }: { params: Promi
   if (caseId !== id) redirect(caseHref(caseId));
   const m = map.members(caseId);
   if (!m) notFound();
-  const s = summarizeCase(m, caseIndex(db), today);
+  const s = summarizeCase(m, caseIndex(db, { progress: true }), today);
+  // 問い合わせの対応状況の索引 (1 回だけ作る)
+  const caseFlowIndex = flowIndex(db);
 
   // 見られる記録だけ (閲覧の範囲の設定どおり。src/lib/case-access.ts)
   const inquiries = m.inquiries.filter((i) => inquiryAccessInfo(db, user, i).access !== "none");
@@ -434,7 +436,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
             ) : (
               <ul className="space-y-2">
                 {inquiries.map((i, n) => {
-                  const f = inquiryFlow(i, flowIndex(db), new Date());
+                  const f = inquiryFlow(i, caseFlowIndex, new Date());
                   return (
                     <li key={i.id} className="rounded-lg border border-line px-3 py-2 text-xs">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -446,7 +448,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
                       <div className="mt-0.5 text-ink-3">
                         {fmtDate(i.receivedAt)} · {CHANNEL_LABEL[i.channel]}{i.media ? ` · ${mediaLabel(i.media)}` : ""}{i.assignedUserId ? ` · 担当 ${userName(i.assignedUserId)}` : ""}
                       </div>
-                      {f && i.status !== "won" && i.status !== "lost" && i.status !== "closed" && <div className="mt-0.5 text-ink-2">対応状況: {f.label}</div>}
+                      {f && ((i.status !== "won" && i.status !== "lost" && i.status !== "closed") || f.state === "inquiry_only") && <div className="mt-0.5 text-ink-2">対応状況: {f.label}{f.auto ? ` (${f.auto.kind === "order" ? "受注" : "見積"} ${f.auto.number} で自動で判定)` : ""}</div>}
                       {i.detail && <p className="mt-1 line-clamp-6 whitespace-pre-wrap text-ink-2">{i.detail}</p>}
                       {(() => {
                         const edit = inquiryContentEdit(db, user, i);

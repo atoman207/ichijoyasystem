@@ -180,7 +180,7 @@ export interface CaseGroupRow {
 /** お客様の案件 (進行中 → 過去)。1 つの案件に問い合わせ・見積・受注がいくつあっても 1 行 */
 export function customerCaseGroups(db: Database, t: { inquiries: Inquiry[]; quotes: Quote[]; orders: Order[] }, today: string): CaseGroupRow[] {
   const map = buildCaseMap(db);
-  const ix = caseIndex(db);
+  const ix = caseIndex(db, { progress: true });
   const quotes = new Map(t.quotes.map((q) => [q.id, q]));
   const byCase = new Map<string, CaseRow[]>();
   const push = (id: string, row: CaseRow) => {

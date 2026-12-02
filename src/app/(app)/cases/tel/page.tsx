@@ -6,7 +6,7 @@ import type { StoreId } from "@/lib/db/types";
 import { canAccessStore, canEditCaseStore } from "@/lib/auth/permissions";
 import { quoteAccessInfo } from "@/lib/case-access";
 import { buildCaseMap, caseHref } from "@/lib/case-group";
-import { telWaitRows, TEL_AGE_FILTERS } from "@/lib/tel-wait";
+import { telWaitView, TEL_AGE_FILTERS } from "@/lib/tel-wait";
 import { fmtDate, toDateKey, yen } from "@/lib/format";
 import { Badge, buttonClass, EmptyRow, Flash, LinkTabs, PageHeader, StoreTag, Table, Td, Th, Tr } from "@/components/ui";
 
@@ -14,6 +14,9 @@ import { Badge, buttonClass, EmptyRow, Flash, LinkTabs, PageHeader, StoreTag, Ta
  * TEL待ち一覧 (お客様のご要望 2026-11-26「■6 一つの案件に対する複数見積とTEL待ちの管理」: これまでスプレッドシートで管理していた TEL待ち を、案件を横断して一覧で)。
  * 見積をお渡し・送付してお客様からのご連絡を待っている見積 (受注・失注になっていない。同じ案件の受注より前の見積は除く) を、お渡しした日の古い順に。
  * 行の「案件を開く」で見積の内容・やりとりを確かめ、受注・日程の登録に進む。計算は src/lib/tel-wait.ts
+ *
+ * 自動の消し込み (お客様のご要望 2026-12-02 夜「■2」): 同じお客様に、その見積より後に登録した受注があり、日程が確定しているか施工が完了している見積は一覧から外し、
+ * 画面の下の「自動で外した見積」に、どの受注で外したかと一緒に出す (記録は書き換えない)
  */
 
 export const dynamic = "force-dynamic";
@@ -25,8 +28,11 @@ export default async function TelWaitPage({ searchParams }: { searchParams: Prom
   const today = toDateKey(new Date());
   const store = sp.store && db.stores.some((s) => s.id === sp.store) ? (sp.store as StoreId) : undefined;
   const age = TEL_AGE_FILTERS.find((f) => String(f.days) === sp.age);
-  const all = telWaitRows(db, buildCaseMap(db), today).filter((r) => quoteAccessInfo(db, user, r.quote).access !== "none");
+  const view = telWaitView(db, buildCaseMap(db), today);
+  const all = view.rows.filter((r) => quoteAccessInfo(db, user, r.quote).access !== "none");
   const rows = all.filter((r) => (!store || r.quote.storeId === store) && (!age || r.days >= age.days));
+  // 自動で外した見積 (受注済みで日程が確定・施工完了)
+  const cleared = view.cleared.filter((c) => quoteAccessInfo(db, user, c.quote).access !== "none" && (!store || c.quote.storeId === store));
   const userName = (id?: string) => (id ? db.users.find((u) => u.id === id)?.name ?? "" : "");
   const href = (patch: Record<string, string | undefined>) => {
     const q = new URLSearchParams(Object.entries({ store, age: age ? String(age.days) : undefined, ...patch }).filter(([, v]) => v) as [string, string][]);
@@ -39,7 +45,7 @@ export default async function TelWaitPage({ searchParams }: { searchParams: Prom
       <PageHeader
         icon={<PhoneCall />}
         title="TEL待ち一覧"
-        description="見積をお渡し・送付して、お客様からのご連絡を待っている見積です (受注・失注になったら一覧から外れます)。お渡しした日の古い順。「案件を開く」で見積の内容・やりとりを確かめて、受注・日程の登録に進めます"
+        description="見積をお渡し・送付して、お客様からのご連絡を待っている見積です (受注・失注になったら一覧から外れます。同じお客様の受注が登録され、日程が確定しているか施工が完了している見積も自動で外れます)。お渡しした日の古い順。「案件を開く」で見積の内容・やりとりを確かめて、受注・日程の登録に進めます"
         back={{ href: "/cases", label: "案件の進捗" }}
       />
       <LinkTabs
@@ -123,6 +129,26 @@ export default async function TelWaitPage({ searchParams }: { searchParams: Prom
           })}
         </tbody>
       </Table>
+      {cleared.length > 0 && (
+        <details className="mt-4 rounded-xl border border-line bg-panel px-4 py-3 text-sm" data-testid="tel-cleared">
+          <summary className="cursor-pointer font-medium text-ink-2">自動で外した見積 {cleared.length} 件 (同じお客様の受注が登録され、日程が確定しているか施工が完了しているもの)</summary>
+          <p className="mt-2 text-[11px] text-ink-3">見積を撮り直して別の見積で受注にしたときなどに、前の見積が TEL待ちに残らないようにしています。別のご依頼の見積だったときは、見積を開いて対応を続けてください (受注を取り消すと一覧に戻ります)。</p>
+          <ul className="mt-2 divide-y divide-line">
+            {cleared.map((c) => (
+              <li key={c.quote.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-xs">
+                <span className="font-medium text-ink">{c.customer?.name ?? "-"}</span>
+                <Link href={`/quotes/${c.quote.id}`} className="font-mono text-accent hover:underline">{c.quote.number}</Link>
+                <span className="text-ink-2">{c.quote.title}</span>
+                <span className="tnum text-ink-2">{yen(c.quote.total)}</span>
+                <span className="text-ink-3">→</span>
+                <Link href={`/orders/${c.order.id}`} className="font-mono text-accent hover:underline">受注 {c.order.number}</Link>
+                <Badge tone="good" dot={false}>{c.reason}</Badge>
+                <span className="text-ink-3 tnum">{c.order.completedAt ? `完了 ${fmtDate(c.order.completedAt)}` : c.order.scheduledStart ? `日程 ${fmtDate(c.order.scheduledStart)}` : ""}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
     </div>
   );
 }

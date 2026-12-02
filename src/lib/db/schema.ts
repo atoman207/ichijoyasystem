@@ -170,6 +170,8 @@ export const TABLES: TableDef[] = [
       ["addKind", "text"],
       // 2026-11-28: 見積の前の案件の現場情報 (荷物・支払い方法など。src/lib/case-panel.ts)
       ["siteInfo", "jsonb"],
+      // 2026-12-02: 問い合わせのみ (履歴として残し、未対応に含めない。誰・いつ・メモ・前の状態。src/lib/inquiry-flow.ts の isInquiryOnly)
+      ["inquiryOnly", "jsonb"],
     ],
     orderBy: ["received_at"],
     indexes: [["store_id"], ["status"], ["customer_id"]],

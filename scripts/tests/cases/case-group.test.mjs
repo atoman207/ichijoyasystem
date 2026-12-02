@@ -88,7 +88,8 @@ section("案件の状態 (進行中・過去)・受注にならなかった見�
 }
 {
   const db = baseDb({
-    inquiries: [inq("inq_1", { status: "won" }), inq("inq_2", { caseId: "inq_1", status: "new", summary: "手直しのご連絡" })],
+    // 手直しのご連絡は、受注 (11/5) より後に届いた問い合わせ
+    inquiries: [inq("inq_1", { status: "won" }), inq("inq_2", { caseId: "inq_1", status: "new", summary: "手直しのご連絡", receivedAt: "2026-11-15T01:00:00Z" })],
     quotes: [quote("q_1", { inquiryId: "inq_1", orderId: "o_1" })],
     orders: [order("o_1", { quoteId: "q_1", status: "cancelled" })],
   });

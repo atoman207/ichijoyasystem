@@ -1,12 +1,18 @@
-import type { CommLog, Customer, Database, Quote } from "@/lib/db/types";
+import type { CommLog, Customer, Database, Order, Quote } from "@/lib/db/types";
 import type { CaseMap } from "@/lib/case-group";
+import { isDoneOrder, progressIndex } from "@/lib/inquiry-progress";
 
 /**
  * TEL待ち (お客様のご要望 2026-11-26「■6」: 見積を提出してお客様からの連絡を待っている状態。これまではスプレッドシートで管理)
  * ------------------------------------------------------------
  * TEL待ちの見積 = 受注・失注 (却下・期限切れ) になっていない見積のうち、お客様に提出した (状態 = 提出済み) か手書きの見積書をお渡しした (handedOver) もの。
  * 同じ案件に、その見積より後に受注がある見積は「受注にならなかった別の案 (履歴)」として除く (case-group.ts の summarizeCase と同じ)。
- * import は型だけ (画面・テストで共通)
+ *
+ * 自動の消し込み (お客様のご要望 2026-12-02 夜「■2」: 受注済みで日程が確定しているもの・施工が完了しているものは TEL待ち一覧から外す):
+ * 見積を撮り直して別の見積で受注にすると、前の見積は案件がつながらずに TEL待ちに残っていた。同じお客様に、その見積より後 (90 日以内) に登録した受注があり、
+ * 日程が決まっている (予定表に載っている) か施工完了していれば外す (src/lib/inquiry-progress.ts の supersededBy。法人のお客様は現場住所が同じときだけ)。
+ * 外した見積は telWaitView の cleared (画面の下の「自動で外した見積」) に、どの受注で外したかと一緒に出す (記録は書き換えない。受注を取り消すと TEL待ちに戻る)
+ * import は型と純粋関数だけ (画面・テストで共通)
  */
 
 export const TEL_AGE_FILTERS = [
@@ -40,17 +46,41 @@ export function isTelWaitQuote(q: Quote, orderedQuoteIds: ReadonlySet<string>): 
   return q.status === "sent" || Boolean(q.handedOver);
 }
 
-export function telWaitRows(db: Pick<Database, "quotes" | "orders" | "inquiries" | "customers" | "commLogs">, map: CaseMap, today: string): TelWaitRow[] {
+/** 自動で TEL待ち一覧から外した見積 (同じお客様の受注で、日程が決まっている・施工完了) */
+export interface TelCleared {
+  quote: Quote;
+  customer?: Customer;
+  order: Order;
+  /** 外した理由 (画面の文) */
+  reason: string;
+}
+
+type TelDb = Pick<Database, "quotes" | "orders" | "inquiries" | "customers" | "commLogs">;
+
+export function telWaitRows(db: TelDb, map: CaseMap, today: string): TelWaitRow[] {
+  return telWaitView(db, map, today).rows;
+}
+
+/** TEL待ちの見積 (rows) と、自動で外した見積 (cleared) */
+export function telWaitView(db: TelDb, map: CaseMap, today: string): { rows: TelWaitRow[]; cleared: TelCleared[] } {
   const ordered = new Set(db.orders.map((o) => o.quoteId).filter((x): x is string => Boolean(x)));
   const customers = new Map(db.customers.map((c) => [c.id, c]));
   const candidates = db.quotes.filter((q) => !q.deleted && isTelWaitQuote(q, ordered));
+  const progress = candidates.length ? progressIndex(db) : undefined;
   const byCase = new Map<string, Quote[]>();
   const rows: TelWaitRow[] = [];
+  const cleared: TelCleared[] = [];
   for (const q of candidates) {
     const caseId = map.caseOf(q.id) ?? q.id;
     const m = map.members(caseId);
     // 受注より前の見積は、受注にならなかった別の案 (履歴)
     if (m?.orders.some((o) => o.status !== "cancelled" && o.createdAt >= q.createdAt)) continue;
+    // 同じお客様に、この見積より後に登録した受注があり、日程が決まっている・施工完了 → 受注済みとして外す
+    const by = progress?.supersededBy(q);
+    if (by) {
+      cleared.push({ quote: q, customer: customers.get(q.customerId), order: by, reason: isDoneOrder(by) ? "施工完了" : "受注済み・日程確定" });
+      continue;
+    }
     byCase.set(caseId, [...(byCase.get(caseId) ?? []), q]);
     const ids = new Set([...(m?.inquiries ?? []).map((i) => i.id), ...(m?.quotes ?? []).map((x) => x.id), ...(m?.orders ?? []).map((o) => o.id)]);
     const lastLog = db.commLogs.filter((c) => c.relatedId && ids.has(c.relatedId)).sort((a, b) => b.at.localeCompare(a.at))[0];
@@ -61,5 +91,7 @@ export function telWaitRows(db: Pick<Database, "quotes" | "orders" | "inquiries"
     rows.push({ quote: q, customer: customers.get(q.customerId), caseId, caseNumber: first?.number ?? q.number, since, days: dayDiff(since, today), siblings: 0, lastLog: lastLog ? { at: lastLog.at, body: lastLog.body } : undefined, next });
   }
   for (const r of rows) r.siblings = (byCase.get(r.caseId)?.length ?? 1) - 1;
-  return rows.sort((a, b) => a.since.localeCompare(b.since) || a.quote.number.localeCompare(b.quote.number));
+  rows.sort((a, b) => a.since.localeCompare(b.since) || a.quote.number.localeCompare(b.quote.number));
+  cleared.sort((a, b) => b.order.createdAt.localeCompare(a.order.createdAt));
+  return { rows, cleared };
 }

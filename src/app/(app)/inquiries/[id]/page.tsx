@@ -16,7 +16,7 @@ import { StaffOptions } from "@/components/features/StaffOptions";
 import { areaStoreOf } from "@/lib/store-area";
 import { canAccessStore, canDeleteInquiryDirect, canEditCaseStore, canRequestInquiryDelete, canRestoreInquiry, canSeeAllStores, canViewAuditEntry } from "@/lib/auth/permissions";
 import { userName } from "@/lib/db/queries";
-import { clearInquiryScheduleHold, linkInquiryFromForm, mergeInquiryIntoCase, registerCustomerFromInquiry, requestInquiry, restoreDeletedInquiry, setInquiryScheduleHold, setInquiryStatus, updateInquiry } from "@/lib/actions/inquiries";
+import { clearInquiryOnly, clearInquiryScheduleHold, linkInquiryFromForm, mergeInquiryIntoCase, registerCustomerFromInquiry, requestInquiry, restoreDeletedInquiry, setInquiryOnly, setInquiryScheduleHold, setInquiryStatus, updateInquiry } from "@/lib/actions/inquiries";
 import { caseOptionsForCustomer, type CaseOption } from "@/lib/case-choice";
 import { caseIdOf } from "@/lib/case-group";
 import { taskStep } from "@/lib/actions/messages";
@@ -25,7 +25,7 @@ import { CaseFlowBar } from "@/components/features/CaseFlowBar";
 import { CasePlaces } from "@/components/maps/CasePlaces";
 import { casePlacesView } from "@/lib/maps/place-view";
 import { InquiryActions, type ActionTab } from "@/components/inquiries/InquiryActions";
-import { REQUEST_PURPOSE, dueLabel, isInquiryRequest, isOpenRequest, jstHour, requestTargetLabel, flowIndex } from "@/lib/inquiry-flow";
+import { REQUEST_PURPOSE, dueLabel, isInquiryOnly, isInquiryRequest, isOpenRequest, jstHour, requestTargetLabel, flowIndex } from "@/lib/inquiry-flow";
 import { formStores, formUsers } from "@/components/schedule/form-data";
 import type { ScheduleKind } from "@/lib/db/types";
 import { findDuplicateCustomers, needsConfirmation } from "@/lib/duplicates";
@@ -138,7 +138,11 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
   const requests = db.threads.filter((t) => isInquiryRequest(t) && t.relatedId === inq.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const canAct = !viewOnly && canEditCaseStore(user, inq.storeId);
   const canSchedule = !viewOnly && canAccessStore(user, inq.storeId);
-  const tabParam = tab === "request" || tab === "schedule" || tab === "hold" ? (tab as ActionTab) : undefined;
+  const tabParam = tab === "request" || tab === "schedule" || tab === "hold" || tab === "only" ? (tab as ActionTab) : undefined;
+  // 問い合わせのみ (履歴として残し、未対応に含めない。お客様のご要望 2026-12-02 夜「■4」)
+  const only = !deleted && isInquiryOnly(inq);
+  // 自動の消し込み: つながっていない見積・受注 (同じ案件・同じお客様) で進んだ問い合わせ (「■3」。src/lib/inquiry-progress.ts)
+  const auto = deleted ? undefined : flow.inquiryFlow?.auto;
   const defaultTab: ActionTab = tabParam ?? (state === "request_waiting" || (state === "overdue" && !flow.inquiryFlow?.request && !inq.scheduleHold) ? "request" : "schedule");
   const openPerson = requests.find((t) => isOpenRequest(t) && !t.assigneeStoreId && (t.assigneeIds ?? []).length === 1);
   // 同じお客様の進行中の案件 (この問い合わせ以外)。既存の案件の連絡なら「この案件にまとめる」(お客様のご要望 2026-11-24「追加 ④」)
@@ -186,6 +190,32 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
 
       {customer && !deleted && <MissingBasicsNote customer={customer} editHref={viewOnly ? undefined : `/customers/${customer.id}/edit`} />}
       <CaseFlowBar flow={flow} />
+      {only && (
+        <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-subtle px-4 py-3 text-sm text-ink" data-testid="inquiry-only-banner">
+          <Badge tone="neutral">問い合わせのみ</Badge>
+          <span className="text-xs text-ink-2">
+            履歴として残し、未対応には含めていません
+            {inq.inquiryOnly ? ` (${userName(inq.inquiryOnly.by)} · ${fmtDateTime(inq.inquiryOnly.at)}${inq.inquiryOnly.note ? ` · ${inq.inquiryOnly.note}` : ""})` : ""}。
+          </span>
+          {canAct && (
+            <form action={clearInquiryOnly.bind(null, inq.id)} className="ml-auto">
+              <input type="hidden" name="returnTo" value={here} />
+              <Button type="submit" size="sm" variant="secondary">
+                対応を再開する
+              </Button>
+            </form>
+          )}
+        </div>
+      )}
+      {auto && (
+        <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-good/40 bg-good-soft/40 px-4 py-3 text-sm text-ink" data-testid="inquiry-auto-banner">
+          <Badge tone="good">{auto.kind === "order" ? (auto.stage === "completed" ? "施工完了" : "受注済み") : "見積済み"}</Badge>
+          <span className="text-xs text-ink-2">
+            {auto.via === "customer" ? "同じお客様の" : "同じ案件の"}
+            {auto.kind === "order" ? "受注" : "見積"} <Link href={auto.href} className="font-mono text-accent hover:underline">{auto.number}</Link> が登録されているため、未対応から自動で外しています。別のご依頼のときは、下の「次にやること」から対応を続けてください{auto.via === "customer" ? " (依頼・日程を登録すると未対応に戻ります)" : ""}。
+          </span>
+        </div>
+      )}
       {/* 現場住所・顧客住所とそれぞれの地図 (お客様のご要望 2026-12-01「■1」) */}
       {placesView && <CasePlaces view={placesView} returnTo={`/inquiries/${inq.id}`} className="mb-4 rounded-2xl border border-line/70 bg-panel p-3 shadow-card" />}
 
@@ -270,7 +300,7 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
           )}
           {open && !quote && (
             <Card id="actions">
-              <CardHeader title="次にやること: 依頼・日程" description="担当店舗・担当者への依頼 (期限つき) → 日程の登録 (予定表に自動で反映) までをこの画面で行います。すぐに日程が決まらないときは「日程未定」" />
+              <CardHeader title="次にやること: 依頼・日程" description="担当店舗・担当者への依頼 (期限つき) → 日程の登録 (予定表に自動で反映) までをこの画面で行います。すぐに日程が決まらないときは「日程未定」、見積・訪問などの対応に進まないときは「問い合わせのみ」" />
               {requests.length > 0 && (
                 <ul className="mb-4 space-y-1.5 text-sm" data-testid="inquiry-requests">
                   {requests.slice(0, 5).map((t) => {
@@ -308,6 +338,7 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
                   requestAction={requestInquiry.bind(null, inq.id)}
                   holdAction={setInquiryScheduleHold.bind(null, inq.id)}
                   clearHoldAction={clearInquiryScheduleHold.bind(null, inq.id)}
+                  onlyAction={setInquiryOnly.bind(null, inq.id)}
                   returnTo={here}
                   stores={db.stores.map((s) => ({ id: s.id, name: s.name }))}
                   requestStoreIds={db.stores.filter((s) => s.id === inq.storeId || canSeeAllStores(user) || canEditCaseStore(user, s.id)).map((s) => s.id)}

@@ -7,6 +7,9 @@ import { fmtDate, yen } from "@/lib/format";
 import { CATEGORY_LABEL, ORDER_STATUS } from "@/lib/constants";
 import type { OrderStatus } from "@/lib/db/types";
 import { receiptWaitIndex } from "@/lib/receipt-wait";
+import { isActiveOrder, isUndatedOrder, orderDates } from "@/lib/order-dates";
+import { flowIndex, inquiryFlow, isUndatedState } from "@/lib/inquiry-flow";
+import { isLiveInquiry } from "@/lib/inquiry-delete";
 import { Badge, Button, EmptyRow, Flash, Input, LinkTabs, PageHeader, Select, StatusBadge, StoreTag, Table, Td, Th, Tr, Pager, paginate } from "@/components/ui";
 
 const ACTIVE: OrderStatus[] = ["pending_approval", "returned", "confirmed", "scheduled", "in_progress"];
@@ -19,28 +22,55 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   // 削除した案件の受注は出さない (src/lib/case-delete.ts)
   const scoped = scopeByStore(user, db.orders.filter((o) => !o.deleted));
   const status = sp.status ?? "active";
+  // 受注済みで、引取・納品・施工の日程が決まっていない受注 (お客様のご要望 2026-12-02 夜「■1 日程未定案件の区別」。src/lib/order-dates.ts)。
+  // 問い合わせの段階の日程未定 (受注前) は問い合わせ一覧で、別に数える
+  const undated = scoped.filter(isUndatedOrder);
   let rows = scoped;
   if (status === "active") rows = rows.filter((o) => ACTIVE.includes(o.status));
+  else if (status === "undated") rows = undated;
   else if (status !== "all" && ORDER_STATUS[status as OrderStatus]) rows = rows.filter((o) => o.status === status);
   if (allStores && sp.store) rows = rows.filter((o) => o.storeId === sp.store);
   const q = (sp.q ?? "").trim().toLowerCase();
   if (q) rows = rows.filter((o) => [o.number, o.title, customerName(o.customerId), o.siteAddress].join(" ").toLowerCase().includes(q));
-  rows = [...rows].sort((a, b) => (status === "active" ? (a.scheduledStart ?? "9999").localeCompare(b.scheduledStart ?? "9999") : b.updatedAt.localeCompare(a.updatedAt)));
+  rows = [...rows].sort((a, b) =>
+    status === "active"
+      ? (a.scheduledStart ?? "9999").localeCompare(b.scheduledStart ?? "9999")
+      : status === "undated"
+        ? // 日程がまったくない受注 → 一部が未定の受注。それぞれ契約日の古い順
+          Number(Boolean(a.scheduledStart)) - Number(Boolean(b.scheduledStart)) || a.contractDate.localeCompare(b.contractDate)
+        : b.updatedAt.localeCompare(a.updatedAt),
+  );
   const paged = paginate(rows, sp.page);
   const storeMap = new Map(db.stores.map((s) => [s.id, s]));
   // 入金済のうち、決済会社からの入金などがまだの受注 (お客様のご連絡 2026-12-01「■2」。src/lib/receipt-wait.ts)
   const waits = receiptWaitIndex(db);
   const count = (f: (s: OrderStatus) => boolean) => scoped.filter((o) => f(o.status)).length;
   const base = "/orders";
+  // 受注前 (問い合わせ) の日程未定の件数 (問い合わせ一覧の「日程未定 (受注前)」と同じ数え方)
+  const fix = flowIndex(db);
+  const now = new Date();
+  const preOrderUndated = scopeByStore(user, db.inquiries).filter((i) => isLiveInquiry(i) && isUndatedState(inquiryFlow(i, fix, now).state)).length;
 
   return (
     <div>
       <Flash msg={sp.msg} err={sp.err} />
       <PageHeader title="受注・施工管理" />
+      {(undated.length > 0 || preOrderUndated > 0) && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-sm" data-testid="orders-undated-alert">
+          <span className="text-xs text-ink-3">日程未定の案件:</span>
+          <Link href={`${base}?status=undated`} className={`rounded-lg px-3 py-1.5 font-medium hover:underline ${undated.length ? "bg-warn-soft text-warn-ink" : "bg-subtle text-ink-3"}`} data-testid="orders-undated-link">
+            受注済み {undated.length} 件 (引取・納品・施工の日程が未定)
+          </Link>
+          <Link href="/inquiries?flow=undated" className="rounded-lg bg-subtle px-3 py-1.5 text-ink-2 hover:underline" data-testid="orders-preorder-undated-link">
+            受注前 (問い合わせ) {preOrderUndated} 件 → 問い合わせ一覧
+          </Link>
+        </div>
+      )}
       <LinkTabs
         current={`${base}?status=${status}`}
         items={[
           { href: `${base}?status=active`, label: "進行中", count: count((s) => ACTIVE.includes(s)) },
+          { href: `${base}?status=undated`, label: "日程未定 (受注済み)", count: undated.length },
           { href: `${base}?status=pending_approval`, label: "契約承認待ち", count: count((s) => s === "pending_approval") },
           { href: `${base}?status=returned`, label: "契約差戻し", count: count((s) => s === "returned") },
           { href: `${base}?status=scheduled`, label: "施工予定", count: count((s) => s === "scheduled") },
@@ -77,8 +107,12 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         </thead>
         <tbody>
           {rows.length === 0 && <EmptyRow colSpan={8} />}
-          {paged.items.map((o) => (
-            <Tr key={o.id}>
+          {paged.items.map((o) => {
+            // 日程未定の札 (進行中の受注だけ。施工完了・請求済・入金済には出さない)
+            const dates = isActiveOrder(o) ? orderDates(o) : undefined;
+            const noDates = dates?.state === "undecided";
+            return (
+            <Tr key={o.id} className={noDates ? "bg-warn-soft/40" : undefined}>
               <Td className="font-mono text-xs"><Link href={`/orders/${o.id}`} className="text-accent hover:underline">{o.number}</Link></Td>
               <Td>
                 <Link href={`/orders/${o.id}`} className="font-medium text-ink hover:text-accent">{customerName(o.customerId)} 様</Link>
@@ -86,12 +120,22 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
               </Td>
               <Td><StoreTag store={storeMap.get(o.storeId)} short /></Td>
               <Td className="text-xs tnum">{fmtDate(o.contractDate)}</Td>
-              <Td className="text-xs tnum">{o.scheduledStart ? `${fmtDate(o.scheduledStart)}${o.scheduledEnd && o.scheduledEnd !== o.scheduledStart ? `〜${fmtDate(o.scheduledEnd)}` : ""}` : <span className="text-ink-3">未定</span>}</Td>
+              <Td className="text-xs tnum">
+                {o.scheduledStart ? `${fmtDate(o.scheduledStart)}${o.scheduledEnd && o.scheduledEnd !== o.scheduledStart ? `〜${fmtDate(o.scheduledEnd)}` : ""}` : dates ? null : <span className="text-ink-3">未定</span>}
+                {dates && dates.state !== "fixed" && (
+                  <div className={o.scheduledStart ? "mt-0.5" : undefined}>
+                    <Link href={`/orders/${o.id}#handover`} title="引取・納品の日程を登録する" data-testid="order-undated-badge">
+                      <Badge tone={noDates ? "critical" : "warn"}>{dates.label}</Badge>
+                    </Link>
+                  </div>
+                )}
+              </Td>
               <Td className="text-xs text-ink-2">{o.workerIds.map((w) => userName(w)).join("・") || "-"}</Td>
               <Td align="right" className="font-medium">{yen(o.total)}</Td>
               <Td>{(() => { const w = waits.order(o); return w ? <Badge tone="warn">{w.label}</Badge> : <StatusBadge value={o.status} map={ORDER_STATUS} />; })()}</Td>
             </Tr>
-          ))}
+            );
+          })}
         </tbody>
       </Table>
       <Pager paged={paged} path="/orders" sp={sp} />

@@ -294,22 +294,15 @@ export async function requestOrderChange(id: string, formData: FormData) {
       if (!isDateKey(contractDate)) fail(back, "契約日を正しく入力してください。");
       changes.push({ field: "contractDate", before: o.contractDate, after: contractDate });
     }
-    // 施工完了日・売上計上日の訂正 (例: 完了日の入力の誤り)。売上計上日は施工完了日に合わせる (別の日にするときは売上計上日も入力する)。請求書の発行日は変えない
-    const completedAt = str(formData, "completedAt");
+    // 売上日 (売上計上日) はここでは直さない: 「売上・請求書の修正」の画面で、承認なしでその場で反映する (お客様のご指示 2026-12-02 夜。src/lib/sales-date.ts)
     const salesDateRaw = str(formData, "salesDate");
-    if ((completedAt && completedAt !== o.completedAt) || (salesDateRaw && salesDateRaw !== o.salesDate)) {
-      if (!o.completedAt || !["completed", "invoiced", "paid"].includes(o.status)) fail(back, "施工完了日・売上計上日は、施工完了を登録した案件で直せます。");
-      if ((completedAt && !isDateKey(completedAt)) || (salesDateRaw && !isDateKey(salesDateRaw))) fail(back, "施工完了日・売上計上日を正しく入力してください。");
-      const nextCompleted = completedAt || o.completedAt;
-      // 売上計上日を入力していない (または元のまま) で完了日だけ直したときは、売上計上日も完了日に合わせる
-      const nextSales = salesDateRaw && salesDateRaw !== o.salesDate ? salesDateRaw : o.salesDate === o.completedAt || !o.salesDate ? nextCompleted : o.salesDate;
-      if (nextSales < (contractDate || o.contractDate) && nextSales !== o.salesDate) fail(back, "売上計上日は契約日以降の日付にしてください。");
-      for (const d of [o.salesDate, nextSales]) {
-        const closed = closedReason(db, d, "売上計上日の変更");
-        if (closed && nextSales !== o.salesDate) fail(back, closed);
-      }
-      if (nextCompleted !== o.completedAt) changes.push({ field: "completedAt", before: o.completedAt, after: nextCompleted });
-      if (nextSales !== o.salesDate) changes.push({ field: "salesDate", before: o.salesDate, after: nextSales });
+    if (salesDateRaw && salesDateRaw !== o.salesDate) fail(back, "売上日 (売上計上日) は「売上・請求書の修正」の画面で直してください (承認はいりません。その場で反映します)。");
+    // 施工完了日の訂正 (例: 完了日の入力の誤り)。売上日・請求書の発行日は変えない
+    const completedAt = str(formData, "completedAt");
+    if (completedAt && completedAt !== o.completedAt) {
+      if (!o.completedAt || !["completed", "invoiced", "paid"].includes(o.status)) fail(back, "施工完了日は、施工完了を登録した案件で直せます。");
+      if (!isDateKey(completedAt)) fail(back, "施工完了日を正しく入力してください。");
+      changes.push({ field: "completedAt", before: o.completedAt, after: completedAt });
     }
     const totalRaw = str(formData, "total").replace(/[,¥\s]/g, "");
     if (totalRaw) {

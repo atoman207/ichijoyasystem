@@ -1,5 +1,6 @@
-import type { Database, Inquiry, ScheduleEvent, StoreId, Thread, User } from "@/lib/db/types";
+import type { Database, Inquiry, InquiryStatus, ScheduleEvent, StoreId, Thread, User } from "@/lib/db/types";
 import { SCHEDULE_KIND } from "@/lib/constants";
+import { progressIndex, type ProgressIndex, type ProgressStage } from "@/lib/inquiry-progress";
 
 /**
  * 問い合わせ受付後の業務の流れ (お客様のご要望 2026-11-24「■ 問い合わせ受付後の業務フロー」①〜⑦)
@@ -8,7 +9,10 @@ import { SCHEDULE_KIND } from "@/lib/constants";
  * - 依頼は業務依頼 (threads。kind = request・relatedType = inquiry) で、期限の日時 dueAt・依頼先の店舗 assigneeStoreId・種類 purpose を持つ
  * - 対応状況 (担当者への依頼待ち・日程調整中・期限超過・お客様都合で日程未定・日程確定…) は記録から決める (人が選ぶのは「日程未定」だけ)
  * - 期限を過ぎて日程の登録・返答がない依頼は自動で再通知する (src/lib/inquiry-followup.ts)
- * import のない純粋関数 (画面・定期処理・テストで共通)
+ * - 未対応の自動の消し込み (お客様のご要望 2026-12-02 夜「■3」): 依頼が残っていても、見積・受注・施工完了まで進んでいれば
+ *   「見積提出済」「受注」にする (つながっていない記録も同じ案件・同じお客様から判定。src/lib/inquiry-progress.ts。InquiryFlow.auto)
+ * - 問い合わせのみ (「■4」): 履歴として残し、未対応に含めない (Inquiry.inquiryOnly。状態 inquiry_only)
+ * import は型・定数・純粋関数だけ (画面・定期処理・テストで共通)
  */
 
 /* ---------------- 依頼 ---------------- */
@@ -89,7 +93,7 @@ export function storeMembers(db: Pick<Database, "users" | "stores">, storeId: St
 
 /* ---------------- 対応状況 ---------------- */
 
-export type FlowState = "request_waiting" | "adjusting" | "overdue" | "on_hold" | "scheduled" | "visited" | "quoted" | "ordered" | "closed";
+export type FlowState = "request_waiting" | "adjusting" | "overdue" | "on_hold" | "scheduled" | "visited" | "quoted" | "ordered" | "inquiry_only" | "closed";
 
 export const FLOW_STATE: Record<FlowState, { label: string; tone: "neutral" | "info" | "accent" | "warn" | "good" | "critical" }> = {
   request_waiting: { label: "担当者への依頼待ち", tone: "warn" },
@@ -100,11 +104,30 @@ export const FLOW_STATE: Record<FlowState, { label: string; tone: "neutral" | "i
   visited: { label: "訪問済み (見積の作成へ)", tone: "accent" },
   quoted: { label: "見積提出済", tone: "accent" },
   ordered: { label: "受注", tone: "good" },
+  inquiry_only: { label: "問い合わせのみ", tone: "neutral" },
   closed: { label: "完了・失注", tone: "neutral" },
 };
 
 /** 一覧のタブの並び */
-export const FLOW_TABS: FlowState[] = ["request_waiting", "adjusting", "overdue", "on_hold", "scheduled", "visited", "quoted", "ordered", "closed"];
+export const FLOW_TABS: FlowState[] = ["request_waiting", "adjusting", "overdue", "on_hold", "scheduled", "visited", "quoted", "ordered", "inquiry_only", "closed"];
+
+/** 未対応 (担当者の対応が要る問い合わせ): 依頼待ち・日程調整中・期限超過。見積・受注・施工完了まで進んだもの・問い合わせのみ は入らない */
+export const UNHANDLED_STATES: readonly FlowState[] = ["request_waiting", "adjusting", "overdue"];
+/**
+ * 受注前の日程未定 (問い合わせがあり、見積・訪問などの依頼を受けているが日程が決まっていない。お客様のご要望 2026-12-02 夜「■1」)。
+ * 受注済みの日程未定 (引取・納品・施工の日程が未定の受注) は src/lib/order-dates.ts の isUndatedOrder で、別に数える
+ */
+export const UNDATED_STATES: readonly FlowState[] = ["request_waiting", "adjusting", "overdue", "on_hold"];
+export const isUnhandledState = (s: FlowState | undefined): boolean => Boolean(s) && UNHANDLED_STATES.includes(s!);
+export const isUndatedState = (s: FlowState | undefined): boolean => Boolean(s) && UNDATED_STATES.includes(s!);
+
+/** 以前の「次の対応は不要」で登録した問い合わせの詳細に残した文の始まり (src/lib/inquiry-notice.ts の NO_ACTION_NOTE)。問い合わせのみ として扱う */
+export const LEGACY_NO_ACTION_MARK = "[次の対応は不要として登録";
+
+/** 問い合わせのみ (履歴として残し、未対応に含めない) か */
+export function isInquiryOnly(inq: Pick<Inquiry, "inquiryOnly" | "status" | "detail">): boolean {
+  return Boolean(inq.inquiryOnly) || (inq.status === "closed" && (inq.detail ?? "").includes(LEGACY_NO_ACTION_MARK));
+}
 
 export interface InquiryFlow {
   state: FlowState;
@@ -121,6 +144,11 @@ export interface InquiryFlow {
   /** 次にやること・誰が */
   next: string;
   who: string[];
+  /**
+   * 自動の判定: つながっていない見積・受注 (同じ案件・同じお客様) から「見積提出済」「受注」にした (src/lib/inquiry-progress.ts)。
+   * どの記録で判定したか (画面でその記録を開けるように)
+   */
+  auto?: { stage: ProgressStage; via: "case" | "customer"; kind: "quote" | "order"; id: string; number: string; href: string };
 }
 
 export interface FlowIndex {
@@ -130,9 +158,11 @@ export interface FlowIndex {
   storeName: Map<string, string>;
   quoteStatus: Map<string, string>;
   orderOfQuote: Map<string, { id: string; status: string }>;
+  /** 見積・受注・施工完了まで進んだ問い合わせの判定 (問い合わせの一覧を渡したときだけ) */
+  progress?: ProgressIndex;
 }
 
-export function flowIndex(db: Pick<Database, "threads" | "schedule" | "users" | "stores" | "quotes" | "orders">): FlowIndex {
+export function flowIndex(db: Pick<Database, "threads" | "schedule" | "users" | "stores" | "quotes" | "orders"> & Partial<Pick<Database, "inquiries" | "customers">>): FlowIndex {
   const requests = new Map<string, Thread[]>();
   for (const t of db.threads) if (isInquiryRequest(t) && t.relatedId) requests.set(t.relatedId, [...(requests.get(t.relatedId) ?? []), t]);
   const events = new Map<string, ScheduleEvent[]>();
@@ -151,6 +181,7 @@ export function flowIndex(db: Pick<Database, "threads" | "schedule" | "users" | 
     storeName: new Map(db.stores.map((s) => [s.id, s.name])),
     quoteStatus: new Map(db.quotes.map((q) => [q.id, q.status])),
     orderOfQuote: new Map(db.orders.filter((o) => o.quoteId).map((o) => [o.quoteId!, { id: o.id, status: o.status }])),
+    progress: db.inquiries ? progressIndex({ inquiries: db.inquiries, quotes: db.quotes, orders: db.orders, customers: db.customers, threads: db.threads, schedule: db.schedule }) : undefined,
   };
 }
 
@@ -182,12 +213,27 @@ export function inquiryFlow(inq: Inquiry, ix: FlowIndex, now: Date): InquiryFlow
   // 見積・受注に進んだ案件
   const order = inq.quoteId ? ix.orderOfQuote.get(inq.quoteId) : undefined;
   if (order && order.status !== "cancelled") return make("ordered", ORDER_DONE.has(order.status) ? "施工完了 → 請求・入金を確かめる" : "施工の日程を決めて施工する", []);
+  // 問い合わせのみ (履歴として残し、未対応に含めない)
+  if (isInquiryOnly(inq)) return make("inquiry_only", "", []);
   if (inq.status === "lost" || inq.status === "closed" || order?.status === "cancelled") return make("closed", "", []);
   if (inq.status === "won") return make("ordered", "受注の画面で施工を進める", []);
   if (inq.quoteId && ix.quoteStatus.has(inq.quoteId)) {
     const qs = ix.quoteStatus.get(inq.quoteId);
     const next = qs === "draft" ? "見積を仕上げて提出する" : qs === "pending_approval" ? "見積の承認を待つ (店長・管理者)" : qs === "approved" ? "お客様へ見積を送る" : qs === "rejected" || qs === "expired" ? "失注か、見積を出し直すかを決める" : "お客様のお返事 → 受注登録";
     return make("quoted", next, nextEvent ? [] : [assignee]);
+  }
+  // 自動の消し込み: この問い合わせにつながっていなくても、同じ案件・同じお客様で見積・受注・施工完了まで進んでいる (依頼・日程が残っていても未対応にしない)
+  const p = ix.progress?.of(inq);
+  if (p) {
+    const whose = p.via === "customer" ? "同じお客様の" : "同じ案件の";
+    if (p.order) {
+      const auto = { stage: p.stage, via: p.via, kind: "order" as const, id: p.order.id, number: p.order.number, href: `/orders/${p.order.id}` };
+      return make("ordered", `${whose}受注 ${p.order.number} ${p.stage === "completed" ? "で施工完了" : "を登録済み"} (自動で判定)`, [], { auto });
+    }
+    if (p.quote) {
+      const auto = { stage: p.stage, via: p.via, kind: "quote" as const, id: p.quote.id, number: p.quote.number, href: `/quotes/${p.quote.id}` };
+      return make("quoted", `${whose}見積 ${p.quote.number} を登録済み (自動で判定)`, [], { auto });
+    }
   }
   // 見積提出済 (見積の記録がない: 移行した TEL待ちリストの「見積済・TEL待ち」など)
   if (inq.status === "quoted") return make("quoted", "お客様のお返事 (TEL待ち) → 受注・失注", [assignee]);
@@ -215,6 +261,15 @@ export function inquiryFlow(inq: Inquiry, ix: FlowIndex, now: Date): InquiryFlow
   // 依頼も日程もない
   const late = Boolean(inq.nextActionDue && inq.nextActionDue < today);
   return make(late ? "overdue" : "request_waiting", "担当店舗・担当者へ依頼するか、日程を登録する", [assignee], { label: late ? `${FLOW_STATE.overdue.label} (依頼・日程の登録がありません)` : FLOW_STATE.request_waiting.label });
+}
+
+/**
+ * 問い合わせの状態 (自動の判定を入れたもの): つながっていない見積・受注で進んでいれば 見積提出済 / 受注。
+ * 「未対応 (新規)」「対応中」を数える・絞り込むところはこれを使う (記録の状態は書き換えない)
+ */
+export function effectiveInquiryStatus(inq: Pick<Inquiry, "status">, flow: Pick<InquiryFlow, "auto"> | undefined): InquiryStatus {
+  if (!flow?.auto) return inq.status;
+  return flow.auto.kind === "order" ? "won" : "quoted";
 }
 
 /* ---------------- 期限を過ぎた依頼の再通知 ---------------- */
