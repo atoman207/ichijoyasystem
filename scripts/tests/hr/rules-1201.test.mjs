@@ -314,6 +314,33 @@ section("■4 キャスタイムなどからの引き継ぎ (CSV・Excel)");
   eq([LI.parseImportDate("12/28(日)", today), LI.parseImportDate("令和13年12月28日", today), LI.parseImportDate("2031/12/28 00:00", today)], ["2031-12-28", "2031-12-28", "2031-12-28"], "日付の書き方のゆれを読む");
 }
 
+section("キャスタイムの月次の集計の CSV (お客様から 2026-12-02 にお預かりした形)");
+{
+  const today = "2031-12-21";
+  const a = db.users.find((u) => u.id === staff.id);
+  const c = db.users.find((u) => u.id === chuo.id);
+  await store.mutate((d) => {
+    d.leaveRequests = [];
+    d.leaveGrants = [];
+    d.holidayWorks = [];
+    d.settings = d.settings.filter((s) => s.id !== T.ATTENDANCE_SETTINGS_ID && s.id !== L.HR_SETTINGS_ID);
+  });
+  const head = "ユーザー名,入社日,一日所定労働時間,有休消化日数,出勤日数,法休出勤日数,所休出勤日数,休憩時間,所定労働時間,全日欠勤日数,残業時間,打刻時間,勤務時間,シフト時間,法定外残業時間,シフト外残業時間,遅刻日数,早退日数,有休残時間(集計時点)(日数単位管理),有休付与時間(集計月)(日数単位管理),有休消化時間(集計月)(日数単位管理),休日日数,所定休日日数,法定休日日数,所定休日労働時間,法定休日労働時間,振休消化時間(集計月)(日数単位管理),振休付与時間(集計月)(日数単位管理),振休残時間(集計時点)(日数単位管理)";
+  const line = (name, hired, used, left, compUsed, compLeft) => `${name},${hired},450,${used},9,0,0,10:30,171:40:00,0,8:34,74:36:00,72:24:00,173:30:00,12:10,8:34,0,0,${left},0,1,7,2,5,0:00,0:00,${compUsed},1,${compLeft}`;
+  const csv = [head, line(a.name.replace(" ", "　"), "2025.2.16", 2, 9, 3, 1.5), line(c.name, "2020.9.12", 2, 25, 0, 0)].join("\r\n");
+  const t = { name: "集計　12_2　14：25時点_2031年12月_20311202_1425.csv", rows: LB.rowsOfText(csv) };
+  const h = LI.findHead(t);
+  const cells = t.rows[0];
+  eq([h?.kind, cells[h.col.paid], cells[h.col.comp], h.col.asOf, cells[h.col.hired]], ["balance", "有休残時間(集計時点)(日数単位管理)", "振休残時間(集計時点)(日数単位管理)", undefined, "入社日"], "有休残・振休残の列を読む (消化・付与の列、「(集計時点)」を時点の列と読み違えない)");
+  eq([LI.fileAsOf(t.name, today), LI.fileAsOf("x_20991231_0900.csv", today), LI.fileAsOf("holiday.csv", today)], ["2031-12-02", undefined, undefined], "ファイル名の出力日 = 時点 (先の日付・日付なしは使わない)");
+  const plan = LI.planLeaveImport(store.getDb(), [t], today);
+  const ra = plan.balances.find((b) => b.user?.id === a.id);
+  const rc = plan.balances.find((b) => b.user?.id === c.id);
+  eq([ra.hiredOn, ra.opening?.current, ra.opening?.comp, ra.opening?.asOf, ra.opening?.baseDate, ra.errors], ["2025-02-16", 9, 1.5, "2031-12-02", "2031-08-16", []], "入社日「2025.2.16」・有休残 9 日・振休残 1.5 日・時点 12/2・本年基準日は入社日の 6 か月後から");
+  ok(ra.warnings.some((w) => w.includes("ファイル名の出力日")), "時点をファイル名から決めたと知らせる");
+  ok(rc.errors.some((e) => e.includes("繰越分が入っています")), "1 回の付与より多い合計は内訳が要る");
+}
+
 section("キャスタイムの「休暇残数」の CSV (お客様から 2026-12-01 にお預かりした形)");
 {
   const today = "2031-12-21";

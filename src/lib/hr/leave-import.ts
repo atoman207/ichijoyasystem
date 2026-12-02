@@ -16,6 +16,13 @@ import { LEAVE_SLOT, LEAVE_TYPE, addMonthsKey, currentBaseOn, daysBetweenKeys, f
  * - 有休残り日数は当年度分と繰越分の合計。1 回の付与 (法定の日数) より多いときは内訳が要る (繰越分は 1 年早く期限が来るため)。
  *   付与日の期間を 1 年ずつにして 2 回出した CSV を一緒に選ぶと、新しい期間 = 当年度分・前の期間 = 繰越分 として合わせる
  * - 独自休暇の残りは取り込まない (特別休暇は日数を持たない)。退職した社員・アカウントのない社員の行は対象外
+ *
+ * キャスタイムの月次の集計の CSV (お客様から 2026-12-02 にお預かりした形。ファイル名「…_2026年12月_20261202_1425.csv」):
+ *   見出し「ユーザー名,入社日,一日所定労働時間,有休消化日数,出勤日数,…,有休残時間(集計時点)(日数単位管理),有休付与時間(集計月)…,振休残時間(集計時点)(日数単位管理)」
+ * - 使うのは 入社日・有休残 (集計時点。日数)・振休残 (集計時点。日数) だけ。消化・付与・出勤日数・残業などの月の集計の列は読まない
+ *   (「有休消化日数」を有給の残り、「振休消化時間」を振休の残り、「…(集計時点)」を時点の列と読み違えない)
+ * - 時点の列はないので、ファイル名の出力日 (20261202) を時点にする (fileAsOf)
+ * - 有休残は当年度分と繰越分の合計のまま = 1 回の付与より多い社員は内訳が要る (休暇残数の CSV と同じ)
  */
 
 export interface ImportTable {
@@ -83,7 +90,9 @@ export function findHead(t: ImportTable): HeadMap | undefined {
       take("reason");
       if (col.date !== undefined && col.type !== undefined) return { row: i, kind: "leaves", col };
     }
-    for (const k of ["hired", "base", "carry", "current", "comp", "asOf", "weekly", "paid", "special"] as const) take(k, k === "current" ? /繰/ : k === "comp" ? /有/ : k === "base" ? /日数/ : undefined);
+    // 月の集計の列 (消化・付与・取得) は残日数ではない。「有休残時間(集計時点)」は時点の列ではない
+    const NOT: Partial<Record<keyof typeof HEAD, RegExp>> = { current: /繰/, comp: /有|消化|付与|取得/, base: /日数/, paid: /消化|付与|取得/, asOf: /残|有[休給]|振休|消化|付与/, carry: /消化|付与|取得/ };
+    for (const k of ["hired", "base", "carry", "current", "comp", "asOf", "weekly", "paid", "special"] as const) take(k, NOT[k]);
     if (["hired", "base", "current", "carry", "comp", "paid"].some((k) => col[k as keyof typeof HEAD] !== undefined)) return { row: i, kind: "balance", col };
   }
   return undefined;
@@ -210,6 +219,14 @@ export function grantPeriodOf(t: ImportTable, headRow: number): GrantPeriod | un
   return isDateKey(from) && isDateKey(to) && from <= to ? { from, to } : undefined;
 }
 
+/** ファイル名の出力日 (「…_20261202_1425.csv」「…2026-12-02….csv」) = 残日数の時点。今日より先・読めないときは undefined */
+export function fileAsOf(name: string, today: string): string | undefined {
+  const s = name.normalize("NFKC");
+  // 数字の続き (時刻「1425」・ほかの番号) の一部は日付にしない (後読みの正規表現は使わない)
+  const hits = [...s.matchAll(/(^|\D)(20\d{2})[-_.]?(\d{2})[-_.]?(\d{2})(?!\d)/g)].map((m) => `${m[2]}-${m[3]}-${m[4]}`).filter((k) => isDateKey(k) && k <= today);
+  return hits.at(-1);
+}
+
 const slash = (d: string) => d.replace(/-/g, "/");
 const BASE_MISSING = "本年基準日を入れてください";
 
@@ -249,6 +266,8 @@ interface BalanceInput {
   who: Who;
   v: Partial<Record<BalanceField, string>>;
   period?: GrantPeriod;
+  /** ファイル名の出力日 (時点の列も付与日の期間もない表) */
+  nameAsOf?: string;
   /** 1 年ずつに分けた残数の表の、新しい期間 (当年度分) の行 */
   year?: boolean;
   /** 当年度分の表だけで、繰越分の表がない */
@@ -312,7 +331,7 @@ export function planLeaveImport(db: Pick<Database, "users" | "stores" | "setting
           const x = get(r, k);
           if (x) v[k] = x;
         }
-        const input: BalanceInput = { file: t.name, line, raw, name, who, v, period: periods[ti] };
+        const input: BalanceInput = { file: t.name, line, raw, name, who, v, period: periods[ti], nameAsOf: periods[ti] ? undefined : fileAsOf(t.name, today) };
         if (role.get(ti) === "carry") carryRows.push(input);
         else {
           if (role.get(ti) === "current") {
@@ -400,7 +419,8 @@ function planBalanceRow(db: Pick<Database, "users" | "stores" | "settings">, x: 
   if (special) row.warnings.push(`独自休暇の残り ${fmtDays(special)} は取り込みません (特別休暇は日数を管理しません。必要なときは「有給・休暇」で特別休暇として申請・登録します)`);
   const { current: cur = "", carry = "", paid = "", comp = "", base = "", asOf = "" } = v;
   if (cur || carry || comp || (paid && !cur)) {
-    const asKey = asOf ? (parseImportDate(asOf, today) ?? asOf) : (x.period?.to ?? "");
+    const asKey = asOf ? (parseImportDate(asOf, today) ?? asOf) : (x.period?.to ?? x.nameAsOf ?? "");
+    if (!asOf && !x.period && x.nameAsOf) row.warnings.push(`時点はファイル名の出力日から ${slash(x.nameAsOf)} としました`);
     // 本年基準日: 列 → 入社日 (この表・社員の設定の基準日) から時点以前の最後の記念日 → 社員の設定 (parseOpeningImport)
     const prof = (user && hrSettings(db).profiles[user.id]) || {};
     let baseKey = base ? (parseImportDate(base, today) ?? base) : "";
