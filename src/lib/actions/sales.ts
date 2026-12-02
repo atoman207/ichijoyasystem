@@ -35,7 +35,8 @@ const md = (d: string) => (d.slice(0, 4) === toDateKey(new Date()).slice(0, 4) ?
  * - 売上確定: salesDate = 売上日 (売上計上日。今日より先・前の日付も可。施工完了日も同じ日)、issueDate = 請求書の発行日 (どちらも空なら今日。互いに関係なく決められる)
  * - 売上確定のあと: salesDate が今の売上日と違えば売上日の変更 (src/lib/sales-date.ts の changeSalesDate)。
  *   お客様のご指示 2026-12-02 夜: 管理者・店長・一般社員とも承認なしでその場で反映・変更履歴に残すだけ (通知なし)・月次確定した月は直せない。
- *   入金済みなどでほかの内容を変えられない案件は、売上日だけを changeOrderSalesDate で直す (この関数は入金済みの案件を断る)
+ *   画面の「売上日」の欄は別のフォーム (changeOrderSalesDate。「売上日を保存」) で、この関数を通らない: この関数は入金済みの案件と、
+ *   作業の担当が未確定の以前の受注の保存を断るため。ここの salesDate の処理は、開いたままの以前の画面からの送信のために残す
  */
 export async function saveSales(orderId: string, formData: FormData) {
   const user = await requireActionUser();

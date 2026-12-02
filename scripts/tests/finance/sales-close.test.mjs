@@ -322,6 +322,16 @@ section("10. 売上確定のあとの売上日の修正 (お客様のご指示 2
   r = await act(u("u_sc_staff"), () => SA.changeOrderSalesDate("o_sd_g", form({ salesDate: day(-4) })));
   eq([ord("o_sd_g").salesDate, Boolean(r.err)], [day(-4), false], `全処理完了の案件も売上日は直せる ${r.err ?? ""}`);
 
+  // 作業の担当が未確定の以前の受注 (「修正を保存」は担当者の入力を求めて断る) も、売上日だけは直せる
+  await store.mutate((x) => {
+    mkCase(x, "m");
+    Object.assign(x.orders.find((z) => z.id === "o_sd_m"), { status: "completed", completedAt: day(-6), salesDate: day(-6), workStaff: undefined, posting: undefined });
+  });
+  r = await act(admin, () => SA.saveSales("o_sd_m", form({ intent: "save", salesDate: day(-7) })));
+  ok(Boolean(r.err) && ord("o_sd_m").salesDate === day(-6), `担当が未確定の受注の「修正を保存」は今までどおり担当者を求める (${r.err})`);
+  r = await act(u("u_sc_staff"), () => SA.changeOrderSalesDate("o_sd_m", form({ salesDate: day(-7) })));
+  eq([ord("o_sd_m").salesDate, ord("o_sd_m").completedAt, Boolean(r.err)], [day(-7), day(-7), false], `担当が未確定の受注も「売上日を保存」で売上日を直せる ${r.err ?? ""}`);
+
   // 売上確定の前・キャンセル・ほかの店舗の社員は直せない
   r = await act(u("u_sc_staff"), () => SA.changeOrderSalesDate("o_sd_i", form({ salesDate: day(3) })));
   ok(/売上確定のあと/.test(r.err ?? "") && !ord("o_sd_i").salesDate, `売上確定の前の受注は、この操作では直さない (${r.err})`);
