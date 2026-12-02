@@ -202,10 +202,12 @@ export async function createInvoiceFromOrder(id: string, formData: FormData) {
     // 担当者とポスティングを同じ画面で確定してから発行する (お客様のご要望 2026-11-27「■3」)
     applyStaffAndPosting(db, user, o, formData, `${back}#invoice`, { require: true, confirm: true, note: "(請求書の発行)" });
     const customer = db.customers.find((c) => c.id === o.customerId);
-    const today = toDateKey(new Date());
+    // 請求書の発行日は売上日 (売上計上日) とは別に選べる (お客様のご要望 2026-12-02。空なら今日)
+    const issueDate = str(formData, "issueDate") || toDateKey(new Date());
+    if (!isDateKey(issueDate)) fail(back, "請求書の発行日を正しく入力してください。");
     const dueDays = Number(str(formData, "dueDays")) || (customer?.type === "corporate" ? 30 : 14);
     const sentVia = choice(formData, "sentVia", CHANNEL_LABEL, "mail");
-    invoiceId = buildOrderInvoice(db, user, o, { issueDate: today, dueDays, sentVia, notes: str(formData, "notes") || undefined, title: str(formData, "title") || undefined });
+    invoiceId = buildOrderInvoice(db, user, o, { issueDate, dueDays, sentVia, notes: str(formData, "notes") || undefined, title: str(formData, "title") || undefined });
   });
   revalidatePath("/invoices");
   redirect(withMsg(`/invoices/${invoiceId}`, "請求書を発行しました。"));

@@ -4,11 +4,13 @@ import { ClipboardCheck, FileText, Receipt, TriangleAlert } from "lucide-react";
 import Link from "@/components/ui/Link";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canConfirmSales, skipsApproval } from "@/lib/auth/permissions";
+import { approverRole, canConfirmSales, skipsApproval } from "@/lib/auth/permissions";
 import { orderAccessInfo, completedCaseLock, completedLockMessage } from "@/lib/case-access";
 import { liveInvoicesOfOrder, usesBatchBilling } from "@/lib/billing";
 import { postingLabel, salesReadinessOf } from "@/lib/sales-ready";
 import { salesConfirmed } from "@/lib/sales-lines";
+import { pendingOrderChange } from "@/lib/sales-date";
+import { closedReason } from "@/lib/mgmt/close";
 import { amendBlockedByInvoice } from "@/lib/invoice-sync";
 import { staffChoiceGroups } from "@/lib/staff-choices";
 import { WORK_ROLES, deliveryStaffOf, workStaffOf } from "@/lib/work-staff";
@@ -34,6 +36,9 @@ export const metadata: Metadata = { title: "売上確定・請求書発行" };
  * 売上確定・請求書発行 (お客様のご要望 2026-11-27「■1」。帳票の「売上確定・請求書発行」のボタンから)
  * 売上確定に要る 施工内容・明細と金額・作業の担当・ポスティング だけを 1 画面に出し、「売上確定・請求書発行」で施工完了 (売上計上日) と請求書の発行を 1 回で。
  * 確定のあとは同じ画面で修正 (金額は一般社員は店長の承認、店長・管理者は承認なし)。処理は src/lib/actions/sales.ts の saveSales
+ *
+ * 売上日 (売上計上日) と請求書の発行日は別々の欄 (お客様のご要望 2026-12-02: 前日に翌日の納品分の請求書を準備することがある)。
+ * 売上日は今日より先・前の日付も選べ、確定のあとも同じ画面で直せる (承認の決まりは受注の「契約内容の変更」と同じ。src/lib/sales-date.ts)
  */
 export default async function SalesClosePage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ msg?: string; err?: string; returnTo?: string }> }) {
   const { id } = await params;
@@ -68,6 +73,18 @@ export default async function SalesClosePage({ params, searchParams }: { params:
   const title = confirmed ? "売上・請求書の修正" : "売上確定・請求書発行";
   const receipt = invoice ? activeReceipts(db, invoice.id).at(-1) : undefined;
   const receiptLabel = receipt ? `領収書 ${receipt.number} (印刷・修正)` : "領収書を発行";
+  const today = toDateKey(new Date());
+  const step = withPosting ? "⑤" : "④";
+  // 売上確定のあとの売上日の修正: 承認待ちの契約内容の変更があるあいだ・月次確定した月は直せない。
+  // 管理者はその場で反映、ほかの人は承認のあと (店長 → 管理者、一般社員 → 店長。approval-decide.ts の touchesConfirmedSales)
+  const pendingChange = confirmed ? pendingOrderChange(db, o.id) : undefined;
+  const pendingDate = pendingChange?.changes?.find((c) => c.field === "salesDate");
+  const closedMonth = confirmed ? closedReason(db, o.salesDate, "売上日の変更") : null;
+  const dateLocked = Boolean(pendingChange) || Boolean(closedMonth);
+  const ownDate = user.role === "admin";
+  const dateApprover = approverRole(db.users, o.storeId, false, user.id) === "admin" ? "管理者" : "店長";
+  // これから請求書を発行する案件 (発行日を選ぶ)
+  const willIssue = !batch && !invoice;
 
   return (
     <div className="mx-auto max-w-4xl">
@@ -84,7 +101,7 @@ export default async function SalesClosePage({ params, searchParams }: { params:
         <Card className="mb-4 border-good/40 bg-good-soft/30" data-testid="sales-confirmed">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <Badge tone="good">売上確定済み</Badge>
-            <span className="text-sm text-ink">売上計上日 {fmtDate(o.salesDate)} · {yen(o.total)} (税込)</span>
+            <span className="text-sm text-ink">売上日 {fmtDate(o.salesDate)}{invoice ? ` · 請求書の発行日 ${fmtDate(invoice.issueDate)}` : ""} · {yen(o.total)} (税込)</span>
             {invoice ? (
               <PdfLink href={`/api/pdf/invoices/${invoice.id}`} returnTo={self} className={buttonClass("primary", "sm")} testId="sales-invoice">
                 <FileText />
@@ -102,7 +119,7 @@ export default async function SalesClosePage({ params, searchParams }: { params:
             )}
           </div>
           <p className="mt-2 text-[11px] text-ink-2">
-            直すときは下の内容を変えて「修正を保存」を押してください。施工内容・作業の担当{withPosting ? "・ポスティング" : ""}はすぐに反映します。明細・金額は{ownAmend ? "店長・管理者のためすぐに反映し" : "店長の承認のあとに反映し"}、受注・請求書 (入金前)・経営の集計・作業日報・インセンティブにも反映します。
+            直すときは下の内容を変えて「修正を保存」を押してください。施工内容・作業の担当{withPosting ? "・ポスティング" : ""}はすぐに反映します。明細・金額は{ownAmend ? "店長・管理者のためすぐに反映し" : "店長の承認のあとに反映し"}、受注・請求書 (入金前)・経営の集計・作業日報・インセンティブにも反映します。売上日は {step} で直せます。
           </p>
         </Card>
       )}
@@ -117,6 +134,11 @@ export default async function SalesClosePage({ params, searchParams }: { params:
         </Note>
       )}
       {amountBlock && <Note tone="warn">{amountBlock}</Note>}
+      {pendingChange && (
+        <Note tone="warn">
+          {pendingDate ? `売上日の変更 (${fmtDate(String(pendingDate.before ?? "")) || "未登録"} → ${fmtDate(String(pendingDate.after ?? ""))}) が承認待ちです` : "契約内容の変更が承認待ちです"} (申請 {db.users.find((u) => u.id === pendingChange.requestedBy)?.name ?? "-"} · {pendingChange.requiredRole === "admin" ? "管理者" : "店長"}の承認)。承認・差戻しのあとに売上日を直せます。
+        </Note>
+      )}
 
       <form action={saveSales.bind(null, o.id)} className="space-y-4" data-testid="sales-form">
         {/* Enter キーでは売上確定・保存しない (ボタンを押したときだけ。お客様のご要望 2026-11-30) */}
@@ -177,11 +199,25 @@ export default async function SalesClosePage({ params, searchParams }: { params:
 
           {!confirmed && open && (
             <Card>
-              <CardHeader title={`${withPosting ? "⑤" : "④"} 売上確定・請求書発行`} description={batch ? "施工完了日を売上計上日として売上を確定します。このお客様はまとめ請求のため、請求書は締め日にまとめて発行します" : "施工完了日を売上計上日として売上を確定し、請求書を発行します"} />
-              <div className="flex flex-wrap items-end gap-3">
-                <Field label="施工完了日 (= 売上計上日)">
-                  <Input type="date" name="completedAt" defaultValue={toDateKey(new Date())} />
+              <CardHeader
+                title={`${step} 売上確定・請求書発行`}
+                description={
+                  batch
+                    ? "売上日 (売上計上日) を選んで売上を確定します。今日より先・前の日付も選べます。このお客様はまとめ請求のため、請求書は締め日にまとめて発行します"
+                    : invoice
+                      ? "売上日 (売上計上日) を選んで売上を確定します。今日より先・前の日付も選べます"
+                      : "売上日 (売上計上日) と請求書の発行日は別々に選べます。翌日の納品分の請求書を前日に準備するときは、売上日に納品の日を入れてください"
+                }
+              />
+              <div className="flex flex-wrap items-start gap-3">
+                <Field label="売上日 (売上計上日)" hint="売上の集計・月次の集計に入る日">
+                  <Input type="date" name="salesDate" defaultValue={today} data-testid="sales-date" />
                 </Field>
+                {willIssue && (
+                  <Field label="請求書の発行日" hint="請求書に印字する日付">
+                    <Input type="date" name="issueDate" defaultValue={today} data-testid="sales-issue-date" />
+                  </Field>
+                )}
                 {!ready.ok && <p className="w-full text-[11px] text-warn-ink">{withPosting ? "③ 担当者と ④ ポスティングを入れてから確定してください (作業ごとに担当者か「なし」、ポスティングは枚数か「配れてない」)。" : "③ 担当者を入れてから確定してください (作業ごとに担当者か「なし」)。"}</p>}
               </div>
               {!batch && !invoice && (
@@ -207,6 +243,30 @@ export default async function SalesClosePage({ params, searchParams }: { params:
                 </details>
               )}
               {invoice && <p className="mt-2 text-[11px] text-ink-2">請求書 {invoice.number} は発行済みです (売上確定で請求済みになります)。</p>}
+            </Card>
+          )}
+
+          {confirmed && (
+            <Card id="sales-date" data-testid="sales-date-card">
+              <CardHeader title={`${step} 売上日`} description="売上日 (売上計上日) を直すと、経営ダッシュボード・月次の集計・売掛・会計データがこの日付に変わります。請求書の発行日は変わりません" />
+              <div className="flex flex-wrap items-start gap-3">
+                <Field label="売上日 (売上計上日)">
+                  <Input type="date" name="salesDate" defaultValue={o.salesDate ?? ""} disabled={dateLocked} data-testid="sales-date" />
+                </Field>
+                {!dateLocked && canUse && (
+                  <Field label="売上日を直す理由 (直したときだけ)" className="min-w-0 flex-1 basis-56">
+                    <Input name="salesDateReason" maxLength={200} placeholder="例: 納品が翌日になった・日付の入力の誤り" />
+                  </Field>
+                )}
+                {o.status === "completed" && willIssue && (
+                  <Field label="請求書の発行日 (これから発行する請求書)" hint="請求書に印字する日付">
+                    <Input type="date" name="issueDate" defaultValue={today} data-testid="sales-issue-date" />
+                  </Field>
+                )}
+              </div>
+              <p className="mt-2 text-[11px] text-ink-2">
+                {closedMonth ?? (pendingChange ? "承認待ちの変更があるため、いまは直せません。" : ownDate ? "今日より先・前の日付も選べます。管理者のため「修正を保存」ですぐに反映します (変更前後は変更履歴に残ります)。" : `今日より先・前の日付も選べます。「修正を保存」で${dateApprover}へ申請し、承認のあとに反映します (変更前後は変更履歴に残ります)。`)}
+              </p>
             </Card>
           )}
 

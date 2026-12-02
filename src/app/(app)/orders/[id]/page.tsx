@@ -181,6 +181,7 @@ export default async function OrderDetailPage({ params, searchParams }: { params
       </div>
       {/* 請求書の件名 (お客様のご要望 2026-11-30。初期値は受注の件名、問い合わせの言葉のままなら明細から) */}
       <Field label="件名 (請求書に印字)" className="w-full"><DocTitleInput defaultValue={invoiceTitleOf(db, o)} items={chain.quote?.items} /></Field>
+      <Field label="請求書の発行日"><Input type="date" name="issueDate" defaultValue={toDateKey(new Date())} /></Field>
       <Field label="支払期限 (日後)"><Input type="number" name="dueDays" defaultValue={customer?.type === "corporate" ? 30 : 14} className="w-28" /></Field>
       <Field label="送付方法">
         <Select name="sentVia" defaultValue={customer?.type === "corporate" ? "email" : customer?.preferredChannel === "line" ? "line" : "mail"}>
@@ -671,7 +672,7 @@ export default async function OrderDetailPage({ params, searchParams }: { params
 
           {active && (
             <Card id="complete">
-              <CardHeader title="施工完了 → 売上計上" description={`完了を登録すると、施工完了日を売上計上日として売上に計上します (経営ダッシュボード・会計データとも)。${batchBilling ? "このお客様はまとめ請求のため、請求書は締め日にまとめて発行します" : "続けて請求書を発行できます (請求書の発行日は別に持ちます)"}`} />
+              <CardHeader title="施工完了 → 売上計上" description={`売上確定で、選んだ売上日 (売上計上日) に売上を計上します (経営ダッシュボード・会計データとも)。${batchBilling ? "このお客様はまとめ請求のため、請求書は締め日にまとめて発行します" : "請求書の発行日は売上日とは別に選べます"}`} />
               {/* 売上確定 (施工完了) と請求書の発行は「売上確定・請求書発行」の画面で 1 回に (お客様のご要望 2026-11-27「■1」) */}
               <div className="flex flex-wrap items-center gap-3 rounded-xl border border-accent/30 bg-accent-soft/20 p-3">
                 <p className="min-w-0 flex-1 text-xs text-ink-2">施工内容・明細と金額・担当者{withPosting ? "・ポスティング" : ""}を確かめて、売上確定{batchBilling ? "" : "と請求書の発行"}を 1 回で行います。{ready.ok ? "" : ` 担当者${withPosting ? "・ポスティング" : ""}は未入力です (その画面で入れられます)。`}</p>
@@ -692,7 +693,7 @@ export default async function OrderDetailPage({ params, searchParams }: { params
 
           {o.status === "completed" && batchBilling && (
             <Card>
-              <CardHeader title="締め日にまとめて請求" description={`このお客様はまとめ請求 (${batchTermsLabel}) です。締め日に、ほかの完了した案件と 1 枚の請求書にまとめて発行します。売上計上日は施工完了日 (${fmtDate(o.salesDate)}) のままです`} action={<LinkButton href={`/invoices/batch?month=${batchMonth}`} variant="secondary" size="sm">まとめ請求の画面</LinkButton>} />
+              <CardHeader title="締め日にまとめて請求" description={`このお客様はまとめ請求 (${batchTermsLabel}) です。締め日に、ほかの完了した案件と 1 枚の請求書にまとめて発行します。売上日 (売上計上日) は ${fmtDate(o.salesDate)} のままです`} action={<LinkButton href={`/invoices/batch?month=${batchMonth}`} variant="secondary" size="sm">まとめ請求の画面</LinkButton>} />
             </Card>
           )}
           {o.status === "completed" && (
@@ -705,7 +706,7 @@ export default async function OrderDetailPage({ params, searchParams }: { params
                 </details>
               ) : (
                 <>
-                  <CardHeader title="請求書を発行" description="見積の内訳から自動作成。請求書の発行日は今日 (売上計上日とは別)" />
+                  <CardHeader title="請求書を発行" description="見積の内訳から自動作成。請求書の発行日は売上日 (売上計上日) とは別に選べます (初めは今日)" />
                   {canConfirmSales(user, o.storeId) ? (
                     <LinkButton href={`/orders/${o.id}/sales`} size="sm">売上・請求書の画面で請求書を発行</LinkButton>
                   ) : (
@@ -771,7 +772,7 @@ export default async function OrderDetailPage({ params, searchParams }: { params
 
           {o.status !== "cancelled" && !pendingChange && !lock.locked && (
             <Card>
-              <CardHeader title={ownChange ? "契約内容の変更 (承認不要)" : "契約内容の変更 (承認が必要)"} description={`${chain.quote ? "契約日を変更できます。金額は見積の画面の「変更を申請」で直します (版として残ります)" : "契約日・契約金額の変更を申請します。承認されると反映し、変更前後を履歴に残します"}${o.completedAt ? "。施工完了日・売上計上日の入力の誤りもここで直します (会計データ・経営ダッシュボードの月が変わります)" : ""}`} />
+              <CardHeader title={ownChange ? "契約内容の変更 (承認不要)" : "契約内容の変更 (承認が必要)"} description={`${chain.quote ? "契約日を変更できます。金額は見積の画面の「変更を申請」で直します (版として残ります)" : "契約日・契約金額の変更を申請します。承認されると反映し、変更前後を履歴に残します"}${o.completedAt ? "。施工完了日・売上日 (売上計上日) もここで直せます (会計データ・経営ダッシュボードの月が変わります。売上日は「売上・請求書の修正」の画面でも直せます)" : ""}`} />
               <form action={requestOrderChange.bind(null, o.id)} className="space-y-2">
                 <div className="grid grid-cols-2 gap-2">
                   <Field label="契約日"><Input type="date" name="contractDate" defaultValue={o.contractDate} /></Field>
@@ -779,7 +780,7 @@ export default async function OrderDetailPage({ params, searchParams }: { params
                   {o.completedAt && ["completed", "invoiced", "paid"].includes(o.status) && (
                     <>
                       <Field label="施工完了日" hint="直すと売上計上日も合わせます"><Input type="date" name="completedAt" defaultValue={o.completedAt} /></Field>
-                      <Field label="売上計上日" hint="原則は施工完了日。請求書の発行日は変わりません"><Input type="date" name="salesDate" defaultValue={o.salesDate} /></Field>
+                      <Field label="売上日 (売上計上日)" hint="売上の集計に入る日。請求書の発行日は変わりません"><Input type="date" name="salesDate" defaultValue={o.salesDate} /></Field>
                     </>
                   )}
                 </div>

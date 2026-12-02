@@ -16,8 +16,12 @@ import { documentSettings } from "@/lib/doc-settings";
 import { applyStaffAndPosting } from "@/lib/order-staff-save";
 import { postingNeeded } from "@/lib/sales-ready";
 import { amendMessage, amendOrderQuote, parseSalesItems, salesConfirmed } from "@/lib/sales-lines";
+import { changeSalesDate, salesDateMessage } from "@/lib/sales-date";
 import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { choice, fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
+
+/** 知らせの文の日付: 今年は 12/03、ほかの年は 2027/01/05 (年の選び間違いに気づけるように) */
+const md = (d: string) => (d.slice(0, 4) === toDateKey(new Date()).slice(0, 4) ? d.slice(5).replace("-", "/") : d.replaceAll("-", "/"));
 
 /**
  * 売上確定・請求書発行 (お客様のご要望 2026-11-27「■1」。画面は /orders/<ID>/sales。予定表の小さな画面・受注の画面の帳票のボタンから)
@@ -26,6 +30,10 @@ import { choice, fail, requireActionUser, safeReturn, str, withMsg } from "./gua
  * intent = confirm なら売上確定 (施工完了 = 売上計上日) と請求書の発行 (まとめ請求のお客様は締め日にまとめるので発行しない) をする。
  * intent = save は確定せずに保存 (確定のあとの修正もこれ)。確定のあとの明細・金額の修正は、一般社員は店長の承認、店長・管理者は承認なし
  * (承認されると受注・請求書 (入金前・案件ごと)・経営の集計に反映。作業の担当・ポスティングは作業日報・インセンティブに反映)
+ *
+ * 売上日と請求書の発行日 (お客様のご要望 2026-12-02「売上日は任意の日付・請求書の作成日と売上日を別々に・売上確定のあとも売上日を修正」):
+ * - 売上確定: salesDate = 売上日 (売上計上日。今日より先・前の日付も可。施工完了日も同じ日)、issueDate = 請求書の発行日 (どちらも空なら今日。互いに関係なく決められる)
+ * - 売上確定のあと: salesDate が今の売上日と違えば売上日の変更 (src/lib/sales-date.ts の changeSalesDate。承認の決まりは受注の「契約内容の変更」と同じ)
  */
 export async function saveSales(orderId: string, formData: FormData) {
   const user = await requireActionUser();
@@ -107,6 +115,19 @@ export async function saveSales(orderId: string, formData: FormData) {
     // ポスティングは個人のお客様の案件だけ (お客様のご連絡 2026-11-27)
     const staffWord = postingNeeded(db, o) ? "担当者・ポスティング" : "担当者";
 
+    // 売上日 (売上計上日) の修正: 売上確定のあとだけ (確定のときは下で決める)。売上の集計・月次の集計は売上日で数えるので、反映と同時に変わる
+    if (wasConfirmed && str(formData, "salesDate")) {
+      const r = changeSalesDate(db, user, o, str(formData, "salesDate"), str(formData, "salesDateReason").slice(0, 200), back);
+      if (r.state !== "same") {
+        approvalIds.push(r.approvalId);
+        done.push(salesDateMessage(r));
+      }
+    }
+
+    // 請求書の発行日 (請求書に印字する日付。売上日とは別に決められる。空なら今日)
+    const issueDate = str(formData, "issueDate") || toDateKey(new Date());
+    if (intent !== "save" && !isDateKey(issueDate)) fail(back, "請求書の発行日を正しく入れてください。");
+
     if (intent === "invoice") {
       if (o.status !== "completed") fail(back, "売上確定済みで請求書のない案件の請求書を発行します。");
       if (liveInvoicesOfOrder(db.invoices, o).length) fail(back, "すでに請求書が発行されています。");
@@ -114,8 +135,8 @@ export async function saveSales(orderId: string, formData: FormData) {
       const customer = db.customers.find((c) => c.id === o.customerId);
       if (usesBatchBilling(customer)) fail(back, "まとめ請求のお客様です。この案件だけ請求書を発行するときは、受注の画面の「この案件だけ請求書を発行する」から発行してください。");
       const settings = documentSettings(db);
-      const id = buildOrderInvoice(db, user, o, { issueDate: toDateKey(new Date()), dueDays: customer?.type === "corporate" ? Math.max(settings.paymentDays, 30) : 14, sentVia: choice(formData, "sentVia", CHANNEL_LABEL, "visit"), note: "売上確定・請求書発行の画面" });
-      msg = `${done.length ? `${done.join(" ")} ` : ""}請求書 ${db.invoices.find((i) => i.id === id)?.number ?? ""} を発行しました。「請求書」から確認・印刷できます。`;
+      const id = buildOrderInvoice(db, user, o, { issueDate, dueDays: customer?.type === "corporate" ? Math.max(settings.paymentDays, 30) : 14, sentVia: choice(formData, "sentVia", CHANNEL_LABEL, "visit"), note: "売上確定・請求書発行の画面" });
+      msg = `${done.length ? `${done.join(" ")} ` : ""}請求書 ${db.invoices.find((i) => i.id === id)?.number ?? ""} を発行しました (発行日 ${md(issueDate)})。「請求書」から確認・印刷できます。`;
       confirmedNow = true;
       return;
     }
@@ -125,8 +146,9 @@ export async function saveSales(orderId: string, formData: FormData) {
         msg = `${done.join(" ")} 承認されたら、もう一度「売上確定・請求書発行」を押してください (${staffWord}・施工内容は保存しました)。`;
         return;
       }
-      const date = str(formData, "completedAt") || toDateKey(new Date());
-      if (!isDateKey(date)) fail(back, "施工完了日を正しく入れてください。");
+      // 売上日 (売上計上日)。以前の項目名 completedAt (施工完了日 = 売上計上日) も受ける
+      const date = str(formData, "salesDate") || str(formData, "completedAt") || toDateKey(new Date());
+      if (!isDateKey(date)) fail(back, "売上日を正しく入れてください。");
       const closed = closedReason(db, date, "売上確定 (施工完了)");
       if (closed) fail(back, closed);
       const live = liveInvoicesOfOrder(db.invoices, o);
@@ -135,21 +157,21 @@ export async function saveSales(orderId: string, formData: FormData) {
       o.salesDate = date;
       o.updatedAt = now;
       o.progressNotes.push({ id: newId("pn"), at: now, userId: user.id, kind: "complete", body: str(formData, "body") || "施工完了。売上確定・請求書発行の画面で確定。" });
-      addAudit(db, { userId: user.id, action: "status", entity: "order", entityId: o.id, entityLabel: o.number, summary: `売上確定 (施工完了。売上計上日 ${date} / ¥${o.total.toLocaleString("ja-JP")})`, storeId: o.storeId });
+      addAudit(db, { userId: user.id, action: "status", entity: "order", entityId: o.id, entityLabel: o.number, summary: `売上確定 (施工完了。売上日 ${date} / ¥${o.total.toLocaleString("ja-JP")})`, storeId: o.storeId });
       confirmedNow = true;
       const customer = db.customers.find((c) => c.id === o.customerId);
       if (usesBatchBilling(customer)) {
-        msg = `売上を確定しました (売上計上日 ${date.slice(5).replace("-", "/")})。このお客様はまとめ請求のため、請求書は締め日にまとめて発行します。`;
+        msg = `売上を確定しました (売上日 ${md(date)})。このお客様はまとめ請求のため、請求書は締め日にまとめて発行します。`;
       } else if (live.length) {
-        msg = `売上を確定しました (売上計上日 ${date.slice(5).replace("-", "/")})。請求書 ${live[0].number} は発行済みです。「請求書」から確認・印刷できます。`;
+        msg = `売上を確定しました (売上日 ${md(date)})。請求書 ${live[0].number} (発行日 ${md(live[0].issueDate)}) は発行済みです。「請求書」から確認・印刷できます。`;
       } else {
         const settings = documentSettings(db);
         const dueRaw = Number(str(formData, "dueDays"));
         const dueDays = Number.isFinite(dueRaw) && dueRaw > 0 && dueRaw <= 180 ? Math.round(dueRaw) : customer?.type === "corporate" ? Math.max(settings.paymentDays, 30) : 14;
         const sentVia = choice(formData, "sentVia", CHANNEL_LABEL, "visit");
-        const id = buildOrderInvoice(db, user, o, { issueDate: toDateKey(new Date()), dueDays, sentVia, notes: str(formData, "notes").slice(0, 200) || undefined, note: "売上確定・請求書発行の画面" });
+        const id = buildOrderInvoice(db, user, o, { issueDate, dueDays, sentVia, notes: str(formData, "notes").slice(0, 200) || undefined, note: "売上確定・請求書発行の画面" });
         const number = db.invoices.find((i) => i.id === id)?.number ?? "";
-        msg = `売上を確定し、請求書 ${number} を発行しました (売上計上日 ${date.slice(5).replace("-", "/")})。「請求書」から確認・印刷できます。`;
+        msg = `売上を確定し、請求書 ${number} を発行しました (売上日 ${md(date)}・請求書の発行日 ${md(issueDate)})。「請求書」から確認・印刷できます。`;
       }
       if (done.length) msg = `${done.join(" ")} ${msg}`;
       return;

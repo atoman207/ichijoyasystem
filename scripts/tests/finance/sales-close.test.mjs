@@ -199,6 +199,149 @@ section("8. ポスティングは個人のお客様だけ (お客様のご連絡
   ok(!r2.err && /作業の担当を保存/.test(r2.msg ?? ""), `確定のあとの修正もポスティングなしで保存できる (${r2.err ?? r2.msg})`);
 }
 
+// ---- 売上日と請求書の発行日 (お客様のご要望 2026-12-02) ----
+// 「売上日は任意の日付」「請求書の作成日と売上日を別々に」「売上確定のあとも売上日を修正」「修正した売上日は売上集計・月次集計に連動」
+const day = (offset) => {
+  const d = new Date(`${today}T12:00:00+09:00`);
+  d.setDate(d.getDate() + offset);
+  return d.toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
+};
+const mkCase = (x, k, extra = {}) => {
+  x.customers.push({ id: `c_sd_${k}`, code: `C-61${k.charCodeAt(0)}`, name: `架空 売上日 ${k}`, kana: "", phone: "", postalCode: "", address: "熊本県テスト市テスト町7", storeId: S, type: "individual", preferredChannel: "phone", firstContactChannel: "phone", tags: [], notes: "", createdAt: now, updatedAt: now });
+  x.quotes.push({ id: `q_sd_${k}`, number: `Q-2026-SD-${k}`, version: 1, customerId: `c_sd_${k}`, storeId: S, title: `表替え sd ${k}`, category: "tatami", items: items(10000), subtotal: 60000, discount: 0, tax: 5454, total: 60000, taxIncluded: true, status: "accepted", createdBy: "u_sc_staff", createdAt: now, updatedAt: now, orderId: `o_sd_${k}` });
+  x.orders.push({ id: `o_sd_${k}`, number: `O-2026-SD-${k}`, quoteId: `q_sd_${k}`, customerId: `c_sd_${k}`, storeId: S, title: `表替え sd ${k}`, category: "tatami", contractDate: today, total: 60000, status: "scheduled", workerIds: [], siteAddress: "", progressNotes: [], createdBy: "u_sc_staff", createdAt: now, updatedAt: now, ...extra });
+};
+const AR = await imp("lib/ar-ap.ts");
+const AC = await imp("lib/accounting.ts");
+const MG = await imp("lib/management.ts");
+const PD = await imp("lib/pdf/data.ts");
+const admin = db().users.find((x) => x.role === "admin" && x.active);
+const arLine = (orderId, asOf) => AR.receivablesAsOf(db(), asOf).customers.flatMap((c) => c.lines).find((l) => l.kind === "order" && l.id === orderId);
+const salesRow = (o, from, to) => AC.buildJournal(db(), { from, to, kinds: ["sales"] }).find((r) => r.ref === o.number);
+const pendingDate = (orderId) => db().approvals.find((a) => a.type === "order_change" && a.targetId === orderId && a.status === "pending");
+
+section("9. 売上日と請求書の発行日を別々に決める (前日に翌日の納品分の請求書を準備)");
+{
+  await store.mutate((x) => ["f", "g", "h", "i", "j"].forEach((k) => mkCase(x, k)));
+  // 翌日の納品分: 売上日 = 明日・請求書の発行日 = 今日
+  let r = await act(u("u_sc_staff"), () => SA.saveSales("o_sd_f", form({ intent: "confirm", salesDate: day(1), issueDate: today, ...staffFields, ...posting })));
+  let o = ord("o_sd_f");
+  let inv = invOf(o);
+  eq([o.status, o.salesDate, o.completedAt, inv?.issueDate, inv?.dueDate], ["invoiced", day(1), day(1), today, day(14)], `売上日 = 明日・請求書の発行日 = 今日 ${r.err ?? ""}`);
+  ok(/売上日/.test(r.msg ?? "") && /発行日/.test(r.msg ?? ""), `知らせに売上日と請求書の発行日 (${r.msg})`);
+  eq([Boolean(arLine("o_sd_f", today)), arLine("o_sd_f", day(1))?.balance], [false, 60000], "売掛: 今日の時点では計上せず、売上日から計上");
+  eq([salesRow(o, today, today)?.date, salesRow(o, day(1), day(1))?.date], [undefined, day(1)], "会計データの売上の仕訳は売上日の日付");
+  const pdf = PD.invoicePdfData(db(), inv);
+  eq([pdf.issuedOn, pdf.transactionDate], [today, day(1)], "請求書: 発行日 = 今日・取引年月日 = 売上日");
+
+  // 前の日付の売上日・先の日付の発行日も選べる (互いに関係なく)
+  r = await act(u("u_sc_staff"), () => SA.saveSales("o_sd_g", form({ intent: "confirm", salesDate: day(-3), issueDate: day(2), dueDays: "10", ...staffFields, ...posting })));
+  o = ord("o_sd_g");
+  inv = invOf(o);
+  eq([o.status, o.salesDate, inv?.issueDate, inv?.dueDate], ["invoiced", day(-3), day(2), day(12)], `売上日 = 3 日前・発行日 = 2 日後 (支払期限は発行日から) ${r.err ?? ""}`);
+
+  // 日付を入れなければ今日 (これまでどおり)。以前の項目名 (施工完了日 = 売上計上日) も受ける
+  r = await act(u("u_sc_staff"), () => SA.saveSales("o_sd_h", form({ intent: "confirm", completedAt: day(-1), ...staffFields, ...posting })));
+  eq([ord("o_sd_h").salesDate, invOf(ord("o_sd_h"))?.issueDate], [day(-1), today], `以前の項目名の日付も売上日として受ける・発行日は今日 ${r.err ?? ""}`);
+
+  // 実在しない日付は断る
+  r = await act(u("u_sc_staff"), () => SA.saveSales("o_sd_i", form({ intent: "confirm", salesDate: "2026-02-30", ...staffFields, ...posting })));
+  ok(/売上日/.test(r.err ?? "") && ord("o_sd_i").status === "scheduled", `実在しない売上日は断る (${r.err})`);
+  r = await act(u("u_sc_staff"), () => SA.saveSales("o_sd_i", form({ intent: "confirm", salesDate: today, issueDate: "2026-13-01", ...staffFields, ...posting })));
+  ok(/発行日/.test(r.err ?? "") && ord("o_sd_i").status === "scheduled" && !ord("o_sd_i").invoiceId, `実在しない発行日は断る (${r.err})`);
+
+  // 売上確定済みで請求書のない案件の発行 (発行日を選ぶ)
+  await store.mutate((x) => {
+    const y = x.orders.find((z) => z.id === "o_sd_j");
+    Object.assign(y, { status: "completed", completedAt: day(-2), salesDate: day(-2), workStaff: { survey: ["u_sc_staff"], pickup: ["u_sc_staff"], delivery: ["u_sc_staff"], install: [], none: ["install"], confirmedAt: now, confirmedBy: "u_sc_staff" }, posting: { status: "none", updatedBy: "u_sc_staff", updatedAt: now } });
+  });
+  r = await act(u("u_sc_staff"), () => SA.saveSales("o_sd_j", form({ intent: "invoice", salesDate: day(-2), issueDate: day(3) })));
+  o = ord("o_sd_j");
+  eq([o.status, o.salesDate, invOf(o)?.issueDate], ["invoiced", day(-2), day(3)], `あとから発行する請求書も発行日を選べる (売上日は変わらない) ${r.err ?? ""}`);
+}
+
+section("10. 売上確定のあとの売上日の修正 (管理者 = すぐ / 店長 = 管理者の承認 / 一般社員 = 店長の承認)");
+{
+  // 管理者: その場で反映。施工完了日 (売上日と同じ日) も一緒に動く。請求書の発行日は変わらない
+  const before = db().approvals.length;
+  let r = await act(admin, () => SA.saveSales("o_sd_f", form({ intent: "save", salesDate: day(5), salesDateReason: "納品が延びた", ...staffFields, ...posting })));
+  let o = ord("o_sd_f");
+  eq([o.salesDate, o.completedAt, invOf(o)?.issueDate, o.status], [day(5), day(5), today, "invoiced"], `管理者の修正はすぐ反映 (請求書の発行日はそのまま) ${r.err ?? ""}`);
+  ok(/売上日を直しました/.test(r.msg ?? ""), `直したと知らせる (${r.msg})`);
+  const ap = db().approvals.slice(before).find((a) => a.type === "order_change" && a.targetId === "o_sd_f");
+  eq([ap?.status, ap?.decidedBy, ap?.requestComment], ["approved", admin.id, "納品が延びた"], "承認の記録 (管理者の申請のため省略)・理由");
+  ok(db().auditLogs.some((l) => l.entity === "order" && l.entityId === "o_sd_f" && (l.changes ?? []).some((c) => c.field === "salesDate" && c.before === day(1) && c.after === day(5))), "変更履歴に売上日の変更前・変更後");
+  eq([Boolean(arLine("o_sd_f", day(1))), arLine("o_sd_f", day(5))?.salesDate, salesRow(o, day(1), day(4))?.date, salesRow(o, day(5), day(5))?.date, PD.invoicePdfData(db(), invOf(o)).transactionDate], [false, day(5), undefined, day(5), day(5)], "売掛・会計データ・請求書の取引年月日も新しい売上日");
+
+  // 同じ日付のままなら何も申請しない
+  const n = db().approvals.length;
+  r = await act(admin, () => SA.saveSales("o_sd_f", form({ intent: "save", salesDate: day(5), ...staffFields, ...posting })));
+  ok(db().approvals.length === n && !/売上日/.test(r.msg ?? ""), "売上日を変えていなければ申請しない");
+
+  // 店長: 管理者の承認のあとに反映
+  r = await act(u("u_sc_mgr"), () => SA.saveSales("o_sd_g", form({ intent: "save", salesDate: day(-1), ...staffFields, ...posting })));
+  let p = pendingDate("o_sd_g");
+  eq([ord("o_sd_g").salesDate, p?.requiredRole, /管理者へ申請/.test(r.msg ?? "")], [day(-3), "admin", true], `店長の修正は管理者の承認待ち (まだ反映しない) ${r.err ?? r.msg}`);
+  r = await act(u("u_sc_mgr"), () => SA.saveSales("o_sd_g", form({ intent: "save", salesDate: day(-2), ...staffFields, ...posting })));
+  ok(/承認待ち/.test(r.err ?? "") && ord("o_sd_g").salesDate === day(-3), `承認待ちのあいだは重ねて直さない (${r.err})`);
+  r = await act(admin, () => AA.decideApproval(p.id, "approved", form({ returnTo: "/approvals" })));
+  eq([ord("o_sd_g").salesDate, ord("o_sd_g").completedAt], [day(-1), day(-1)], `管理者の承認で反映 ${r.err ?? ""}`);
+
+  // 一般社員: 店長の承認のあとに反映
+  r = await act(u("u_sc_staff"), () => SA.saveSales("o_sd_h", form({ intent: "save", salesDate: day(2), salesDateReason: "日付の入力の誤り", ...staffFields, ...posting })));
+  p = pendingDate("o_sd_h");
+  eq([ord("o_sd_h").salesDate, p?.requiredRole, /店長へ申請/.test(r.msg ?? "")], [day(-1), "store_manager", true], `一般社員の修正は店長の承認待ち ${r.err ?? r.msg}`);
+  r = await act(u("u_sc_mgr"), () => AA.decideApproval(p.id, "approved", form({ returnTo: "/approvals" })));
+  eq([ord("o_sd_h").salesDate, ord("o_sd_h").completedAt], [day(2), day(2)], `店長の承認で反映 ${r.err ?? ""}`);
+
+  // 施工完了日を別の日にしてある受注は、売上日だけを変える
+  await store.mutate((x) => {
+    x.orders.find((z) => z.id === "o_sd_h").completedAt = day(-4);
+  });
+  r = await act(admin, () => SA.saveSales("o_sd_h", form({ intent: "save", salesDate: day(3), ...staffFields, ...posting })));
+  eq([ord("o_sd_h").salesDate, ord("o_sd_h").completedAt], [day(3), day(-4)], `施工完了日が別の日の受注は売上日だけ ${r.err ?? ""}`);
+
+  // 実在しない日付
+  r = await act(admin, () => SA.saveSales("o_sd_h", form({ intent: "save", salesDate: "2026-06-31", ...staffFields, ...posting })));
+  ok(/売上日/.test(r.err ?? "") && ord("o_sd_h").salesDate === day(3), `実在しない売上日は断る (${r.err})`);
+}
+
+section("11. 修正した売上日は売上の集計・月次の集計に連動する");
+{
+  // 今月 → 来月 15 日へ。経営ダッシュボード (月ごとの売上) の今月が減り、来月が増える
+  const [y, m] = today.split("-").map(Number);
+  const pad = (v) => String(v).padStart(2, "0");
+  const thisFrom = `${y}-${pad(m)}-01`;
+  const thisTo = `${y}-${pad(m)}-${pad(new Date(y, m, 0).getDate())}`;
+  const ny = m === 12 ? y + 1 : y;
+  const nm = m === 12 ? 1 : m + 1;
+  const nextFrom = `${ny}-${pad(nm)}-01`;
+  const nextTo = `${ny}-${pad(nm)}-${pad(new Date(ny, nm, 0).getDate())}`;
+  const target = `${ny}-${pad(nm)}-15`;
+  await store.mutate((x) => mkCase(x, "k"));
+  await act(admin, () => SA.saveSales("o_sd_k", form({ intent: "confirm", salesDate: thisFrom, ...staffFields, ...posting })));
+  const sales = (from, to) => MG.managementReport(db(), admin, { from, to }).totals.sales;
+  const a = [sales(thisFrom, thisTo), sales(nextFrom, nextTo)];
+  const r = await act(admin, () => SA.saveSales("o_sd_k", form({ intent: "save", salesDate: target, ...staffFields, ...posting })));
+  const b = [sales(thisFrom, thisTo), sales(nextFrom, nextTo)];
+  eq([ord("o_sd_k").salesDate, b[0] - a[0], b[1] - a[1]], [target, -60000, 60000], `経営ダッシュボード: 今月の売上から来月の売上へ移る ${r.err ?? ""}`);
+  const rep = MG.managementReport(db(), admin, { from: thisFrom, to: nextTo });
+  ok((rep.months.find((x) => x.month === target.slice(0, 7))?.sales ?? 0) >= 60000, "月ごとの表も来月に入る");
+  eq([Boolean(salesRow(ord("o_sd_k"), thisFrom, thisTo)), salesRow(ord("o_sd_k"), nextFrom, nextTo)?.date], [false, target], "会計データ (月の仕訳) も来月");
+
+  // 月次確定した月には動かせない・月次確定した月の売上日は直せない
+  await store.mutate((x) => {
+    (x.periodCloses ??= []).push({ id: "pc_sd_test", month: target.slice(0, 7), status: "closed", history: [], updatedAt: now });
+  });
+  let r2 = await act(admin, () => SA.saveSales("o_sd_k", form({ intent: "save", salesDate: thisFrom, ...staffFields, ...posting })));
+  ok(/月次確定/.test(r2.err ?? "") && ord("o_sd_k").salesDate === target, `月次確定した月の売上日は直せない (${r2.err})`);
+  r2 = await act(admin, () => SA.saveSales("o_sd_f", form({ intent: "save", salesDate: target, ...staffFields, ...posting })));
+  ok(/月次確定/.test(r2.err ?? "") && ord("o_sd_f").salesDate === day(5), `月次確定した月へは動かせない (${r2.err})`);
+  await store.mutate((x) => {
+    x.periodCloses = x.periodCloses.filter((c) => c.id !== "pc_sd_test");
+  });
+}
+
 console.log(`\n${pass} passed, ${fails.length} failed`);
 fs.rmSync(work, { recursive: true, force: true });
 if (fails.length) {
