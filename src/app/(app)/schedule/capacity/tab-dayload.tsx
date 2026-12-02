@@ -85,7 +85,7 @@ export async function DayLoadTab() {
                     <Input type="date" name="carryFrom" defaultValue={set.carryFrom} required />
                   </Field>
                 </div>
-                <p className="mt-1 text-[11px] leading-relaxed text-ink-3">実際の進み具合とずれたときは、予定表の日の表示の一番下の「前日繰越を直す」で、店舗・日ごとに枚数を直せます (店舗の社員・本部・管理者)。</p>
+                <p className="mt-1 text-[11px] leading-relaxed text-ink-3">実際の進み具合とずれたときは、予定表の日の表示の一番下の「前日繰越を直す」で、店舗・日ごとに枚数を直せます (店舗の社員・本部・管理者)。計算ではオーバーでも実際には解消している日 (納品が済んだなど) は、その日の「○枚オーバー」の下の「オーバー分を直す」で実際に残っている枚数に直せます。</p>
               </div>
               {stores.map((s) => {
                 const members = db.users.filter((u) => u.active && u.storeId === s.id);

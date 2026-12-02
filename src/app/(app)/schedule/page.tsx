@@ -229,7 +229,9 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
               const l = loadOfStore.get(loadStore)?.(d);
               const carry = carryOf.get(loadStore)?.get(d)?.value ?? 0;
               const total = l ? Math.round((l.dayWorkload + carry) * 10) / 10 : 0;
-              loadCache.set(d, l && { ...l, carry, workload: total, over: Math.max(0, Math.round((total - l.capacity) * 10) / 10) });
+              // オーバー分を手で直した日はその値 (お客様のご要望 2026-12-02)
+              const fixedOver = loadSet.overFix[loadStore]?.[d];
+              loadCache.set(d, l && { ...l, carry, workload: total, over: fixedOver ?? Math.max(0, Math.round((total - l.capacity) * 10) / 10), overManual: fixedOver !== undefined });
             }
             return loadCache.get(d);
           }

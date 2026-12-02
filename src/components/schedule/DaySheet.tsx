@@ -6,7 +6,7 @@ import { SHEET_ITEMS, SHEET_ITEM_LABEL, hasCols, itemTotal, perEventKindsLabel, 
 import { KindMark, shortName } from "./parts";
 import { eventHref, titleOf, type CalendarContext, CaseMarks } from "./CalendarViews";
 import { timeLabel } from "@/lib/calendar";
-import { setDayCarry } from "@/lib/actions/day-load";
+import { setDayCarry, setDayOver } from "@/lib/actions/day-load";
 import { Button, Input } from "@/components/ui";
 
 /**
@@ -36,7 +36,14 @@ function Verdict({ s, size = "md", carry = false }: { s: StoreSheet; size?: "sm"
     return (
       <span className={clsx(base, "inline-flex items-center gap-1 bg-critical-soft font-semibold text-critical-ink")} data-testid="day-load-over">
         <TriangleAlert className={size === "md" ? "h-4 w-4" : "h-3 w-3"} aria-hidden />
-        {sheetNum(s.over)} 枚オーバー{size === "md" && <span className="font-normal">{carry ? "(翌日に繰越)" : "(翌日持越の目安)"}</span>}
+        {sheetNum(s.over)} 枚オーバー{size === "md" && <span className="font-normal">{s.overManual ? "(手で直した値・" : "("}{carry ? "翌日に繰越)" : "翌日持越の目安)"}</span>}
+      </span>
+    );
+  // 計算ではオーバーだが、実際には解消している (納品が済んだなど) と手で直した日 (お客様のご要望 2026-12-02)
+  if (s.overManual && s.overAuto > 0)
+    return (
+      <span className={clsx(base, "bg-good-soft font-medium text-good-ink")} data-testid="day-load-cleared">
+        オーバー分は解消済み{size === "md" && <span className="font-normal"> (計算では {sheetNum(s.overAuto)} 枚オーバー・手で直した値)</span>}
       </span>
     );
   return (
@@ -293,6 +300,55 @@ function CarryFix({ s, day, returnTo }: { s: StoreSheet; day: string; returnTo: 
   );
 }
 
+/** オーバー分を手で直す (計算ではオーバーでも、納品が済んで実際には解消していることがある。お客様のご要望 2026-12-02) */
+function OverFix({ s, day, returnTo, carry }: { s: StoreSheet; day: string; returnTo: string; carry: boolean }) {
+  const hidden = (
+    <>
+      <input type="hidden" name="storeId" value={s.storeId} />
+      <input type="hidden" name="date" value={day} />
+      <input type="hidden" name="returnTo" value={returnTo} />
+    </>
+  );
+  return (
+    <details className="group text-left" data-testid="over-fix">
+      <summary className="cursor-pointer list-none text-xs text-info-ink underline-offset-2 hover:underline @4xl:text-right">オーバー分を直す</summary>
+      <div className="mt-1.5 flex flex-wrap items-end gap-2 rounded-lg border border-line bg-panel p-2">
+        <form action={setDayOver} className="flex flex-wrap items-end gap-2">
+          {hidden}
+          <label className="text-[11px] text-ink-2">
+            実際に残っている枚数
+            <Input type="number" inputMode="decimal" name="value" min={0} max={9999} step={0.1} defaultValue={s.over} required className="mt-0.5 h-8 w-24 text-sm" />
+          </label>
+          <Button type="submit" size="sm" variant="secondary">
+            保存
+          </Button>
+        </form>
+        {s.over > 0 && (
+          <form action={setDayOver}>
+            {hidden}
+            <input type="hidden" name="value" value="0" />
+            <Button type="submit" size="sm" variant="secondary">
+              解消済み (0 枚) にする
+            </Button>
+          </form>
+        )}
+        {s.overManual && (
+          <form action={setDayOver}>
+            {hidden}
+            <input type="hidden" name="value" value="" />
+            <Button type="submit" size="sm" variant="ghost">
+              自動の計算に戻す
+            </Button>
+          </form>
+        )}
+        <p className="w-full text-[10px] text-ink-3">
+          計算: {sheetNum(s.overAuto) || "0"} 枚オーバー。納品が済んだ分などを引いた、実際に残っている枚数を入れてください。{carry ? "翌日からはこの枚数から繰り越します。" : ""}
+        </p>
+      </div>
+    </details>
+  );
+}
+
 function LoadFooter({ s, ctx, set, filtered, day, returnTo, canFix }: { s: StoreSheet; ctx: CalendarContext; set: DayLoadSettings; filtered: boolean; day: string; returnTo: string; canFix: boolean }) {
   const cap = s.capacity;
   const counted = cap?.members.filter((m) => m.counted) ?? [];
@@ -388,8 +444,9 @@ function LoadFooter({ s, ctx, set, filtered, day, returnTo, canFix }: { s: Store
           </p>
         )}
       </div>
-      <div className="flex justify-start @4xl:justify-end">
+      <div className="flex flex-col items-start gap-1.5 @4xl:items-end">
         <Verdict s={s} carry={Boolean(s.carry)} />
+        {canFix && cap && !filtered && (s.overAuto > 0 || s.overManual) && <OverFix s={s} day={day} returnTo={returnTo} carry={Boolean(s.carry)} />}
       </div>
     </div>
   );

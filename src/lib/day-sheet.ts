@@ -63,6 +63,11 @@ export interface DayLoadSettings {
   carryFrom: string;
   /** 手で直した前日繰越 (店舗 → 日付 → 枚数。settings の id = schedule_day_carry) */
   carryFix: Partial<Record<StoreId, Record<string, number>>>;
+  /**
+   * 手で直したオーバー分 (店舗 → 日付 → その日の終わりに残った枚数 = 翌日への繰越。settings の id = schedule_day_carry の「_over」)。
+   * お客様のご要望 2026-12-02: 計算ではオーバーでも、納品が済んで実際には解消していることがあるため
+   */
+  overFix: Partial<Record<StoreId, Record<string, number>>>;
   stores: Partial<Record<StoreId, DayLoadStore>>;
   updatedAt?: string;
 }
@@ -70,7 +75,7 @@ export interface DayLoadSettings {
 /** 1 件で数える予定に選べる種類 (設定の画面) */
 export const PER_EVENT_OPTIONS: ScheduleKind[] = ["survey", "site_survey", "site", "visit", "meeting"];
 
-export const DAY_LOAD_DEFAULTS: Omit<DayLoadSettings, "stores" | "carryFix"> = {
+export const DAY_LOAD_DEFAULTS: Omit<DayLoadSettings, "stores" | "carryFix" | "overFix"> = {
   perPerson: 11,
   weights: { tatami: 1, fusuma: 1, shoji: 0.5, amido: 0.5 },
   countDelivery: false,
@@ -88,12 +93,14 @@ const numIn = (v: unknown, min: number, max: number): number | undefined => {
   return Number.isFinite(n) && n >= min && n <= max ? Math.round(n * 100) / 100 : undefined;
 };
 
-/** 手で直した前日繰越の読み込み (壊れた値・知らない店舗は除く) */
-export function readCarryFix(db: Pick<Database, "settings" | "stores">): DayLoadSettings["carryFix"] {
-  const raw = ((db.settings ?? []).find((s) => s.id === DAY_CARRY_ID)?.value ?? {}) as Record<string, Record<string, unknown>>;
+/** 手で直したオーバー分を入れる場所 (schedule_day_carry の値の中。店舗の ID は半角英小文字なので重ならない) */
+const OVER_KEY = "_over";
+
+function readFixMap(raw: Record<string, unknown> | undefined, stores: Database["stores"]): DayLoadSettings["carryFix"] {
   const out: DayLoadSettings["carryFix"] = {};
-  for (const s of db.stores) {
-    const r = raw[s.id];
+  if (!raw || typeof raw !== "object") return out;
+  for (const s of stores) {
+    const r = raw[s.id] as Record<string, unknown> | undefined;
     if (!r || typeof r !== "object") continue;
     const days: Record<string, number> = {};
     for (const [d, v] of Object.entries(r)) {
@@ -103,6 +110,18 @@ export function readCarryFix(db: Pick<Database, "settings" | "stores">): DayLoad
     if (Object.keys(days).length) out[s.id] = days;
   }
   return out;
+}
+
+const carryRowValue = (db: Pick<Database, "settings">) => ((db.settings ?? []).find((s) => s.id === DAY_CARRY_ID)?.value ?? {}) as Record<string, unknown>;
+
+/** 手で直した前日繰越の読み込み (壊れた値・知らない店舗は除く) */
+export function readCarryFix(db: Pick<Database, "settings" | "stores">): DayLoadSettings["carryFix"] {
+  return readFixMap(carryRowValue(db), db.stores);
+}
+
+/** 手で直したオーバー分の読み込み */
+export function readOverFix(db: Pick<Database, "settings" | "stores">): DayLoadSettings["overFix"] {
+  return readFixMap(carryRowValue(db)[OVER_KEY] as Record<string, unknown> | undefined, db.stores);
 }
 
 /** 設定の読み込み (壊れた値は既定値) */
@@ -129,6 +148,7 @@ export function readDayLoadSettings(db: Pick<Database, "settings" | "stores">): 
     carry: typeof v.carry === "boolean" ? v.carry : DAY_LOAD_DEFAULTS.carry,
     carryFrom: typeof v.carryFrom === "string" && DATE_RE.test(v.carryFrom) ? v.carryFrom : DAY_LOAD_DEFAULTS.carryFrom,
     carryFix: readCarryFix(db),
+    overFix: readOverFix(db),
     stores,
     updatedAt: row?.updatedAt,
   };
@@ -336,8 +356,12 @@ export interface StoreSheet {
   /** 作業量の合計 = その日の換算作業量 + 前日繰越 */
   workload: number;
   capacity?: StoreCapacity;
-  /** 対応可能枚数を超えた枚数 (超えていなければ 0) = 翌日への繰越 */
+  /** 対応可能枚数を超えた枚数 (超えていなければ 0) = 翌日への繰越。手で直した値があればその値 */
   over: number;
+  /** 計算したオーバー分 (手で直す前) */
+  overAuto: number;
+  /** オーバー分は手で直した値 */
+  overManual: boolean;
   /** その日の休暇 (行には出さない) */
   leaves: ScheduleEvent[];
 }
@@ -441,8 +465,9 @@ export function buildStoreSheet(input: SheetInput): StoreSheet {
   const capacity = storeCapacity(input.db, set, storeId, day, input.capacityEvents ?? input.events, input.closed);
   const carry = capacity && input.carry ? input.carry : undefined;
   const total = r1(dayWorkload + (carry?.value ?? 0));
-  const over = capacity ? Math.max(0, r1(total - capacity.capacity)) : 0;
-  return { storeId, rows, totals, counted, fixed, dayWorkload, carry, workload: total, capacity, over, leaves };
+  const overAuto = capacity ? Math.max(0, r1(total - capacity.capacity)) : 0;
+  const fixedOver = capacity ? set.overFix?.[storeId]?.[day] : undefined;
+  return { storeId, rows, totals, counted, fixed, dayWorkload, carry, workload: total, capacity, over: fixedOver ?? overAuto, overAuto, overManual: fixedOver !== undefined, leaves };
 }
 
 /** 週・月の表示の日ごとの作業量の目安 (店舗を選んだときの見出しの「作業 18/22」)。workload = その日の分 + 前日繰越 */
@@ -453,12 +478,14 @@ export interface DayLoad {
   workload: number;
   capacity: number;
   over: number;
+  /** オーバー分は手で直した値 */
+  overManual?: boolean;
 }
 
 export function dayLoad(input: Omit<SheetInput, "label">): DayLoad | undefined {
   const s = buildStoreSheet({ ...input, label: () => ({ name: "" }) });
   if (!s.capacity) return undefined;
-  return { dayWorkload: s.dayWorkload, carry: s.carry?.value ?? 0, workload: s.workload, capacity: s.capacity.capacity, over: s.over };
+  return { dayWorkload: s.dayWorkload, carry: s.carry?.value ?? 0, workload: s.workload, capacity: s.capacity.capacity, over: s.over, ...(s.overManual ? { overManual: true } : {}) };
 }
 
 /* ---------------- 前日繰越 ---------------- */
@@ -467,11 +494,13 @@ export function dayLoad(input: Omit<SheetInput, "label">): DayLoad | undefined {
  * 繰り越しを数え始める日 (この日の前日繰越は 0 か手で直した値)。day 以前で一番近い 手で直した日 → 数え始める日 (設定)。
  * 最大 CARRY_MAX_DAYS 日前まで。繰り越さない設定・数え始める日より前は undefined
  */
-export function carryStart(set: Pick<DayLoadSettings, "carry" | "carryFrom" | "carryFix">, storeId: StoreId, day: string): string | undefined {
+export function carryStart(set: Pick<DayLoadSettings, "carry" | "carryFrom" | "carryFix"> & Partial<Pick<DayLoadSettings, "overFix">>, storeId: StoreId, day: string): string | undefined {
   if (!set.carry || day < set.carryFrom) return undefined;
-  const fixes = Object.keys(set.carryFix[storeId] ?? {})
-    .filter((d) => d <= day && d >= set.carryFrom)
-    .sort();
+  // オーバー分を手で直した日 (その日より前) からも数え始められる: その日の終わりの繰越が決まっているため
+  const fixes = [
+    ...Object.keys(set.carryFix[storeId] ?? {}).filter((d) => d <= day && d >= set.carryFrom),
+    ...Object.keys(set.overFix?.[storeId] ?? {}).filter((d) => d < day && d >= set.carryFrom),
+  ].sort();
   const start = fixes.at(-1) ?? set.carryFrom;
   const floor = addDays(day, -CARRY_MAX_DAYS);
   return start < floor ? floor : start;
@@ -479,10 +508,10 @@ export function carryStart(set: Pick<DayLoadSettings, "carry" | "carryFrom" | "c
 
 /**
  * from 〜 to の日ごとの前日繰越。loadOf(d) = その日の換算作業量 (前日繰越を含まない) と対応可能枚数 (本部は undefined)。
- * 繰越 (d + 1) = 手で直した値、なければ max(0, 換算作業量 (d) + 繰越 (d) − 対応可能枚数 (d))
+ * 繰越 (d + 1) = 手で直した値、なければ d のオーバー分を手で直した値、なければ max(0, 換算作業量 (d) + 繰越 (d) − 対応可能枚数 (d))
  */
 export function carrySeries(input: {
-  set: Pick<DayLoadSettings, "carry" | "carryFrom" | "carryFix">;
+  set: Pick<DayLoadSettings, "carry" | "carryFrom" | "carryFix"> & Partial<Pick<DayLoadSettings, "overFix">>;
   storeId: StoreId;
   from: string;
   to: string;
@@ -492,6 +521,7 @@ export function carrySeries(input: {
   const out = new Map<string, CarryIn>();
   if (!set.carry || to < set.carryFrom) return out;
   const fix = set.carryFix[storeId] ?? {};
+  const overFix = set.overFix?.[storeId] ?? {};
   let d = from < set.carryFrom ? set.carryFrom : carryStart(set, storeId, from)!;
   let carry = 0;
   for (; d <= to; d = addDays(d, 1)) {
@@ -501,7 +531,7 @@ export function carrySeries(input: {
     if (d === to) break;
     const l = input.loadOf(d);
     if (!l) return new Map();
-    carry = Math.max(0, r1(l.dayWorkload + carry - l.capacity));
+    carry = overFix[d] !== undefined ? overFix[d] : Math.max(0, r1(l.dayWorkload + carry - l.capacity));
   }
   return out;
 }
@@ -598,18 +628,32 @@ export function writeDayLoadSettings(db: Pick<Database, "settings">, set: DayLoa
 
 /** 手で直した前日繰越を書く (value = undefined で自動に戻す。mutate の中で呼ぶ)。CARRY_MAX_DAYS より古い手直しは消す */
 export function writeCarryFix(db: Pick<Database, "settings" | "stores">, storeId: StoreId, day: string, value: number | undefined, userId: string, now: string, today: string) {
-  const all = readCarryFix(db);
-  const days = { ...(all[storeId] ?? {}) };
+  writeFix(db, "carry", storeId, day, value, userId, now, today);
+}
+
+/** 手で直したオーバー分を書く (value = undefined で自動に戻す。mutate の中で呼ぶ) */
+export function writeOverFix(db: Pick<Database, "settings" | "stores">, storeId: StoreId, day: string, value: number | undefined, userId: string, now: string, today: string) {
+  writeFix(db, "over", storeId, day, value, userId, now, today);
+}
+
+function writeFix(db: Pick<Database, "settings" | "stores">, which: "carry" | "over", storeId: StoreId, day: string, value: number | undefined, userId: string, now: string, today: string) {
+  const maps = { carry: readCarryFix(db), over: readOverFix(db) };
+  const days = { ...(maps[which][storeId] ?? {}) };
   if (value === undefined) delete days[day];
   else days[day] = Math.round(value * 10) / 10;
-  all[storeId] = days;
+  maps[which][storeId] = days;
   const floor = addDays(today, -CARRY_MAX_DAYS * 2);
-  const out: Record<string, Record<string, number>> = {};
-  for (const [id, m] of Object.entries(all)) {
-    const kept = Object.fromEntries(Object.entries(m ?? {}).filter(([d]) => d >= floor));
-    if (Object.keys(kept).length) out[id] = kept;
-  }
+  const trim = (all: DayLoadSettings["carryFix"]) => {
+    const out: Record<string, Record<string, number>> = {};
+    for (const [id, m] of Object.entries(all)) {
+      const kept = Object.fromEntries(Object.entries(m ?? {}).filter(([d]) => d >= floor));
+      if (Object.keys(kept).length) out[id] = kept;
+    }
+    return out;
+  };
+  const over = trim(maps.over);
+  const value2: Record<string, unknown> = { ...trim(maps.carry), ...(Object.keys(over).length ? { [OVER_KEY]: over } : {}) };
   const row = db.settings.find((s) => s.id === DAY_CARRY_ID);
-  if (row) Object.assign(row, { value: out, updatedBy: userId, updatedAt: now });
-  else db.settings.push({ id: DAY_CARRY_ID, value: out, updatedBy: userId, updatedAt: now });
+  if (row) Object.assign(row, { value: value2, updatedBy: userId, updatedAt: now });
+  else db.settings.push({ id: DAY_CARRY_ID, value: value2, updatedBy: userId, updatedAt: now });
 }

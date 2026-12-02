@@ -284,6 +284,20 @@ section("4b. 前日繰越 (前日の超過分を翌日へ)");
   const fixed = { ...base, carryFix: { [S]: { "2026-12-04": 2 } } };
   eq(series(fixed, "2026-12-03", "2026-12-06"), { "2026-12-03": 6, "2026-12-04": "2*", "2026-12-05": 10, "2026-12-06": 0 }, "12/4 の前日繰越を手で 2 枚に → 12/5 は 30+2−22 = 10、12/6 は 10+10−22 → 0");
   eq(DS.carryStart(fixed, S, "2026-12-06"), "2026-12-04", "手で直した日から数え始める");
+  // オーバー分を手で直す (お客様のご要望 2026-12-02): その日の終わりに残った枚数 = 翌日への繰越
+  {
+    const auto = series(base, "2026-12-01", "2026-12-06");
+    const firstOver = Object.keys(auto).find((d) => auto[d] > 0);
+    ok(firstOver, "繰越のある日がある (テストの前提)");
+    const prev = new Date(Date.parse(`${firstOver}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
+    const cleared = { ...base, overFix: { [S]: { [prev]: 0 } } };
+    eq(series(cleared, "2026-12-01", "2026-12-06")[firstOver], 0, "オーバー分を 0 に直すと翌日に繰り越さない");
+    const part = { ...base, overFix: { [S]: { [prev]: 1.5 } } };
+    eq(series(part, "2026-12-01", "2026-12-06")[firstOver], 1.5, "オーバー分を直した枚数が翌日の前日繰越");
+    eq(series(part, firstOver, firstOver)[firstOver], 1.5, "直した日から数え始めても同じ");
+    eq(DS.carryStart(part, S, firstOver), prev, "オーバー分を直した日 (その日より前) から数え始める");
+    eq(DS.carryStart(part, S, prev), base.carryFrom, "直した日そのものの前日繰越は変えない");
+  }
   eq(DS.carrySeries({ set: { ...base, carry: false }, storeId: S, from: "2026-12-01", to: "2026-12-05", loadOf }).size, 0, "繰り越さない設定");
   eq(DS.carryStart(base, S, "2027-06-01"), "2027-03-01", `さかのぼるのは最大 ${DS.CARRY_MAX_DAYS} 日`);
   eq(DS.carrySeries({ set: base, storeId: S, from: "2026-12-02", to: "2026-12-03", loadOf: () => undefined }).size, 0, "本部 (対応可能枚数なし) は繰越なし");
@@ -337,7 +351,18 @@ section("5. 設定の保存 (管理者) と運用の手直し");
   const fix = await act(staff, () => A.setDayCarry(form({ storeId: S, date: "2026-12-02", value: "12.5", returnTo: back })));
   ok(fix.msg?.includes("12.5") && fix.path === "/schedule", `自店舗の社員が前日繰越を直せる (${fix.msg ?? fix.err})`);
   eq(DS.readDayLoadSettings(db()).carryFix[S], { "2026-12-02": 12.5 }, "手で直した前日繰越を保存");
-  const fixAudit = db().auditLogs.findLast((a) => a.entityId === DS.DAY_CARRY_ID);
+  {
+    const o1 = await act(staff, () => A.setDayOver(form({ storeId: S, date: "2026-12-03", value: "０" })));
+    ok(o1.msg, "オーバー分を 0 枚に直す (全角の数字)");
+    const set1 = DS.readDayLoadSettings(db());
+    eq([set1.overFix[S], set1.carryFix[S]], [{ "2026-12-03": 0 }, { "2026-12-02": 12.5 }], "オーバー分を保存しても前日繰越の手直しは残る");
+    const bad = await act(staff, () => A.setDayOver(form({ storeId: S, date: "2026-12-03", value: "-1" })));
+    ok(bad.err, "マイナスは断る");
+    const o2 = await act(staff, () => A.setDayOver(form({ storeId: S, date: "2026-12-03", value: "" })));
+    ok(o2.msg && DS.readDayLoadSettings(db()).overFix[S] === undefined, "空で自動の計算に戻す");
+  }
+  const fixAudit = db().auditLogs.findLast((a) => a.entityId === DS.DAY_CARRY_ID && a.entityLabel?.startsWith("前日繰越"));
+  ok(db().auditLogs.findLast((a) => a.entityId === DS.DAY_CARRY_ID)?.entityLabel?.startsWith("オーバー分"), "オーバー分の変更履歴");
   ok(fixAudit?.changes?.[0]?.before === "自動" && fixAudit.changes[0].after === 12.5, "変更履歴 (自動 → 12.5)");
   const badFix = await act(staff, () => A.setDayCarry(form({ storeId: S, date: "2026-12-02", value: "-1", returnTo: back })));
   ok(badFix.err?.includes("0〜9999"), "マイナスは断る");

@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { addAudit, getDb, mutate, nowIso } from "@/lib/db/store";
 import { canAccessStore, canManageSettings } from "@/lib/auth/permissions";
-import { DAY_CARRY_ID, DAY_LOAD_ID, PER_EVENT_OPTIONS, SHEET_ITEMS, SHEET_ITEM_LABEL, dayLoadChanges, readDayLoadSettings, writeCarryFix, writeDayLoadSettings, type DayLoadSettings } from "@/lib/day-sheet";
+import { DAY_CARRY_ID, DAY_LOAD_ID, PER_EVENT_OPTIONS, SHEET_ITEMS, SHEET_ITEM_LABEL, dayLoadChanges, readDayLoadSettings, writeCarryFix, writeDayLoadSettings, writeOverFix, type DayLoadSettings } from "@/lib/day-sheet";
 import { isDateKey } from "@/lib/calendar";
 import { toDateKey } from "@/lib/format";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
@@ -55,6 +55,7 @@ export async function updateDayLoad(formData: FormData) {
     carry: formData.get("carry") === "1",
     carryFrom,
     carryFix: before.carryFix,
+    overFix: before.overFix,
     stores,
   };
   await mutate((db) => {
@@ -111,4 +112,43 @@ export async function setDayCarry(formData: FormData) {
   });
   revalidatePath("/schedule");
   redirect(withMsg(back, value === undefined ? "前日繰越を自動の計算に戻しました。" : `前日繰越を ${value} 枚にしました。`));
+}
+
+/**
+ * オーバー分を手で直す (お客様のご要望 2026-12-02: 計算ではオーバーでも、納品が済んで実際には解消していることがある)。
+ * value = その日の終わりに残っている枚数 (0 = 解消済み)。翌日からはこの枚数から繰り越す。空なら自動の計算に戻す。
+ * その店舗の予定表を変更できる人 (自店舗・本部・管理者)。変更履歴つき
+ */
+export async function setDayOver(formData: FormData) {
+  const user = await requireActionUser();
+  const storeId = str(formData, "storeId");
+  const day = str(formData, "date");
+  const back = safeReturn(str(formData, "returnTo"), `/schedule?view=day&date=${isDateKey(day) ? day : ""}`);
+  const db0 = getDb();
+  const store = db0.stores.find((s) => s.id === storeId);
+  if (!store || store.kind === "hq" || !isDateKey(day)) fail(back, "店舗・日付が正しくありません。");
+  if (!canAccessStore(user, storeId)) fail(back, `${store.name}のオーバー分は、${store.name}の社員・本部・管理者が直せます。`);
+  const raw = str(formData, "value").normalize("NFKC").trim();
+  let value: number | undefined;
+  if (raw) {
+    value = Number(raw);
+    if (!Number.isFinite(value) || value < 0 || value > 9999) fail(back, "オーバー分は 0〜9999 の枚数で入力してください。");
+    value = Math.round(value * 10) / 10;
+  }
+  await mutate((db) => {
+    const prev = readDayLoadSettings(db).overFix[storeId]?.[day];
+    writeOverFix(db, storeId, day, value, user.id, nowIso(), toDateKey(new Date()));
+    addAudit(db, {
+      userId: user.id,
+      action: "update",
+      entity: "settings",
+      entityId: DAY_CARRY_ID,
+      entityLabel: `オーバー分 ${store!.shortName} ${day}`,
+      summary: value === undefined ? `${store!.name}の ${day} のオーバー分を自動の計算に戻しました` : `${store!.name}の ${day} のオーバー分を ${value} 枚にしました`,
+      storeId,
+      changes: [{ field: `オーバー分 ${day}`, before: prev ?? "自動", after: value ?? "自動" }],
+    });
+  });
+  revalidatePath("/schedule");
+  redirect(withMsg(back, value === undefined ? "オーバー分を自動の計算に戻しました。" : value === 0 ? "オーバー分を 0 枚 (解消済み) にしました。翌日には繰り越しません。" : `オーバー分を ${value} 枚にしました。翌日からはこの枚数から繰り越します。`));
 }
