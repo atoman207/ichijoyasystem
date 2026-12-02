@@ -270,7 +270,7 @@ export function CostingEditor({ initial, cfg, caseFiles, canEdit }: { initial: C
                       </>
                     ) : (
                       <>
-                        <span className="text-critical">見積書に反映する前に、元の見積書と見比べて確かめてください (合計が合わない・要確認の行があります)。</span>
+                        <span className="text-critical">見積書に反映する前に、元の見積書と見比べて確かめてください ({!chk.ok || st.lines.some((l) => l.sourceId === src.id && l.check) ? "合計が合わない・要確認の行があります" : "税抜か税込かが見積書に書かれていません。税抜の金額でよいか確かめてください"})。</span>
                         {canEdit && (
                           <button type="button" className={buttonClass("secondary", "sm")} disabled={pending} onClick={() => confirmSource(src.id)} data-testid="costing-source-confirm-btn">
                             元の見積書と見比べて確かめました

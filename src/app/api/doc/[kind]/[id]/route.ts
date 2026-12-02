@@ -3,14 +3,15 @@ import { syncDb } from "@/lib/db/store";
 import { invoicePdfData, pdfHeaders, quotePdfData, receiptPdfData } from "@/lib/pdf/data";
 import { renderInvoicePdf, renderQuotePdf, renderReceiptPdf } from "@/lib/pdf/render";
 import { DOC_KINDS, verifyDocLink, type DocKind } from "@/lib/notify/doc-link";
+import { buildProposalPdf, parseProposalKey } from "@/lib/proposal";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 /**
  * お客様に送った見積書・請求書・領収書の PDF (ログインなし・期限つきの署名リンク)
- * /api/doc/<quote|invoice|receipt>/<ID>?exp=<期限>&sig=<署名>
+ * /api/doc/<quote|invoice|receipt|proposal>/<ID>?exp=<期限>&sig=<署名>
  * 署名が合わない・期限切れ・無効化した請求書は開けない。検索エンジンに載らないよう noindex を付ける
  */
 export async function GET(req: Request, { params }: { params: Promise<{ kind: string; id: string }> }) {
@@ -25,7 +26,16 @@ export async function GET(req: Request, { params }: { params: Promise<{ kind: st
   try {
     let bytes: Uint8Array;
     let name: string;
-    if (kind === "quote") {
+    if (kind === "proposal") {
+      // 提案資料: 送るときに選んだ 見積書・工程表・商品資料 (署名が選んだ内容にかかる)
+      const { quoteId, choice } = parseProposalKey(id);
+      const q = db.quotes.find((x) => x.id === quoteId && !x.deleted);
+      if (!q) return text("資料が見つかりません。", 404);
+      const r = await buildProposalPdf(db, q, choice);
+      if ("error" in r) return text("資料が見つかりません。", 404);
+      bytes = r.bytes;
+      name = `ご提案資料_${q.number}.pdf`;
+    } else if (kind === "quote") {
       const q = db.quotes.find((x) => x.id === id);
       const data = q ? quotePdfData(db, q) : null;
       if (!q || !data) return text("見積書が見つかりません。", 404);

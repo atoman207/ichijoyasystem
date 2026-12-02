@@ -2,13 +2,14 @@ import Link from "@/components/ui/Link";
 import type { Database, User } from "@/lib/db/types";
 import { buildCaseMap, caseHref } from "@/lib/case-group";
 import { canUseCosting } from "@/lib/auth/permissions";
-import { canSeeInboxItem, INBOX_VIA_LABEL, inboxItems, type InboxItem } from "@/lib/costing/inbox";
+import { canSeeInboxItem, INBOX_VIA_LABEL, inboxItems, quoteFilesOf, type InboxItem } from "@/lib/costing/inbox";
 import { sheetsOf } from "@/lib/costing/store";
 import { quotesOf } from "@/lib/costing/read";
 import { aiReadInbox, assignInbox, setInboxIgnored, uploadInboxFiles } from "@/lib/actions/costing-inbox";
 import { Badge, Card, CardHeader, LinkTabs, Note, StoreTag, buttonClass } from "@/components/ui";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { QuoteFileViewer } from "@/components/costing/QuoteFileViewer";
+import { InboxFileRoles } from "@/components/costing/InboxFileRoles";
 
 /**
  * 届いた見積書 (メール・LINE・FAX・画面から追加)。案件の候補を選んで「原価・粗利の計算に読み取る」(src/lib/actions/costing-inbox.ts)
@@ -43,7 +44,7 @@ export function InboxTab({ db, user, status }: { db: Database; user: User; statu
       <Card>
         <CardHeader
           title="届いた協力業者様の見積書"
-          description="会社のメールの添付ファイル (件名・本文・ファイル名に「見積」「内訳」があるもの・協力業者様のアドレスからの PDF)、LINE (協力業者様の 1 対 1・業者のグループのファイル・名前に「見積」のある PDF)、FAX (AI が見積書と判定したもの) がここに集まります。差出人・お客様のお名前・現場の住所・案件番号から案件の候補を出します。案件を選んで「読み取る」と、その案件の原価・粗利の計算に AI で読み取ります"
+          description="会社のメールの添付ファイル (件名・本文・ファイル名に「見積」「内訳」があるもの・協力業者様のアドレスからの PDF)、LINE (協力業者様の 1 対 1・業者のグループのファイル・名前に「見積」のある PDF)、FAX (AI が見積書と判定したもの) がここに集まります。差出人・お客様のお名前・現場の住所・案件番号から案件の候補を出します。案件を選んで「読み取る」と、その案件の原価・粗利の計算に AI で読み取ります。見積書と一緒に届いたカタログ・図面・写真は、ファイルの扱いを「商品資料・図面・写真」にすると案件の資料に登録します"
         />
         <form action={uploadInboxFiles} className="grid grid-cols-1 gap-2 rounded-lg border border-dashed border-line p-3 @3xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_auto]" data-testid="inbox-upload">
           <input type="file" name="files" multiple accept=".pdf,image/*" className="block w-full text-sm" required />
@@ -84,7 +85,7 @@ export function InboxTab({ db, user, status }: { db: Database; user: User; statu
             {it.body && <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-xs text-ink-2">{it.body}</p>}
             <div className="mt-2 grid grid-cols-1 gap-3 @4xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
               <details className="rounded-lg border border-line">
-                <summary className="cursor-pointer px-2 py-1 text-sm text-accent">見積書を見る ({it.files.length} ファイル: {it.files.map((f) => f.name).join("・")})</summary>
+                <summary className="cursor-pointer px-2 py-1 text-sm text-accent">届いたファイルを見る ({it.files.length} ファイル: {it.files.map((f) => f.name).join("・")})</summary>
                 <div className="p-2">
                   <QuoteFileViewer files={it.files.map((f, i) => {
                     const base = `/api/costing/inbox/${it.id}/file?n=${i}`;
@@ -105,6 +106,7 @@ export function InboxTab({ db, user, status }: { db: Database; user: User; statu
                 {it.read?.error && <p className="text-xs text-warn">AI で読み取れませんでした: {it.read.error}</p>}
                 {it.status !== "assigned" && (
                   <>
+                    <InboxFileRoles key={it.files.map((f) => f.role ?? "q").join("")} id={it.id} files={it.files.map((f) => ({ name: f.name, doc: f.role === "doc" }))} />
                     <div className="text-xs font-semibold text-ink-2">案件の候補</div>
                     {it.candidates.length === 0 && <p className="text-xs text-ink-3">候補が見つかりません。{!it.read ? "「AI で読み取って案件を探す」でお客様のお名前・工事場所を読むか、" : ""}下の欄に案件の番号を入れてください。</p>}
                     <ul className="space-y-1">
@@ -121,7 +123,7 @@ export function InboxTab({ db, user, status }: { db: Database; user: User; statu
                             <span className="w-full text-xs text-ink-3">{ci.address} · {c.reasons.join("・")}</span>
                             <form action={assignInbox.bind(null, it.id)} className="ml-auto">
                               <input type="hidden" name="caseId" value={c.caseId} />
-                              <PendingButton type="submit" className={buttonClass("primary", "sm")}>この案件の原価計算に読み取る</PendingButton>
+                              <PendingButton type="submit" className={buttonClass("primary", "sm")}>{quoteFilesOf(it).length ? "この案件の原価計算に読み取る" : "この案件の資料に登録する"}</PendingButton>
                             </form>
                           </li>
                         );
@@ -129,7 +131,7 @@ export function InboxTab({ db, user, status }: { db: Database; user: User; statu
                     </ul>
                     <form action={assignInbox.bind(null, it.id)} className="flex flex-wrap items-center gap-2">
                       <input name="caseId" placeholder="案件の番号 (受注・見積・問い合わせ)" className={`${field} max-w-[16rem]`} />
-                      <PendingButton type="submit" className={buttonClass("secondary", "sm")}>この案件に読み取る</PendingButton>
+                      <PendingButton type="submit" className={buttonClass("secondary", "sm")}>{quoteFilesOf(it).length ? "この案件に読み取る" : "この案件の資料に登録する"}</PendingButton>
                     </form>
                     {sheets.length > 0 && (
                       <form action={assignInbox.bind(null, it.id)} className="flex flex-wrap items-center gap-2">
@@ -145,7 +147,7 @@ export function InboxTab({ db, user, status }: { db: Database; user: User; statu
                       </form>
                     )}
                     <div className="flex flex-wrap gap-2 pt-1">
-                      {!it.read && (
+                      {!it.read && quoteFilesOf(it).length > 0 && (
                         <form action={aiReadInbox.bind(null, it.id)}>
                           <PendingButton type="submit" className={buttonClass("ghost", "sm")}>AI で読み取って案件を探す</PendingButton>
                         </form>

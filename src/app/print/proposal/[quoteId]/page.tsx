@@ -108,6 +108,7 @@ export default async function ProposalPrintPage({ params, searchParams }: { para
           </fieldset>
         )}
         <button type="submit" className="rounded-md bg-accent px-3 py-1 text-sm text-white">表示を変える</button>
+        <p className="text-xs text-ink-3">メール・LINE でお送りするときは、<Link href={`/quotes/${q.id}#send-proposal`} className="text-accent hover:underline">見積の画面の「提案資料をお客様へ送信」</Link>から 1 つの PDF にまとめて送れます。</p>
         {docs.some((d) => d.present !== "ok") && <p className="text-xs text-warn">利用条件を確認していないメーカーの資料が入っています。お客様にお渡しする前に、メーカーの利用条件を確かめてください。</p>}
       </form>
 

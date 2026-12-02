@@ -13,7 +13,8 @@ import type { ContractorFile } from "@/lib/ai/contractor-quote";
 import { appendRead, readWithAi } from "@/lib/costing/apply-read";
 import { emptyState } from "@/lib/costing/calc";
 import { costingConfig, putSheet, sheetOf, sheetsOf, type CostingSheet } from "@/lib/costing/store";
-import { canSeeInboxItem, inboxItem, inboxStoreOf, putInboxItem, readCandidates, type InboxItem } from "@/lib/costing/inbox";
+import { canSeeInboxItem, docFilesOf, inboxItem, inboxStoreOf, putInboxItem, quoteFilesOf, readCandidates, type InboxItem } from "@/lib/costing/inbox";
+import { registerMakerDoc } from "@/lib/maker-docs/register";
 import { intakeQuote, INBOX_FILE_MAX } from "@/lib/costing/inbox-intake";
 
 /**
@@ -34,7 +35,7 @@ function load(user: User, id: string): InboxItem | string {
 /** ファイルの中身 (AI に渡す) */
 async function filesOf(it: InboxItem): Promise<ContractorFile[]> {
   const out: ContractorFile[] = [];
-  for (const f of it.files) {
+  for (const f of quoteFilesOf(it)) {
     const bytes = await readObject(f.key);
     if (bytes) out.push({ name: f.name, mimeType: f.contentType, base64: bytes.toString("base64") });
   }
@@ -65,7 +66,7 @@ export async function aiReadInbox(id: string) {
   const it = load(user, id);
   if (typeof it === "string") fail(BACK, it);
   const files = await filesOf(it);
-  if (!files.length) fail(BACK, "ファイルが見つかりません。");
+  if (!files.length) fail(`${BACK}#${id}`, quoteFilesOf(it).length ? "ファイルが見つかりません。" : "見積書として読み取るファイルがありません (すべて「商品資料・図面」になっています)。");
   const read = await readWithAi(files, user.id);
   let found = 0;
   await mutate((db) => {
@@ -146,7 +147,37 @@ export async function assignInbox(id: string, formData: FormData) {
   // ファイルを計算の場所に写す (計算の画面の「元の見積書」から開ける)
   const stored: CostingSheet["state"]["sources"][number]["files"] = [];
   const files: ContractorFile[] = [];
-  for (const f of it.files) {
+  // 商品資料・図面・写真 (見積書と一緒に届いた資料): AI で読み取らず、案件の資料 (商品資料) に登録する
+  const docNotes: string[] = [];
+  let docsDone = 0;
+  for (const f of docFilesOf(it)) {
+    const bytes = await readObject(f.key);
+    if (!bytes) {
+      docNotes.push(`${f.name}: ファイルが見つかりません`);
+      continue;
+    }
+    const r0 = await registerMakerDoc(user, target.id, { bytes, fileName: f.name, title: f.name.replace(/\.[a-z0-9]{2,5}$/i, "").slice(0, 160) || "資料", from: it.from });
+    if (r0.ok) docsDone++;
+    else docNotes.push(`${f.name}: ${r0.error ?? "登録できませんでした"}`);
+  }
+  const docMsg = docsDone || docNotes.length ? ` 商品資料・図面 ${docsDone} 件を案件の資料に登録しました${docNotes.length ? ` (登録できなかったもの: ${docNotes.join(" / ")})` : ""}。` : "";
+  if (!quoteFilesOf(it).length) {
+    // 資料だけの受信: 読み取りはしない
+    if (!docsDone) fail(`${BACK}#${id}`, `資料を登録できませんでした: ${docNotes.join(" / ") || "ファイルがありません"}`);
+    await mutate((d) => {
+      const cur = inboxItem(d, id);
+      if (!cur) return;
+      const now = nowIso();
+      cur.status = "assigned";
+      cur.costingId = target.id;
+      cur.doneAt = now;
+      cur.doneBy = user.id;
+      putInboxItem(d, cur, user.id, now);
+    });
+    revalidatePath("/quotes/costing");
+    redirect(withMsg(`/quotes/costing/${target.id}#maker-docs`, docMsg.trim()));
+  }
+  for (const f of quoteFilesOf(it)) {
     const bytes = await readObject(f.key);
     if (!bytes) continue;
     const ext = f.contentType === "application/pdf" ? "pdf" : f.contentType === "image/png" ? "png" : f.contentType === "image/webp" ? "webp" : "jpg";
@@ -171,7 +202,36 @@ export async function assignInbox(id: string, formData: FormData) {
     addAudit(d, { userId: user.id, action: "update", entity: "quote_costing", entityId: target.id, entityLabel: target.title, summary: `届いた見積書 (${cur.from} · ${cur.files.map((f) => f.name).join("・")}) を読み取り (${r.lines} 行)`, storeId: target.storeId });
   });
   revalidatePath("/quotes/costing");
-  redirect(withMsg(`/quotes/costing/${target.id}#sources`, read.data ? `${r.vendor} の見積を読み取りました (${r.lines} 行)。元の見積書と見比べて、要確認の行を確かめてください。` : `読み取れませんでした (${read.error})。原価の行を手で入力してください。`));
+  redirect(withMsg(`/quotes/costing/${target.id}#sources`, `${read.data ? `${r.vendor} の見積を読み取りました (${r.lines} 行)。元の見積書と見比べて、要確認の行を確かめてください。` : `読み取れませんでした (${read.error})。原価の行を手で入力してください。`}${docMsg}`));
+}
+
+/**
+ * ファイルごとの扱いを決める (見積書 = AI で読み取る / 商品資料・図面 = 案件の資料に登録する)。
+ * 画面の部品 (InboxFileRoles) から直接呼ぶ。扱いを変えたら、前の AI の読み取りは使わない (読むファイルが変わるため)
+ */
+export async function setInboxFileRole(id: string, index: number, role: "quote" | "doc"): Promise<{ ok: boolean; error?: string }> {
+  const user = await requireActionUser();
+  const it = load(user, id);
+  if (typeof it === "string") return { ok: false, error: it };
+  if (it.status === "assigned") return { ok: false, error: "読み取り済みの見積書です。" };
+  if (role !== "quote" && role !== "doc") return { ok: false, error: "扱いが正しくありません。" };
+  let error = "";
+  await mutate((db) => {
+    const cur = inboxItem(db, id);
+    const f = cur?.files[index];
+    if (!cur || !f) {
+      error = "ファイルが見つかりません。";
+      return;
+    }
+    if ((f.role === "doc") === (role === "doc")) return;
+    if (role === "doc") f.role = "doc";
+    else delete f.role;
+    delete cur.read;
+    putInboxItem(db, cur, user.id, nowIso());
+  });
+  if (error) return { ok: false, error };
+  revalidatePath("/quotes/costing");
+  return { ok: true };
 }
 
 /** 対象外にする (見積書ではない・取り込まない)・戻す */

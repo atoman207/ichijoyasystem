@@ -130,11 +130,12 @@ export function sourceCheck(src: CostSource, lines: CostLine[]): { sum: number; 
 
 /**
  * 担当者の確かめが要る読み取り (第 1 段階 (2)「担当者が確認してから使う流れ」):
- * 明細の合計と見積書の合計が合わない・合計が読めなかった・要確認の行がある見積で、まだ確かめていないもの
+ * 明細の合計と見積書の合計が合わない・合計が読めなかった・要確認の行がある・税抜か税込かが見積書に書かれていない見積で、まだ確かめていないもの
+ * (税込の見積を税抜として使うと原価が 1 割多くなるため、区別の書かれていない見積は人が確かめる)
  */
 export function sourceNeedsConfirm(src: CostSource, lines: CostLine[]): boolean {
   if (src.confirmedAt) return false;
-  return !sourceCheck(src, lines).ok || lines.some((l) => l.sourceId === src.id && l.check);
+  return !sourceCheck(src, lines).ok || src.taxBasis === "unknown" || lines.some((l) => l.sourceId === src.id && l.check);
 }
 
 /** 見積書に反映する前に確かめが要る読み取り */

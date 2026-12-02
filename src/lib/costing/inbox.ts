@@ -24,7 +24,13 @@ export interface InboxFile {
   key: string;
   contentType: string;
   size: number;
+  /** doc = 見積書ではなく商品資料・図面・写真 (AI で読み取らず、案件の資料に登録する)。空 = 見積書 */
+  role?: "doc";
 }
+
+/** 見積書として読み取るファイル / 案件の資料に登録するファイル */
+export const quoteFilesOf = (it: { files: InboxFile[] }): InboxFile[] => it.files.filter((f) => f.role !== "doc");
+export const docFilesOf = (it: { files: InboxFile[] }): InboxFile[] => it.files.filter((f) => f.role === "doc");
 
 export interface InboxCandidate {
   caseId: string;

@@ -31,6 +31,9 @@ Object.assign(process.env, {
   TZ: "Asia/Tokyo",
 });
 for (const k of Object.keys(process.env)) if (/^(SMTP_|RESEND_|SENDGRID_|LINE_|CHATWORK_|OPENAI_|ANTHROPIC_|GOOGLE_MAPS_|NEXT_PUBLIC_SUPABASE_|SUPABASE_|AI_INTAKE_|PHONE_INTAKE_|AI_VOICE|INBOUND_MAIL)/.test(k)) delete process.env[k];
+// PDF のフォントは作業フォルダーの src/assets/fonts から読む
+fs.mkdirSync(path.join(work, "src/assets"), { recursive: true });
+fs.symlinkSync(path.join(root, "src/assets/fonts"), path.join(work, "src/assets/fonts"));
 process.chdir(work);
 const stubs = path.join(root, "scripts/tests/ops-reports/stubs");
 const jiti = createJiti(import.meta.url, {
@@ -344,6 +347,9 @@ section("4. 届いた見積書: 見分け方・案件の候補・見る人・画
   ok(wt.source.statedExTax === 1800 && RD.sourceCheck(wt.source, wt.lines).ok && wt.source.warnings.some((w) => w.includes("区別が書かれていません")), "税抜・税込の書かれていない合計: 明細の合計と同じなら税抜の合計として照らし合わせる");
   const wt2 = RD.normalizeContractorQuote({ vendor: "外構", taxBasis: "unknown", lines: [{ name: "土間", amount: 1200 }], writtenTotal: 1800 }, { source: "sy", line: (i) => `ly${i}` }, { files: [], readAt: "2031-11-25T00:00:00Z", readBy: "u" });
   ok(wt2.source.statedExTax === undefined && RD.sourceNeedsConfirm(wt2.source, wt2.lines), "合わなければ合計は決めず、確かめが要る");
+  ok(RD.sourceNeedsConfirm(wt.source, wt.lines) && !RD.sourceNeedsConfirm({ ...wt.source, confirmedAt: "2031-11-25T01:00:00Z" }, wt.lines), "税抜・税込の書かれていない見積は、合計が合っていても「確かめました」まで反映しない (税込なら原価が 1 割多くなる)");
+  const ex1 = RD.normalizeContractorQuote({ vendor: "解体", taxBasis: "excluded", lines: [{ name: "解体", amount: 1000 }], subtotalExTax: 1000, tax: 100, totalInclTax: 1100 }, { source: "sz", line: (i) => `lz${i}` }, { files: [], readAt: "2031-11-25T00:00:00Z", readBy: "u" });
+  ok(!RD.sourceNeedsConfirm(ex1.source, ex1.lines), "税抜と書かれ、合計の合う見積は確かめなしで使える");
   const rc = IB.readCandidates(db(), { text: "", senderKey: undefined }, { vendor: "a", clientName: "", siteAddress: "", others: [{ vendor: "b", siteAddress: "熊本県合志市須屋1-2-3" }] }, today);
   ok(rc.some((x) => x.score >= 80), "2 通目の見積書の工事場所からも案件の候補を出す");
 
@@ -418,6 +424,72 @@ section("5. 商品資料: 品番・メーカー・ページの資料・AI の答
   ok(urlBad.value && !urlBad.value.ok && urlBad.value.error.includes("社内"), "社内のアドレスの URL は取り込まない");
   const noAi = await act(staff, () => A.searchMakerDocs(globalThis.__costingId, { maker: "LIXIL", partNo: "CP-1234" }));
   ok(noAi.value && !noAi.value.ok && noAi.value.error.includes("AI"), "AI がないときは検索できない旨 (URL・ファイルで取り込める)");
+}
+
+section("6. 届いた資料の振り分け・提案資料の PDF (見積書 + 工程表 + 商品資料)");
+{
+  const A = await imp("lib/actions/costing-inbox.ts");
+  const IB = await imp("lib/costing/inbox.ts");
+  const MS = await imp("lib/maker-docs/store.ts");
+  const { PDFDocument, StandardFonts } = await import("pdf-lib");
+  const mk = async (t) => {
+    const pdf = await PDFDocument.create();
+    pdf.addPage([595, 842]).drawText(t, { x: 50, y: 780, size: 14, font: await pdf.embedFont(StandardFonts.Helvetica) });
+    return Buffer.from(await pdf.save());
+  };
+  // 見積書 + カタログ が一緒に届く → カタログを「商品資料・図面」にして案件に読み取る
+  const f = new FormData();
+  f.append("files", new File([await mk("Mitsumori 2")], "mitsumori2.pdf", { type: "application/pdf" }));
+  f.append("files", new File([await mk("Catalog fence")], "fence-catalog.pdf", { type: "application/pdf" }));
+  f.set("from", "フェンスの業者");
+  const up = await act(staff, () => A.uploadInboxFiles(f));
+  const inId = (up.hash ?? "").replace("#", "");
+  const r1 = await act(staff, () => A.setInboxFileRole(inId, 1, "doc"));
+  const it1 = IB.inboxItem(db(), inId);
+  ok(r1.value?.ok && it1.files[1].role === "doc" && IB.quoteFilesOf(it1).length === 1 && IB.docFilesOf(it1).length === 1, `ファイルの扱いを「商品資料・図面」に (${r1.value?.error ?? ""})`);
+  const deny = await act({ ...other, active: false }, () => A.setInboxFileRole(inId, 0, "doc"));
+  ok(!deny.value?.ok, "見られない人は扱いを変えられない");
+  const before = MS.makerDocsOf(db(), globalThis.__costingId).docs.length;
+  const as = await act(staff, () => A.assignInbox(inId, fd({ caseId: "o_koutei_test" })));
+  const docs = MS.makerDocsOf(db(), globalThis.__costingId).docs;
+  const att = db().attachments.find((a) => a.id === docs[0]?.attachmentId);
+  ok(as.msg?.includes("商品資料・図面 1 件") && docs.length === before + 1 && att?.category === "doc" && att.caption.includes("フェンスの業者") && IB.inboxItem(db(), inId).status === "assigned", `カタログは読み取らずに案件の資料に登録・見積書だけ読み取る (${as.msg ?? as.err})`);
+  const S = await imp("lib/costing/store.ts");
+  const srcs = S.sheetOf(db(), globalThis.__costingId).state.sources;
+  ok(!srcs.some((x) => x.files.some((ff) => ff.name === "fence-catalog.pdf")), "カタログは「読み取った見積」に入らない");
+  // 資料だけの受信
+  const g = new FormData();
+  g.append("files", new File([await mk("Drawing only")], "zumen.pdf", { type: "application/pdf" }));
+  const up2 = await act(staff, () => A.uploadInboxFiles(g));
+  const in2 = (up2.hash ?? "").replace("#", "");
+  await act(staff, () => A.setInboxFileRole(in2, 0, "doc"));
+  const noRead = await act(staff, () => A.aiReadInbox(in2));
+  ok(noRead.err?.includes("見積書として読み取るファイルがありません"), "資料だけの受信は AI で読み取らない");
+  const as2 = await act(staff, () => A.assignInbox(in2, fd({ caseId: "o_koutei_test" })));
+  ok(as2.path === `/quotes/costing/${globalThis.__costingId}` && as2.hash === "#maker-docs" && IB.inboxItem(db(), in2).status === "assigned" && MS.makerDocsOf(db(), globalThis.__costingId).docs.length === before + 2, `資料だけ → 案件の資料に登録して商品資料の欄へ (${as2.msg ?? as2.err})`);
+
+  // 提案資料の PDF
+  const P = await imp("lib/proposal.ts");
+  const key = P.proposalKey("q_1", { kouteiId: "kt_1", docIds: ["md_a", "md_b"] });
+  eq(P.parseProposalKey(key), { quoteId: "q_1", choice: { kouteiId: "kt_1", docIds: ["md_a", "md_b"] } }, "リンクの ID: 見積・工程表・資料を 1 つの文字に");
+  eq(P.parseProposalKey(P.proposalKey("q_1", { docIds: [] })), { quoteId: "q_1", choice: { docIds: [] } }, "工程表なし・資料なし");
+  const KP = await imp("lib/pdf/koutei.ts");
+  const st = { start: "2031-12-01", remarks: K.KOUTEI_REMARKS, tasks: [T("a", "解体工事", "解体・撤去", 2), T("b", "土間工事", "土間コンクリート", 3), T("c", "フェンス工事", "フェンス設置", 25)] };
+  const pages = K.ganttPages(st, K.planKotei(st, closed), closed);
+  const kb = await KP.renderKouteiPdf(pages, { customer: "見本", site: "熊本県合志市須屋1-2-3", staff: "担当", remarks: st.remarks, company: "株式会社　一畳屋" });
+  const kd = await PDFDocument.load(kb);
+  ok(pages.length >= 2 && kd.getPageCount() === pages.length, `工程表の PDF: 18 日ごとに 1 ページ (${kd.getPageCount()} ページ)`);
+  const sheet = S.sheetOf(db(), globalThis.__costingId);
+  const q = db().quotes.find((x) => x.id === sheet.quoteId) ?? db().quotes.find((x) => S.sheetsForQuote(db(), x.id).length);
+  if (q) {
+    const opts = P.proposalOptions(db(), q, staff);
+    const all = await P.buildProposalPdf(db(), q, { kouteiId: opts.kouteis[0]?.id, docIds: opts.docs.map((d) => d.id) }, staff);
+    const only = await P.buildProposalPdf(db(), q, { docIds: [] }, staff);
+    const n = async (b) => (await PDFDocument.load(b.bytes)).getPageCount();
+    ok(!("error" in all) && !("error" in only) && all.parts[0] === "見積書" && (await n(all)) > (await n(only)) && all.parts.some((x) => x.startsWith("商品資料")), `提案資料: 見積書 + ${all.parts.slice(1).join("・")} (${await n(all)} ページ / 見積書だけ ${await n(only)} ページ)`);
+    const none = await P.buildProposalPdf(db(), q, { kouteiId: "kt_none", docIds: ["md_none"] }, staff);
+    ok(!("error" in none) && (await n(none)) === (await n(only)), "選べない工程表・資料の ID は入らない (リンクを書き換えても増えない)");
+  } else ok(false, "提案資料の見積が見つからない");
 }
 
 console.log(`\n${pass} passed, ${fails.length} failed`);

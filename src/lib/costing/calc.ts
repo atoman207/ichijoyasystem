@@ -393,6 +393,8 @@ export type CostOp =
   | { op: "clear_price"; itemIds: string[] }
   | { op: "merge"; itemIds: string[]; name?: string }
   | { op: "split"; itemId: string }
+  /** まとめた項目から、選んだ原価の行だけを別の項目にする (「この工事は別項目に」) */
+  | { op: "extract"; itemId: string; lineIds: string[]; name?: string }
   | { op: "rename"; itemId: string; name?: string; spec?: string }
   | { op: "set_qty"; itemId: string; qty: number; unit?: string }
   | { op: "set_category"; itemIds: string[]; category: string }
@@ -416,6 +418,8 @@ export function opLabel(o: CostOp, names: Map<string, string>): string {
       return `${o.itemIds.map(n).join("・")} を 1 つの項目「${o.name || n(o.itemIds[0])}」にまとめる`;
     case "split":
       return `${n(o.itemId)} を元の行に分ける`;
+    case "extract":
+      return `${n(o.itemId)} から ${o.lineIds.length} 行を別の項目${o.name ? `「${o.name}」` : ""}に分ける`;
     case "rename":
       return `${n(o.itemId)} の${o.name ? `品名を「${o.name}」` : ""}${o.name && o.spec !== undefined ? "・" : ""}${o.spec !== undefined ? `仕様を「${o.spec}」` : ""}に`;
     case "set_qty":
@@ -503,6 +507,24 @@ export function applyOps(state: CostingState, ops: CostOp[], cfg: CostingConfig,
         const lm = lineCostMap(s.lines);
         const parts = it.lineIds.map((lid, n) => ({ ...itemFromLines(n === 0 ? it.id : newId(), [lm.get(lid)].filter((x): x is CostLine => Boolean(x)), cfg), weight: it.weight, category: it.category, margin: it.margin }));
         s.items.splice(idx, 1, ...parts);
+        break;
+      }
+      case "extract": {
+        const idx = s.items.findIndex((i) => i.id === o.itemId);
+        const it = s.items[idx];
+        const take = it ? it.lineIds.filter((lid) => o.lineIds.includes(lid)) : [];
+        if (!it || !take.length || take.length >= it.lineIds.length) {
+          errors.push("別の項目に分けられません (まとめた項目の一部の行を選んでください。全部を分けるときは「元の行に分ける」)。");
+          break;
+        }
+        const lm = lineCostMap(s.lines);
+        const part = { ...itemFromLines(newId(), take.map((lid) => lm.get(lid)).filter((x): x is CostLine => Boolean(x)), cfg), weight: it.weight, margin: it.margin };
+        if (o.name?.trim()) part.name = o.name.trim().slice(0, 100);
+        if (part.weight !== "margin") delete part.margin;
+        it.lineIds = it.lineIds.filter((lid) => !take.includes(lid));
+        // 残りの金額が変わるので、手で決めた単価はやめる (振り分けで計算し直す)
+        delete it.fixedUnit;
+        s.items.splice(idx + 1, 0, part);
         break;
       }
       case "rename": {

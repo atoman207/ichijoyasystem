@@ -30,6 +30,10 @@ import { Badge, Button, Card, CardHeader, Dl, Field, Flash, LinkButton, Note, Pa
 import { ApprovalDecision, ApprovalHistoryCard, HistoryCard, RecordStamp } from "@/components/features/History";
 import { ContactList, ContactLogForm } from "@/components/features/Contacts";
 import { SendDocumentCard } from "@/components/features/SendDocument";
+import { ProposalSendCard } from "@/components/costing/ProposalSend";
+import { proposalOptions } from "@/lib/proposal";
+import { DOC_KIND_LABEL, PRESENT_SHORT } from "@/lib/maker-docs/partno";
+import { lineConfig, mailConfig } from "@/lib/notify/config";
 import { AttachmentsCard } from "@/components/attachments/AttachmentsCard";
 import { MapInfoCard } from "@/components/maps/MapInfoCard";
 import { CasePlaces } from "@/components/maps/CasePlaces";
@@ -310,6 +314,26 @@ export default async function QuoteDetailPage({ params, searchParams }: { params
               defaultMessage={`${customer?.name ?? ""} 様\n\nいつもお世話になっております。株式会社一畳屋です。\nお見積書 (${q.number}${q.version > 1 ? ` 第${q.version}版` : ""} / ${q.title} / 合計 ${yen(q.total)}) をお送りいたします。\n有効期限: ${fmtDate(q.validUntil)}\n\nご不明な点がございましたら、お気軽にお問い合わせください。`}
             />
           )}
+          {/* 提案資料 (見積書 + 工程表 + 商品資料) をまとめて送る。工程表か商品資料のある見積だけ */}
+          {(q.status === "approved" || q.status === "sent" || q.status === "accepted") && !viewOnly && canUseCosting(user, q.storeId) && (() => {
+            const po = proposalOptions(db, q, user);
+            if (!po.kouteis.length && !po.docs.length) return null;
+            const preferLine = Boolean(customer?.preferredChannel === "line" && lineConfig() && customer.lineId);
+            return (
+              <ProposalSendCard
+                quoteId={q.id}
+                number={q.number}
+                mail={Boolean(mailConfig())}
+                line={Boolean(lineConfig())}
+                email={customer?.email}
+                lineId={customer?.lineId}
+                preferLine={preferLine}
+                kouteis={po.kouteis.map((k) => ({ id: k.id, title: k.title, tasks: k.state.tasks.length }))}
+                docs={po.docs.map((d) => ({ id: d.id, label: `${DOC_KIND_LABEL[d.kind]} · ${d.title}`, present: d.present, presentLabel: PRESENT_SHORT[d.present], forProposal: Boolean(d.forProposal) }))}
+                defaultMessage={`${customer?.name ?? ""} 様\n\nいつもお世話になっております。株式会社一畳屋です。\n${q.title} のご提案資料 (お見積書 ${q.number}${q.version > 1 ? ` 第${q.version}版` : ""} / 合計 ${yen(q.total)}) をお送りいたします。\n有効期限: ${fmtDate(q.validUntil)}\n\nご不明な点がございましたら、お気軽にお問い合わせください。`}
+              />
+            );
+          })()}
           {q.status === "pending_approval" && !canDecide && <Note>承認されると「お客様へ送付」「受注登録」が行えるようになります。</Note>}
 
           <MapInfoCard db={db} user={user} target={{ type: "quote", id: q.id }} returnTo={returnTo} title="施工場所の地図・住宅地図" />

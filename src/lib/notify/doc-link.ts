@@ -6,12 +6,14 @@ import { appBaseUrl, linkSecret } from "./config";
  * 見積書・請求書・領収書の共有リンク (ログインなしで PDF を開く。期限つき)
  * ------------------------------------------------------------
  * LINE では PDF を添付できないため、お客様には期限つきのリンクを送る。
+ * 提案資料 (見積書 + 工程表 + 商品資料を 1 つの PDF) も同じ形のリンク (kind = proposal)。
  * URL: /api/doc/<kind>/<id>?exp=<期限 (UNIX 秒)>&sig=<署名>
  * 署名は種類・ID・期限を秘密の鍵で HMAC したもの。ID や期限を書き換えたリンクは開けない
  */
 
-export type DocKind = "quote" | "invoice" | "receipt";
-export const DOC_KINDS: DocKind[] = ["quote", "invoice", "receipt"];
+/** proposal = 提案資料 (見積書 + 工程表 + 商品資料。ID は src/lib/proposal.ts の proposalKey) */
+export type DocKind = "quote" | "invoice" | "receipt" | "proposal";
+export const DOC_KINDS: DocKind[] = ["quote", "invoice", "receipt", "proposal"];
 
 const DAY = 86400;
 
