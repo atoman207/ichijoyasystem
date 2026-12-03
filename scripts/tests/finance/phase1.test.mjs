@@ -567,7 +567,7 @@ section("10. 月末の確認・税理士への一括出力");
     ok(wb.SheetNames.length === sheets.length && wb.SheetNames.every((n) => XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1 }).length > 0) && XR.readXlsx(buf).length === sheets.length, `${BUNDLE.MONTH_DOCS[doc]} の Excel を読み戻せる (${sheets.length} シート)`);
   }
   const scoped = BUNDLE.monthDocSheets(store.getDb(), BUNDLE.sheetCtx(mgr, "2026-11"), "cashbook");
-  eq(scoped.map((s) => s.name), ["現金出納帳 合志店"], "店長の出力は自店舗だけ");
+  eq(scoped.map((s) => s.name), ["2026.11合志"], "店長の出力は自店舗だけ");
   const f = (await imp("lib/accountant/files.ts")).accountantFiles(store.getDb().settings, "2026-11")[0];
   r = await act(admin, () => A_ACC.removeAccountantFile(form({ month: "2026-11", id: f.id })));
   eq((await imp("lib/accountant/files.ts")).accountantFiles(store.getDb().settings, "2026-11").length, 0, "添付の資料を消せる");

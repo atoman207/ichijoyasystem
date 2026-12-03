@@ -954,6 +954,9 @@ export type BookAs = "payable" | "accrued" | "expense";
 /** 請求書の受け取り方 */
 export type BillVia = "mail" | "email" | "fax" | "zac" | "billone" | "web" | "hand";
 
+/** 支払予定表の欄 */
+export type PayPlanSection = "tatami" | "reform" | "fusuma" | "ad" | "accrued" | "other" | "cash" | "danchi";
+
 export interface SupplierPayProfile {
   /** いつもの請求の時期: monthly = 毎月 / bimonthly = 2 か月ごと / irregular = 取引があったとき */
   cycle?: "monthly" | "bimonthly" | "irregular";
@@ -971,6 +974,9 @@ export interface SupplierPayProfile {
   /** 適格請求書発行事業者ではない (非インボイス) */
   nonInvoice?: boolean;
   bookAs?: BookAs;
+  /** 支払予定表の欄 (空 = 取扱品目・科目・支払方法から自動) と、欄の中の並び (小さい順) */
+  planGroup?: PayPlanSection;
+  planOrder?: number;
   /** 振込先の口座 (総合振込のファイルに使う。src/lib/payables/zengin.ts) */
   bank?: PayeeBank;
 }
@@ -1293,6 +1299,12 @@ export interface CashEntry {
   source: CashSource;
   /** 自動で記帳した元の記録 (入金・経費・仕入請求書の ID) */
   sourceId?: string;
+  /** 店番: 出金の経費を負担する店舗 (税理士に渡す現金出納帳の「店番」と、会計データの部門。空 = 店番を書かない。src/lib/cash-marks.ts) */
+  burdenStoreId?: StoreId;
+  /** 軽減税率 8% の支払 (現金出納帳の「税率」) */
+  reducedTax?: boolean;
+  /** 適格請求書発行事業者でない相手への支払 (現金出納帳の「インボイス」= 非) */
+  nonInvoice?: boolean;
   recordedBy: string;
   createdAt: string;
   updatedAt: string;

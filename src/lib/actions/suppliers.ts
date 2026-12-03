@@ -3,9 +3,9 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { addAudit, diffChanges, mutate, newId, nowIso } from "@/lib/db/store";
-import type { BookAs, Supplier, SupplierPayProfile } from "@/lib/db/types";
+import type { BookAs, PayPlanSection, Supplier, SupplierPayProfile } from "@/lib/db/types";
 import { canEditSuppliers } from "@/lib/auth/permissions";
-import { BILL_CYCLE_LABEL, BILL_VIA_LABEL, BOOK_AS_LABEL, PURCHASE_PAY_METHOD_LABEL, SUPPLIER_KIND_LABEL } from "@/lib/constants";
+import { BILL_CYCLE_LABEL, BILL_VIA_LABEL, BOOK_AS_LABEL, PAY_PLAN_SECTION_LABEL, PURCHASE_PAY_METHOD_LABEL, SUPPLIER_KIND_LABEL } from "@/lib/constants";
 import { fieldLabel } from "@/lib/field-labels";
 import { choice, fail, numField, requireActionUser, str, withMsg } from "./guards";
 import { kanaForSave } from "@/lib/kana";
@@ -13,7 +13,7 @@ import { bankLabel, bankProblems, cleanBank } from "@/lib/payables/zengin";
 
 const FIELDS: (keyof Supplier)[] = ["name", "kana", "kind", "category", "contactName", "phone", "fax", "email", "postalCode", "address", "paymentTerms", "closingDay", "payMonthOffset", "payDay", "bankInfo", "registrationNumber", "lineId", "chatworkRoomId", "notes", "active", "payMethod"];
 
-const PROFILE_KEYS: Exclude<keyof SupplierPayProfile, "bank">[] = ["cycle", "arriveDay", "baseMonth", "via", "viaNote", "feeBearer", "fee", "nonInvoice", "bookAs"];
+const PROFILE_KEYS: Exclude<keyof SupplierPayProfile, "bank">[] = ["cycle", "arriveDay", "baseMonth", "via", "viaNote", "feeBearer", "fee", "nonInvoice", "bookAs", "planGroup", "planOrder"];
 
 /** フォームの取引先の項目 */
 function readSupplier(formData: FormData, back: string): Omit<Supplier, "id" | "createdAt" | "updatedAt"> {
@@ -56,6 +56,8 @@ function readSupplier(formData: FormData, back: string): Omit<Supplier, "id" | "
     fee: int("fee", 0, 10000, "振込手数料"),
     nonInvoice: formData.get("nonInvoice") === "on" || undefined,
     bookAs: pick<BookAs>("bookAs", BOOK_AS_LABEL),
+    planGroup: pick<PayPlanSection>("planGroup", PAY_PLAN_SECTION_LABEL),
+    planOrder: int("planOrder", 1, 999, "支払予定表の並び"),
     bank: cleanBank({ bankCode: str(formData, "bankCode"), bankName: str(formData, "bankName"), branchCode: str(formData, "branchCode"), branchName: str(formData, "branchName"), type: str(formData, "accountType"), number: str(formData, "accountNumber"), holder: str(formData, "accountHolder") }),
   };
   // 総合振込のファイルに使う口座: 入れるなら全部 (銀行・支店のコード・口座番号・名義のカナ) を確かめる

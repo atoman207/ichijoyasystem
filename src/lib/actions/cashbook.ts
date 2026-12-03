@@ -5,10 +5,11 @@ import { revalidatePath } from "next/cache";
 import { addAudit, diffChanges, getDb, mutate, newId, nextNumber, nowIso } from "@/lib/db/store";
 import type { CashEntry, StoreId } from "@/lib/db/types";
 import { toDateKey } from "@/lib/format";
-import { canEditCashEntry, canManageCashAccounts, canViewCashbook } from "@/lib/auth/permissions";
+import { canEditCashEntry, canEditCashMarks, canManageCashAccounts, canViewCashbook } from "@/lib/auth/permissions";
 import { fieldLabel } from "@/lib/field-labels";
 import { fail, numField, requireActionUser, resolveStoreId, safeReturn, str, withMsg } from "./guards";
 import { cashBalance } from "@/lib/cashbook";
+import { cashMarksOf, isMarkAccount, isMarkEntry } from "@/lib/cash-marks";
 import { applyPayment, linkCashEntry, voidPayment } from "@/lib/payments";
 import { payPurchaseCash, unpayPurchase } from "@/lib/payables/pay-cash";
 import { AR_ACCOUNT, CASH_AR_CHECKED_ID, arCandidates, arCheckedIds } from "@/lib/cash-ar-match";
@@ -35,6 +36,17 @@ function readEntry(formData: FormData, back: string, opening: boolean, master: C
   const account = opening ? "前期繰越" : str(formData, direction === "in" ? "accountIn" : "accountOut") || str(formData, "account");
   if (!validAccount(master, direction, account, opening, current?.direction === direction ? current.account : undefined)) fail(back, "科目を選んでください。");
   return { opening, direction, date, amount, account, counterparty: str(formData, "counterparty").slice(0, 100) || undefined, description: str(formData, "description").slice(0, 200) };
+}
+
+/**
+ * 出金の 店番・税率 8%・非インボイス (税理士に渡す現金出納帳の欄。src/lib/cash-marks.ts)。
+ * 欄のある画面 (marksSent = 1) からだけ読む。経費でない科目 (銀行への預け入れ・小口現金) と入金には付けない
+ */
+function readMarks(db: Database, formData: FormData, direction: "in" | "out", account: string): Pick<CashEntry, "burdenStoreId" | "reducedTax" | "nonInvoice"> | undefined {
+  if (str(formData, "marksSent") !== "1") return undefined;
+  if (direction !== "out" || !isMarkAccount(account)) return { burdenStoreId: undefined, reducedTax: undefined, nonInvoice: undefined };
+  const id = str(formData, "burdenStoreId");
+  return { burdenStoreId: db.stores.some((s) => s.id === id) ? (id as StoreId) : undefined, reducedTax: str(formData, "reducedTax") === "1" || undefined, nonInvoice: str(formData, "nonInvoice") === "1" || undefined };
 }
 
 export async function createCashEntry(formData: FormData) {
@@ -95,6 +107,7 @@ export async function createCashEntry(formData: FormData) {
       counterparty: f.counterparty,
       description: f.description,
       source: f.opening ? "opening" : "manual",
+      ...(f.opening ? {} : readMarks(db, formData, f.direction, f.account)),
       recordedBy: user.id,
       createdAt: now,
       updatedAt: now,
@@ -161,13 +174,44 @@ export async function updateCashEntry(id: string, formData: FormData) {
     e.account = e.source === "opening" ? "前期繰越" : f.account;
     e.counterparty = f.counterparty;
     e.description = f.description;
-    const changes = diffChanges(before, e, ["date", "direction", "amount", "account", "counterparty", "description"]);
+    if (e.source === "manual") Object.assign(e, readMarks(db, formData, e.direction, e.account));
+    const changes = diffChanges(before, e, ["date", "direction", "amount", "account", "counterparty", "description", "burdenStoreId", "reducedTax", "nonInvoice"]);
     if (!changes.length) fail(back, "変更はありませんでした。");
     e.updatedAt = nowIso();
     addAudit(db, { userId: user.id, action: "update", entity: "cash", entityId: e.id, entityLabel: e.number, summary: `現金出納の記帳を修正 (${changes.map((c) => fieldLabel("cash", c.field)).join("・")})`, storeId: e.storeId, changes });
   });
   revalidatePath("/cashbook");
   redirect(withMsg(back, "記帳を修正しました。"));
+}
+
+/**
+ * 出金の行の 店番・税率・インボイスだけを直す (経費の精算・仕入の現金払いから自動で記帳した行と、手で記帳した行)。
+ * 金額・科目・摘要・残高は変えない。直せる人は記帳を修正できる人 (自動で記帳した行は本部・管理者と、その店舗の店長)
+ */
+export async function updateCashMarks(id: string, formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), "/cashbook");
+  await mutate((db) => {
+    const e = db.cashEntries.find((x) => x.id === id);
+    if (!e) fail(back, "記帳が見つかりません。");
+    if (!canEditCashMarks(user, e)) fail(back, "この記帳の店番・税率・インボイスを直す権限がありません。");
+    if (!isMarkEntry(e)) fail(back, "この行には店番・税率・インボイスを書きません。");
+    const marks = readMarks(db, formData, e.direction, e.account);
+    if (!marks) fail(back, "入力を読み取れませんでした。画面を開き直してください。");
+    const before = { ...e };
+    const auto = cashMarksOf(db)({ ...e, burdenStoreId: undefined, reducedTax: undefined, nonInvoice: undefined });
+    // 元の記録と同じ値は持たない (元の経費・仕入を直したときに付いていく)。違う値だけを行に残す
+    const own = (v: boolean | undefined, d: boolean) => (Boolean(v) === d ? undefined : Boolean(v));
+    e.burdenStoreId = marks.burdenStoreId && !(auto.burden.length === 1 && auto.burden[0] === marks.burdenStoreId) ? marks.burdenStoreId : undefined;
+    e.reducedTax = own(marks.reducedTax, auto.reduced);
+    e.nonInvoice = own(marks.nonInvoice, auto.nonInvoice);
+    const changes = diffChanges(before, e, ["burdenStoreId", "reducedTax", "nonInvoice"]);
+    if (!changes.length) fail(back, "変更はありませんでした。");
+    e.updatedAt = nowIso();
+    addAudit(db, { userId: user.id, action: "update", entity: "cash", entityId: e.id, entityLabel: e.number, summary: `現金出納の記帳の店番・税率・インボイスを修正 (${changes.map((c) => fieldLabel("cash", c.field)).join("・")})`, storeId: e.storeId, changes });
+  });
+  revalidatePath("/cashbook");
+  redirect(withMsg(back, "店番・税率・インボイスを直しました。"));
 }
 
 export async function deleteCashEntry(id: string, formData: FormData) {

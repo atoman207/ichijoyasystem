@@ -1,4 +1,4 @@
-import { CATEGORY_LABEL, CHANNEL_LABEL, EXPENSE_METHOD_LABEL, BILLING_SEND_LABEL, BILL_CYCLE_LABEL, BILL_VIA_LABEL, BOOK_AS_LABEL, PURCHASE_PAY_METHOD_LABEL, ROLE_LABEL, SUPPLIER_KIND_LABEL } from "@/lib/constants";
+import { CATEGORY_LABEL, CHANNEL_LABEL, EXPENSE_METHOD_LABEL, BILLING_SEND_LABEL, BILL_CYCLE_LABEL, BILL_VIA_LABEL, BOOK_AS_LABEL, PAY_PLAN_SECTION_LABEL, PURCHASE_PAY_METHOD_LABEL, ROLE_LABEL, SUPPLIER_KIND_LABEL } from "@/lib/constants";
 import { MEDIA_LABEL } from "@/lib/media";
 import { handoverText } from "@/lib/handover";
 import { roomsText } from "@/lib/tatami-spec";
@@ -54,8 +54,9 @@ const BY_ENTITY: Record<string, Record<string, string>> = {
   registry: { action: "扱い", visibility: "見られる人", category: "分類", note: "メモ" },
   quality: { kind: "区分", points: "点数", occurredOn: "発生日", description: "内容", cause: "原因", countermeasure: "対策", status: "状態", responsible: "担当者", attribution: "ポイントの単位", category: "カテゴリー", counted: "集計の対象", order: "案件", siteName: "現場名", origin: "発生のきっかけ", sheet: "スプレッドシートの内容" },
   settings: { reviewerIds: "施工事例の投稿を確認する人", tidyItems: "整理整頓チェックの項目", linePhotos: "LINE の写真", lineGroup: "LINE グループのひも付け (受注 / 協力業者 / 呼び名)", linePurpose: "LINE グループの用途 (用途 / 店舗 / 問い合わせを知らせる / 呼び名)", sheetUrl: "スプレッドシートの URL", tabUrls: "タブごとの共有リンクの数", autoSync: "定期の同期", startYear: "口コミの最初の行の年", aliases: "担当者の名前の対応", mode: "AI アシスタントの閲覧範囲 (permission = 権限どおり / all_stores = 全店舗)", until: "全店舗にする最終日", hiredOn: "雇い入れ日", baseDate: "有給の基準日", weeklyDays: "週の所定労働日数", compLimit: "振休のため込みの上限", consumeOrder: "有給の消化の順番", fiscalStartMonth: "年度の始まりの月", closingDay: "勤怠の締め日", amStart: "午前休の開始", amEnd: "午前休の終了", pmStart: "午後休の開始", pmEnd: "午後休の終了", condolenceViewers: "慶弔リストを見られる人 (all = 全社員 / office = 事務担当・本部・管理者)", "accessPolicy.figures": "閲覧の範囲: 経営の数字 (all = 全社員 / store = 自店舗・店長以上)", "accessPolicy.customers": "閲覧の範囲: 顧客情報 (all = 全社員 / approval = 承認制 / open = 進行中の案件だけ)", "accessPolicy.grantDays": "閲覧の申請の承認のあと見られる日数", paymentMethods: "会計データに出す仕入の支払の方法", nonBulkPurchases: "ほかの方法で払う仕入の計上を会計データに出す", accounts: "現金出納帳の勘定科目の数" },
-  supplier: { kind: "区分", category: "取扱品目", contactName: "担当者", fax: "FAX", paymentTerms: "支払条件 (文章)", closingDay: "締め日", payMonthOffset: "支払月", payDay: "支払日", bankInfo: "振込先", registrationNumber: "登録番号", lineId: "LINE ユーザー ID", chatworkRoomId: "Chatwork ルーム ID", active: "取引中", payMethod: "いつもの支払方法", "payProfile.cycle": "いつもの請求の時期", "payProfile.arriveDay": "請求書が届く日", "payProfile.baseMonth": "請求の基準の月", "payProfile.via": "請求書の受け取り方", "payProfile.viaNote": "受け取り方のメモ", "payProfile.feeBearer": "振込手数料の負担", "payProfile.fee": "振込手数料", "payProfile.nonInvoice": "非インボイス", "payProfile.bookAs": "計上の区分", "payProfile.bank": "総合振込の振込先の口座" },
-  cash: { direction: "入出金", account: "科目", counterparty: "相手", description: "摘要" },
+  supplier: { kind: "区分", category: "取扱品目", contactName: "担当者", fax: "FAX", paymentTerms: "支払条件 (文章)", closingDay: "締め日", payMonthOffset: "支払月", payDay: "支払日", bankInfo: "振込先", registrationNumber: "登録番号", lineId: "LINE ユーザー ID", chatworkRoomId: "Chatwork ルーム ID", active: "取引中", payMethod: "いつもの支払方法", "payProfile.cycle": "いつもの請求の時期", "payProfile.arriveDay": "請求書が届く日", "payProfile.baseMonth": "請求の基準の月", "payProfile.via": "請求書の受け取り方", "payProfile.viaNote": "受け取り方のメモ", "payProfile.feeBearer": "振込手数料の負担", "payProfile.fee": "振込手数料", "payProfile.nonInvoice": "非インボイス", "payProfile.bookAs": "計上の区分", "payProfile.planGroup": "支払予定表の欄", "payProfile.planOrder": "支払予定表の並び", "payProfile.bank": "総合振込の振込先の口座" },
+  accounting: { materialTatami: "畳原価", materialItems: "品目と単価" },
+  cash: { direction: "入出金", account: "科目", counterparty: "相手", description: "摘要", burdenStoreId: "店番 (負担する店舗)", reducedTax: "税率 8% (軽減)", nonInvoice: "非インボイス" },
   /** 施工店舗の変更の申請 (承認の画面の変更内容) */
   store_change: { storeId: "施工店舗" },
   schedule: { kind: "種別", startTime: "開始時刻", endTime: "終了時刻", endDate: "終了日", assigneeIds: "担当者", location: "場所", memo: "メモ", work: "仕事内容", storeId: "店舗" },
@@ -118,6 +119,7 @@ const VALUE_LABEL: Record<string, Record<string, string>> = {
   payMethod: PURCHASE_PAY_METHOD_LABEL,
   bookAs: BOOK_AS_LABEL,
   "payProfile.bookAs": BOOK_AS_LABEL,
+  "payProfile.planGroup": PAY_PLAN_SECTION_LABEL,
   "payProfile.via": BILL_VIA_LABEL,
   "payProfile.cycle": BILL_CYCLE_LABEL,
   "payProfile.feeBearer": { ours: "当方負担", theirs: "先方負担" },
@@ -127,6 +129,7 @@ const VALUE_LABEL: Record<string, Record<string, string>> = {
   type: { individual: "個人", corporate: "法人" },
   direction: { in: "入金", out: "出金" },
   storeId: { koshi: "合志店", chuo: "中央店", nishi: "西店", tamana: "玉名店", hq: "本部" },
+  burdenStoreId: { koshi: "合志店", chuo: "中央店", nishi: "西店", tamana: "玉名店", hq: "本部" },
   triage: { auto: "登録済みの番号", review: "要確認", accepted: "取り込み済み", junk: "不要" },
   leaveType: { paid: "有給休暇", comp: "振休", special: "特別休暇" },
   slot: { day: "終日", am: "午前", pm: "午後" },

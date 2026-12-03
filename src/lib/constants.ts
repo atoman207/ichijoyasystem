@@ -5,6 +5,7 @@ import type {
   BillVia,
   BillingSendBy,
   BookAs,
+  PayPlanSection,
   CashSource,
   Channel,
   DeliveryChannel,
@@ -495,6 +496,18 @@ export const BOOK_AS_LABEL: Record<BookAs, string> = {
   payable: "買掛金",
   accrued: "未払金",
   expense: "支払時に計上",
+};
+
+/** 支払予定表の欄 (お客様の「支払予定表」の並び) */
+export const PAY_PLAN_SECTION_LABEL: Record<PayPlanSection, string> = {
+  tatami: "畳",
+  reform: "リフォーム",
+  fusuma: "襖",
+  ad: "広告宣伝",
+  accrued: "未払",
+  other: "その他",
+  cash: "現金払",
+  danchi: "団地 (当月払)",
 };
 
 /** 仕入先の請求書の受け取り方 */

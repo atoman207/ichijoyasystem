@@ -2,13 +2,15 @@ import "server-only";
 import type { Database, StoreId, User } from "@/lib/db/types";
 import { canAccessStore, canViewPurchase } from "@/lib/auth/permissions";
 import { accountantFiles, isPayrollLedger } from "@/lib/accountant/files";
-import { apMonthlySheet, arLedgerSheet, arMonthlySheet, cashbookSheets, payPlanSheet, receiptKindsSheet, salesSummarySheet, transferSheet, uncollectedSheet, type SheetCtx } from "@/lib/accountant/sheets";
+import { apMonthlySheet, arLedgerSheet, arMonthlySheet, payMethodSheet, receiptKindsSheet, salesSummarySheet, uncollectedSheet, type SheetCtx } from "@/lib/accountant/sheets";
+import { cashbookSheets } from "@/lib/accountant/cash-sheet";
+import { materialMoveSheet } from "@/lib/accountant/material-sheet";
+import { payPlanSheet } from "@/lib/accountant/pay-plan-sheet";
 import { closeMarks, monthClose } from "@/lib/accountant/month-close";
 import { AR_BASIS } from "@/lib/ar-ledger";
-import { cashJournalAccountOf } from "@/lib/accounting";
 import { slipBalanceSheet, slipMonth, transferSlipSheet } from "@/lib/transfer-slips";
 import { readObject } from "@/lib/storage";
-import { makeZip, writeXlsx, type XSheet } from "@/lib/xlsx-write";
+import { makeZip, writeXlsx, type XBook, type XSheet } from "@/lib/xlsx-write";
 import { toDateKey } from "@/lib/format";
 
 /**
@@ -31,6 +33,10 @@ export const MONTH_DOCS = {
   transfers: "材料移動",
 } as const;
 export type MonthDoc = keyof typeof MONTH_DOCS;
+/** お客様の様式に合わせた資料のフォント (ほかは既定のフォント) */
+const FORM_FONT = "ＭＳ Ｐゴシック";
+const FORM_DOCS: MonthDoc[] = ["cashbook", "transfers", "pay_plan"];
+export const monthDocBook = (doc: MonthDoc): XBook => (FORM_DOCS.includes(doc) ? { font: FORM_FONT } : {});
 export const isMonthDoc = (v: string | null): v is MonthDoc => Boolean(v && Object.prototype.hasOwnProperty.call(MONTH_DOCS, v));
 
 export function sheetCtx(user: User, month: string, storeId?: StoreId): SheetCtx {
@@ -56,15 +62,15 @@ export function monthDocSheets(db: Database, c: SheetCtx, doc: MonthDoc): XSheet
     case "ap_all":
       return [apMonthlySheet(db, c, "payable"), { ...apMonthlySheet(db, c, "accrued"), name: `${c.month.replace("-", ".")}未払金一覧` }];
     case "pay_plan":
-      return [payPlanSheet(db, c)];
+      return [payPlanSheet(db, c), payMethodSheet(db, c)];
     case "cashbook":
-      return cashbookSheets(db, c, cashJournalAccountOf(db));
+      return cashbookSheets(db, c);
     case "transfer_slips": {
       const q = { ...slipMonth(c.month), ...(c.storeId ? { storeId: c.storeId } : {}) };
       return [transferSlipSheet(db, q), slipBalanceSheet(db, q)];
     }
     case "transfers":
-      return [transferSheet(db, c)];
+      return [materialMoveSheet(db, c)];
   }
 }
 
@@ -74,7 +80,7 @@ const BUNDLE: MonthDoc[] = ["ar_ledger", "ar_monthly", "uncollected", "sales_sum
 export async function buildBundle(db: Database, user: User, month: string): Promise<{ zip: Buffer; files: string[]; missing: string[] }> {
   const c = sheetCtx(user, month);
   const m = month.replace("-", ".");
-  const files: { name: string; data: Buffer }[] = BUNDLE.map((doc, i) => ({ name: `${String(i + 1).padStart(2, "0")}_${MONTH_DOCS[doc]}_${m}.xlsx`, data: writeXlsx(monthDocSheets(db, c, doc)) }));
+  const files: { name: string; data: Buffer }[] = BUNDLE.map((doc, i) => ({ name: `${String(i + 1).padStart(2, "0")}_${MONTH_DOCS[doc]}_${m}.xlsx`, data: writeXlsx(monthDocSheets(db, c, doc), monthDocBook(doc)) }));
   // 月末の確認の結果 (一致・要確認と、確認した人)
   const checks = monthClose(db, user, month, toDateKey(new Date()));
   const marks = closeMarks(db.settings, month);

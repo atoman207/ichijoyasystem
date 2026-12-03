@@ -47,7 +47,7 @@ export interface EpsonSettings {
  * 部門の既定: 出納帳の「店番」(合志 1・中央 2・玉名 3・西 4・本部 5。お客様の出納帳 2026.9 の店番の表) と同じ番号。
  * 会計ソフトの部門コードと違うときは、設定で直す
  */
-const DEFAULT_DEPARTMENT_CODES: Record<string, string> = { koshi: "1", chuo: "2", tamana: "3", nishi: "4", hq: "5" };
+export const DEFAULT_DEPARTMENT_CODES: Record<string, string> = { koshi: "1", chuo: "2", tamana: "3", nishi: "4", hq: "5" };
 
 const CODE_RE = /^[0-9A-Za-z]{1,10}$/;
 

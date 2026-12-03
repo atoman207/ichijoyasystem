@@ -5,16 +5,18 @@ import { ArMatchPicker } from "@/components/finance/ArMatchPicker";
 import { PayMatchPicker } from "@/components/finance/PayMatchPicker";
 import { arCandidates, unlinkedCashReceipts } from "@/lib/cash-ar-match";
 import { cancelPayment } from "@/lib/actions/payments";
-import { CashEntryFields, type CashAccountChoice } from "@/components/finance/CashEntryFields";
+import { CashEntryFields, type CashAccountChoice, type CashMarkChoice } from "@/components/finance/CashEntryFields";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canCorrectPayment, canEditCashEntry, canExportAccounting, canManageCashAccounts, canSeeAllStores, canViewCashbook } from "@/lib/auth/permissions";
+import { canCorrectPayment, canEditCashEntry, canEditCashMarks, canExportAccounting, canManageCashAccounts, canSeeAllStores, canViewCashbook } from "@/lib/auth/permissions";
 import { userName } from "@/lib/db/queries";
 import { fmtDate, fmtMonth, toDateKey, yen } from "@/lib/format";
-import { CASH_SOURCE_LABEL } from "@/lib/constants";
+import { CASH_IN_ACCOUNTS, CASH_OUT_ACCOUNTS, CASH_SOURCE_LABEL } from "@/lib/constants";
 import { accountChoices, cashAccountsOf, recentDescriptions, type CashAccountMaster, type CashDirection } from "@/lib/cash-accounts";
 import { cashBalance, cashMonth } from "@/lib/cashbook";
-import { createCashEntry, deleteCashEntry, reconcileCashEntry, updateCashEntry } from "@/lib/actions/cashbook";
+import { burdenDefaults, cashMarksOf, isMarkAccount, isMarkEntry, storeNumbers } from "@/lib/cash-marks";
+import { bankOfEntry } from "@/lib/cash-bank";
+import { createCashEntry, deleteCashEntry, reconcileCashEntry, updateCashEntry, updateCashMarks } from "@/lib/actions/cashbook";
 import type { CashEntry, StoreId } from "@/lib/db/types";
 import { Badge, Button, Card, CardHeader, EmptyRow, Field, Flash, Input, LinkButton, Note, PageHeader, Select, Stat, Table, Td, Th, Tr } from "@/components/ui";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
@@ -48,6 +50,18 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
   // 売掛金に反映されていない入金 (手で記帳した「売掛金回収」で、請求書の入金になっていない行。お客様のご要望 2026-12-02「■3」)
   const unlinked = unlinkedCashReceipts(db, storeId);
   const canBook = canViewCashbook(user, storeId);
+  // 店番・税率・インボイス (税理士に渡す現金出納帳の欄。2026-12-04)
+  const numbers = storeNumbers(db);
+  const marksOf = cashMarksOf(db);
+  const markStores = [...db.stores].filter((s) => !s.closedOn).sort((a, b) => (numbers.get(a.id) ?? 0) - (numbers.get(b.id) ?? 0)).map((s) => ({ id: s.id as string, label: `${numbers.get(s.id)} ${s.kind === "hq" ? "本部" : s.name}` }));
+  const markChoice = (accounts: CashAccountChoice[]): CashMarkChoice => {
+    const names = accounts.map((a) => a.name);
+    return { stores: markStores, accounts: names.filter(isMarkAccount), defaults: burdenDefaults(db.cashEntries, storeId, names) };
+  };
+  const outChoices = choicesOf("out");
+  // 銀行への預け入れ・引き出しの科目と、これまでに書いた口座の名前
+  const bankAccounts: string[] = [CASH_OUT_ACCOUNTS[0], CASH_IN_ACCOUNTS[2]];
+  const banks = [...new Set(db.cashEntries.filter((c) => c.source === "manual" && bankAccounts.includes(c.account)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((c) => bankOfEntry(c).bank).filter((x): x is string => Boolean(x)))].slice(0, 12);
 
   return (
     <div>
@@ -154,6 +168,7 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
                   <Td>
                     <div className={`text-sm ${beforeStart ? "text-ink-3" : "text-ink"}`}>{c.account}{c.counterparty ? <span className="text-xs text-ink-3"> · {c.counterparty}</span> : null}</div>
                     <div className="text-xs text-ink-3">{c.description}</div>
+                    {isMarkEntry(c) && <MarkTags marks={marksOf(c)} numbers={numbers} />}
                   </Td>
                   <Td align="right" className={beforeStart ? "text-ink-3" : "text-good-ink"}>{c.direction === "in" ? yen(c.amount) : ""}</Td>
                   <Td align="right" className={beforeStart ? "text-ink-3" : "text-critical-ink"}>{c.direction === "out" ? yen(c.amount) : ""}</Td>
@@ -174,6 +189,26 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
                         </form>
                       </details>
                     )}
+                    {isMarkEntry(c) && c.source !== "manual" && canEditCashMarks(user, c) && (() => {
+                      const m = marksOf(c);
+                      return (
+                        <details className="mt-1 text-[11px]">
+                          <summary className="cursor-pointer text-accent">店番・税率・インボイス</summary>
+                          <form action={updateCashMarks.bind(null, c.id)} className="mt-1 space-y-1">
+                            <NoEnterSubmit />
+                            <input type="hidden" name="returnTo" value={returnTo} />
+                            <input type="hidden" name="marksSent" value="1" />
+                            <select name="burdenStoreId" defaultValue={m.burden.length === 1 ? m.burden[0] : ""} className="field h-7 py-0.5 text-[11px]" aria-label="店番">
+                              <option value="">元の記録のとおり</option>
+                              {markStores.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+                            </select>
+                            <label className="flex items-center gap-1"><input type="checkbox" name="reducedTax" value="1" defaultChecked={m.reduced} />軽減税率 8%</label>
+                            <label className="flex items-center gap-1"><input type="checkbox" name="nonInvoice" value="1" defaultChecked={m.nonInvoice} />非インボイス</label>
+                            <button type="submit" className="rounded border border-accent/40 px-1.5 py-0.5 text-accent hover:bg-accent-soft">保存</button>
+                          </form>
+                        </details>
+                      );
+                    })()}
                     {canEditCashEntry(user, c) && (
                       <div className="mt-1 flex gap-2">
                         {(c.source === "manual" || c.source === "opening") && <Link href={`${returnTo}&edit=${c.id}`} className="text-[11px] text-accent hover:underline">修正</Link>}
@@ -213,7 +248,7 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
                   <form action={updateCashEntry.bind(null, editing.id)} className="space-y-2">
                     <NoEnterSubmit />
                     <input type="hidden" name="returnTo" value={returnTo} />
-                    <CashEntryFields direction={editing.direction} opening={editing.source === "opening"} editing values={editing} accounts={choicesOf(editing.direction, editing.account)} today={today} />
+                    <CashEntryFields direction={editing.direction} opening={editing.source === "opening"} editing values={editing} accounts={choicesOf(editing.direction, editing.account)} today={today} marks={markChoice(choicesOf(editing.direction, editing.account))} bankAccounts={bankAccounts} banks={banks} />
                     <Button type="submit" size="sm">修正する</Button>
                   </form>
                 </Card>
@@ -228,7 +263,7 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
               <input type="hidden" name="storeId" value={storeId} />
               <input type="hidden" name="direction" value="in" />
               <input type="hidden" name="returnTo" value={returnTo} />
-              <CashEntryFields direction="in" accounts={choicesOf("in")} today={today} placeholder="例: 本部から小口現金を補充" />
+              <CashEntryFields direction="in" accounts={choicesOf("in")} today={today} placeholder="例: 本部から小口現金を補充" bankAccounts={bankAccounts} banks={banks} />
               {/* 相手先・金額から未入金の請求書の候補 (売掛金の消込。お客様のご要望 2026-12-02「■3」) */}
               <ArMatchPicker storeId={storeId} />
               <Button type="submit" size="sm">入金を記帳</Button>
@@ -241,7 +276,7 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
               <input type="hidden" name="storeId" value={storeId} />
               <input type="hidden" name="direction" value="out" />
               <input type="hidden" name="returnTo" value={returnTo} />
-              <CashEntryFields direction="out" accounts={choicesOf("out")} today={today} placeholder="例: 売上金を銀行へ預け入れ" />
+              <CashEntryFields direction="out" accounts={outChoices} today={today} placeholder="例: 売上金を銀行へ預け入れ" marks={markChoice(outChoices)} bankAccounts={bankAccounts} banks={banks} />
               {/* 相手先・金額から未払いの仕入請求書の候補 (店舗の現金での支払。経理の第 1 段階) */}
               <PayMatchPicker storeId={storeId} />
               <Button type="submit" size="sm" variant="secondary">出金を記帳</Button>
@@ -268,6 +303,13 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
       </div>
     </div>
   );
+}
+
+/** 店番・税率・インボイスの札 (税理士に渡す現金出納帳の欄) */
+function MarkTags({ marks, numbers }: { marks: { burden: StoreId[]; reduced: boolean; nonInvoice: boolean }; numbers: Map<StoreId, number> }) {
+  const tags = [...(marks.burden.length ? [`店番 ${marks.burden.map((id) => numbers.get(id)).join("・")}`] : []), ...(marks.reduced ? ["8%"] : []), ...(marks.nonInvoice ? ["非インボイス"] : [])];
+  if (!tags.length) return null;
+  return <div className="mt-0.5 flex flex-wrap gap-1" data-testid="cash-mark-tags">{tags.map((t) => <span key={t} className="rounded bg-subtle px-1.5 py-0.5 text-[10px] text-ink-2">{t}</span>)}</div>;
 }
 
 /** 記帳の科目の選択肢と、科目ごとの摘要の候補 (マスター + この店舗で最近使った摘要) */

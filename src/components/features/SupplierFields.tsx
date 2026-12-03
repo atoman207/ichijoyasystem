@@ -1,5 +1,5 @@
 import type { Supplier } from "@/lib/db/types";
-import { BILL_CYCLE_LABEL, BILL_VIA_LABEL, BOOK_AS_LABEL, PURCHASE_PAY_METHOD_LABEL, SUPPLIER_KIND_LABEL } from "@/lib/constants";
+import { BILL_CYCLE_LABEL, BILL_VIA_LABEL, BOOK_AS_LABEL, PAY_PLAN_SECTION_LABEL, PURCHASE_PAY_METHOD_LABEL, SUPPLIER_KIND_LABEL } from "@/lib/constants";
 import { ACCOUNT_TYPE_LABEL } from "@/lib/payables/zengin";
 import { Field, Input, Select, Textarea } from "@/components/ui";
 
@@ -78,6 +78,13 @@ export function SupplierFields({ s }: { s?: Partial<Supplier> }) {
               {(Object.keys(BOOK_AS_LABEL) as (keyof typeof BOOK_AS_LABEL)[]).map((k) => <option key={k} value={k}>{BOOK_AS_LABEL[k]}</option>)}
             </Select>
           </Field>
+          <Field label="支払予定表の欄" hint="未設定は取扱品目・科目・支払方法から自動">
+            <Select name="planGroup" defaultValue={s?.payProfile?.planGroup ?? ""}>
+              <option value="">(自動)</option>
+              {(Object.keys(PAY_PLAN_SECTION_LABEL) as (keyof typeof PAY_PLAN_SECTION_LABEL)[]).map((k) => <option key={k} value={k}>{PAY_PLAN_SECTION_LABEL[k]}</option>)}
+            </Select>
+          </Field>
+          <Field label="欄の中の並び" hint="小さい順。空欄は名前の順"><Input name="planOrder" type="number" min={1} max={999} defaultValue={s?.payProfile?.planOrder} /></Field>
           <label className="col-span-2 flex items-center gap-2 self-end pb-2 text-sm text-ink"><input type="checkbox" name="nonInvoice" defaultChecked={s?.payProfile?.nonInvoice} className="h-4 w-4" /> 非インボイス (適格請求書発行事業者ではない)</label>
         </div>
       </fieldset>

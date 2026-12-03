@@ -3,11 +3,7 @@ import type { XCell, XSheet, XStyle } from "@/lib/xlsx-write";
 import { arMonthly, arMonthlyCsv } from "@/lib/ar-monthly";
 import { AR_LEDGER_HEADER, RECEIPT_KIND_LABEL, arLedger, arLedgerRows, receiptKinds, type ArBasis } from "@/lib/ar-ledger";
 import { arOpeningOf, openingLabel, openingWaiting } from "@/lib/ar-opening";
-import { cashMonth } from "@/lib/cashbook";
-import { BOOK_AS_LABEL, CASH_SOURCE_LABEL, PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
-import { categoryName } from "@/lib/mgmt/categories";
-import { transferSummary } from "@/lib/mgmt/transfers";
-import { monthlyMovement } from "@/lib/mgmt/stock";
+import { BOOK_AS_LABEL, PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
 import { AP_SCOPE_LABEL, apMonthly, type ApScope } from "@/lib/payables/ap-monthly";
 import { clearedOf, payPlan } from "@/lib/payables/schedule";
 import { UNCOLLECTED_LABEL } from "@/lib/payment-status";
@@ -138,10 +134,11 @@ export function apMonthlySheet(db: Database, c: SheetCtx, scope: ApScope): XShee
   };
 }
 
-export function payPlanSheet(db: Database, c: SheetCtx): XSheet {
+/** 支払方法別の一覧 (支払予定表の 2 枚目。口座振替・カード・定期の支払・店舗の現金も含む) */
+export function payMethodSheet(db: Database, c: SheetCtx): XSheet {
   const p = payPlan(db, c.month, { storeId: c.storeId, canView: c.canViewPurchase, inScope: c.inScope });
   const stores = new Map(db.stores.map((s) => [s.id, s.name]));
-  const rows: XCell[][] = [title(`${ym(c.month)} 支払予定表`), head(["支払方法", "仕入先", "非インボイス", "前月残", "請求額 (消込額)", "相殺", "調整 (加算)", "手数料", "負担", "振込・支払額", "口座から出る額", "支払済み"])];
+  const rows: XCell[][] = [title(`${ym(c.month)} 支払予定 (支払方法別)`), head(["支払方法", "仕入先", "非インボイス", "前月残", "請求額 (消込額)", "相殺", "調整 (加算)", "手数料", "負担", "振込・支払額", "口座から出る額", "支払済み"])];
   for (const g of p.groups) {
     const label = g.method === "unset" ? "未設定" : PURCHASE_PAY_METHOD_LABEL[g.method];
     for (const r of g.rows) rows.push(row([label, r.name, r.nonInvoice ? "☆" : "", r.opening, clearedOf(r), r.offset, r.add, r.fee, r.fee ? (r.feeBearer === "theirs" ? "先方" : "当方") : "", r.transfer, r.outflow, r.paid]));
@@ -156,52 +153,5 @@ export function payPlanSheet(db: Database, c: SheetCtx): XSheet {
     rows.push([], head(["店舗の現金の支払 (現金出納帳)", "店舗", "件数", "", "金額"]));
     for (const x of p.cash) rows.push(row(["", stores.get(x.storeId) ?? x.storeId, x.count, "", x.amount]));
   }
-  return { name: `${c.month.replace("-", ".")}支払予定表`, rows, widths: [16, 26, 10, 12, 14, 11, 11, 9, 7, 13, 13, 12], page: A4L };
-}
-
-/** 現金出納帳 (1 店舗 1 シート。前月からの繰越 → 行ごとの残高)。accountOf = 税理士に渡す勘定科目の列 (振替伝票と同じ科目) */
-export function cashbookSheets(db: Database, c: SheetCtx, accountOf?: (e: Database["cashEntries"][number]) => string | undefined): XSheet[] {
-  return db.stores
-    .filter((s) => c.inScope(s.id) && (!c.storeId || s.id === c.storeId))
-    .map((s): XSheet => {
-      const b = cashMonth(db.cashEntries, s.id, c.month);
-      return {
-        name: `現金出納帳 ${s.name}`,
-        rows: [
-          title(`${s.name} 現金出納帳 ${ym(c.month)}`),
-          head(["日付", "番号", "科目", ...(accountOf ? ["勘定科目"] : []), "相手先", "摘要", "入金", "出金", "残高", "記帳"]),
-          row([`${c.month}-01`, "", "前月からの繰越", ...(accountOf ? [""] : []), "", "", "", "", b.opening, ""]),
-          ...b.rows.filter((r) => !r.beforeStart).map(({ entry: e, balance }) => row([e.date, e.number, e.account, ...(accountOf ? [accountOf(e) ?? ""] : []), e.counterparty ?? "", e.description, e.direction === "in" ? e.amount : "", e.direction === "out" ? e.amount : "", balance, CASH_SOURCE_LABEL[e.source]])),
-          row(["", "", "合計", ...(accountOf ? [""] : []), "", "", b.totalIn, b.totalOut, b.closing, ""], T),
-        ],
-        widths: [12, 16, 20, ...(accountOf ? [16] : []), 22, 34, 12, 12, 13, 14],
-        page: A4L,
-      };
-    });
-}
-
-export function transferSheet(db: Database, c: SheetCtx): XSheet {
-  const stores = new Map(db.stores.map((s) => [s.id, s.name]));
-  const cats = [...new Set((db.materialTransfers ?? []).filter((t) => t.date.startsWith(c.month)).map((t) => t.itemCategory))];
-  const list = (db.materialTransfers ?? []).filter((t) => t.date.startsWith(c.month) && (c.inScope(t.fromStoreId) || c.inScope(t.toStoreId))).sort((a, b) => a.date.localeCompare(b.date));
-  const sum = transferSummary(db, c.month).filter((r) => c.inScope(r.storeId));
-  const moves = monthlyMovement(db, c.month).filter((r) => c.inScope(r.storeId));
-  const mats = new Map((db.materials ?? []).map((m) => [m.id, m.name]));
-  return {
-    name: "材料移動",
-    rows: [
-      title(`${ym(c.month)} 材料移動 (店舗間の原価の振替)`),
-      head(["日付", "番号", "渡した店舗", "受け取った店舗", "品目", "材料", "数量", "単価 (税抜)", "金額 (税抜)", "メモ"]),
-      ...list.map((t) => row([t.date, t.number, stores.get(t.fromStoreId) ?? t.fromStoreId, stores.get(t.toStoreId) ?? t.toStoreId, categoryName(db, t.itemCategory), t.name, t.qty, t.unitCost, t.reversalOf ? -t.amount : t.amount, t.note ?? ""])),
-      ...(list.length ? [] : [row(["この月の材料移動はありません", "", "", "", "", "", "", "", "", ""])]),
-      [],
-      head(["店舗ごとの集計", ...cats.flatMap((k) => [`${categoryName(db, k)} 受取`, `${categoryName(db, k)} 渡し`]), "差引 (材料費の増減)"]),
-      ...sum.map((r) => row([stores.get(r.storeId) ?? r.storeId, ...cats.flatMap((k) => [r.received[k] ?? 0, -(r.sent[k] ?? 0)]), r.net])),
-      [],
-      head(["在庫の移動 (本部の在庫など)", "材料", "受入", "移動の入り", "移動の出", "使用", "廃棄", "返品", "調整"]),
-      ...moves.map((r) => row([stores.get(r.storeId) ?? r.storeId, mats.get(r.materialId) ?? r.materialId, ...["receive", "in", "out", "use", "dispose", "return", "adjust"].map((k) => r.cols[k]?.amount ?? 0)])),
-    ],
-    widths: [22, 16, 14, 14, 14, 24, 10, 12, 13, 24],
-    page: A4L,
-  };
+  return { name: `${c.month.replace("-", ".")}支払方法別`, rows, widths: [16, 26, 10, 12, 14, 11, 11, 9, 7, 13, 13, 12], page: A4L };
 }

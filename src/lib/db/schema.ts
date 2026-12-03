@@ -948,6 +948,10 @@ export const TABLES: TableDef[] = [
       ["description", "text not null default ''"],
       ["source", "text not null default 'manual'"],
       ["sourceId", "text"],
+      // 現金出納帳の 店番 (経費を負担する店舗)・軽減税率 8%・非インボイス (2026-12-04)
+      ["burdenStoreId", "text"],
+      ["reducedTax", "boolean"],
+      ["nonInvoice", "boolean"],
       ["recordedBy", "text not null"],
       ["createdAt", `${ts} not null`],
       ["updatedAt", `${ts} not null`],

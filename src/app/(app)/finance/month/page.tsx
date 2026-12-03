@@ -17,6 +17,7 @@ import { fmtDate, fmtDateTime, fmtMonth, toDateKey, yen } from "@/lib/format";
 import type { StoreId } from "@/lib/db/types";
 import { AutoApplyForm } from "@/components/schedule/AutoApplyForm";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
+import { MaterialsTab } from "./tab-materials";
 import { Badge, Button, Card, CardHeader, EmptyRow, Field, Flash, Input, LinkButton, LinkTabs, Note, PageHeader, Pager, Select, Stat, Table, Td, Th, Tr, paginate } from "@/components/ui";
 
 /** 一式の書き出し・集計のため */
@@ -36,7 +37,7 @@ export default async function MonthPage({ searchParams }: { searchParams: Promis
   const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(sp.month ?? "") ? sp.month! : Number(today.slice(8)) <= 10 ? prevMonth : today.slice(0, 7);
   const store = all && db.stores.some((s) => s.id === sp.store) ? (sp.store as StoreId) : undefined;
   const inScope = (id: StoreId) => canAccessStore(user, id) && (!store || id === store);
-  const VIEWS = ["close", "ar", "sales", "receipts", ...(canExportAccounting(user) ? ["bundle"] : []), ...(manage ? ["opening"] : [])];
+  const VIEWS = ["close", "ar", "sales", "receipts", "materials", ...(canExportAccounting(user) ? ["bundle"] : []), ...(manage ? ["opening"] : [])];
   const view = VIEWS.includes(sp.view ?? "") ? sp.view! : "close";
   const qs = (extra: Record<string, string>) => new URLSearchParams({ month, ...(store ? { store } : {}), ...extra }).toString();
   const here = `/finance/month?${qs({ view })}`;
@@ -66,6 +67,7 @@ export default async function MonthPage({ searchParams }: { searchParams: Promis
           { href: `/finance/month?${qs({ view: "ar" })}`, label: "売掛一覧" },
           { href: `/finance/month?${qs({ view: "sales" })}`, label: "月別売上集計表" },
           { href: `/finance/month?${qs({ view: "receipts" })}`, label: "入金の種類ごと" },
+          { href: `/finance/month?${qs({ view: "materials" })}`, label: "材料移動" },
           ...(canExportAccounting(user) ? [{ href: `/finance/month?${qs({ view: "bundle" })}`, label: "税理士への一括出力" }] : []),
           ...(manage ? [{ href: `/finance/month?${qs({ view: "opening" })}`, label: "以前の売掛残高" }] : []),
         ]}
@@ -250,6 +252,8 @@ export default async function MonthPage({ searchParams }: { searchParams: Promis
           </div>
         );
       })()}
+
+      {view === "materials" && <MaterialsTab db={db} user={user} month={month} inScope={inScope} here={here} xlsx={dl("transfers")} csv={dl("transfers", { format: "csv" })} />}
 
       {view === "bundle" && canExportAccounting(user) && (() => {
         const files = accountantFiles(db.settings, month);

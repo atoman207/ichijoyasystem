@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
 import { addAudit, mutate, nowIso, syncDb } from "@/lib/db/store";
 import { canExportAccounting, canSeeAllStores, canViewPayables, canViewReceivables } from "@/lib/auth/permissions";
-import { MONTH_DOCS, buildBundle, isMonthDoc, monthDocSheets, sheetCtx } from "@/lib/accountant/bundle";
+import { MONTH_DOCS, buildBundle, isMonthDoc, monthDocBook, monthDocSheets, sheetCtx } from "@/lib/accountant/bundle";
 import { ACCOUNTANT_EXPORTS_ID, accountantExports } from "@/lib/accountant/files";
 import { recordSlipExport } from "@/lib/transfer-slips";
 import { toCsv } from "@/lib/csv";
@@ -54,7 +54,7 @@ export async function GET(req: Request) {
         type = `text/csv; charset=${sjis ? "shift_jis" : "utf-8"}`;
         ext = "csv";
       } else {
-        body = writeXlsx(sheets);
+        body = writeXlsx(sheets, monthDocBook(doc as keyof typeof MONTH_DOCS));
         type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
         ext = "xlsx";
       }

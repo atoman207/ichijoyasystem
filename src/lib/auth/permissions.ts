@@ -612,6 +612,11 @@ export function canViewSuppliers(user: User): boolean {
   return canManageFinance(user) || user.role === "store_manager";
 }
 
+/** 月次の資料「材料移動」のその他 (消耗品・販促品)・畳原価の入力: 本部スタッフ・管理者 (全店舗)、店長 (自店舗) */
+export function canEditMaterialSheet(user: User, storeId: StoreId): boolean {
+  return canManageFinance(user) || (user.role === "store_manager" && user.storeId === storeId);
+}
+
 /** 仕入先・協力業者の登録・変更: 本部スタッフ・管理者 */
 export function canEditSuppliers(user: User): boolean {
   return canManageFinance(user);
@@ -642,6 +647,11 @@ export function canEditCashEntry(user: User, c: Pick<CashEntry, "storeId" | "rec
   if (canManageFinance(user)) return true;
   if (c.source !== "manual" && c.source !== "opening") return false;
   return (c.recordedBy === user.id && canAccessStore(user, c.storeId)) || (user.role === "store_manager" && user.storeId === c.storeId);
+}
+
+/** 出金の行の 店番・税率・インボイスを直す (金額・科目は変えない): 記帳を修正できる人と、その店舗の店長 (自動で記帳した行も) */
+export function canEditCashMarks(user: User, c: Pick<CashEntry, "storeId" | "recordedBy" | "source">): boolean {
+  return canEditCashEntry(user, c) || (user.role === "store_manager" && user.storeId === c.storeId);
 }
 
 /** 現金出納帳の勘定科目・摘要のマスター (全店舗で共通) の登録・変更: 店長・本部スタッフ・管理者 (src/lib/cash-accounts.ts) */

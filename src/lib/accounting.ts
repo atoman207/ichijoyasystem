@@ -7,6 +7,7 @@ import { awaitsCompletion, invoiceOrderIds, isRecognizedSale, liveInvoicesOfOrde
 import { purchaseMethodOf } from "@/lib/ar-ap";
 import { bookAsOf, splitsOf } from "@/lib/payables/book";
 import { apportion } from "@/lib/mgmt/decimal";
+import { isMarkEntry, reducedTaxOf } from "@/lib/cash-marks";
 import { cashAccountsOf, isCustomAccount, type CashAccountMaster } from "@/lib/cash-accounts";
 
 /**
@@ -37,6 +38,8 @@ import { cashAccountsOf, isCustomAccount, type CashAccountMaster } from "@/lib/c
 export interface AccountingSettings {
   cash: string;
   bank: string;
+  /** 店舗どうし・本部との小口現金の受け渡し (釣り銭など。お客様の出納帳の勘定科目) */
+  pettyCash: string;
   receivable: string;
   cardReceivable: string;
   /** 前受金 (売上計上日より前の入金。売上計上日に売掛金へ充当) */
@@ -79,6 +82,7 @@ export const ACCOUNTING_SETTINGS_ID = "accounting";
 export const DEFAULT_ACCOUNTING: AccountingSettings = {
   cash: "現金",
   bank: "普通預金",
+  pettyCash: "小口現金",
   receivable: "売掛金",
   cardReceivable: "未収入金",
   advance: "前受金",
@@ -106,6 +110,7 @@ export const DEFAULT_ACCOUNTING: AccountingSettings = {
 export const ACCOUNTING_LABEL: Record<Exclude<keyof AccountingSettings, AccountingFlag>, string> = {
   cash: "現金",
   bank: "預金 (振込の入出金)",
+  pettyCash: "小口現金 (店舗どうしの釣り銭などの受け渡し)",
   receivable: "売掛金",
   cardReceivable: "カード・電子決済の未入金",
   advance: "前受金 (売上計上の前の入金)",
@@ -421,7 +426,11 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
     for (const c of db.cashEntries) {
       if (c.source !== "manual" || !storeOk(c.storeId) || !inRange(c.date, q)) continue;
       const [dr, cr, tax] = cashAccounts(c, s, cashMaster);
-      rows.push({ date: c.date, kind: "cash", ref: c.number, partner: c.counterparty, memo: `${c.number} ${c.account}${c.description ? ` ${c.description}` : ""}`, debit: side(dr, c.direction === "out" ? tax : s.taxNone, c.amount, c.storeId), credit: side(cr, c.direction === "in" ? tax : s.taxNone, c.amount, c.storeId) });
+      // 店番 (経費を負担する店舗) を選んだ出金は、借方の部門をその店舗にする。軽減税率 8% は消費税額で示す (経費・仕入と同じ)
+      const mark = isMarkEntry(c);
+      const burden = mark && c.burdenStoreId ? c.burdenStoreId : c.storeId;
+      const reduced = mark && c.reducedTax && tax === s.taxPurchase ? reducedTaxOf(c.amount) : undefined;
+      rows.push({ date: c.date, kind: "cash", ref: c.number, partner: c.counterparty, memo: `${c.number} ${c.account}${c.description ? ` ${c.description}` : ""}`, debit: side(dr, c.direction === "out" ? tax : s.taxNone, c.amount, burden, reduced), credit: side(cr, c.direction === "in" ? tax : s.taxNone, c.amount, c.storeId) });
     }
   }
   // 同じ日は 売上 → 入金 → … の順
@@ -440,11 +449,13 @@ function cashAccounts(c: CashEntry, s: AccountingSettings, master?: CashAccountM
   const outs = CASH_OUT_ACCOUNTS as readonly string[];
   if (c.direction === "in") {
     if (c.account === ins[0]) return [s.cash, s.receivable, s.taxNone]; // 売掛金回収
-    if (c.account === ins[1] || c.account === ins[2]) return [s.cash, s.bank, s.taxNone]; // 小口現金補充・銀行引出
+    if (c.account === ins[1]) return [s.cash, s.pettyCash, s.taxNone]; // 小口現金補充
+    if (c.account === ins[2]) return [s.cash, s.bank, s.taxNone]; // 銀行引出
     if (c.account === ins[3]) return [s.cash, s.miscIncome, s.taxSales]; // 雑収入
     return [s.cash, s.suspenseIn, s.taxNone];
   }
-  if (c.account === outs[0] || c.account === outs[1]) return [s.bank, s.cash, s.taxNone]; // 銀行預入・小口現金返却
+  if (c.account === outs[0]) return [s.bank, s.cash, s.taxNone]; // 銀行預入
+  if (c.account === outs[1]) return [s.pettyCash, s.cash, s.taxNone]; // 小口現金返却
   if (c.account === outs[2]) return [s.purchaseDefault, s.cash, s.taxPurchase]; // 仕入 (現金払い)
   if ((EXPENSE_ACCOUNTS as readonly string[]).includes(c.account)) return [c.account, s.cash, s.taxPurchase];
   return [s.suspenseOut, s.cash, s.taxNone];

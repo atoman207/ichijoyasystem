@@ -772,6 +772,9 @@ create table if not exists cash_entries (
   description text not null default '',
   source text not null default 'manual',
   source_id text,
+  burden_store_id text,
+  reduced_tax boolean,
+  non_invoice boolean,
   recorded_by text not null,
   created_at timestamptz not null,
   updated_at timestamptz not null
@@ -2434,6 +2437,9 @@ alter table cash_entries add column if not exists counterparty text;
 alter table cash_entries add column if not exists description text not null default '';
 alter table cash_entries add column if not exists source text not null default 'manual';
 alter table cash_entries add column if not exists source_id text;
+alter table cash_entries add column if not exists burden_store_id text;
+alter table cash_entries add column if not exists reduced_tax boolean;
+alter table cash_entries add column if not exists non_invoice boolean;
 alter table cash_entries add column if not exists recorded_by text not null;
 alter table cash_entries add column if not exists created_at timestamptz not null;
 alter table cash_entries add column if not exists updated_at timestamptz not null;
