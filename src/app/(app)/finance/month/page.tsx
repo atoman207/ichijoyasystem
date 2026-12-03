@@ -202,10 +202,12 @@ export default async function MonthPage({ searchParams }: { searchParams: Promis
             </Card>
             <Card>
               <CardHeader title="年度の表 (7 月〜翌 6 月・税別)" description="このシステムより前の月は、これまでの集計表の数字を下の欄から入れられます" />
-              <table className="w-full text-sm">
+              <div className="overflow-x-auto">
+              <table className="w-full min-w-[480px] text-sm">
                 <thead><tr className="bg-subtle text-xs text-ink-2"><th className="px-2 py-1.5 text-left">月</th><th className="px-2 py-1.5 text-right">合計</th><th className="px-2 py-1.5 text-right">畳</th><th className="px-2 py-1.5 text-right">襖</th><th className="px-2 py-1.5 text-right">その他</th><th className="px-2 py-1.5 text-left" /></tr></thead>
                 <tbody>{year.map((r) => <tr key={r.month} className="border-t border-line"><td className="px-2 py-1.5">{fmtMonth(r.month)}</td>{r.source === "none" ? <td colSpan={4} className="px-2 py-1.5 text-center text-xs text-ink-3">-</td> : [r.total, r.tatami, r.fusuma, r.other].map((v, i) => <td key={i} className="px-2 py-1.5 text-right tnum">{yen(v)}</td>)}<td className="px-2 py-1.5 text-[11px] text-ink-3">{r.source === "prior" ? "手入力" : ""}</td></tr>)}</tbody>
               </table>
+              </div>
               {manage && (
                 <form action={savePriorSummary} className="mt-3 flex flex-wrap items-end gap-2">
                   <NoEnterSubmit />

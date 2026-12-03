@@ -55,10 +55,12 @@ export function ApTab({ db, user, month, store, scope: raw }: { db: Database; us
         {[{ t: "科目ごと", list: a.byAccount.map((r) => ({ k: r.account, ...r })) }, { t: "店舗ごと", list: a.byStore.map((r) => ({ k: stores.get(r.storeId)?.name ?? r.storeId, ...r })) }].map((g) => (
           <Card key={g.t}>
             <CardHeader title={g.t} />
-            <table className="w-full text-sm">
+            <div className="overflow-x-auto">
+            <table className="w-full min-w-[440px] text-sm">
               <thead><tr className="bg-subtle text-xs text-ink-2"><th className="px-2 py-1 text-left" /><th className="px-2 py-1 text-right">前月残</th><th className="px-2 py-1 text-right">仕入</th><th className="px-2 py-1 text-right">支払</th><th className="px-2 py-1 text-right">当月残</th></tr></thead>
               <tbody>{g.list.map((r) => <tr key={r.k} className="border-t border-line"><td className="px-2 py-1">{r.k}</td>{[r.opening, r.purchases, r.payments, r.closing].map((v, i) => <td key={i} className="px-2 py-1 text-right tnum">{yen(v)}</td>)}</tr>)}</tbody>
             </table>
+            </div>
           </Card>
         ))}
       </div>

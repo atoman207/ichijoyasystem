@@ -225,7 +225,7 @@ export default async function InvoiceDetailPage({ params, searchParams }: { para
                   </Select>
                 </Field>
                 <Field label="手段">
-                  <Select name="channel" defaultValue={customer?.preferredChannel === "visit" ? "phone" : customer?.preferredChannel ?? "phone"}>
+                  <Select name="channel" defaultValue={status !== "overdue" && inv.sentVia && ["email", "line", "chatwork", "mail", "visit"].includes(inv.sentVia) ? inv.sentVia : customer?.preferredChannel === "visit" ? "phone" : customer?.preferredChannel ?? "phone"}>
                     {(["phone", "email", "line", "chatwork", "mail", "visit"] as const).map((c) => <option key={c} value={c}>{CHANNEL_LABEL[c]}</option>)}
                   </Select>
                 </Field>
