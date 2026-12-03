@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import fontkit from "@pdf-lib/fontkit";
 import type { Font as FontFace } from "@pdf-lib/fontkit";
-import { PDFDocument, degrees, rgb, type PDFFont, type PDFPage, type RGB } from "pdf-lib";
+import { PDFDocument, PrintScaling, degrees, rgb, type PDFFont, type PDFPage, type RGB } from "pdf-lib";
 import { LOGO_ACCENT_RGB, LOGO_PATHS, LOGO_VIEWBOX } from "./logo-paths";
 
 /**
@@ -375,6 +375,11 @@ export class Sheet {
     doc.setProducer("一畳屋 業務システム (pdf-lib)");
     doc.setLanguage("ja-JP");
     return new Sheet(doc, ts, { regular, bold });
+  }
+
+  /** 印刷の倍率の初期値を「実際のサイズ」にする (窓付き封筒に入れる帳票。「用紙に合わせる」の縮小で位置がずれないように) */
+  printActualSize(): void {
+    this.doc.catalog.getOrCreateViewerPreferences().setPrintScaling(PrintScaling.None);
   }
 
   get page(): PDFPage {

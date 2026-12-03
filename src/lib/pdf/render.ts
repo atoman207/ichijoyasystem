@@ -14,6 +14,7 @@ import {
   fmtYen,
   type Watermark,
 } from "./layout";
+import { honorificSize, layoutAddress, windowReach, windowSafe } from "./window-envelope";
 import type { InvoicePdfData, PdfBankAccount, PdfCompany, PdfLine, PurchaseOrderPdfData, QuotePdfData, ReceiptPdfData } from "./types";
 
 /**
@@ -21,6 +22,7 @@ import type { InvoicePdfData, PdfBankAccount, PdfCompany, PdfLine, PurchaseOrder
  * ------------------------------------------------------------
  * Route Handler (Node ランタイム) から呼ぶ。ブラウザは使わず pdf-lib で A4 縦に描く。
  * - 1 ページ目: 表題 (中央)・番号と日付 (右上)・宛名と金額 (左)・会社と押印の余白 (右)
+ *   請求書・納品書は窓付き封筒に合わせ、左上に宛名だけ・表題は右上 (windowFirstPage・window-envelope.ts)
  * - 明細表: 入りきらなければ次のページへ続け、見出し行を繰り返す (ページ上部に「(続き)」)
  * - 合計・税率別内訳・お振込先・施工内容・備考は明細のあと (入らなければ次のページ)
  * - 2 ページ以上のときは下中央に「1 / 2」。下書きの見積・無効の請求書は斜めの透かし
@@ -47,8 +49,7 @@ const amountText = (n: number): string => (n < 0 ? fmtYen(n) : `${fmtYen(n)}－`
 // ---------------------------------------------------------------- 1 ページ目の上部
 
 /** 表題 (字間を空けて中央・下に二重線)。tag は表題の右に小さく (訂正版・再発行) */
-function titleBlock(s: Sheet, title: string, baseline: number, size: number, tag?: string): void {
-  const cx = PAGE_W / 2;
+function titleBlock(s: Sheet, title: string, baseline: number, size: number, tag?: string, cx = PAGE_W / 2): void {
   const tracking = size * (Array.from(title).length <= 3 ? 0.8 : 0.5);
   const w = s.spacedText(title, cx, baseline, size, tracking);
   const half = w / 2 + 10;
@@ -252,7 +253,7 @@ interface FirstPageSpec {
   staffName?: string;
 }
 
-/** 見積書・請求書の 1 ページ目の上部。下端を返す */
+/** 見積書の 1 ページ目の上部。下端を返す */
 function firstPage(s: Sheet, h: FirstPageSpec): number {
   titleBlock(s, h.title, MARGIN + 30, 22, h.tag);
   metaBlock(s, h.meta, MARGIN, RIGHT, 150);
@@ -266,6 +267,66 @@ function firstPage(s: Sheet, h: FirstPageSpec): number {
   if (h.amountRows?.length) lt = amountRows(s, LEFT, lt, leftW, h.amountRows);
   const rightW = 205;
   const rt = companyBlock(s, RIGHT - rightW, top, rightW, h.company, { logoWidth: 150, seal: 40, staffName: h.staffName });
+  return Math.max(lt, rt);
+}
+
+const mm = (v: number): number => (v * 72) / 25.4;
+
+/**
+ * 窓付き封筒の窓に入る宛名 (お客様のご要望 2026-12-03)。郵便番号 → 住所 → お名前 + 敬称 の順に、
+ * 紙が封筒の中でどこに寄っても見えるところ (windowSafe) の上下中央に書く。長い住所・お名前は文字を小さくして収める
+ */
+function windowAddress(s: Sheet, name: string, honorific: string, address?: string, postalCode?: string): void {
+  const x = mm(windowSafe.left);
+  const top = mm(windowSafe.top);
+  const width = mm(windowSafe.right) - x;
+  const height = mm(windowSafe.bottom) - top;
+  const hon = s.ts.clean(honorific) || "様";
+  const addr = s.ts.clean(address);
+  const l = layoutAddress({ zip: addr ? postal(postalCode) : "", address: addr, name: s.ts.clean(name), honorific: hon }, { width, height }, {
+    width: (text, size, bold) => s.ts.width(text, size, bold ? "bold" : "regular"),
+    wrap: (text, size, w, bold) => s.ts.wrap(text, size, w, { weight: bold ? "bold" : "regular" }),
+  });
+  const p = l.preset;
+  let t = top + Math.max(0, (height - l.height) / 2);
+  if (l.zip) {
+    t += p.zip * 1.2;
+    s.text(l.zip, x, t - p.zip * 0.25, { size: p.zip });
+  }
+  for (const line of l.address) {
+    t += p.addressLine;
+    s.text(line, x, t - p.address * 0.3, { size: p.address, maxWidth: width });
+  }
+  if (l.zip || l.address.length) t += p.gap;
+  const names = l.name.length ? l.name : [""];
+  names.forEach((line, i) => {
+    t += p.nameLine;
+    const bl = t - p.name * 0.3;
+    const last = i === names.length - 1;
+    const honW = last ? s.ts.width(hon, honorificSize(p)) + p.name * 0.6 : 0;
+    const w = s.text(line, x, bl, { size: p.name, weight: "bold", maxWidth: width - honW });
+    if (last) s.text(hon, x + w + (w ? p.name * 0.6 : 0), bl, { size: honorificSize(p) });
+  });
+}
+
+/**
+ * 請求書・納品書の 1 ページ目の上部 (窓付き封筒に合わせた配置)。下端を返す
+ * - 左上 = 窓の宛名。窓から見えうるところ (windowReach) には宛名のほかを書かない
+ * - 右 = 表題・番号と日付・会社 / 左の窓の下 = 冒頭の文・件名・金額 (窓から金額が見えない)
+ */
+function windowFirstPage(s: Sheet, h: FirstPageSpec): number {
+  windowAddress(s, h.customerName, h.honorific, h.customerAddress, h.customerPostal);
+  const rightX = mm(windowReach.right) + 4;
+  const rightW = RIGHT - rightX;
+  titleBlock(s, h.title, MARGIN + 13, 22, h.tag, rightX + rightW / 2);
+  const mt = metaBlock(s, h.meta, MARGIN + 30, RIGHT, rightW);
+  const rt = companyBlock(s, rightX, mt + 6, rightW, h.company, { logoWidth: 150, seal: 40, staffName: h.staffName });
+  const leftW = rightX - 18 - LEFT;
+  let lt = mm(windowReach.bottom) + 13;
+  s.text(h.lead, LEFT, lt, { size: 9.5 });
+  lt = infoRows(s, LEFT, lt + 1, leftW, h.info);
+  lt = amountBox(s, LEFT, lt + 10, leftW, h.amountLabel, h.amount);
+  if (h.amountRows?.length) lt = amountRows(s, LEFT, lt, leftW, h.amountRows);
   return Math.max(lt, rt);
 }
 
@@ -572,6 +633,7 @@ export async function renderInvoicePdf(data: InvoicePdfData): Promise<Uint8Array
     subject: docTitle,
     author: data.company.name,
   });
+  s.printActualSize();
   s.onNewPage = () => continuationHeader(s, docTitle, `${numberLabel} ${data.number}`, `${data.customerName} ${data.honorific}`);
   s.addPage();
 
@@ -592,7 +654,7 @@ export async function renderInvoicePdf(data: InvoicePdfData): Promise<Uint8Array
   // 入金済み・差引ご請求額は載せない (お客様にまぎらわしいため。入金の状況はシステムの中で管理する。お客様のご要望 2026-11-25「①」)
 
   s.y =
-    firstPage(s, {
+    windowFirstPage(s, {
       title: docTitle,
       tag: data.corrected ? "訂正版" : undefined,
       meta,

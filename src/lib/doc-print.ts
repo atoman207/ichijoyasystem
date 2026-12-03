@@ -1,5 +1,5 @@
 import "server-only";
-import { PDFDocument } from "pdf-lib";
+import { PDFDocument, PrintScaling } from "pdf-lib";
 import type { Database, User } from "@/lib/db/types";
 import { mutate, newId } from "@/lib/db/store";
 import { canOutputDocument } from "@/lib/auth/permissions";
@@ -82,5 +82,7 @@ export async function mergePdfs(list: Uint8Array[]): Promise<Uint8Array> {
     const pages = await out.copyPages(src, src.getPageIndices());
     for (const p of pages) out.addPage(p);
   }
+  // 請求書は窓付き封筒の窓に宛名を合わせているので、印刷の倍率の初期値は「実際のサイズ」
+  out.catalog.getOrCreateViewerPreferences().setPrintScaling(PrintScaling.None);
   return out.save();
 }
