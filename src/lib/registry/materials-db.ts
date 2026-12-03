@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { KnowledgeVisibility, StoreId } from "@/lib/db/types";
-import type { RegistryAction } from "./classify";
+import { isCautionNote, isOldPath, type RegistryAction } from "./classify";
 
 /**
  * データ台帳の資料庫 (VPS のデータフォルダーの SQLite)
@@ -19,6 +19,9 @@ import type { RegistryAction } from "./classify";
  */
 
 const VERSION = "1";
+
+/** 文字のない資料 (スキャンの PDF・画像だけの表計算など) の節の名前。名前・場所・説明だけを持つ (AI が見つけて、どこにあるかを答えられるように) */
+export const PLACE_SECTION = "場所だけ";
 
 interface Statement {
   run(...params: unknown[]): { changes: number | bigint; lastInsertRowid: number | bigint };
@@ -527,15 +530,43 @@ export interface MaterialHit {
   chunk: MaterialChunk;
   doc: MaterialDoc;
   score: number;
+  /** 当たった言葉 (見出し・中身・置き場所) */
   matched: string[];
+  /** 見出し・中身に当たった言葉 (置き場所だけに当たったものを除く) */
+  inText: string[];
   snippet: string;
 }
+
+/** 比べるための文字 (全角の英数字・半角カナ・大文字小文字をそろえる) */
+const fold = (t: string) => t.normalize("NFKC").toLowerCase();
+
+// 半角カナ (濁点・半濁点つき) の対応。資料には「ＦＡＸ」「Ｒ８」「ｱﾝｹｰﾄ」のような書き方が多い
+const HALF_KANA = new Map<string, string>();
+for (let c = 0xff66; c <= 0xff9d; c++) {
+  const ch = String.fromCharCode(c);
+  HALF_KANA.set(ch.normalize("NFKC"), ch);
+  for (const mark of ["ﾞ", "ﾟ"]) {
+    const k = `${ch}${mark}`.normalize("NFKC");
+    if (k.length === 1) HALF_KANA.set(k, `${ch}${mark}`);
+  }
+}
+
+/** 言葉の書き方のゆれ (そのまま・全角の英数字・半角カナ) */
+export function termVariants(term: string): string[] {
+  const wide = (t: string) => t.replace(/[!-~]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0));
+  const out = new Set([term, wide(term), wide(term.toUpperCase())]);
+  if (/[ァ-ヴ]/.test(term)) out.add([...term].map((c) => (c === "ー" ? "ｰ" : (HALF_KANA.get(c) ?? c))).join(""));
+  return [...out];
+}
+
+/** 置き場所の文字 (フォルダーの番号・拡張子を除く) */
+const placeText = (d: Pick<MaterialDoc, "folder" | "path">) => fold(`${d.folder.replace(/^\d+_/, "")}/${d.path}`.replace(/\.[^./]+$/, ""));
 
 function snippetAround(body: string, terms: string[], size = 300): string {
   const flat = body.replace(/\s*\n\s*/g, " / ");
   const low = flat.toLowerCase();
   let at = -1;
-  for (const t of terms) {
+  for (const t of terms.flatMap((x) => termVariants(x).map((v) => v.toLowerCase()))) {
     const i = low.indexOf(t);
     if (i >= 0 && (at < 0 || i < at)) at = i;
   }
@@ -545,8 +576,9 @@ function snippetAround(body: string, terms: string[], size = 300): string {
 }
 
 /**
- * 資料の全文検索。3 文字以上の言葉は全文索引、2 文字以下は部分一致で候補を取り、
- * 当たった言葉の数・見出しに当たったか・社内資料に登録した節か で並べる
+ * 資料の全文検索。3 文字以上の言葉は全文索引、2 文字以下は部分一致で候補を取り (全角・半角の書き方のゆれも探す)、
+ * 当たった言葉の数・見出しに当たったか・置き場所 (フォルダー・ファイルの名前) に当たったか・社内資料に登録した節か で並べる。
+ * 以前の版 (「_旧」「過去」など) と文字のない資料は後ろに回す
  */
 export function searchMaterials(
   db: MaterialsSqlite,
@@ -590,40 +622,65 @@ export function searchMaterials(
     }
   };
   if (long.length) {
-    const match = long.map((t) => `"${t.replace(/"/g, '""')}"`).join(" OR ");
+    const match = [...new Set(long.flatMap(termVariants))].filter((t) => [...t].length >= 3).map((t) => `"${t.replace(/"/g, '""')}"`).join(" OR ");
     take(db.prepare(`select c.rowid rid, c.* from chunks_fts f join chunks c on c.rowid = f.rowid join docs d on d.id = c.doc_id where chunks_fts match ? and ${where} order by bm25(chunks_fts, 4.0, 1.0) limit 300`).all(match, ...fargs));
   }
   for (const t of short) {
-    const like = `%${escapeLike(t)}%`;
-    take(db.prepare(`select c.rowid rid, c.* from chunks c join docs d on d.id = c.doc_id where (c.head like ? escape '\\' or c.body like ? escape '\\') and ${where} order by (c.head like ? escape '\\') desc limit 200`).all(like, like, ...fargs, like));
+    const likes = termVariants(t).map((v) => `%${escapeLike(v)}%`);
+    const head = likes.map(() => "c.head like ? escape '\\'").join(" or ");
+    const body = likes.map(() => "c.body like ? escape '\\'").join(" or ");
+    take(db.prepare(`select c.rowid rid, c.* from chunks c join docs d on d.id = c.doc_id where (${head} or ${body}) and ${where} order by (${head}) desc limit 200`).all(...likes, ...likes, ...fargs, ...likes));
+  }
+  // 置き場所 (フォルダー・ファイルの名前) に当たる資料は、最初の節を候補に入れる (中身に言葉がなくても見つかるように)
+  {
+    const groups = terms.map((t) => termVariants(t).map((v) => `%${escapeLike(v)}%`));
+    const hit = groups.map((g) => `(${g.map(() => "(d.folder || '/' || d.path) like ? escape '\\'").join(" or ")})`);
+    const args = groups.flat();
+    take(db.prepare(`select c.rowid rid, c.* from docs d join chunks c on c.doc_id = d.id and c.seq = 0 where (${hit.join(" or ")}) and ${where} order by (${hit.join(" + ")}) desc, d.record_date desc, d.mtime desc limit 100`).all(...args, ...fargs, ...args));
   }
   const docCache = new Map<string, MaterialDoc | undefined>();
+  const placeCache = new Map<string, { text: string; old: boolean }>();
+  const wantsOld = terms.some((t) => /旧|過去|以前|古い/.test(t));
   const hits: MaterialHit[] = [];
   for (const r of rows) {
     const chunk = rowToChunk(r);
-    const headL = chunk.head.toLowerCase();
-    const bodyL = chunk.body.toLowerCase();
+    if (!docCache.has(chunk.docId)) docCache.set(chunk.docId, getDoc(db, chunk.docId));
+    const doc = docCache.get(chunk.docId);
+    if (!doc) continue;
+    if (!placeCache.has(doc.id)) placeCache.set(doc.id, { text: placeText(doc), old: isOldPath(`${doc.folder}/${doc.path}`) });
+    const place = placeCache.get(doc.id)!;
+    const headL = fold(chunk.head);
+    const bodyL = fold(chunk.body);
+    const onlyPlace = chunk.section === PLACE_SECTION;
     let score = 0;
+    let placed = 0;
     const matched: string[] = [];
+    const inText: string[] = [];
     for (const t of terms) {
       const inHead = headL.includes(t);
       let n = 0;
       for (let i = bodyL.indexOf(t); i >= 0 && n < 6; i = bodyL.indexOf(t, i + t.length)) n++;
-      if (!inHead && !n) continue;
+      const inPlace = place.text.includes(t);
+      if (!inHead && !n && !inPlace) continue;
       matched.push(t);
+      if (inHead || n) inText.push(t);
       const w = Math.min(4, [...t].length);
-      score += w * ((inHead ? 3 : 0) + Math.log2(1 + n));
+      if (inPlace) placed += w;
+      score += w * ((inHead ? 3 : 0) + (inPlace ? 0.5 : 0) + Math.log2(1 + n));
     }
     if (!matched.length) continue;
+    // 探した言葉がすべてフォルダー・ファイルの名前にある資料 (「名刺」「求人 原稿」) は、その資料を探しているとみなして上げる
+    if (terms.every((t) => place.text.includes(t))) score += placed * 2;
     // 言葉が多く当たるほど上 (1 つしか当たらないものは下げる)
     score *= matched.length / terms.length + 0.25;
     if (chunk.knowledge) score *= 1.2;
-    if (!docCache.has(chunk.docId)) docCache.set(chunk.docId, getDoc(db, chunk.docId));
-    const doc = docCache.get(chunk.docId);
-    if (!doc) continue;
-    hits.push({ chunk, doc, score, matched, snippet: snippetAround(chunk.body, matched) });
+    if (place.old && !wantsOld) score *= 0.6;
+    // 今の決まりと違うことのある資料 (【注意】。システムの納品物など) は、その資料の名前を言われたときのほかは後ろに
+    if (!placed && isCautionNote(doc.override?.note ?? doc.note)) score *= 0.6;
+    if (onlyPlace) score *= 0.8;
+    hits.push({ chunk, doc, score, matched, inText, snippet: snippetAround(chunk.body, matched) });
   }
-  hits.sort((a, b) => b.score - a.score);
+  hits.sort((a, b) => b.score - a.score || (b.doc.recordDate ?? "").localeCompare(a.doc.recordDate ?? ""));
   // 同じ資料の節ばかりにならないように、1 つの資料から最大 3 節
   const per = new Map<string, number>();
   const out: MaterialHit[] = [];
@@ -635,6 +692,32 @@ export function searchMaterials(
     if (out.length >= (opts.limit ?? 8)) break;
   }
   return out;
+}
+
+/**
+ * 資料のファイルを名前・置き場所・説明で探す (写真・動画・スキャンも)。言葉はすべて当たるもの。取り込まない資料 (個人の情報) は出さない
+ */
+export function findDocs(db: MaterialsSqlite, query: string, opts: { visibilities: KnowledgeVisibility[]; storeId?: StoreId; limit?: number }): { rows: MaterialDoc[]; total: number } {
+  const terms = searchTerms(query);
+  if (!terms.length) return { rows: [], total: 0 };
+  const where = ["coalesce(o_action, action) != 'exclude'", `coalesce(o_visibility, visibility) in (${opts.visibilities.map(() => "?").join(",") || "''"})`];
+  const args: unknown[] = [...opts.visibilities];
+  if (opts.storeId) {
+    where.push("(store_id = ? or store_id is null)");
+    args.push(opts.storeId);
+  }
+  for (const t of terms) {
+    const likes = termVariants(t).map((v) => `%${escapeLike(v)}%`);
+    where.push(`(${likes.map(() => "(coalesce(folder, '') || '/' || path || ' ' || coalesce(category, '')) like ? escape '\\'").join(" or ")})`);
+    args.push(...likes);
+  }
+  const w = where.join(" and ");
+  const total = Number(db.prepare(`select count(*) n from docs where ${w}`).get(...args)?.n ?? 0);
+  const rows = db
+    .prepare(`select * from docs where ${w} order by (duplicate_of is not null), (kind in ('image', 'media')), folder, path limit ${Math.max(1, Math.min(100, opts.limit ?? 30))}`)
+    .all(...args)
+    .map(rowToDoc);
+  return { rows, total };
 }
 
 /** 見られる人の範囲 (permissions.ts の canViewKnowledge と同じ) */

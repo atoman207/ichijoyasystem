@@ -10,7 +10,7 @@
  *   ③ システムの受注 (売上日の月の合計): 既定は本番の控え (/srv/ichijoya/data/cache/db-production.ndjson.gz)、--json=<ファイル> で JSON のデータ
  *   --after: ③ に「二重計上をまとめたあと」(src/lib/sales-reconcile.ts。メモリの中だけで計算) の列を足す
  * あわせて、伝票がすべてシステムにあるか・伝票から作った受注の金額が伝票と一致するか・台帳の受注と伝票の金額の差を数える。
- * 出力の CSV (お客様の売上の数字) はコミットしない場所 (other/ など) に置く
+ * 出力の CSV (お客様の売上の数字) はコミットしない場所 (source/_internal/docs/ など) に置く
  */
 import fs from "node:fs";
 import path from "node:path";

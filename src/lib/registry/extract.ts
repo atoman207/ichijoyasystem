@@ -240,7 +240,7 @@ export function kindOfExt(ext: string): ExtractKind {
   if (["docx", "doc", "rtf", "odt"].includes(e)) return "document";
   if (["pptx", "ppt"].includes(e)) return "slides";
   if (e === "pdf") return "pdf";
-  if (["txt", "md", "json", "html", "htm"].includes(e)) return "text";
+  if (["txt", "md", "json", "html", "htm", "url"].includes(e)) return "text";
   if (["zip"].includes(e)) return "archive";
   if (["jpg", "jpeg", "png", "gif", "heic", "heif", "webp", "tif", "tiff", "bmp", "jfif", "ai", "psd"].includes(e)) return "image";
   if (["mp4", "mov", "mp3", "wav", "m4a", "avi", "prproj", "aly"].includes(e)) return "media";

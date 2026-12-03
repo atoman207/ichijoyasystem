@@ -1,7 +1,7 @@
 import type { KnowledgeVisibility } from "@/lib/db/types";
 import type { Section } from "./extract";
 import { classificationKey, dateFromName, maxVisibility, piiSignals, piiVisibility, redactSecrets, sheetPolicy, type Classification } from "./classify";
-import type { MaterialChunk, MaterialDoc } from "./materials-db";
+import { PLACE_SECTION, type MaterialChunk, type MaterialDoc } from "./materials-db";
 
 /**
  * データ台帳: 読み取った節と分類から、資料庫の 1 件 (docs) と検索の単位 (chunks) を作る (処理の段階)
@@ -13,7 +13,7 @@ export const CHUNK_CHARS = 3500;
 /** 1 つの資料で資料庫に入れる文字の上限 (大きな表の写し・様式の部品で資料庫がふくらまないように) */
 export const DOC_MAX_CHARS = 250_000;
 /** 分類の規則を変えたら上げる (読み直しの判定に使う) */
-export const RULES_VERSION = "2026-11-21.1";
+export const RULES_VERSION = "2026-12-03.1";
 
 export interface BuildInput {
   id: string;
@@ -83,6 +83,9 @@ export function splitByDateHeadings(section: Section): (Section & { recordDate?:
   return result;
 }
 
+/** 文字のない資料の節を作る種類 (写真・動画は数が多いので作らない。データ台帳の資料の一覧・AI の道具の files で名前から探す) */
+const PLACE_KINDS = new Set(["pdf", "spreadsheet", "document", "slides", "archive", "text"]);
+
 const compact = (t: string) => t.replace(/\s*\n\s*/g, " / ").slice(0, 240);
 
 export function buildDoc(input: BuildInput, cls: Classification, now = new Date().toISOString()): { doc: Omit<MaterialDoc, "override" | "knowledgeIds">; chunks: Omit<MaterialChunk, "docId">[] } {
@@ -112,6 +115,25 @@ export function buildDoc(input: BuildInput, cls: Classification, now = new Date(
     recordDate: cls.recordDate,
     scannedAt: now,
   };
+  // 文字のない資料: 名前・場所・説明だけの節 (中身は開いて確かめる)
+  const placeChunk = (): Omit<MaterialChunk, "docId">[] =>
+    PLACE_KINDS.has(input.kind)
+      ? [
+          {
+            id: `${input.id}:0`,
+            seq: 0,
+            section: PLACE_SECTION,
+            part: 1,
+            parts: 1,
+            visibility: cls.visibility,
+            category: cls.category,
+            knowledge: false,
+            recordDate: cls.recordDate,
+            head: input.name.replace(/\.[^.]+$/, ""),
+            body: [`${input.folder ? `${input.folder}/` : ""}${input.path}`, cls.note].filter(Boolean).join("\n"),
+          },
+        ]
+      : [];
   const sheetNames = (input.sections ?? []).map((s) => ({ name: s.title, kept: false, rows: input.sheetRows?.[s.title] }));
 
   if (cls.action === "exclude") {
@@ -124,7 +146,7 @@ export function buildDoc(input: BuildInput, cls: Classification, now = new Date(
     };
   }
   if (input.sections === null || cls.action === "ledger") {
-    return { doc: { ...base, status: input.error ? "error" : "empty", error: input.error, chars: 0, sections: 0, sheetNames, summary: undefined }, chunks: [] };
+    return { doc: { ...base, status: input.error ? "error" : "empty", error: input.error, chars: 0, sections: 0, sheetNames, summary: undefined }, chunks: placeChunk() };
   }
 
   const chunks: Omit<MaterialChunk, "docId">[] = [];
@@ -185,11 +207,14 @@ export function buildDoc(input: BuildInput, cls: Classification, now = new Date(
       });
     }
   }
+  if (!chunks.length) {
+    return { doc: { ...base, status: input.error ? "error" : "empty", error: input.error, chars: 0, sections: input.sections?.length ?? 0, sheetNames, summary: undefined }, chunks: placeChunk() };
+  }
   const first = chunks.find((c) => c.section !== "取込済みの内容") ?? chunks[0];
   return {
     doc: {
       ...base,
-      status: chunks.length ? "ok" : input.error ? "error" : "empty",
+      status: "ok",
       error: input.error,
       chars: total,
       sections: input.sections?.length ?? 0,

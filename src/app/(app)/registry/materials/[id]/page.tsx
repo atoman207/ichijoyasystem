@@ -7,7 +7,7 @@ import { canManageRegistry, canViewKnowledge, canViewRegistry, knowledgeVisibili
 import { KNOWLEDGE_VISIBILITY_LABEL } from "@/lib/knowledge";
 import { fmtDate, fmtDateTime } from "@/lib/format";
 import { ACTION_LABEL, REGISTRY_CATEGORIES } from "@/lib/registry/classify";
-import { effAction, effCategory, effVisibility, getChunks, getDoc, openMaterials } from "@/lib/registry/materials-db";
+import { effAction, effCategory, effVisibility, getChunks, getDoc, openMaterials, PLACE_SECTION } from "@/lib/registry/materials-db";
 import { materialIdOf } from "@/lib/registry/promote";
 import { deleteMaterial, updateMaterial } from "@/lib/actions/registry";
 import { Badge, Button, Card, CardHeader, Dl, Field, Flash, Note, PageHeader, Select, Textarea } from "@/components/ui";
@@ -44,7 +44,7 @@ export default async function MaterialPage({ params, searchParams }: { params: P
   const db = getDb();
   const manage = canManageRegistry(user);
   const vis = knowledgeVisibilities(user);
-  const chunks = getChunks(mdb, id);
+  const chunks = getChunks(mdb, id).filter((c) => c.section !== PLACE_SECTION);
   const act = effAction(doc);
   const docVis = effVisibility(doc);
   const sourceFile = db.sourceFiles.find((f) => f.id === id);

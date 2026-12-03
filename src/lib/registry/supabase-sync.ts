@@ -5,8 +5,8 @@ import type { KnowledgeVisibility } from "@/lib/db/types";
 import { snake } from "@/lib/db/schema";
 import { FOLDER_LABEL, SOURCE_FOLDERS, storeFromPath } from "./classify";
 import { kindOfExt } from "./extract";
-import { allDocs, effAction, effCategory, effVisibility, getChunks, type MaterialDoc, type MaterialsSqlite } from "./materials-db";
-import { INDEX_DIRNAME, isSystemPath, listSourceFiles } from "./source";
+import { allDocs, effAction, effCategory, effVisibility, getChunks, PLACE_SECTION, type MaterialDoc, type MaterialsSqlite } from "./materials-db";
+import { INDEX_DIRNAME, isInternalPath, isSystemPath, listSourceFiles } from "./source";
 
 /**
  * クライアント資料 (source/) を Supabase にだけ置く表 (schema.ts の SUPABASE_ONLY_TABLES) の行にする
@@ -117,6 +117,8 @@ function walkAll(dir: string): { dirs: string[]; files: { abs: string; rel: stri
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
       const p = path.join(d, e.name);
       const rel = toPosix(path.relative(dir, p));
+      // 開発担当の作業の資料 (_internal/) は、場所・ファイルの名前も登録しない
+      if (isInternalPath(rel)) continue;
       if (e.isDirectory()) {
         dirs.push(rel);
         walk(p);
@@ -153,7 +155,8 @@ export function buildSourceRows(
     const size = fs.statSync(file.abs).size;
     if (doc.bytes !== undefined && doc.bytes !== size) problems.push(`読み取りの後に変わった: ${rel} (${doc.bytes} → ${size} バイト)`);
     const excluded = effAction(doc) === "exclude";
-    const chunks = excluded ? [] : getChunks(mdb, doc.id);
+    // 文字のない資料の節 (名前・場所だけ) は中身ではないので登録しない (場所は source_items の行にある)
+    const chunks = excluded ? [] : getChunks(mdb, doc.id).filter((c) => c.section !== PLACE_SECTION);
     const docTexts: SourceTextRow[] = chunks.map((c) => ({
       id: c.id,
       itemId: doc.id,

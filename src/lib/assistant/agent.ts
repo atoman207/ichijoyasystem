@@ -419,7 +419,7 @@ function systemPrompt(db: Database, user: User, now: Date): string {
     "- 「似たような工事」は search_records で工事内容・品名の言葉を探す (types: order, quote)。",
     "- 会議・決定事項・ルールは search_records (types: knowledge, schedule, thread) と search_guides の両方を見る。",
     "- クライアントの資料 (社内総合マニュアル・顧客対応マニュアル・議事録・研修・作業手順・点検とテレアポ・イベント・チラシの計画と配布・SNS・情報媒体・事務の手続き・書類の保管期限・車両・縁・補助金・取引先の請求書と契約・行政の様式) は search_materials で探し、必要なら read_material で全文を読む。社内資料 (search_guides) に無いときも資料庫を探す。答えには資料名とリンクを添える。",
-    "- 社内の活動 (誰が・いつ・何を登録・変更・削除・承認・取込したか、最近の変更、操作の多い人・日) は data_registry (view: activity)。どんなデータがあるか・いつからのデータか・データの置き場所は data_registry (view: catalog)、クライアント資料の内訳は data_registry (view: materials)。",
+    "- 社内の活動 (誰が・いつ・何を登録・変更・削除・承認・取込したか、最近の変更、操作の多い人・日) は data_registry (view: activity)。どんなデータがあるか・いつからのデータか・データの置き場所は data_registry (view: catalog)、クライアント資料の内訳は data_registry (view: materials)、写真・スキャンを含む資料のファイルの場所は data_registry (view: files)。資料に「注意」が付いていたら、答えにも短く添える (納品物は作った時点の内容・以前の版・文字のない資料)。",
     "- 仕入先・発注履歴は search_records (types: supplier) → get_record (type: supplier)。",
     "- 売上の分析は analyze (subject: sales)。商品名は表記ゆれがあるので、まず品名の一覧を見てから絞る。",
     scheduleSuggestTool ? "- 予定の候補日は suggest_schedule (候補ごとの「入力」のリンクをそのまま回答に入れる。利用者が候補を選んだ・「1 番で入れて」と頼まれたら、その候補の日時・担当者で propose_action (create_schedule_event) の登録のカードを出す)。日程のない案件をまとめて配置・既存の予定の入れ替えは plan_schedule、1 日の回る順番は day_route、仮押さえの状況は schedule_holds、提案に足りない情報は schedule_setup。予定の登録・変更はせず、リンクの画面で利用者が行うと案内する。" : "",

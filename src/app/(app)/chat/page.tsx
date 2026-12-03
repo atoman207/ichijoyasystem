@@ -16,7 +16,7 @@ export const metadata: Metadata = { title: "チャット" };
 export const dynamic = "force-dynamic";
 
 /**
- * チャット (チャンネル・DM・要対応)。お客様のご要望 2026-11-25 (other/docs/16〜18)
+ * チャット (チャンネル・DM・要対応)。お客様のご要望 2026-11-25 (source/_internal/docs/16〜18)
  * ?c=<チャンネル> &t=<スレッド> &m=<メッセージ> / ?view=inbox | important | files&c= | search&q=
  */
 export default async function ChatPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {

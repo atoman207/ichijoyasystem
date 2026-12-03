@@ -119,6 +119,21 @@ section("分類: 規則・個人情報の除外・全店の数字は本部以上
     ok(E.isGarbledText("012\u00034 \u000356789 | 78\u00034 \u00039 | 78 | \u000e\u000f\u000e\u0010\u0011\u0012\u000f\u0013\u000f\u0014\u0015\u0003\u0012\u0016\u0017\n".repeat(4)), "文字の情報が壊れた PDF (制御文字だらけ) は読めないものにする");
     ok(!E.isGarbledText("普通預金お取引明細表\n２０２６年９月１日から２０２６年９月３０日まで\n株式会社 一畳屋 様\n商工組合中央金庫\n\f次のページ 2026-09-07 返済 162,289"), "ふつうの PDF の文字 (改ページを含む) は読む");
   }
+  {
+    // 2026-12-03: other/ から移した資料 (契約・納品物・約款・月別売上合計) と、分野のフォルダーに混ざった個人の書類
+    const S17 = "17_システム関係（契約・納品物）";
+    eq(f(`${S17}/契約/追加開発業務委託契約書.pdf`, "pdf"), ["system-contract", "materials", "システム関係", "admin"], "システムの契約書は管理者だけ");
+    eq(f(`${S17}/納品物/第1段階（要件定義・設計）/01_要件定義書.pdf`, "pdf"), ["system-deliverable", "ledger", "システム関係", "admin"], "納品物は管理者だけ・作った時点の内容なので名前と場所だけ");
+    ok(C.isCautionNote(c(`${S17}/操作説明/店長研修資料.pdf`, "pdf").note) && !C.isCautionNote(c(`${S17}/契約/契約書.pdf`, "pdf").note), "納品物・操作説明には注意 (作った時点の内容) が付く");
+    eq([`${S17}/納品物/第2段階/Phase2完了報告書.pdf`, `${S17}/操作説明/店長研修資料.pdf`, `${S17}/納品物/第1段階（要件定義・設計）/04_権限設定一覧.csv`].map((x) => c(x, "pdf").action), ["ledger", "ledger", "ledger"], "報告書・操作説明・一覧の表も中身を AI に使わせない");
+    eq(f("09_事務手続き・書式/工事請負契約/工事請負契約_約款（第1条〜第32条）_2026-12-03.pdf", "pdf"), ["construction-contract", "materials", "事務手続き・書式", "hq"], "工事請負契約の約款");
+    eq(f("10_補助金・助成金/x/2_23工事請負契約書.docx", "document")[0], "subsidy", "補助金の様式の契約書は補助金のまま");
+    eq(f("03_売上・実績/販売管理ソフトの集計/販売管理ソフト_月別売上合計.CSV", "text").slice(0, 2), ["sales-monthly-total", "materials"], "月別売上合計は資料庫 (売上明細の CSV とは別)");
+    for (const n of ["10_補助金・助成金/モノ補助/○○（承継者）住民票.pdf", "10_補助金・助成金/モノ補助/労働者名簿.docx", "10_補助金・助成金/補助金関連/雇用調整助成金/作業員名簿.xls", "10_補助金・助成金/キャリア　申請/賃金助成内訳.xls", "10_補助金・助成金/モノ補助/もの補助/一畳屋賃金計画.xlsx"]) eq(c(n, "document").action, "exclude", `個人の書類は取り込まない: ${n.split("/").pop()}`);
+    ok(c("08_経営・計画/経営審査関係/住民税確認開始誓約書.docx", "document").action !== "exclude", "住民税の誓約書 (会社の書類) は住民票と区別する");
+    ok(C.isOldPath("11_取引先・仕入先/発注書・発注管理/_旧/管理票_2026-11以前.xlsx") && C.isOldPath("04_予定表・作業日報/予定表/過去/2024.2.xlsx") && C.isOldPath("10_補助金・助成金/旧書類/a.doc") && !C.isOldPath("12_商品・価格/新しい資料.xlsx") && !C.isOldPath("05_販促・広告/折込・ポスティング/復旧のお知らせ.pdf"), "以前の版の場所・名前の判定");
+    eq(E.kindOfExt("url"), "text", "リンクのファイル (.url) は文字として読む");
+  }
   const readme = fs.existsSync(path.join(root, "source/README.md")) ? fs.readFileSync(path.join(root, "source/README.md"), "utf8") : "";
   ok(readme && C.SOURCE_FOLDERS.every((x) => readme.includes(`\`${x.folder}/\``)), "source/README.md (コミットする説明) にすべての分野のフォルダー");
   const blank = C.piiSignals("生年月日\n年　月　日\n口座番号");
@@ -160,6 +175,15 @@ section("処理: 節・会議ごとの分割・取込済みは要約だけ・同
   eq([ex.doc.status, ex.chunks.length], ["skipped", 0], "取り込まない資料は中身なし");
   const dup = B.buildDoc({ id: "d_dup", origin: "client", folder: "07_議事録・会議", folderLabel: "議事録・会議", path: "x.xlsx", name: "x.xlsx", ext: "xlsx", kind: "spreadsheet", sections: null, duplicateOf: { id: "d_min", path: "07_議事録・会議/議事録.xlsx" } }, C.classifyPath("07_議事録・会議/議事録.xlsx", "spreadsheet"));
   eq([dup.doc.duplicateOf, dup.chunks.length], ["d_min", 0], "同じ内容のファイルは先の資料を指し、中身は持たない");
+  // 文字のない資料 (スキャンの PDF・画像だけの表計算): 名前・場所・説明だけの節を持つ (AI が見つけて、どこにあるかを答えられる)
+  const doc = (rel, kind, sections, extra = {}) => B.buildDoc({ id: "d_scan", origin: "client", folder: rel.split("/")[0], folderLabel: "x", path: rel.split("/").slice(1).join("/"), name: rel.split("/").pop(), ext: "pdf", kind, sections, ...extra }, C.classifyPath(rel, kind));
+  const scan = doc("09_事務手続き・書式/工事請負契約/約款.pdf", "pdf", []);
+  eq([scan.doc.status, scan.doc.chars, scan.chunks.length, scan.chunks[0]?.section, scan.chunks[0]?.visibility, scan.chunks[0]?.knowledge], ["empty", 0, 1, M.PLACE_SECTION, "hq", false], "文字のない資料は「場所だけ」の節 (見られる人は資料と同じ・社内資料にしない)");
+  ok(scan.chunks[0].body.includes("09_事務手続き・書式/工事請負契約/約款.pdf"), "場所だけの節に置き場所");
+  const broken = doc("03_売上・実績/税理士送付/通帳・出納帳/肥後銀行2026.9.pdf", "pdf", null, { error: "読めません" });
+  eq([broken.doc.status, broken.chunks.length], ["error", 1], "読めない資料も場所は分かる");
+  eq(doc("15_人事・労務/個人の情報（取り込まない）/a.pdf", "pdf", []).chunks.length, 0, "個人の情報は場所の節も作らない");
+  eq(doc("20_写真/その他/a.jpg", "image", null).chunks.length, 0, "写真は節を作らない (files で名前から探す)");
   const long = B.splitText(Array.from({ length: 400 }, (_, i) => `${i}行目 ${"あ".repeat(30)}`).join("\n"));
   ok(long.length > 1 && long.every((x) => x.length <= B.CHUNK_CHARS), "長い節は検索の単位の大きさに分ける");
 }
@@ -192,6 +216,27 @@ const mdb = M.openMaterials();
   eq(ks.map((h) => h.doc.id), ["d_koshi"], "店舗の資料は所属店舗のものだけ (合志店の店長に中央店の資料を出さない)");
   eq(M.searchMaterials(mdb, "ポスティング", { visibilities: vis(hq) }).length, 2, "本部はすべての店舗の資料");
   ok(M.searchMaterials(mdb, "表替えの価格はいくら？", { visibilities: vis(koshiMgr) }).some((h) => h.doc.id === "d_minutes"), "質問の文 (助詞つき) でも言葉に分けて探す");
+
+  // 全角・半角の書き方のゆれ / 置き場所の言葉 / 以前の版は後ろ / 文字のない資料
+  put("d_wide", "09_事務手続き・書式/届出・様式/ＦＡＸ送付状.xlsx", [{ title: "様式", text: "ＦＡＸ送付状 Ｒ８年度 ｱﾝｹｰﾄのお願い" }]);
+  const has = (q, id, u = hq) => M.searchMaterials(mdb, q, { visibilities: vis(u), limit: 8 }).some((h) => h.doc.id === id);
+  ok(has("FAX送付状", "d_wide") && has("アンケートのお願い", "d_wide") && has("R8 年度", "d_wide"), "全角の英数字・半角カナの資料も、普通の書き方で見つかる");
+  put("d_form_old", "11_取引先・仕入先/発注書・発注管理/_旧/リフォーム管理票.xlsx", [{ title: "原本", text: "工事の材料 クロスの品番" }]);
+  put("d_form_new", "11_取引先・仕入先/発注書・発注管理/リフォーム管理票.xlsx", [{ title: "原本", text: "工事の材料 クロスの品番" }]);
+  eq(M.searchMaterials(mdb, "リフォーム管理票 クロス", { visibilities: vis(hq) }).map((h) => h.doc.id), ["d_form_new", "d_form_old"], "以前の版 (_旧) は新しい資料の後ろ");
+  const place = M.searchMaterials(mdb, "届出 送付状", { visibilities: vis(hq) })[0];
+  ok(place?.doc.id === "d_wide" && place.matched.includes("届出") && !place.inText.includes("届出"), "フォルダーの言葉でも当たる (中身に当たった言葉とは区別する)");
+  put("d_scan", "09_事務手続き・書式/工事請負契約/約款スキャン.pdf", []);
+  ok(has("約款スキャン", "d_scan") && has("工事請負契約 約款", "d_scan") && !has("約款スキャン", "d_scan", koshiMgr), "文字のない資料も名前・場所で見つかる (見られない人には出さない)");
+  eq(M.findDocs(mdb, "工事請負契約 約款", { visibilities: vis(hq) }).rows.map((d) => d.id), ["d_scan"], "ファイルを名前・場所の言葉で探す (すべての言葉に当たるもの)");
+  eq(M.findDocs(mdb, "約款", { visibilities: vis(koshiStaff) }).total, 0, "ファイルの一覧も見られる範囲だけ");
+  M.setOverride(mdb, "d_scan", { action: "exclude" }, admin.id);
+  ok(!has("約款スキャン", "d_scan") && !M.findDocs(mdb, "約款", { visibilities: vis(admin) }).total, "取り込まないにした資料は、ファイルの一覧にも出さない");
+  put("d_card", "05_販促・広告/名刺/表面.pdf", []);
+  put("d_talk", "01_社内ルール・マニュアル/接客の覚書.xlsx", [{ title: "本文", text: "名刺を渡す。名刺の置き方。名刺の受け取り方。名刺の交換。" }]);
+  eq(M.searchMaterials(mdb, "名刺", { visibilities: vis(hq) })[0]?.doc.id, "d_card", "探した言葉がすべてフォルダー・ファイルの名前にある資料が先");
+  eq(M.searchMaterials(mdb, "名刺 受け取り方", { visibilities: vis(hq) })[0]?.doc.id, "d_talk", "名前に当たるのが一部だけなら、中身に書いてある資料が先");
+  for (const id of ["d_wide", "d_form_old", "d_form_new", "d_scan", "d_card", "d_talk"]) M.deleteDoc(mdb, id);
 
   M.setKnowledgeIds(mdb, "d_minutes", ["kn_x"]);
   M.setOverride(mdb, "d_minutes", { visibility: "hq", note: "全店の数字あり" }, admin.id);
@@ -306,6 +351,39 @@ section("AI の道具: 資料庫の検索・資料を読む・データ台帳 (�
   ok(!r2.text.includes("業者価格表") && r2.summary.endsWith("0 件"), "店舗スタッフには本部以上の節を出さない");
   const r3 = await tool("search_materials").run(db, koshiMgr, { query: "ポスティング" }, new Date());
   ok(r3.text.includes("合志") && !r3.text.includes("中央店 ポスティング"), "店長の検索は所属店舗の資料だけ");
+  {
+    // ファイルを探す (files)・注意を添える (納品物・以前の版・文字のない資料)・使い方の質問には自動で添えない
+    const put = (id, rel, kind, sections) => {
+      const cls = C.classifyPath(rel, kind);
+      const { doc, chunks } = B.buildDoc({ id, origin: "client", folder: rel.split("/")[0], folderLabel: C.FOLDER_LABEL[rel.split("/")[0]], path: rel.split("/").slice(1).join("/"), name: rel.split("/").pop(), ext: "pdf", kind, sha1: id, sections }, cls);
+      M.upsertDoc(mdb, doc, chunks);
+    };
+    put("d_deliv", "17_システム関係（契約・納品物）/操作説明/研修の資料.pdf", "pdf", [{ title: "本文", text: "受注登録の操作の流れ (作った時点)" }]);
+    // 管理者が扱いを「資料庫 (AI が検索)」に変えて読み直したとき: 注意が付き、使い方の質問には自動で添えず、後ろに並ぶ
+    eq([M.getDoc(mdb, "d_deliv").action, M.getChunks(mdb, "d_deliv").map((x) => x.section)], ["ledger", [M.PLACE_SECTION]], "納品物は中身を入れず、名前と場所だけ");
+    {
+      const rel = "17_システム関係（契約・納品物）/操作説明/研修の資料.pdf";
+      const cls = { ...C.classifyPath(rel, "pdf"), action: "materials" };
+      const { doc, chunks } = B.buildDoc({ id: "d_deliv", origin: "client", folder: rel.split("/")[0], folderLabel: C.FOLDER_LABEL[rel.split("/")[0]], path: rel.split("/").slice(1).join("/"), name: "研修の資料.pdf", ext: "pdf", kind: "pdf", sha1: "d_deliv", sections: [{ title: "本文", text: "受注登録の操作の流れ (作った時点)" }] }, cls);
+      M.upsertDoc(mdb, doc, chunks);
+    }
+    put("d_sign", "05_販促・広告/看板/玉名/玉名店の看板.jpg", "image", null);
+    put("d_pdf", "09_事務手続き・書式/工事請負契約/約款の見本.pdf", "pdf", []);
+    const files = await tool("data_registry").run(db, hq, { view: "files", q: "看板 玉名" }, new Date());
+    ok(files.text.includes("玉名店の看板.jpg") && files.text.includes("/registry/materials/d_sign"), "files: 写真も名前・場所で見つかる");
+    ok(!(await tool("data_registry").run(db, koshiMgr, { view: "files", q: "看板 玉名" }, new Date())).text.includes("玉名店の看板"), "files: ほかの店舗の資料は出さない");
+    ok((await tool("data_registry").run(db, admin, { view: "files" }, new Date())).text.includes("指定"), "files: 言葉がなければ断る");
+    const cautious = await tool("search_materials").run(db, admin, { query: "受注登録の操作の流れ" }, new Date());
+    ok(cautious.text.includes("注意: 業務システムの納品物"), "納品物には、作った時点の内容という注意を添える");
+    eq(TOOLS.materialsForGuides(admin, "受注登録の操作の流れ"), null, "納品物は使い方の質問に自動で添えない");
+    ok(!(await tool("search_materials").run(db, hq, { query: "受注登録の操作の流れ" }, new Date())).text.includes("研修の資料"), "納品物は管理者だけ");
+    const scanned = await tool("search_materials").run(db, hq, { query: "約款の見本" }, new Date());
+    ok(scanned.text.includes("文字を読み取っていない資料") && scanned.text.includes("約款の見本.pdf"), "文字のない資料は、場所を伝えて開いてもらう注意つき");
+    ok((await tool("read_material").run(db, hq, { doc_id: "d_pdf" }, new Date())).text.includes("文字を読み取っていない資料"), "全文を読んでも同じ注意");
+    const fallback = await tool("search_materials").run(db, admin, { query: "玉名店の看板.jpg" }, new Date());
+    ok(fallback.text.includes("玉名店の看板.jpg"), "中身のない写真だけのときは、ファイルの名前を返す");
+    for (const id of ["d_deliv", "d_sign", "d_pdf"]) M.deleteDoc(mdb, id);
+  }
   const priceChunk = M.getChunks(mdb, "d_manual").find((c) => c.section.includes("業者価格表"));
   const r4 = await tool("read_material").run(db, koshiStaff, { chunk_id: priceChunk.id }, new Date());
   ok(r4.text.includes("範囲の外") && !r4.text.includes("8000円"), "見られない節は read_material でも読ませない");
@@ -346,6 +424,10 @@ section("スクリプト: クライアント資料のフォルダー (source/) �
   fs.writeFileSync(path.join(dir, "_index/download-logs/08_事務", "_download-log.md"), "# ログ");
   fs.writeFileSync(path.join(dir, "README.md"), "# source");
   fs.writeFileSync(path.join(dir, "07_議事録・会議", "Thumbs.db"), "x");
+  // 開発担当の作業の資料 (_internal/) は、資料庫・索引・Supabase のどれにも入れない
+  fs.mkdirSync(path.join(dir, "_internal/docs"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "_internal/docs/99-返信の控え.md"), "お客様への返信の控え");
+  ok(SRC.isSystemPath("_internal/docs/a.md") && SRC.isInternalPath("_internal") && !SRC.isInternalPath("_internal2/a.md") && !SRC.listSourceFiles(dir).some((f) => f.rel.startsWith("_internal")), "作業の資料 (_internal/) は資料の一覧に入らない");
   // 整理したときの索引 (整理する前の場所 from を持つ。ID は整理する前と同じ計算)
   const crypto = await import("node:crypto");
   const sha = (f) => crypto.createHash("sha1").update(fs.readFileSync(path.join(dir, f))).digest("hex");
@@ -436,6 +518,7 @@ section("スクリプト: クライアント資料のフォルダー (source/) �
   eq([manualItem?.content, manualItem?.originalPath, manualTexts.length, manualTexts.map((t) => t.visibility).sort()], ["text", "08_事務/社内総合マニュアル.xlsx", M.getChunks(mdb3, manualItem.id).length, ["all", "hq"]], "文書は中身の節 (節ごとの見られる人)・整理する前の場所");
   eq(item("07_議事録・会議/議事録.xlsx")?.sourceFileId, legacy("07_販促/議事録.xlsx"), "資料台帳 (source_files) にある資料は同じ ID でつなぐ");
   eq([item("README.md")?.entry, item("README.md")?.visibility, item("_index/manifest.json")?.visibility, item("07_議事録・会議/Thumbs.db")?.entry], ["system", "all", "admin", "system"], "システムのファイル (README・索引・OS の管理ファイル) も場所だけ");
+  ok(!rows.items.some((i) => i.path.startsWith("_internal")) && !SRC.readManifest(dir).entries.some((e) => e.path.startsWith("_internal")), "作業の資料 (_internal/) は Supabase の行 (フォルダー・ファイルの名前も)・索引に入らない");
   eq(new Set(rows.items.map((i) => i.id)).size, rows.items.length, "行の ID は重ならない");
   eq(new Set(rows.items.map((i) => i.path)).size, rows.items.length, "場所は重ならない");
   const snk = SS.snakeRow(manualItem, { registeredAt: "x" });

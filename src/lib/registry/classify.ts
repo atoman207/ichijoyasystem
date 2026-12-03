@@ -51,6 +51,7 @@ export const REGISTRY_CATEGORIES = [
   "予定・作業日報",
   "人事・労務",
   "参考資料 (社外)",
+  "システム関係",
   "写真・動画",
   "その他",
 ] as const;
@@ -104,13 +105,13 @@ export interface SourceFolder {
 export const SOURCE_FOLDERS: SourceFolder[] = [
   { folder: "01_社内ルール・マニュアル", label: "社内ルール・マニュアル", holds: "社内総合マニュアル・顧客対応マニュアル・事務改善シート・書類の保管期限・旅費規程", action: "materials", category: "社内ルール", visibility: "manager" },
   { folder: "02_お客様対応・アンケート", label: "お客様対応・アンケート", holds: "アンケートはがき・アンケートの集計・TEL待ちリスト・点検とテレアポ・電話の着信履歴 (CTI)", action: "materials", category: "お客様対応", visibility: "manager" },
-  { folder: "03_売上・実績", label: "売上・実績", holds: "店舗別の売上台帳・販売管理ソフトの売上明細 (CSV)・税理士送付の売掛一覧・月別売上集計・税理士送付の通帳 (銀行の入出金明細)・出納帳 (通帳の仕訳)", action: "materials", category: "売上・実績", visibility: "hq" },
+  { folder: "03_売上・実績", label: "売上・実績", holds: "店舗別の売上台帳・販売管理ソフトの売上明細 (CSV) と月別売上合計・税理士送付の売掛一覧・月別売上集計・税理士送付の通帳 (銀行の入出金明細)・出納帳 (通帳の仕訳)", action: "materials", category: "売上・実績", visibility: "hq" },
   { folder: "04_予定表・作業日報", label: "予定表・作業日報", holds: "予定スプレッド (月ごと・過去分)・店舗の作業日報・休日カレンダー", action: "materials", category: "予定・作業日報", visibility: "manager" },
   { folder: "05_販促・広告", label: "販促・広告", holds: "チラシ・折込とポスティング・DM・口コミ・パンフレット・SNS・YouTube・イベント・名刺・看板・販促の計画と分析", action: "materials", category: "販促・広告", visibility: "manager" },
   { folder: "06_研修・教育", label: "研修・教育", holds: "研修・教育カリキュラムとその進み具合", action: "materials", category: "研修・教育", visibility: "manager" },
   { folder: "07_議事録・会議", label: "議事録・会議", holds: "議事録・会議資料", action: "materials", category: "議事録・決定事項", visibility: "manager" },
   { folder: "08_経営・計画", label: "経営・計画", holds: "経営事項審査・新店舗の工程", action: "materials", category: "経営・計画", visibility: "hq" },
-  { folder: "09_事務手続き・書式", label: "事務手続き・書式", holds: "事務の覚書・届出の様式・工事予定日・工程表 (近隣への案内)・行政 (市役所など) の様式と見積・入札の申請", action: "materials", category: "事務手続き・書式", visibility: "hq" },
+  { folder: "09_事務手続き・書式", label: "事務手続き・書式", holds: "事務の覚書・届出の様式・工事予定日・工程表 (近隣への案内)・工事請負契約の約款・行政 (市役所など) の様式と見積・入札の申請", action: "materials", category: "事務手続き・書式", visibility: "hq" },
   { folder: "10_補助金・助成金", label: "補助金・助成金", holds: "補助金・助成金・くまモンの申請 (計画・様式・実績報告・写真)", action: "materials", category: "補助金・申請", visibility: "hq" },
   { folder: "11_取引先・仕入先", label: "取引先・仕入先", holds: "取引先の請求書・見積書・発注書と発注の管理 (リフォーム発注管理票)・契約と取引先の情報・税理士送付の買掛一覧・支払予定・買掛支払管理 (1ファイル化の試作。総合振込分のみ)・支払予定", action: "materials", category: "協力業者・仕入先", visibility: "hq" },
   { folder: "12_商品・価格", label: "商品・価格", holds: "縁 (ヘリ) のラインナップと在庫・取扱商品 (クロス・クラッシーノ)・ミニ畳体験・畳材料原価の単価表 (新原本)", action: "materials", category: "商品・価格", visibility: "hq" },
@@ -118,9 +119,10 @@ export const SOURCE_FOLDERS: SourceFolder[] = [
   { folder: "14_施工事例", label: "施工事例", holds: "施工事例の写真と資料 (畳・襖・クロス・畳勉強会)", action: "materials", category: "施工・作業手順", visibility: "all" },
   { folder: "15_人事・労務", label: "人事・労務", holds: "求人・勤怠の月次 (令和○年度.xlsx)。社員・ご家族の個人の情報 (健康診断・就労証明・有給・慶弔・給与・社員の写真) は「個人の情報（取り込まない）」に置く (中身を読まない)", action: "materials", category: "人事・労務", visibility: "admin" },
   { folder: "16_社外の参考資料", label: "社外の参考資料", holds: "社外の講座・SNS の資料・地域の事業の案内", action: "materials", category: "参考資料 (社外)", visibility: "manager" },
+  { folder: "17_システム関係（契約・納品物）", label: "システム関係", holds: "業務システムの契約書・納品物 (要件定義・設計・操作マニュアル)・操作説明。納品物は作った時点の内容なので名前と場所だけ (いまの使い方は使い方ガイドが正しい)", action: "materials", category: "システム関係", visibility: "admin" },
   { folder: "20_写真", label: "写真", holds: "現場写真 (現場ごと)・イベント・施工写真・ショールーム・CM の写真など (資料の一部の写真はその資料のフォルダー)", action: "ledger", category: "写真・動画", visibility: "manager" },
   { folder: "21_動画・音声", label: "動画・音声", holds: "CM・テーマソング・作業手順の動画など", action: "ledger", category: "写真・動画", visibility: "manager" },
-  { folder: "30_書類の見本", label: "書類の見本", holds: "お客様の書類の見本 (手書きの見積書など)", action: "materials", category: "事務手続き・書式", visibility: "hq" },
+  { folder: "30_書類の見本", label: "書類の見本", holds: "お客様の書類の見本 (手書きの見積書など)・封筒", action: "materials", category: "事務手続き・書式", visibility: "hq" },
   { folder: "99_その他", label: "その他", holds: "どの分野にも当たらないもの・読めない形式", action: "ledger", category: "その他", visibility: "hq" },
 ];
 
@@ -137,6 +139,18 @@ function folderRules(): RegistryRule[] {
   }));
 }
 
+/** 説明 (note) の頭の印: AI が引用するときに必ず添える注意 (検索の結果・全文の頭に出す。使い方の質問には自動で添えない) */
+export const CAUTION_MARK = "【注意】";
+export const isCautionNote = (note?: string): boolean => Boolean(note?.startsWith(CAUTION_MARK));
+
+/** 以前の版・使わない資料の置き場所 (検索では新しい資料を先に出す) */
+const OLD_PLACE = /(^|\/)(_?旧[^/]*|過去[^/]*|不要|old)\//i;
+const OLD_NAME = /(^|\/)いらない|以前(\.[^./]+)?$|のコピー(\.[^./]+)?$| - コピー(\.[^./]+)?$/;
+export const isOldPath = (p: string): boolean => {
+  const n = normPath(p);
+  return OLD_PLACE.test(n) || OLD_NAME.test(n);
+};
+
 /** ルール (上から順に最初に当たったもの)。test はsource/ からの相対パス (NFKC で正規化したもの) */
 export const RULES: RegistryRule[] = [
   /* ---- 取り込まない (個人の情報) ---- */
@@ -148,6 +162,12 @@ export const RULES: RegistryRule[] = [
   { id: "attendance", test: /勤怠月次|令和\d+年度_勤怠|令和\d+年度\.xlsx$/, action: "exclude", category: "人事・労務", visibility: "hq", note: "労務士へ送る勤務表 (令和○年度.xlsx)。勤怠 (/attendance) の「労務士へ送る勤務表」で取り込みます" },
   { id: "salary", test: /給与シュミレーション|給与|源泉|使用人名簿|(?<!工事)履歴書/, action: "exclude", category: "人事・労務", visibility: "admin", note: "給与・社員の名簿。内容は取り込みません" },
   { id: "personal", test: /^15_人事・労務\/個人の情報/, action: "exclude", category: "人事・労務", visibility: "admin", note: "社員・ご家族の個人の情報 (人事・労務 → 個人の情報 のフォルダー)。内容は取り込みません" },
+  // 分野のフォルダーに混ざっている個人の書類 (補助金の申請に付けた住民票・社員の名簿・社員ごとの賃金)
+  { id: "personal-docs", test: /住民票|戸籍[謄抄]本|労働者名簿|作業員名簿|賃金計画|賃金助成内訳/, action: "exclude", category: "人事・労務", visibility: "admin", note: "住民票・社員の名簿・社員ごとの賃金 (個人の情報)。内容は取り込みません" },
+
+  /* ---- システム関係 (契約・納品物)。納品物は作った時点の内容 (いまの画面・権限・承認と違う) なので、名前と場所だけ。いまの使い方は使い方ガイド (help-guides) が答える ---- */
+  { id: "system-contract", test: /^17_システム関係[^/]*\/契約\//, action: "materials", category: "システム関係", visibility: "admin", note: "業務システムの開発の契約書" },
+  { id: "system-deliverable", test: /^17_システム関係[^/]*\/(納品物|操作説明)\//, action: "ledger", category: "システム関係", visibility: "admin", note: `${CAUTION_MARK} 業務システムの納品物 (作った時点の内容。中身は AI に使わせない)。いまの使い方は使い方ガイドが正しい` },
 
   /* ---- システムのデータに取込済み (要約だけ) ---- */
   { id: "ar-accountant", test: /売掛一覧/, action: "materials", category: "売上・実績", visibility: "hq", note: "税理士送付の売掛一覧 (前残マイナス = 前受金)。システムの売掛は入出金の予定 → 売掛一覧 (/finance?tab=ar)" },
@@ -158,6 +178,7 @@ export const RULES: RegistryRule[] = [
   { id: "tatami-cost-sheet", test: /畳材料原価|新原本含む/, action: "materials", category: "商品・価格", visibility: "hq", note: "畳材料原価の単価表 (新原本)。管理会計 → 材料・単価・材料構成 で取込・一覧管理。単価変更は適用開始日以降の受注だけに効く" },
   { id: "monthly-sales-summary", test: /月別売上集計/, action: "materials", category: "売上・実績", visibility: "hq", note: "月別売上集計表 (税理士・社内集計の控え)" },
   { id: "sales-ledger", test: /^03_売上・実績\/.*売上\.xlsx$/, action: "structured", category: "売上・実績", visibility: "hq", importedTo: "orders・customers (売上台帳)", note: "店舗別の売上台帳。受注・顧客として取込済み。シート「新原本」右上の畳材料原価単価表は管理会計 → 材料・単価で取込" },
+  { id: "sales-monthly-total", test: /^03_売上・実績\/販売管理ソフトの集計\//, action: "materials", category: "売上・実績", visibility: "hq", note: "以前の販売管理ソフトの集計 (月別の売上合計。全店の数字のため本部以上)。いまの売上は経営ダッシュボード (/reports)・売上の照合 (/data/sales-check)" },
   { id: "sales-csv", test: /^03_売上・実績\/(?:[^/]+\/)?[^/]+\.csv$/i, action: "structured", category: "売上・実績", visibility: "hq", importedTo: "orders・customers (販売管理ソフトの売上明細)", note: "販売管理ソフトの売上明細。データ入出力 → 売上明細の取込 で取込済み" },
   { id: "work-report", test: /作業日報\.xlsx$/, action: "structured", category: "予定・作業日報", visibility: "manager", importedTo: "schedule (予定の担当者を補完)", note: "店舗の作業日報。予定表の担当者として取込済み (月次の集計は 作業日報 /work-reports)" },
   {
@@ -277,6 +298,7 @@ export const RULES: RegistryRule[] = [
   { id: "mini-tatami", test: /ミニ畳体験/, action: "knowledge", category: "商品・価格", visibility: "all", note: "ミニ畳体験の材料とサイズ" },
 
   /* ---- 資料庫 (AI が検索) ---- */
+  { id: "construction-contract", test: /^09_事務手続き・書式\/工事請負契約\//, action: "materials", category: "事務手続き・書式", visibility: "hq", note: "工事請負契約 (約款・契約書の書式)" },
   { id: "office-forms", test: /^09_事務手続き・書式\/届出・様式\//, action: "materials", category: "事務手続き・書式", visibility: "hq", note: "事務の届出・書式" },
   { id: "city-forms", test: /熊本市様式|市役所管財課|修理見積書|^09_事務手続き・書式\/行政の様式/, action: "materials", category: "事務手続き・書式", visibility: "hq", note: "行政 (熊本市・県・八代市など) の様式・見積・届出" },
   { id: "dunning", test: /督促状/, action: "materials", category: "事務手続き・書式", visibility: "admin", note: "督促状 (取引先の名前を含む)" },

@@ -11,12 +11,16 @@ import crypto from "node:crypto";
  * - 索引は 1 ファイル 1 行: path (source/ からの場所)・from (整理する前の場所 = other/client-materials からの相対。../ は other 直下)・
  *   id (資料庫の ID。整理の前後で変えない)・sha1・Google ドライブのリンク。人がファイルを動かしても、sha1 で同じファイルと分かれば ID を引き継ぐ
  * - _index/ はシステム用 (索引・取得の記録 download-logs・OS の管理ファイル os-files)。資料としては読まない
+ * - _internal/ は開発担当の作業の資料 (設計メモ・お客様への返信の控え・納品物の元データ・確認の記録。2026-12-03 に other/ から移した)。
+ *   お客様の資料ではないので、資料庫・AI・Supabase・索引のどれにも入れない (ファイルの名前も出さない)
  * - 古い置き場所 (other/client-materials の 9 フォルダ) を前提にした取込スクリプトは legacyView で元の並びを再現して読む
  * このファイルは Node だけで動く (@/ の別名を使わない。node --experimental-strip-types / jiti のどちらでも読める)
  */
 
 export const SOURCE_DIRNAME = "source";
 export const INDEX_DIRNAME = "_index";
+/** 開発担当の作業の資料 (資料庫・AI・Supabase に入れない) */
+export const INTERNAL_DIRNAME = "_internal";
 export const MANIFEST_FILE = "manifest.json";
 
 export type SourceRole = "material" | "download-log" | "os-file";
@@ -60,10 +64,16 @@ const hash12 = (s: string) => crypto.createHash("sha1").update(s).digest("hex").
 /** OS・アプリが作る管理ファイル (資料ではない) */
 export const OS_FILE = /(^|\/)(Thumbs\.db|\.DS_Store|desktop\.ini|debug\.log|_download-log\.(md|json)|_download-summary\.(md|json))$|(^|\/)\._[^/]*$|(^|\/)__MACOSX\/|\.lnk$/i;
 
-/** 資料として読まない場所 (索引・説明・OS の管理ファイル) */
+/** 開発担当の作業の資料の場所 (どこにも登録しない) */
+export function isInternalPath(rel: string): boolean {
+  const r = nfc(rel);
+  return r === INTERNAL_DIRNAME || r.startsWith(`${INTERNAL_DIRNAME}/`);
+}
+
+/** 資料として読まない場所 (索引・作業の資料・説明・OS の管理ファイル) */
 export function isSystemPath(rel: string): boolean {
   const r = nfc(rel);
-  return r === "README.md" || r.startsWith(`${INDEX_DIRNAME}/`) || OS_FILE.test(r);
+  return r === "README.md" || r.startsWith(`${INDEX_DIRNAME}/`) || isInternalPath(r) || OS_FILE.test(r);
 }
 
 /**
@@ -108,7 +118,7 @@ export function writeManifest(dir: string, m: SourceManifest): void {
   fs.writeFileSync(path.join(dir, INDEX_DIRNAME, "manifest.csv"), `﻿${rows.map((r) => r.map(csvCell).join(",")).join("\n")}\n`);
 }
 
-/** source/ の資料のファイル (_index・README・OS の管理ファイルを除く)。rel は source/ からの場所 */
+/** source/ の資料のファイル (_index・_internal・README・OS の管理ファイルを除く)。rel は source/ からの場所 */
 export function listSourceFiles(dir: string): { abs: string; rel: string }[] {
   const out: { abs: string; rel: string }[] = [];
   if (!fs.existsSync(dir)) return out;
@@ -117,7 +127,7 @@ export function listSourceFiles(dir: string): { abs: string; rel: string }[] {
       const p = path.join(d, e.name);
       const rel = toPosix(path.relative(dir, p));
       if (e.isDirectory()) {
-        if (rel !== INDEX_DIRNAME) walk(p);
+        if (rel !== INDEX_DIRNAME && rel !== INTERNAL_DIRNAME) walk(p);
       } else if (e.isFile() && !isSystemPath(rel)) out.push({ abs: p, rel });
     }
   })(dir);
