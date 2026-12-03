@@ -330,9 +330,11 @@ const Q = await imp("lib/db/queries.ts");
 /* ================================================================== */
 section("6. ヘッダー・ホームの未対応の件数と案件の一覧");
 {
-  const customer = db().customers.find((c) => c.storeId === "koshi" && c.type !== "corporate");
+  // サンプルデータのお客様には今日に近い見積・受注があることがある (日付で変わる) ので、記録のない架空のお客様を使う
+  const customer = { id: "cust_clr", code: "C-9801", name: "架空 消込", kana: "", phone: "", postalCode: "", address: "", storeId: "koshi", type: "individual", preferredChannel: "phone", firstContactChannel: "phone", tags: [], notes: "", createdAt: nowIso, updatedAt: nowIso };
   const earlier = new Date(Date.now() - 3 * 86_400_000).toISOString();
   await store.mutate((x) => {
+    x.customers.push({ ...customer });
     x.inquiries.push({ id: "inq_p1", number: "INQ-P-1", customerId: customer.id, contactName: customer.name, channel: "phone", storeId: "koshi", category: "tatami", summary: "表替えの見積", detail: "", status: "new", receivedAt: earlier, createdBy: hq.id, updatedAt: earlier });
   });
   const kpi0 = Q.storeKpis(db()).find((k) => k.storeId === "koshi").openInquiries;
