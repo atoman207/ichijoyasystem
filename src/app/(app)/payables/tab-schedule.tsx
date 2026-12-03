@@ -16,7 +16,7 @@ export function ScheduleTab({ db, user, month, store }: { db: Database; user: Us
   const pay = canPay(user);
   const returnTo = `/payables?tab=schedule&month=${month}${store ? `&store=${store}` : ""}`;
   const st = payMonthSettings(db.settings, month);
-  const dl = (extra = "") => `/api/finance/month?doc=pay_plan&month=${month}${store ? `&store=${store}` : ""}${extra}`;
+  const dl = (extra = "", doc = "pay_plan") => `/api/finance/month?doc=${doc}&month=${month}${store ? `&store=${store}` : ""}${extra}`;
   return (
     <div className="space-y-4">
       <AutoApplyForm action="/payables" key={`${month}:${store ?? ""}`} className="flex flex-wrap items-end gap-2" label="支払予定表の月" testId="schedule-pay-filter">
@@ -24,7 +24,7 @@ export function ScheduleTab({ db, user, month, store }: { db: Database; user: Us
         <Field label="支払の月"><Input type="month" name="month" defaultValue={month} /></Field>
         {canSeeAllStores(user) && <Field label="店舗"><Select name="store" defaultValue={store ?? ""}><option value="">全店舗</option>{db.stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select></Field>}
         <button type="submit" className="sr-only">表示</button>
-        <span className="flex gap-2 pb-2"><LinkButton href={dl()} size="sm" download>Excel</LinkButton><LinkButton href={dl("&format=csv")} variant="secondary" size="sm" download>CSV</LinkButton></span>
+        <span className="flex gap-2 pb-2"><LinkButton href={dl()} size="sm" download>Excel</LinkButton><LinkButton href={dl("&format=csv")} variant="secondary" size="sm" download>CSV</LinkButton><LinkButton href={dl("", "transfer_detail")} variant="secondary" size="sm" download>総合振込の内訳</LinkButton></span>
       </AutoApplyForm>
       <div className="grid grid-cols-2 gap-3 @3xl:grid-cols-5">
         <Stat label="請求額 (消込額)" value={yen(p.totals.invoiced)} />

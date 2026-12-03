@@ -260,6 +260,43 @@ const label = (q: SlipQuery) => {
 
 const storeLabel = (db: Pick<Database, "stores">, q: SlipQuery) => (q.storeId ? (db.stores.find((x) => x.id === q.storeId)?.name ?? q.storeId) : "全店舗");
 
+/** 様式の最後の行まで罫線を引く行数 (いまの表と同じく、少なくとも 1 枚分) */
+const SLIP_FORM_ROWS = 40;
+
+/** いまの「振替伝票」と同じ形のシート: 借方 (金額・日付・科目)・摘要・貸方 (科目・金額 = 借方の金額) */
+export function slipFormSheet(db: Database, q: SlipQuery): XSheet {
+  const slips = transferSlips(db, q);
+  const c = (v: string | number | undefined, extra: object = {}): XCell => ({ v: v ?? "", border: true, ...extra });
+  const line = (x: TransferSlip | undefined, r: number): XCell[] => [
+    c(x?.amount, { num: true, align: "right" }),
+    c(x ? Number(x.date.slice(8)) : undefined, { align: "center" }),
+    c(x?.debit, { align: "center", shrink: true }),
+    c(x?.memo, { shrink: true }),
+    c(""),
+    c(""),
+    c(x?.credit, { align: "center", shrink: true }),
+    x ? { v: x.amount, f: `A${r}`, border: true, num: true, align: "right" } : c(""),
+  ];
+  const n = Math.max(slips.length, SLIP_FORM_ROWS);
+  const last = 3 + n;
+  const total = slips.reduce((a, x) => a + x.amount, 0);
+  const sum = (col: string): XCell => ({ v: total, f: `SUM(${col}4:${col}${last})`, border: true, num: true, align: "right", bold: true });
+  return {
+    name: "振替伝票",
+    widths: [11, 6, 12, 12, 12, 12, 12, 11],
+    heights: Array.from({ length: last + 1 }, () => 17.1),
+    merges: Array.from({ length: n + 2 }, (_, i) => `D${3 + i}:F${3 + i}`),
+    rows: [
+      [{ v: `${label(q).replace("分", "")} 振替伝票${q.storeId ? ` (${storeLabel(db, q)})` : ""}`, size: 12 }],
+      [c(""), c(""), c("借方", { align: "center" }), c(""), c(""), c(""), c("貸方", { align: "center" }), c("")],
+      ["金額", "日付", "科目", "摘要", "", "", "科目", "金額"].map((v) => c(v, { align: "center" })),
+      ...Array.from({ length: n }, (_, i) => line(slips[i], 4 + i)),
+      [sum("A"), c(""), c("合計", { align: "center" }), c(`${slips.length} 件`), c(""), c(""), c(""), sum("H")],
+    ],
+    page: { paper: 9, orientation: "portrait", fitToWidth: true, margins: { left: 0.24, right: 0.24, top: 0.6, bottom: 0.4, header: 0.3, footer: 0.3 } },
+  };
+}
+
 /** 振替伝票のシート (税理士に渡す一式にも入れる) */
 export function transferSlipSheet(db: Database, q: SlipQuery): XSheet {
   const slips = transferSlips(db, q);
@@ -267,7 +304,7 @@ export function transferSlipSheet(db: Database, q: SlipQuery): XSheet {
   const cell = (v: string | number | undefined, extra: object = {}): XCell => ({ v: v ?? "", border: true, ...extra });
   const total = slips.reduce((a, x) => a + x.amount, 0);
   return {
-    name: "振替伝票",
+    name: "振替伝票 (明細)",
     widths: [6, 12, 16, 13, 16, 13, 58, 12, 18, 16],
     rows: [
       [{ v: `振替伝票 ${label(q)} (${storeLabel(db, q)})`, bold: true, size: 14 }],

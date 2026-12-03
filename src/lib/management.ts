@@ -7,6 +7,7 @@ import { orderDate, storeKpi } from "@/lib/kpi";
 import { adjustmentDate, adjustmentLines } from "@/lib/mgmt/attribution";
 import { taxRate } from "@/lib/sales-ledger";
 import { SCORE_QUESTIONS, type ScoreKey } from "@/lib/survey";
+import { isOpeningPurchase } from "@/lib/payables/opening";
 
 /**
  * 経営ダッシュボード (レポート) の集計
@@ -417,7 +418,7 @@ export function managementReport(db: Database, user: User, filter: MgmtFilter, n
   const invoiceById = new Map(invoices.map((i) => [i.id, i]));
   const payments = db.payments.filter((p) => invoiceById.has(p.invoiceId));
   const expenses = db.expenses.filter((e) => inStores.has(e.storeId) && (!staff || e.submittedBy === staff));
-  const purchases = db.purchases.filter((p) => inStores.has(p.storeId) && p.status !== "rejected" && (!staff || p.registeredBy === staff));
+  const purchases = db.purchases.filter((p) => inStores.has(p.storeId) && p.status !== "rejected" && !isOpeningPurchase(p) && (!staff || p.registeredBy === staff));
 
   // ---- 店舗間の売上の配分 (内部受注・本部の特殊配分・手入力の調整。管理会計の元帳 src/lib/mgmt/ledger.ts と同じ行・同じ計上日) ----
   // 計上日 = 調整の日付、なければ受注の売上計上日 (施工完了前は未計上)。取消しの行は負の金額で打ち消す。

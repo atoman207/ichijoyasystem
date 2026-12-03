@@ -207,7 +207,8 @@ section("5. 決済会社からの入金のまとめての消込");
   ok(/差額 ¥7,000/.test(r.note) && db.payments.every((p) => p.settleNote === r.note), `通帳の入金との差 (手数料) はメモだけ (${r.note})`);
   ok(P.settlePayments(db, "u_mgr", db.payments.map((p) => p.id), "2031-03-26").error, "消込済みは選べない");
   const st = A.buildJournal(db, { from: "2031-03-01", to: "2031-03-31" }).filter((x) => x.kind === "settle");
-  eq(st.map((x) => `${x.debit.account}/${x.credit.account}:${x.debit.amount}`).sort(), ["支払手数料/未収入金:7000", "普通預金/未収入金:343000"], "会計: 決済会社からの入金は 1 回の振込ごとに 普通預金 (通帳の入金 = 343,000)・支払手数料 / 未収入金 (対象額 350,000)");
+  eq(st.map((x) => `${x.debit.account}/${x.credit.account}:${x.debit.amount}`).sort(), ["支払手数料/未収入金:1000", "支払手数料/未収入金:6000", "普通預金/未収入金:343000"], "会計: 決済会社からの入金は 1 回の振込ごとに 普通預金 (通帳の入金 = 343,000)・支払手数料 / 未収入金 (対象額 350,000)。手数料は税区分ごと");
+  eq(st.filter((x) => x.debit.account === "支払手数料").map((x) => `${x.debit.tax}:${x.debit.amount}`).sort(), ["課対仕入10%:1000", "非課税仕入:6000"], "手数料の税区分: 電子決済 = 課税仕入 10%・カード = 非課税仕入 (割合で分ける)");
 }
 
 /* ================================================================== */

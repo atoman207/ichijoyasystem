@@ -84,6 +84,7 @@ export function SupplierFields({ s }: { s?: Partial<Supplier> }) {
               {(Object.keys(PAY_PLAN_SECTION_LABEL) as (keyof typeof PAY_PLAN_SECTION_LABEL)[]).map((k) => <option key={k} value={k}>{PAY_PLAN_SECTION_LABEL[k]}</option>)}
             </Select>
           </Field>
+          <Field label="取引先コード" hint="買掛一覧の番号"><Input name="supplierCode" defaultValue={s?.payProfile?.code} maxLength={10} /></Field>
           <Field label="欄の中の並び" hint="小さい順。空欄は名前の順"><Input name="planOrder" type="number" min={1} max={999} defaultValue={s?.payProfile?.planOrder} /></Field>
           <label className="col-span-2 flex items-center gap-2 self-end pb-2 text-sm text-ink"><input type="checkbox" name="nonInvoice" defaultChecked={s?.payProfile?.nonInvoice} className="h-4 w-4" /> 非インボイス (適格請求書発行事業者ではない)</label>
         </div>

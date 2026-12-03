@@ -622,6 +622,11 @@ export function canEditSuppliers(user: User): boolean {
   return canManageFinance(user);
 }
 
+/** 以前の買掛残高の引き継ぎ (支払待ちの請求書をまとめて登録する・取り消す): 管理者 */
+export function canTakeOverPayables(user: User): boolean {
+  return user.active && user.role === "admin";
+}
+
 /** 仕入請求書の登録と支払依頼: 本部スタッフ・管理者 (全店舗)、店長 (自店舗) */
 export function canRegisterPurchase(user: User): boolean {
   return canManageFinance(user) || user.role === "store_manager";

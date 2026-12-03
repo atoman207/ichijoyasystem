@@ -345,10 +345,10 @@ export const VIEWS: ViewDef[] = [
   {
     name: "v_purchases",
     label: "仕入 (仕入先・状態・案件の名前つき)",
-    description: "仕入請求 1 件 = 1 行。number・invoice_date・due_date・supplier_name・store_id・store_name・amount (税込)・account・description・status と status_label・order_number (ひも付いた案件)",
+    description: "仕入請求 1 件 = 1 行。number・invoice_date・due_date・supplier_name・store_id・store_name・amount (税込)・account・description・status と status_label・order_number (ひも付いた案件)・opening (1 = 以前の買掛残高の引き継ぎ。買掛・支払の残高には入れ、仕入の金額の集計には opening = 0 だけを使う)",
     sql: `
       select p.id purchase_id, p.number, p.invoice_date, p.due_date, sp.name supplier_name, p.supplier_id, p.store_id, s.name store_name, p.amount, p.account, p.description,
-             p.status, ${L("purchase_status", "p", "status")} status_label, o.number order_number
+             p.status, ${L("purchase_status", "p", "status")} status_label, o.number order_number, case when substr(p.id, 1, 8) = 'ap_open_' then 1 else 0 end opening
       from purchases p
       left join suppliers sp on sp.id = p.supplier_id
       left join stores s on s.id = p.store_id

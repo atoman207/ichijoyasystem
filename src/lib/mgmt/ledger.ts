@@ -11,6 +11,7 @@ import { COST_TYPE_LABEL, linesExTax } from "./purchase-lines";
 import { MOVE_KIND_LABEL } from "./stock";
 import { COMMON_ACCOUNTS, defaultExpenseClass } from "./expense-class";
 import { isClosed } from "./close";
+import { isOpeningPurchase } from "@/lib/payables/opening";
 
 /**
  * 管理会計の元帳 (店舗別損益のすべての数字の元)
@@ -258,7 +259,7 @@ export function baseLedger(db: Database, from: string, to: string): LedgerRow[] 
   const allocsByPurchase = new Map<string, NonNullable<Database["purchaseLineAllocs"]>>();
   for (const a of db.purchaseLineAllocs ?? []) (allocsByPurchase.get(a.purchaseId) ?? allocsByPurchase.set(a.purchaseId, []).get(a.purchaseId)!).push(a);
   for (const p of db.purchases) {
-    if (p.status === "rejected" || !inRange(p.invoiceDate, from, to)) continue;
+    if (p.status === "rejected" || isOpeningPurchase(p) || !inRange(p.invoiceDate, from, to)) continue;
     const date = p.invoiceDate;
     const allocs = allocsByPurchase.get(p.id) ?? [];
     const href = `/management?tab=purchases&purchase=${p.id}`;

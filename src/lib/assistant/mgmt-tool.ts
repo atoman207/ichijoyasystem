@@ -9,6 +9,7 @@ import { countedUsageIndex } from "@/lib/mgmt/costing";
 import { ruleAt, ruleLabel, RULE_DEFS } from "@/lib/mgmt/rules";
 import { isClosed } from "@/lib/mgmt/close";
 import { yen } from "@/lib/format";
+import { isOpeningPurchase } from "@/lib/payables/opening";
 
 /**
  * AI アシスタントの道具 management_accounting (管理会計の読み取り専用の集計)
@@ -128,7 +129,7 @@ function managementAccountingText(db: Database, user: User, args: { view?: strin
     const inRange = (d: string) => d >= from && d <= to;
     const purchases = new Map(db.purchases.map((p) => [p.id, p]));
     const lines = db.purchaseLineAllocs.filter((a) => a.status !== "confirmed" && purchases.get(a.purchaseId) && inRange(purchases.get(a.purchaseId)!.invoiceDate) && (!storeIds || storeIds.includes(purchases.get(a.purchaseId)!.storeId)));
-    const notAnalyzed = db.purchases.filter((p) => p.status !== "rejected" && inRange(p.invoiceDate) && (!storeIds || storeIds.includes(p.storeId)) && !db.purchaseLineAllocs.some((a) => a.purchaseId === p.id));
+    const notAnalyzed = db.purchases.filter((p) => p.status !== "rejected" && !isOpeningPurchase(p) && inRange(p.invoiceDate) && (!storeIds || storeIds.includes(p.storeId)) && !db.purchaseLineAllocs.some((a) => a.purchaseId === p.id));
     const usage = countedUsageIndex(db);
     const review = [...usage.values()].flat().filter((u) => u.needsReview && (!storeIds || storeIds.includes(u.storeId)));
     const drafts = db.stockMoves.filter((m) => m.status === "draft" && (!storeIds || storeIds.includes(m.storeId)));

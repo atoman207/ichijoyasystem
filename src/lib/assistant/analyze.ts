@@ -5,6 +5,7 @@ import { CATEGORY_LABEL, CHANNEL_LABEL, INQUIRY_STATUS, QUOTE_STATUS, SCHEDULE_K
 import { addDays, toDateKey } from "@/lib/format";
 import { AMOUNT_KEYS, AMOUNT_LABEL, salesFacts, type AmountKey, type ItemFact, type OrderFact } from "./facts";
 import { apportion } from "@/lib/mgmt/decimal";
+import { isOpeningPurchase } from "@/lib/payables/opening";
 
 /**
  * 自由な条件の集計 (AI アシスタントの「分析」)
@@ -453,6 +454,7 @@ function otherAtoms(ctx: Ctx, subject: Subject, spec: AnalysisSpec, from: string
       break;
     case "purchases":
       for (const p of db.purchases) {
+        if (isOpeningPurchase(p)) continue;
         if (!ctx.stores.has(p.storeId) || !inR(p.invoiceDate) || !statusOk(p.status, (st) => st !== "rejected") || !canViewPurchase(user, p)) continue;
         const sup = db.suppliers.find((s) => s.id === p.supplierId)?.name ?? "(不明)";
         if (spec.customers?.length && !matchAny(sup, spec.customers)) continue;

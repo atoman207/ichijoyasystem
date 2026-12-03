@@ -1,5 +1,6 @@
 import type { CashEntry, Database, Invoice, PurchasePayMethod, StoreId } from "@/lib/db/types";
-import { bookAmountOf, premiumWaitOf, uncollectedAmount, uncollectedKind, UNCOLLECTED_LABEL } from "@/lib/payment-status";
+import { bookAmountOf, premiumWaitOf, uncollectedAmount, uncollectedKind, UNCOLLECTED_LABEL, type UncollectedKind } from "@/lib/payment-status";
+import { isOpeningPurchase } from "@/lib/payables/opening";
 import { settlementsOf } from "@/lib/settlements";
 import { CASH_IN_ACCOUNTS, CASH_OUT_ACCOUNTS, EXPENSE_ACCOUNTS, EXPENSE_METHOD_LABEL, PAYMENT_METHOD_LABEL, PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
 import { encodeShiftJis } from "@/lib/sjis";
@@ -62,6 +63,9 @@ export interface AccountingSettings {
   taxSales: string;
   taxPurchase: string;
   taxNone: string;
+  /** 決済手数料の税区分 (お客様のご回答 2026-12-03: PayPay = 課税仕入 10% / カード = 非課税仕入) */
+  taxFeePaypay: string;
+  taxFeeCard: string;
   /** 部門に店舗名を入れる */
   storeAsDepartment: boolean;
   /**
@@ -102,6 +106,8 @@ export const DEFAULT_ACCOUNTING: AccountingSettings = {
   taxSales: "課税売上10%",
   taxPurchase: "課対仕入10%",
   taxNone: "対象外",
+  taxFeePaypay: "課対仕入10%",
+  taxFeeCard: "非課税仕入",
   storeAsDepartment: true,
   advanceAcrossMonths: true,
   slipCards: true,
@@ -128,6 +134,8 @@ export const ACCOUNTING_LABEL: Record<Exclude<keyof AccountingSettings, Accounti
   taxSales: "税区分: 売上",
   taxPurchase: "税区分: 経費・仕入",
   taxNone: "税区分: 対象外 (入金・支払・振替)",
+  taxFeePaypay: "税区分: 電子決済 (PayPay など) の手数料",
+  taxFeeCard: "税区分: カードの手数料",
 };
 
 export function accountingSettings(db: Pick<Database, "settings">): AccountingSettings {
@@ -346,18 +354,21 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
   // 借方 普通預金 (実際の銀行入金額)・支払手数料 / 貸方 未収入金 (対象額)。部門に店舗名を入れるときは店舗ごとに分け、手数料は対象額の割合で分ける
   // (1 円単位。合計は振込の記録と一致)。店舗で絞っても同じ分け方なので、全店舗の仕訳と食い違わない
   if (want("settle")) {
-    const byBatch = new Map<string, { storeId: StoreId; account: string; amount: number; count: number }[]>();
+    // 手数料の税区分は決済の種類ごと (PayPay = 課税仕入 / カード = 非課税仕入。商品券の換金などの差額は対象外)
+    const feeTaxOf = (kind: UncollectedKind) => (kind === "paypay" ? s.taxFeePaypay : kind === "card" ? s.taxFeeCard : s.taxNone);
+    const byBatch = new Map<string, { storeId: StoreId; account: string; feeTax: string; amount: number; count: number }[]>();
     for (const p of db.payments) {
       const inv = invById.get(p.invoiceId);
       const kind = uncollectedKind(p);
       if (!inv || !kind || !p.settleId || !batchIds.has(p.settleId)) continue;
       const account = kind === "card" || kind === "paypay" ? s.cardReceivable : s.voucherReceivable;
       const list = byBatch.get(p.settleId) ?? [];
-      const hit = list.find((x) => x.storeId === inv.storeId && x.account === account);
+      const feeTax = feeTaxOf(kind);
+      const hit = list.find((x) => x.storeId === inv.storeId && x.account === account && x.feeTax === feeTax);
       if (hit) {
         hit.amount += uncollectedAmount(p);
         hit.count += 1;
-      } else list.push({ storeId: inv.storeId, account, amount: uncollectedAmount(p), count: 1 });
+      } else list.push({ storeId: inv.storeId, account, feeTax, amount: uncollectedAmount(p), count: 1 });
       byBatch.set(p.settleId, list);
     }
     for (const b of batches) {
@@ -368,20 +379,21 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
       const fees = fee > 0 ? apportion(fee, parts.map((x) => x.amount)) : parts.map(() => 0);
       const count = parts.reduce((a, x) => a + x.count, 0);
       const what = `${b.kinds.map((k) => UNCOLLECTED_LABEL[k]).join("・")} の銀行への入金 ${count} 件 (対象 ${gross.toLocaleString("ja-JP")} 円・手数料 ${fee.toLocaleString("ja-JP")} 円・入金 ${(gross - fee).toLocaleString("ja-JP")} 円)${b.note ? ` ${b.note}` : ""}`;
-      // 部門を使わず全店舗を出すときは、科目ごとに 1 行
+      // 店舗 × 科目ごとに 1 行 (部門を使わず全店舗を出すときは科目ごと)。手数料は税区分ごとに分ける (1 回の振込が 1 種類なら 1 行)
       const merged = !s.storeAsDepartment && !q.storeId;
-      const lines = parts.map((x, i) => ({ ...x, fee: fees[i] })).reduce<{ storeId: StoreId; account: string; amount: number; fee: number }[]>((out, x) => {
-        const hit = merged ? out.find((y) => y.account === x.account) : undefined;
-        if (hit) {
-          hit.amount += x.amount;
-          hit.fee += x.fee;
-        } else out.push({ storeId: x.storeId, account: x.account, amount: x.amount, fee: x.fee });
-        return out;
-      }, []);
+      const lines: { storeId: StoreId; account: string; net: number; fees: { tax: string; fee: number }[] }[] = [];
+      parts.forEach((x, i) => {
+        let hit = lines.find((y) => y.account === x.account && (merged || y.storeId === x.storeId));
+        if (!hit) lines.push((hit = { storeId: x.storeId, account: x.account, net: 0, fees: [] }));
+        hit.net += x.amount - fees[i];
+        const f = hit.fees.find((y) => y.tax === x.feeTax);
+        if (f) f.fee += fees[i];
+        else hit.fees.push({ tax: x.feeTax, fee: fees[i] });
+      });
       for (const x of lines) {
         if (!storeOk(x.storeId)) continue;
-        if (x.amount - x.fee > 0) rows.push({ date: b.date, kind: "settle", ref: b.id, memo: what, debit: side(s.bank, s.taxNone, x.amount - x.fee, x.storeId), credit: side(x.account, s.taxNone, x.amount - x.fee, x.storeId) });
-        if (x.fee > 0) rows.push({ date: b.date, kind: "settle", ref: b.id, memo: `支払手数料 ${what}`, debit: side(s.settleFee, s.taxNone, x.fee, x.storeId), credit: side(x.account, s.taxNone, x.fee, x.storeId) });
+        if (x.net > 0) rows.push({ date: b.date, kind: "settle", ref: b.id, memo: what, debit: side(s.bank, s.taxNone, x.net, x.storeId), credit: side(x.account, s.taxNone, x.net, x.storeId) });
+        for (const f of x.fees) if (f.fee > 0) rows.push({ date: b.date, kind: "settle", ref: b.id, memo: `支払手数料 ${what}`, debit: side(s.settleFee, f.tax, f.fee, x.storeId), credit: side(x.account, s.taxNone, f.fee, x.storeId) });
       }
     }
   }
@@ -410,7 +422,7 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
     // 支払の仕訳を出さない方法 (通帳から仕訳) で払う仕入の計上も出さない設定のとき。支払方法が分からない仕入は出す
     const method = purchaseMethodOf(p, supplierById.get(p.supplierId));
     const skipPurchase = scope.nonBulkPurchases === "exclude" && method !== undefined && !scope.paymentMethods.includes(method);
-    if (want("purchase") && book !== "expense" && inRange(p.invoiceDate, q) && !skipPurchase) {
+    if (want("purchase") && book !== "expense" && inRange(p.invoiceDate, q) && !skipPurchase && !isOpeningPurchase(p)) {
       for (const x of debits) rows.push({ date: p.invoiceDate, kind: "purchase", ref: p.number, partner: name, memo: `${p.number} ${name} ${p.description}`.trim(), debit: x.debit, credit: side(credit, s.taxNone, x.amount, p.storeId) });
     }
     if (want("payment") && p.status === "paid" && inRange(p.paidAt, q) && scope.paymentMethods.includes(p.payMethod ?? "transfer")) {

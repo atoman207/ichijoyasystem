@@ -958,6 +958,8 @@ export type BillVia = "mail" | "email" | "fax" | "zac" | "billone" | "web" | "ha
 export type PayPlanSection = "tatami" | "reform" | "fusuma" | "ad" | "accrued" | "other" | "cash" | "danchi";
 
 export interface SupplierPayProfile {
+  /** 取引先コード (買掛一覧の番号) */
+  code?: string;
   /** いつもの請求の時期: monthly = 毎月 / bimonthly = 2 か月ごと / irregular = 取引があったとき */
   cycle?: "monthly" | "bimonthly" | "irregular";
   /** 請求書がいつも届く日 (翌月の何日ごろ。1〜31) */

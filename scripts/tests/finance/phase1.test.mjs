@@ -329,14 +329,17 @@ section("6b. 銀行への振込 1 回ごとの仕訳 (税理士事務所の回�
   const st = (q = {}) => ACC.buildJournal(db, { from: "2031-03-01", to: "2031-03-31", kinds: ["settle"], ...q });
   const line = (r) => `${r.date} ${r.debit.account}/${r.credit.account} ${r.debit.amount} ${r.debit.dept ?? ""}`.trim();
   const all = st();
-  eq(all.filter((r) => r.ref === "stl1").map(line).sort(), ["2031-03-15 普通預金/未収入金 87300 合志店", "2031-03-15 支払手数料/未収入金 2700 合志店", "2031-03-15 普通預金/未収入金 9701 玉名店", "2031-03-15 支払手数料/未収入金 300 玉名店"].sort(), "振込 1 回 (2 店舗・3 件) = 店舗ごとに 普通預金・支払手数料 / 未収入金");
+  eq(all.filter((r) => r.ref === "stl1").map(line).sort(), ["2031-03-15 普通預金/未収入金 87300 合志店", "2031-03-15 支払手数料/未収入金 1800 合志店", "2031-03-15 支払手数料/未収入金 900 合志店", "2031-03-15 普通預金/未収入金 9701 玉名店", "2031-03-15 支払手数料/未収入金 300 玉名店"].sort(), "振込 1 回 (2 店舗・3 件) = 店舗ごとに 普通預金・支払手数料 / 未収入金 (手数料はカードと電子決済で税区分が違うので分ける)");
+  eq(all.filter((r) => r.ref === "stl1" && r.debit.account === "支払手数料").map((r) => `${r.debit.tax} ${r.debit.amount} ${r.credit.tax}`).sort(), ["課対仕入10% 900 対象外", "非課税仕入 1800 対象外", "非課税仕入 300 対象外"], "手数料の税区分: PayPay = 課税仕入 10%・カード = 非課税仕入");
   const total = (rows, account) => rows.filter((r) => r.ref === "stl1" && r.debit.account === account).reduce((a, r) => a + r.debit.amount, 0);
   eq([total(all, "普通預金"), total(all, "支払手数料")], [97001, 3000], "合計 = 通帳の入金額・手数料");
   eq([total(st({ storeId: "koshi" }), "普通預金") + total(st({ storeId: "tamana" }), "普通預金"), total(st({ storeId: "koshi" }), "支払手数料") + total(st({ storeId: "tamana" }), "支払手数料")], [97001, 3000], "店舗ごとに出しても合計は同じ (以前は複数の店舗の振込の手数料が抜けた)");
   eq(all.filter((r) => r.ref !== "stl1").map(line), ["2031-03-16 普通預金/未収入金 5000 合志店"], "振込の記録のない以前の確認は 1 件ずつのまま");
   ok(all.filter((r) => r.ref === "stl1").every((r) => /3 件 \(対象 100,001 円・手数料 3,000 円・入金 97,001 円\)/.test(r.memo)), "摘要に 件数・対象額・手数料・入金額");
   db.settings.push({ id: "accounting", value: { storeAsDepartment: false }, updatedAt: at });
-  eq(st().filter((r) => r.ref === "stl1").map(line).sort(), ["2031-03-15 普通預金/未収入金 97001", "2031-03-15 支払手数料/未収入金 3000"].sort(), "部門を使わなければ 通帳の 1 行 = 仕訳 1 行 + 手数料 1 行");
+  eq(st().filter((r) => r.ref === "stl1").map(line).sort(), ["2031-03-15 普通預金/未収入金 97001", "2031-03-15 支払手数料/未収入金 2100", "2031-03-15 支払手数料/未収入金 900"].sort(), "部門を使わなければ 通帳の 1 行 = 仕訳 1 行 + 手数料 (税区分ごと)");
+  db.settings.find((x) => x.id === "accounting").value.taxFeeCard = "課対仕入10%";
+  eq(st().filter((r) => r.ref === "stl1" && r.debit.account === "支払手数料").map((r) => [r.debit.tax, r.debit.amount]), [["課対仕入10%", 3000]], "税区分の設定をそろえると手数料は 1 行");
   eq(st({ from: "2031-03-16", to: "2031-03-31" }).map(line), ["2031-03-16 普通預金/未収入金 5000"], "期間の外の振込は出さない");
 }
 
@@ -551,13 +554,13 @@ section("10. 月末の確認・税理士への一括出力");
   r = await act(admin, () => A_ACC.addAccountantFile(bad));
   ok(/登録できない種類/.test(r.err ?? ""), "使えない種類のファイルは断る");
   const b = await BUNDLE.buildBundle(store.getDb(), admin, "2026-11");
-  ok(b.files.length === 13 && b.files.some((f) => /銀行の明細/.test(f)) && b.files.some((f) => /振替伝票/.test(f)) && b.zip.length > 5000, `一式の ZIP (${b.files.length} ファイル)`);
+  ok(b.files.length === 15 && b.files.some((f) => /銀行の明細/.test(f)) && b.files.some((f) => /振替伝票/.test(f)) && b.zip.length > 5000, `一式の ZIP (${b.files.length} ファイル)`);
   // 以前に置かれた給与台帳が残っていても、一式には入れない (本体は銀行の明細と同じファイルを指す = 読めないためではない)
   const acfRow = store.getDb().settings.find((s) => s.id === "accountant_files:2026-11");
   const acf = acfRow.value;
   acfRow.value = { files: [...acf.files, { ...acf.files[0], id: "acf_pay", kind: "給与台帳", name: "11月.pdf" }] };
   const b2 = await BUNDLE.buildBundle(store.getDb(), admin, "2026-11");
-  ok(b2.files.length === 13 && !b2.files.some((f) => /給与/.test(f)) && !b2.missing.length, "残っている給与台帳は一式に入れない");
+  ok(b2.files.length === 15 && !b2.files.some((f) => /給与/.test(f)) && !b2.missing.length, "残っている給与台帳は一式に入れない");
   acfRow.value = acf;
   if (process.env.PHASE1_OUT) fs.writeFileSync(process.env.PHASE1_OUT, b.zip);
   for (const doc of Object.keys(BUNDLE.MONTH_DOCS)) {

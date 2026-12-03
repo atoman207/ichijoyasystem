@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
 import { addAudit, mutate, nowIso, syncDb } from "@/lib/db/store";
 import { canExportAccounting, canSeeAllStores, canViewPayables, canViewReceivables } from "@/lib/auth/permissions";
-import { MONTH_DOCS, buildBundle, isMonthDoc, monthDocBook, monthDocSheets, sheetCtx } from "@/lib/accountant/bundle";
+import { MONTH_DOCS, buildBundle, isMonthDoc, monthDocBook, monthDocCsvSheets, monthDocSheets, sheetCtx } from "@/lib/accountant/bundle";
 import { ACCOUNTANT_EXPORTS_ID, accountantExports } from "@/lib/accountant/files";
 import { recordSlipExport } from "@/lib/transfer-slips";
 import { toCsv } from "@/lib/csv";
@@ -28,7 +28,7 @@ export async function GET(req: Request) {
   const doc = p.get("doc");
   const bundle = doc === "bundle";
   if (!bundle && !isMonthDoc(doc)) return NextResponse.json({ error: "unknown doc" }, { status: 400 });
-  const payable = doc === "ap_monthly" || doc === "ap_all" || doc === "pay_plan";
+  const payable = doc === "ap_monthly" || doc === "ap_all" || doc === "pay_plan" || doc === "transfer_detail";
   if (bundle || doc === "transfer_slips" ? !canExportAccounting(user) : payable ? !canViewPayables(user) : !canViewReceivables(user)) return NextResponse.json({ error: "forbidden" }, { status: 403 });
   const db = await syncDb();
   const storeParam = p.get("store");
@@ -46,15 +46,16 @@ export async function GET(req: Request) {
       type = "application/zip";
       ext = "zip";
     } else {
-      const sheets = monthDocSheets(db, sheetCtx(user, month, store), doc as keyof typeof MONTH_DOCS);
+      const ctx = sheetCtx(user, month, store);
       if (p.get("format") === "csv") {
+        const sheets = monthDocCsvSheets(db, ctx, doc as keyof typeof MONTH_DOCS);
         const text = toCsv(sheets.flatMap((s, i) => [...(i ? [[]] : []), ...s.rows.map((r) => r.map((c) => (c && typeof c === "object" ? c.v : c) ?? ""))]));
         const sjis = p.get("encoding") === "sjis";
         body = sjis ? encodeShiftJis(text.replace(/^﻿/, "")) : new TextEncoder().encode(text);
         type = `text/csv; charset=${sjis ? "shift_jis" : "utf-8"}`;
         ext = "csv";
       } else {
-        body = writeXlsx(sheets, monthDocBook(doc as keyof typeof MONTH_DOCS));
+        body = writeXlsx(monthDocSheets(db, ctx, doc as keyof typeof MONTH_DOCS), monthDocBook(doc as keyof typeof MONTH_DOCS));
         type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
         ext = "xlsx";
       }

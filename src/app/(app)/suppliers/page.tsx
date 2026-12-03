@@ -31,7 +31,7 @@ export default async function SuppliersPage({ searchParams }: { searchParams: Pr
   return (
     <div>
       <Flash msg={sp.msg} err={sp.err} />
-      <PageHeader title="仕入先・協力業者" description="仕入先 (材料・商品) と協力業者 (外注・施工の協力会社) の台帳。支払条件から仕入請求書の支払期限を自動で計算し、やりとりの記録を集めます" actions={<LinkButton href="/purchases" variant="secondary">仕入・買掛へ</LinkButton>} />
+      <PageHeader title="仕入先・協力業者" description="仕入先 (材料・商品) と協力業者 (外注・施工の協力会社) の台帳。支払条件から仕入請求書の支払期限を自動で計算し、やりとりの記録を集めます" actions={<>{canEditSuppliers(user) && <LinkButton href="/payables/takeover" variant="secondary">Excel から引き継ぐ</LinkButton>}<LinkButton href="/purchases" variant="secondary">仕入・買掛へ</LinkButton></>} />
       <LinkTabs
         current={`${base}?kind=${kind}`}
         items={[

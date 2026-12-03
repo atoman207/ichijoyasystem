@@ -8,7 +8,7 @@ import { fmtDate, fmtDateTime, fmtMonth, yen } from "@/lib/format";
 import { AutoApplyForm } from "@/components/schedule/AutoApplyForm";
 import { TransferPicker } from "@/components/finance/TransferPicker";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
-import { Badge, Button, Card, CardHeader, Field, Input, Note, Select, Table, Td, Th, Tr, buttonClass } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, Field, Input, LinkButton, Note, Select, Table, Td, Th, Tr, buttonClass } from "@/components/ui";
 
 /** 総合振込: 銀行に取り込むファイル (全銀協の形式) の出力 (src/lib/payables/transfer.ts。本部スタッフ・管理者) */
 export function TransferTab({ db, month, today }: { db: Database; month: string; today: string }) {
@@ -28,6 +28,7 @@ export function TransferTab({ db, month, today }: { db: Database; month: string;
         <input type="hidden" name="tab" value="transfer" />
         <Field label="支払の月"><Input type="month" name="month" defaultValue={month} /></Field>
         <button type="submit" className="sr-only">表示</button>
+        <span className="pb-2"><LinkButton href={`/api/finance/month?doc=transfer_detail&month=${month}`} variant="secondary" size="sm" download>総合振込の内訳 (Excel)</LinkButton></span>
       </AutoApplyForm>
       {sp.length > 0 && <Note tone="warn">ファイルを出力するには、下の「振込元の設定」を登録してください ({sp.join("・")})。会社コード (委託者コード) は、銀行から指定された 10 桁の番号です。</Note>}
       <Card>

@@ -32,6 +32,7 @@ import { areaRowsFromXlsx, readXlsx } from "@/lib/xlsx";
 import { applyMaterialMoveImport, planHash, planMaterialMoveImport, type MoveImportPlan } from "@/lib/mgmt/material-move-import";
 import { applyTatamiCostPlan, parseTatamiCostSheet } from "@/lib/mgmt/tatami-cost-sheet";
 import { putObject, readObject, removeObjects } from "@/lib/storage";
+import { isOpeningPurchase } from "@/lib/payables/opening";
 
 /**
  * 管理会計の操作 (src/lib/mgmt の計算を使う)
@@ -580,7 +581,7 @@ export async function reverseStockMoveAction(fd: FormData) {
 /** 仕入の明細を自動で判定する (確定した明細はそのまま) */
 export async function analyzePurchase(fd: FormData) {
   const { user, back } = await start(fd, `${BASE}?tab=purchases`, "edit");
-  const ids = str(fd, "purchaseId") ? [str(fd, "purchaseId")] : str(fd, "all") === "1" ? getDb().purchases.filter((p) => p.status !== "rejected" && !getDb().purchaseLineAllocs.some((a) => a.purchaseId === p.id)).map((p) => p.id).slice(0, 200) : [];
+  const ids = str(fd, "purchaseId") ? [str(fd, "purchaseId")] : str(fd, "all") === "1" ? getDb().purchases.filter((p) => p.status !== "rejected" && !isOpeningPurchase(p) && !getDb().purchaseLineAllocs.some((a) => a.purchaseId === p.id)).map((p) => p.id).slice(0, 200) : [];
   if (!ids.length) fail(back, "判定する仕入がありません。");
   let n = 0;
   await mutate((db) => {

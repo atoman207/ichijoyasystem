@@ -5,7 +5,8 @@ import { canExportAccounting } from "@/lib/auth/permissions";
 import { toCsv } from "@/lib/csv";
 import { accountingSettings, buildJournal, cashJournalAccountOf, genericRows, plainCsv, yayoiRows, type JournalKind } from "@/lib/accounting";
 import { epsonCsv, epsonRows, epsonSettings } from "@/lib/accounting-epson";
-import { recordSlipExport, slipBalanceSheet, slipMonth, transferSlipSheet } from "@/lib/transfer-slips";
+import { isOpeningPurchase } from "@/lib/payables/opening";
+import { recordSlipExport, slipBalanceSheet, slipFormSheet, slipMonth, transferSlipSheet } from "@/lib/transfer-slips";
 import { writeXlsx } from "@/lib/xlsx-write";
 import { bookStartOf, inBook, signed, sortCash } from "@/lib/cashbook";
 import { invoiceOfOrder, invoiceOrderIds } from "@/lib/billing";
@@ -83,7 +84,7 @@ export async function GET(req: Request) {
   if (kind === "slips") {
     const q = { from, to, storeId: store };
     const name = `振替伝票_${stamp}.xlsx`;
-    return new NextResponse(new Uint8Array(writeXlsx([transferSlipSheet(db, q), slipBalanceSheet(db, q)], { font: "ＭＳ Ｐゴシック" })), {
+    return new NextResponse(new Uint8Array(writeXlsx([slipFormSheet(db, q), transferSlipSheet(db, q), slipBalanceSheet(db, q)], { font: "ＭＳ Ｐゴシック" })), {
       headers: {
         "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "Content-Disposition": `attachment; filename="${name.replace(/[^\x20-\x7e]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name)}`,
@@ -133,7 +134,7 @@ export async function GET(req: Request) {
   if (kind === "purchases") {
     const rows: (string | number)[][] = [["請求日", "番号", "仕入先", "店舗", "勘定科目", "金額 (税込)", "消費税", "支払期限", "支払予定日", "状態", "支払日", "支払方法", "仕入先の請求書番号", "摘要", "案件"]];
     for (const pu of db.purchases) {
-      if (!inRange(pu.invoiceDate) || !storeOk(pu.storeId)) continue;
+      if (!inRange(pu.invoiceDate) || !storeOk(pu.storeId) || isOpeningPurchase(pu)) continue;
       rows.push([pu.invoiceDate, pu.number, supplier(pu.supplierId), storeName(pu.storeId), pu.account ?? "仕入高", pu.amount, pu.taxAmount, pu.dueDate, pu.scheduledPayDate ?? pu.dueDate, PURCHASE_STATUS[pu.status].label, pu.paidAt ?? "", pu.payMethod ? PURCHASE_PAY_METHOD_LABEL[pu.payMethod] : "", pu.supplierInvoiceNo ?? "", pu.description, db.orders.find((o) => o.id === pu.orderId)?.number ?? ""]);
     }
     return file(toCsv(rows), `仕入明細_${stamp}.csv`, "utf-8");

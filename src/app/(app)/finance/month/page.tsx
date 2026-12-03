@@ -17,6 +17,7 @@ import { fmtDate, fmtDateTime, fmtMonth, toDateKey, yen } from "@/lib/format";
 import type { StoreId } from "@/lib/db/types";
 import { AutoApplyForm } from "@/components/schedule/AutoApplyForm";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
+import { DepositsTab } from "./tab-deposits";
 import { MaterialsTab } from "./tab-materials";
 import { Badge, Button, Card, CardHeader, EmptyRow, Field, Flash, Input, LinkButton, LinkTabs, Note, PageHeader, Pager, Select, Stat, Table, Td, Th, Tr, paginate } from "@/components/ui";
 
@@ -37,7 +38,7 @@ export default async function MonthPage({ searchParams }: { searchParams: Promis
   const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(sp.month ?? "") ? sp.month! : Number(today.slice(8)) <= 10 ? prevMonth : today.slice(0, 7);
   const store = all && db.stores.some((s) => s.id === sp.store) ? (sp.store as StoreId) : undefined;
   const inScope = (id: StoreId) => canAccessStore(user, id) && (!store || id === store);
-  const VIEWS = ["close", "ar", "sales", "receipts", "materials", ...(canExportAccounting(user) ? ["bundle"] : []), ...(manage ? ["opening"] : [])];
+  const VIEWS = ["close", "ar", "sales", "receipts", "deposits", "materials", ...(canExportAccounting(user) ? ["bundle"] : []), ...(manage ? ["opening"] : [])];
   const view = VIEWS.includes(sp.view ?? "") ? sp.view! : "close";
   const qs = (extra: Record<string, string>) => new URLSearchParams({ month, ...(store ? { store } : {}), ...extra }).toString();
   const here = `/finance/month?${qs({ view })}`;
@@ -67,6 +68,7 @@ export default async function MonthPage({ searchParams }: { searchParams: Promis
           { href: `/finance/month?${qs({ view: "ar" })}`, label: "売掛一覧" },
           { href: `/finance/month?${qs({ view: "sales" })}`, label: "月別売上集計表" },
           { href: `/finance/month?${qs({ view: "receipts" })}`, label: "入金の種類ごと" },
+          { href: `/finance/month?${qs({ view: "deposits" })}`, label: "入金の内訳" },
           { href: `/finance/month?${qs({ view: "materials" })}`, label: "材料移動" },
           ...(canExportAccounting(user) ? [{ href: `/finance/month?${qs({ view: "bundle" })}`, label: "税理士への一括出力" }] : []),
           ...(manage ? [{ href: `/finance/month?${qs({ view: "opening" })}`, label: "以前の売掛残高" }] : []),
@@ -253,13 +255,15 @@ export default async function MonthPage({ searchParams }: { searchParams: Promis
         );
       })()}
 
+      {view === "deposits" && <DepositsTab db={db} month={month} inScope={inScope} kind={sp.kind} href={(x) => `/finance/month?${qs({ view: "deposits", ...x })}`} xlsx={dl("deposits")} csv={dl("deposits", { format: "csv" })} />}
+
       {view === "materials" && <MaterialsTab db={db} user={user} month={month} inScope={inScope} here={here} xlsx={dl("transfers")} csv={dl("transfers", { format: "csv" })} />}
 
       {view === "bundle" && canExportAccounting(user) && (() => {
         const files = accountantFiles(db.settings, month);
         const exportsList = accountantExports(db.settings).filter((e) => e.month === month).slice(0, 5);
         const open = monthClose(db, user, month, today).filter((c) => c.state === "todo" && !closeMarks(db.settings, month)[c.id]);
-        const docs: [string, string][] = [["ar_ledger", "売掛一覧 (コンパスと同じ形。カードなどは決済した日に減らす)"], ["ar_monthly", "売掛金・未収入金の月次の表"], ["uncollected", "未収入金の明細"], ["sales_summary", "月別売上集計表"], ["receipt_kinds", "入金の種類ごとの集計"], ["ap_monthly", "買掛一覧 (総合振込)"], ["ap_all", "買掛金・未払金の一覧"], ["pay_plan", "支払予定表"], ["cashbook", "現金出納帳 (店舗ごとのシート)"], ["transfer_slips", "振替伝票 (自動で作成)"], ["transfers", "材料移動"]];
+        const docs: [string, string][] = [["ar_ledger", "売掛一覧 (コンパスと同じ形。カードなどは決済した日に減らす)"], ["ar_monthly", "売掛金・未収入金の月次の表"], ["uncollected", "未収入金の明細"], ["sales_summary", "月別売上集計表"], ["receipt_kinds", "入金の種類ごとの集計"], ["deposits", "入金の内訳 (通帳の入金ごとのお客様・案件・手数料)"], ["ap_monthly", "買掛一覧 (総合振込。集計・明細・区分ごと)"], ["ap_all", "買掛金・未払金の一覧"], ["pay_plan", "支払予定表"], ["transfer_detail", "総合振込の内訳 (仕入先・店舗・科目・手数料)"], ["cashbook", "現金出納帳 (店舗ごとのシート)"], ["transfer_slips", "振替伝票 (自動で作成。様式と明細)"], ["transfers", "材料移動"]];
         return (
           <div className="space-y-4">
             {open.length > 0 && <Note tone="warn">月末の確認に要確認の項目が {open.length} 件残っています ({open.slice(0, 3).map((c) => c.label).join("・")}{open.length > 3 ? " ほか" : ""})。<Link href={`/finance/month?${qs({ view: "close" })}`} className="text-accent hover:underline">月末の確認</Link>を済ませてから出力してください。</Note>}

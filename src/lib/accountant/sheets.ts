@@ -7,7 +7,8 @@ import { BOOK_AS_LABEL, PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
 import { AP_SCOPE_LABEL, apMonthly, type ApScope } from "@/lib/payables/ap-monthly";
 import { clearedOf, payPlan } from "@/lib/payables/schedule";
 import { UNCOLLECTED_LABEL } from "@/lib/payment-status";
-import { salesSummary, summaryYear } from "@/lib/sales-summary";
+import { DEPOSIT_KIND_LABEL, depositReport, type DepositKind } from "@/lib/accountant/deposits";
+import { transferDetail } from "@/lib/accountant/transfer-detail";
 
 /**
  * 税理士事務所に渡す月次の資料 (経理の第 1 段階 2026-12-03)。1 つの資料 = .xlsx のシート 1 枚 (いまの資料と同じ並び)。
@@ -62,32 +63,6 @@ export function uncollectedSheet(db: Database, c: SheetCtx): XSheet {
   };
 }
 
-export function salesSummarySheet(db: Database, c: SheetCtx): XSheet {
-  const s = salesSummary(db, c.month, c.inScope);
-  const year = summaryYear(db, c.month, c.inScope);
-  const n = s.stores.length;
-  const num = (v: number | undefined) => v ?? 0;
-  const [y, m] = c.month.split("-").map(Number);
-  const fy = m >= 7 ? y : y - 1;
-  return {
-    name: c.month.replace(/-0?/, "."),
-    rows: [
-      [{ v: `${y}年`, bold: true }, { v: `${m}月`, bold: true }, { v: "売上集計表", bold: true }],
-      head(["", ...s.stores.map((x) => x.name), "税別合計", "消費税", "税込合計"]),
-      ...s.rows.map((r) => row([r.label, ...s.stores.map((x) => num(r.byStore[x.id]?.net)), r.net, r.tax, r.gross])),
-      row(["合計", ...s.stores.map((x) => num(s.total.byStore[x.id]?.net)), s.total.net, s.total.tax, s.total.gross], T),
-      row(["税込", ...s.stores.map((x) => num(s.total.byStore[x.id]?.gross)), "", "", s.total.gross]),
-      [],
-      [{ v: `令和${fy - 2018}年度（${fy}.7～${fy + 1}.6）`, bold: true }, ...Array.from({ length: Math.max(0, n) }, () => ""), { v: "【税別】" }],
-      head(["月", "合計", "畳", "襖", "その他"]),
-      ...year.map((r) => row(r.source === "none" ? [Number(r.month.slice(5)), "", "", "", ""] : [Number(r.month.slice(5)), r.total, r.tatami, r.fusuma, r.other])),
-      row(["年計", ...(["total", "tatami", "fusuma", "other"] as const).map((k) => year.reduce((a, r) => a + r[k], 0))], T),
-    ],
-    widths: [20, ...s.stores.map(() => 13), 13, 12, 14],
-    page: A4L,
-  };
-}
-
 export function receiptKindsSheet(db: Database, c: SheetCtx): XSheet {
   const r = receiptKinds(db, c.month, c.inScope);
   const stores = db.stores.filter((s) => c.inScope(s.id));
@@ -113,7 +88,7 @@ export function apMonthlySheet(db: Database, c: SheetCtx, scope: ApScope): XShee
   const mon = Number(c.month.slice(5));
   const prev = mon === 1 ? 12 : mon - 1;
   return {
-    name: `${c.month.replace("-", ".")}買掛一覧`,
+    name: scope === "accrued" ? `${c.month.replace("-", ".")}未払金一覧` : scope === "bulk" ? "区分・科目ごと" : `${c.month.replace("-", ".")}買掛金一覧`,
     rows: [
       title(`${ym(c.month)} 買掛一覧 (${AP_SCOPE_LABEL[scope]})`),
       head(["仕入先", "非インボイス", "区分", "店舗", "科目", `${prev}月残`, `${mon}月仕入`, `${mon}月支払`, `${mon}月残`]),
@@ -154,4 +129,48 @@ export function payMethodSheet(db: Database, c: SheetCtx): XSheet {
     for (const x of p.cash) rows.push(row(["", stores.get(x.storeId) ?? x.storeId, x.count, "", x.amount]));
   }
   return { name: `${c.month.replace("-", ".")}支払方法別`, rows, widths: [16, 26, 10, 12, 14, 11, 11, 9, 7, 13, 13, 12], page: A4L };
+}
+
+/** 入金の内訳 (通帳の入金ごとに、お客様・案件・手数料)。2 行目からが 1 件、決済会社などの入金は対象の決済を続けて並べる */
+export function depositsSheet(db: Database, c: SheetCtx): XSheet {
+  const r = depositReport(db, c.month, c.inScope);
+  const stores = new Map(db.stores.map((s) => [s.id, s.kind === "hq" ? "本部" : s.name]));
+  const day = (v: string) => v.replaceAll("-", "/");
+  const rows: XCell[][] = [
+    title(`${ym(c.month)} 入金の内訳 (通帳の入金ごと)`),
+    head(["入金日", "入金の種類", "対象額", "手数料", "実際の入金額", "お客様の支払日", "お客様", "請求番号", "案件", "店舗", "支払方法", "内訳の金額", "メモ"]),
+  ];
+  for (const d of r.list) {
+    const single = d.details.length === 1 ? d.details[0] : undefined;
+    const st: XStyle = d.details.length > 1 ? T : B;
+    rows.push(row([day(d.date), d.label, d.gross, d.fee, d.deposit, single ? day(single.date) : "", single ? single.customer : d.details.length ? `${d.details.length} 件` : "", single?.invoiceNumber, single?.orders, single?.storeId ? (stores.get(single.storeId) ?? "") : "", single?.kind, single?.amount, single?.memo || d.note], st));
+    if (!single) for (const x of d.details) rows.push(row(["", "", "", "", "", day(x.date), x.customer, x.invoiceNumber, x.orders, x.storeId ? (stores.get(x.storeId) ?? "") : "", x.kind, x.amount, x.memo]));
+  }
+  rows.push(row(["合計", `${r.total.count} 件`, r.total.gross, r.total.fee, r.total.deposit, "", "", "", "", "", "", "", ""], T), [], head(["", "入金の種類", "対象額", "手数料", "実際の入金額", "件数"]));
+  for (const k of Object.keys(DEPOSIT_KIND_LABEL) as DepositKind[]) if (r.byKind[k].count) rows.push(row(["", DEPOSIT_KIND_LABEL[k], r.byKind[k].gross, r.byKind[k].fee, r.byKind[k].deposit, r.byKind[k].count]));
+  if (r.other.count) rows.push([], [`支払方法が「その他」の入金 ${r.other.count} 件・${r.other.amount.toLocaleString("ja-JP")} 円は、銀行への入金か分からないため入れていません。`]);
+  return { name: "入金の内訳", rows, widths: [12, 30, 13, 11, 14, 13, 26, 15, 36, 10, 20, 13, 26], page: { ...A4L, fitToWidth: true } };
+}
+
+/** 総合振込の内訳 (仕入先 × 店舗 × 科目と、相殺・調整・手数料・振込額) */
+export function transferDetailSheet(db: Database, c: SheetCtx): XSheet {
+  const d = transferDetail(db, c.month, { storeId: c.storeId, canView: c.canViewPurchase, inScope: c.inScope });
+  const stores = new Map(db.stores.map((s) => [s.id, s.kind === "hq" ? "本部" : s.name]));
+  const rows: XCell[][] = [
+    title(`${ym(c.month)} 総合振込の内訳 (仕入先・店舗・科目ごと)`),
+    head(["コード", "仕入先", "非インボイス", "区分", "店舗", "科目", "請求の月", "金額", "相殺", "調整 (加算)", "振込手数料", "負担", "振込額", "口座から出る額", "支払済み"]),
+  ];
+  for (const r of d.rows) {
+    rows.push(row([r.code, r.name, r.nonInvoice ? "☆" : "", "", "", "計", "", r.invoiced, r.offset, r.add, r.fee, r.fee ? (r.feeBearer === "theirs" ? "先方" : "当方") : "", r.transfer, r.outflow, r.paid], T));
+    for (const l of r.lines) rows.push(row(["", "", "", BOOK_AS_LABEL[l.book], stores.get(l.storeId) ?? l.storeId, l.account, l.billed.replace("-", "/"), l.amount, "", "", "", "", "", "", ""]));
+  }
+  const t = d.totals;
+  rows.push(row(["", "総計", "", "", "", `${d.rows.length} 社`, "", t.invoiced, t.offset, t.add, t.fee, "", t.transfer, t.outflow, t.paid], T), []);
+  rows.push(head(["", "照合", "金額"]));
+  for (const [k, v] of [["振込額の合計", t.transfer], ["＋ 先方負担の手数料 (振込額から差し引いた額)", t.feeTheirs], ["＋ 相殺", t.offset], ["− 調整 (加算)", -t.add], ["＝ 買掛金などの消込額 (請求額の合計)", t.transfer + t.feeTheirs + t.offset - t.add], ["支払手数料 (当方負担)", t.feeOurs], ["口座から出る額 (振込額 + 手数料)", t.outflow]] as [string, number][]) rows.push(row(["", k, v]));
+  const group = (label: string, list: [string, number][]) => rows.push([], head(["", label, "金額"]), ...list.map(([k, v]) => row(["", k, v])));
+  group("計上の区分ごと", d.byBook.map((x) => [BOOK_AS_LABEL[x.book], x.amount]));
+  group("科目ごと", d.byAccount.map((x) => [x.account, x.amount]));
+  group("店舗ごと", d.byStore.map((x) => [stores.get(x.storeId) ?? x.storeId, x.amount]));
+  return { name: "総合振込の内訳", rows, widths: [8, 40, 11, 14, 10, 18, 10, 13, 11, 11, 11, 7, 13, 14, 13], page: { ...A4L, fitToWidth: true } };
 }

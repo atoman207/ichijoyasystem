@@ -2,13 +2,15 @@ import "server-only";
 import type { Database, StoreId, User } from "@/lib/db/types";
 import { canAccessStore, canViewPurchase } from "@/lib/auth/permissions";
 import { accountantFiles, isPayrollLedger } from "@/lib/accountant/files";
-import { apMonthlySheet, arLedgerSheet, arMonthlySheet, payMethodSheet, receiptKindsSheet, salesSummarySheet, uncollectedSheet, type SheetCtx } from "@/lib/accountant/sheets";
+import { apMonthlySheet, arLedgerSheet, arMonthlySheet, depositsSheet, payMethodSheet, receiptKindsSheet, transferDetailSheet, uncollectedSheet, type SheetCtx } from "@/lib/accountant/sheets";
+import { apFormSheets } from "@/lib/accountant/ap-sheet";
+import { salesSummarySheet } from "@/lib/accountant/sales-sheet";
 import { cashbookSheets } from "@/lib/accountant/cash-sheet";
 import { materialMoveSheet } from "@/lib/accountant/material-sheet";
 import { payPlanSheet } from "@/lib/accountant/pay-plan-sheet";
 import { closeMarks, monthClose } from "@/lib/accountant/month-close";
 import { AR_BASIS } from "@/lib/ar-ledger";
-import { slipBalanceSheet, slipMonth, transferSlipSheet } from "@/lib/transfer-slips";
+import { slipBalanceSheet, slipFormSheet, slipMonth, transferSlipSheet } from "@/lib/transfer-slips";
 import { readObject } from "@/lib/storage";
 import { makeZip, writeXlsx, type XBook, type XSheet } from "@/lib/xlsx-write";
 import { toDateKey } from "@/lib/format";
@@ -25,9 +27,11 @@ export const MONTH_DOCS = {
   uncollected: "未収入金の明細",
   sales_summary: "月別売上集計表",
   receipt_kinds: "入金の種類ごとの集計",
+  deposits: "入金の内訳",
   ap_monthly: "買掛一覧",
   ap_all: "買掛金・未払金の一覧",
   pay_plan: "支払予定表",
+  transfer_detail: "総合振込の内訳",
   cashbook: "現金出納帳",
   transfer_slips: "振替伝票",
   transfers: "材料移動",
@@ -35,7 +39,7 @@ export const MONTH_DOCS = {
 export type MonthDoc = keyof typeof MONTH_DOCS;
 /** お客様の様式に合わせた資料のフォント (ほかは既定のフォント) */
 const FORM_FONT = "ＭＳ Ｐゴシック";
-const FORM_DOCS: MonthDoc[] = ["cashbook", "transfers", "pay_plan"];
+const FORM_DOCS: MonthDoc[] = ["cashbook", "transfers", "pay_plan", "sales_summary", "ap_monthly", "transfer_slips"];
 export const monthDocBook = (doc: MonthDoc): XBook => (FORM_DOCS.includes(doc) ? { font: FORM_FONT } : {});
 export const isMonthDoc = (v: string | null): v is MonthDoc => Boolean(v && Object.prototype.hasOwnProperty.call(MONTH_DOCS, v));
 
@@ -57,25 +61,37 @@ export function monthDocSheets(db: Database, c: SheetCtx, doc: MonthDoc): XSheet
       return [salesSummarySheet(db, c)];
     case "receipt_kinds":
       return [receiptKindsSheet(db, c)];
+    case "deposits":
+      return [depositsSheet(db, c)];
     case "ap_monthly":
-      return [apMonthlySheet(db, c, "bulk")];
+      return [...apFormSheets(db, c), apMonthlySheet(db, c, "bulk")];
     case "ap_all":
-      return [apMonthlySheet(db, c, "payable"), { ...apMonthlySheet(db, c, "accrued"), name: `${c.month.replace("-", ".")}未払金一覧` }];
+      return [apMonthlySheet(db, c, "payable"), apMonthlySheet(db, c, "accrued")];
     case "pay_plan":
       return [payPlanSheet(db, c), payMethodSheet(db, c)];
+    case "transfer_detail":
+      return [transferDetailSheet(db, c)];
     case "cashbook":
       return cashbookSheets(db, c);
     case "transfer_slips": {
       const q = { ...slipMonth(c.month), ...(c.storeId ? { storeId: c.storeId } : {}) };
-      return [transferSlipSheet(db, q), slipBalanceSheet(db, q)];
+      return [slipFormSheet(db, q), transferSlipSheet(db, q), slipBalanceSheet(db, q)];
     }
     case "transfers":
       return [materialMoveSheet(db, c)];
   }
 }
 
+/** CSV で出すシート (様式のシートのほかに明細のシートがある資料は、明細だけ) */
+export function monthDocCsvSheets(db: Database, c: SheetCtx, doc: MonthDoc): XSheet[] {
+  const sheets = monthDocSheets(db, c, doc);
+  if (doc === "ap_monthly") return sheets.slice(-1);
+  if (doc === "transfer_slips") return sheets.slice(1);
+  return sheets;
+}
+
 /** 一式に入れる資料 (並び順) */
-const BUNDLE: MonthDoc[] = ["ar_ledger", "ar_monthly", "uncollected", "sales_summary", "receipt_kinds", "ap_monthly", "ap_all", "pay_plan", "cashbook", "transfer_slips", "transfers"];
+const BUNDLE: MonthDoc[] = ["ar_ledger", "ar_monthly", "uncollected", "sales_summary", "receipt_kinds", "deposits", "ap_monthly", "ap_all", "pay_plan", "transfer_detail", "cashbook", "transfer_slips", "transfers"];
 
 export async function buildBundle(db: Database, user: User, month: string): Promise<{ zip: Buffer; files: string[]; missing: string[] }> {
   const c = sheetCtx(user, month);

@@ -4,6 +4,7 @@ import { linesExTax } from "./purchase-lines";
 import { defaultExpenseClass } from "./expense-class";
 import { monthRange } from "./allocation";
 import { closedReason } from "./close";
+import { isOpeningPurchase } from "@/lib/payables/opening";
 
 /**
  * 広告宣伝費の店舗の予算と超過分 (お客様のご説明 2026-11-23 ■2)
@@ -66,7 +67,7 @@ export function adBudgetStatus(db: Database, month: string, storeIds?: string[])
   const allocs = new Map<string, NonNullable<Database["purchaseLineAllocs"]>>();
   for (const a of db.purchaseLineAllocs ?? []) (allocs.get(a.purchaseId) ?? allocs.set(a.purchaseId, []).get(a.purchaseId)!).push(a);
   for (const p of db.purchases ?? []) {
-    if (p.status === "rejected" || !inMonth(p.invoiceDate) || !AD_ACCOUNTS.test(p.account ?? "")) continue;
+    if (p.status === "rejected" || isOpeningPurchase(p) || !inMonth(p.invoiceDate) || !AD_ACCOUNTS.test(p.account ?? "")) continue;
     const confirmed = (allocs.get(p.id) ?? []).filter((a) => a.status === "confirmed");
     const done = new Set(confirmed.map((a) => a.itemId));
     for (const a of confirmed) {

@@ -3,7 +3,7 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { addAudit, diffChanges, mutate, newId, nowIso } from "@/lib/db/store";
-import type { BookAs, PayPlanSection, Supplier, SupplierPayProfile } from "@/lib/db/types";
+import type { BookAs, Database, PayPlanSection, Supplier, SupplierPayProfile } from "@/lib/db/types";
 import { canEditSuppliers } from "@/lib/auth/permissions";
 import { BILL_CYCLE_LABEL, BILL_VIA_LABEL, BOOK_AS_LABEL, PAY_PLAN_SECTION_LABEL, PURCHASE_PAY_METHOD_LABEL, SUPPLIER_KIND_LABEL } from "@/lib/constants";
 import { fieldLabel } from "@/lib/field-labels";
@@ -13,7 +13,7 @@ import { bankLabel, bankProblems, cleanBank } from "@/lib/payables/zengin";
 
 const FIELDS: (keyof Supplier)[] = ["name", "kana", "kind", "category", "contactName", "phone", "fax", "email", "postalCode", "address", "paymentTerms", "closingDay", "payMonthOffset", "payDay", "bankInfo", "registrationNumber", "lineId", "chatworkRoomId", "notes", "active", "payMethod"];
 
-const PROFILE_KEYS: Exclude<keyof SupplierPayProfile, "bank">[] = ["cycle", "arriveDay", "baseMonth", "via", "viaNote", "feeBearer", "fee", "nonInvoice", "bookAs", "planGroup", "planOrder"];
+const PROFILE_KEYS: Exclude<keyof SupplierPayProfile, "bank">[] = ["code", "cycle", "arriveDay", "baseMonth", "via", "viaNote", "feeBearer", "fee", "nonInvoice", "bookAs", "planGroup", "planOrder"];
 
 /** フォームの取引先の項目 */
 function readSupplier(formData: FormData, back: string): Omit<Supplier, "id" | "createdAt" | "updatedAt"> {
@@ -47,6 +47,7 @@ function readSupplier(formData: FormData, back: string): Omit<Supplier, "id" | "
     return n;
   };
   const profile: SupplierPayProfile = {
+    code: str(formData, "supplierCode").normalize("NFKC").trim().slice(0, 10) || undefined,
     cycle: pick<NonNullable<SupplierPayProfile["cycle"]>>("cycle", BILL_CYCLE_LABEL),
     arriveDay: int("arriveDay", 1, 31, "請求書が届く日"),
     baseMonth: int("baseMonth", 1, 12, "基準の月"),
@@ -94,6 +95,12 @@ function readSupplier(formData: FormData, back: string): Omit<Supplier, "id" | "
   };
 }
 
+/** 同じ取引先コードを 2 社に付けない (買掛一覧の並び・Excel からの引き継ぎが仕入先を取り違えないように) */
+function codeTaken(db: Pick<Database, "suppliers">, id: string | undefined, code: string | undefined, back: string) {
+  const other = code ? db.suppliers.find((x) => x.id !== id && x.payProfile?.code === code) : undefined;
+  if (other) fail(back, `取引先コード ${code} は「${other.name}」に付いています。`);
+}
+
 export async function createSupplier(formData: FormData) {
   const user = await requireActionUser();
   const back = "/suppliers";
@@ -102,6 +109,7 @@ export async function createSupplier(formData: FormData) {
   const id = newId("sup");
   await mutate((db) => {
     if (db.suppliers.some((s) => s.name === s0.name)) fail(back, `「${s0.name}」はすでに登録されています。`);
+    codeTaken(db, undefined, s0.payProfile?.code, back);
     const now = nowIso();
     db.suppliers.push({ id, ...s0, createdAt: now, updatedAt: now });
     addAudit(db, { userId: user.id, action: "create", entity: "supplier", entityId: id, entityLabel: s0.name, summary: `${SUPPLIER_KIND_LABEL[s0.kind ?? "supplier"]}を登録 (${s0.name})`, storeId: "hq" });
@@ -119,6 +127,7 @@ export async function updateSupplier(id: string, formData: FormData) {
     const s = db.suppliers.find((x) => x.id === id);
     if (!s) fail("/suppliers", "取引先が見つかりません。");
     if (db.suppliers.some((x) => x.id !== id && x.name === next.name)) fail(back, `「${next.name}」は別の取引先として登録されています。`);
+    codeTaken(db, id, next.payProfile?.code, back);
     const before = { ...s };
     Object.assign(s, next);
     const changes = diffChanges(before, s, FIELDS);
