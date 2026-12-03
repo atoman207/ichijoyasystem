@@ -5,10 +5,11 @@ import { normName } from "@/lib/duplicates";
 import { canLinkToCustomer, isPlaceholderCustomer } from "@/lib/customer-link";
 import { addressMatch } from "@/lib/customer-match";
 import { INQUIRY_STATUS } from "@/lib/constants";
+import { brandsOf, companyKey, companyMatcher, isCompany } from "@/lib/company-name";
 
 /**
  * 問い合わせと既存の顧客をひも付けるときの検索 (お客様のご要望 2026-11-24「■5」「■6」: 少ない操作で検索・選択してひも付ける)
- * - 問い合わせの画面: 既存の顧客を、お名前・フリガナ・住所・町名・電話番号・顧客コードで探す (入力するたびに候補)
+ * - 問い合わせの画面: 既存の顧客を、お名前・フリガナ・住所・町名・電話番号・顧客コード・会社の事業名で探す (入力するたびに候補)
  * - 顧客の画面: このお客様にひも付けられる問い合わせ (お客様が未登録・予定表の取込の仮の顧客・見積の前) を、電話・お名前・地区の一致の順に出す
  * 顧客の候補は顧客の一覧で見られるお客様 (customer-link.ts の canLinkToCustomer)。問い合わせの候補はひも付けを変更できる店舗の記録だけ (canEditCaseStore)
  */
@@ -41,6 +42,9 @@ export function searchCustomers(db: Pick<Database, "customers" | "stores" | "inq
   const scored: { c: Customer; score: number }[] = [];
   // 住所で探す (「○○町△△117」「北区○○5丁目9-17」: 県・市区郡の書き方が違っても同じ住所。src/lib/customer-match.ts)
   const addrQuery = /\d/.test(term) && /[^\d-]/.test(term) && digits.length < 9;
+  // 会社名 ((株)・株式会社・字体のゆれ) と事業名 (「クレバリーホーム」のような屋号) でも探す
+  const corpKey = companyKey(q);
+  const corpHit = companyMatcher(q);
   for (const c of db.customers) {
     // 顧客の一覧で見られるお客様 (ほかの店舗・本部で登録したお客様も。紐付けはお客様の記録を変えない)
     if (!canLinkToCustomer(db, user, c)) continue;
@@ -54,6 +58,8 @@ export function searchCustomers(db: Pick<Database, "customers" | "stores" | "inq
     else if (digits.length >= 3 && customerPhoneIncludes(c, digits)) score = digits.length >= 9 ? 95 : 55;
     else if (addrQuery && c.address && addressMatch(q, c.address) === "exact") score = 85;
     else if (addrQuery && c.address && (addressMatch(q, c.address) === "partial" || addressMatch(q, c.address) === "building")) score = 70;
+    else if (corpKey.length >= 2 && isCompany(c) && (companyKey(c.name).includes(corpKey) || brandsOf(c).some((b) => b.words.some((w) => companyKey(w).includes(corpKey) || corpKey.includes(companyKey(w)))))) score = 75;
+    else if (corpKey.length >= 4 && corpHit(c)) score = 65;
     else if (compact(c.address).includes(term) || compact(c.area).includes(term)) score = 50;
     if (!score) continue;
     // 仮の顧客 (電話・住所なし) は後ろに

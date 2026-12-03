@@ -2,6 +2,7 @@ import type { Database, User } from "@/lib/db/types";
 import { findDuplicateCustomers, type DuplicateMatch } from "@/lib/duplicates";
 import { addressMatch } from "@/lib/customer-match";
 import { canLinkToCustomer } from "@/lib/customer-link";
+import { companyMatcher } from "@/lib/company-name";
 import { placeholderMatches, type PlaceholderMatch } from "@/lib/placeholder-match";
 import type { ReceptionFields } from "@/lib/reception";
 
@@ -19,6 +20,16 @@ export function receptionNewCustomerChecks(db: Database, user: User, f: Receptio
   const typedName = f.customerName || f.companyName;
   const dup = findDuplicateCustomers(db, { name: typedName, phone: f.phone, otherPhones: [f.otherPhone].filter(Boolean), email: f.email, postalCode: f.postalCode, address: f.address });
   const matches = [...dup.high, ...dup.check].filter((m) => !townOnly(m, f.address));
+  // メモの会社名 (お名前の欄が現場のお名前のとき) が登録済みの会社に当たる (お客様のご要望 2026-12-03「■1」: 同じ会社を案件ごとに登録しない)
+  if (f.companyName && f.companyName !== typedName) {
+    const hit = companyMatcher(f.companyName);
+    for (const c of db.customers) {
+      const h = hit(c);
+      if (!h || matches.some((m) => m.id === c.id)) continue;
+      matches.unshift({ id: c.id, code: c.code, name: c.name, storeId: c.storeId, area: c.area, address: c.address, reasons: [h.reason] });
+      if (matches.length >= 10) break;
+    }
+  }
   const sheet = placeholderMatches(
     { customers: db.customers, schedule: db.schedule ?? [] },
     { name: f.customerName, kana: f.kana, phones: [f.phone, f.otherPhone], addresses: [f.address, f.siteAddress], dates: (f.appointments ?? []).map((a) => a.date) },

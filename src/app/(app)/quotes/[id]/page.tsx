@@ -52,6 +52,7 @@ import { caseEvents } from "@/lib/db/schedule";
 import { toDateKey } from "@/lib/format";
 import { AiSummary } from "@/components/features/AiSummary";
 import { RecordDocDrafts } from "@/components/features/DocDrafts";
+import { CaseBrandCard } from "@/components/features/CaseBrandCard";
 
 /** 見積書の PDF を作ってメールで送る (送信の応答を待つ) ため */
 export const maxDuration = 60;
@@ -424,6 +425,7 @@ export default async function QuoteDetailPage({ params, searchParams }: { params
           <RecordDocDrafts db={db} user={user} type="quote" id={q.id} number={q.number} />
           <RecordStamp db={db} targets={[{ entity: "quote", id: q.id }]} created={{ by: q.createdBy, at: q.createdAt }} approved={q.approvedBy ? [{ by: q.approvedBy, at: q.approvedAt }] : []} />
           <ApprovalHistoryCard approvals={chain.approvals.filter((a) => a.targetId === q.id)} />
+          <CaseBrandCard db={db} recordId={q.id} canEdit={!viewOnly} returnTo={`/quotes/${q.id}`} />
           <CaseStoreCard db={db} user={user} recordId={q.id} canEdit={!viewOnly} returnTo={`/quotes/${q.id}`} />
           <CaseRequestsCard db={db} user={user} ids={[q.id, q.orderId ?? db.orders.find((x) => x.quoteId === q.id)?.id, q.inquiryId]} caseId={q.id} storeId={q.storeId} returnTo={`/quotes/${q.id}`} />
           <CaseChangeHistory db={db} ids={[q.id, q.orderId ?? db.orders.find((x) => x.quoteId === q.id)?.id, q.inquiryId]} />

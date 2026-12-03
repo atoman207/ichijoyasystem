@@ -35,6 +35,7 @@ import type { MediaKey } from "@/lib/db/types";
 import { kanaForSave } from "@/lib/kana";
 import { ADD_KIND, guessAddKind, parseAddKind } from "@/lib/case-additions";
 import { caseChangeRule } from "@/lib/case-delete";
+import { hasLegalForm } from "@/lib/company-name";
 
 /** 媒体 (当社を知ったきっかけ) は必須。選択肢に「不明」がある */
 const MEDIA_REQUIRED = "媒体 (当社を知ったきっかけ) を選んでください。お客様に聞けなかったときは「不明」を選びます。";
@@ -135,7 +136,7 @@ export async function createInquiry(formData: FormData) {
         code: nextCustomerCode(db),
         name,
         kana: "",
-        type: "individual" as const,
+        type: hasLegalForm(name) ? ("corporate" as const) : ("individual" as const),
         phone,
         postalCode: withPostal(addr, ""),
         address: addr,
@@ -329,7 +330,7 @@ export async function registerCustomerFromInquiry(id: string, formData?: FormDat
       code: nextCustomerCode(db),
       name: inq.contactName,
       kana: kanaForSave(ik?.kana ?? ""),
-      type: "individual",
+      type: hasLegalForm(inq.contactName) ? "corporate" : "individual",
       phone: inq.contactPhone ?? ik?.callbackPhone ?? ik?.phone ?? "",
       ...(ik?.email ? { email: ik.email } : {}),
       postalCode: withPostal(addressForSave(db, ik?.address, { storeId: inq.storeId }), ik?.postalCode),

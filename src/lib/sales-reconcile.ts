@@ -1,5 +1,9 @@
-import type { Database, Order } from "@/lib/db/types";
+import type { Customer, Database, Order } from "@/lib/db/types";
 import { taxRate } from "@/lib/sales-ledger";
+import { nameKey } from "@/lib/name-key";
+import { moveCustomerRecords } from "@/lib/customer-delete";
+
+export { nameKey };
 
 /**
  * 売上台帳 (店舗別の xlsx) と販売管理ソフトの売上明細 (CSV) の二重計上を直す
@@ -19,24 +23,6 @@ import { taxRate } from "@/lib/sales-ledger";
 const SLIP_NOTE = /^pn_s(\d+)_/;
 const LEDGER_CUSTOMER = /^c_[0-9a-f]{12}$/;
 
-/** 名前の字体・書き方のゆれをそろえる (照合のためだけ。保存する名前は変えない) */
-const VARIANTS: Record<string, string> = {
-  髙: "高", 﨑: "崎", 嵜: "崎", 德: "徳", 澤: "沢", 邊: "辺", 邉: "辺", 濱: "浜", 廣: "広", 櫻: "桜", 嶋: "島", 嶌: "島", 國: "国",
-  槇: "槙", 冨: "富", 眞: "真", 惠: "恵", 藏: "蔵", 實: "実", 壽: "寿", 黑: "黒", 圓: "円", 齋: "斉", 齊: "斉", 斎: "斉", 龍: "竜",
-  瀨: "瀬", 淵: "渕", 增: "増", 條: "条", 會: "会", 舘: "館", 萬: "万", 與: "与", 莊: "荘", 曾: "曽", 埜: "野",
-  榮: "栄", 稻: "稲", 靜: "静", 專: "専", 禮: "礼", 彌: "弥", 豐: "豊", 傳: "伝", 﨔: "欅", 濵: "浜", 穗: "穂", "𠮷": "吉", 濤: "涛", 邨: "村", 峯: "峰", 嵓: "巌",
-};
-export function nameKey(name: string): string {
-  return [...String(name ?? "").normalize("NFKC")]
-    .map((ch) => VARIANTS[ch] ?? ch)
-    // カタカナはひらがなにそろえる (「レンガの家」と「れんがの家」)
-    .map((ch) => (ch >= "ァ" && ch <= "ヶ" ? String.fromCharCode(ch.charCodeAt(0) - 0x60) : ch))
-    .join("")
-    .replace(/[(（]\s*(株|有|合|資|名)\s*[)）]|株式会社|有限会社|合同会社|一般社団法人|社会福祉法人|医療法人/g, "")
-    .replace(/[\s　・･.,、。()（）「」『』\-ー―‐]/g, "")
-    .replace(/(様方|様|邸|さん|殿|御中)$/, "");
-}
-
 /** お名前が同じ人・会社とみてよいか (先頭の 2 文字が同じ、または 2 文字以上の片方がもう片方に含まれる) */
 export function similarNames(a: string, b: string): boolean {
   const x = nameKey(a);
@@ -53,6 +39,15 @@ export function siteMentions(ledgerName: string, siteText: string): boolean {
   const t = nameKey(siteText);
   if (!k || !t) return false;
   return (k.length >= 2 && t.includes(k)) || (k.length >= 3 && t.startsWith(k.slice(0, 3)));
+}
+
+/** 台帳の施工場所が現場の名前 (○○邸・○○マンションなど) で、伝票の施工場所に書かれた現場と違うか */
+const SITE_NAME = /(様|邸|マンション|ハイツ|アパート|コーポ|団地|ビル|号|棟|学校|園|会館|公民館|病院|医院|物件|貸家|住宅|宿舎)/;
+function otherSite(ledgerSite: string | undefined, slipSite: string | undefined, customerAddress: string | undefined): boolean {
+  const a = (ledgerSite ?? "").replace(/[(（].*$/, "").trim();
+  const b = (slipSite ?? "").trim();
+  if (!a || !b || b === (customerAddress ?? "").trim() || !SITE_NAME.test(a) || !SITE_NAME.test(b)) return false;
+  return !siteMentions(a, b) && !siteMentions(b.replace(/[(（].*$/, ""), a);
 }
 
 const dayNo = (d: string) => Math.round(Date.parse(`${d}T00:00:00Z`) / 86400000);
@@ -80,6 +75,10 @@ export interface ReconcileReport {
   pairs: ReconcilePair[];
   ordersRemoved: number;
   customersMerged: number;
+  /** 消した伝票の受注 → まとめ先の受注 */
+  removedOrders: { id: string; into: string }[];
+  /** 消した台帳の顧客 → まとめ先の得意先の顧客 */
+  mergedCustomers: { id: string; into: string }[];
   /** 照合のあとも残った、台帳だけの受注・伝票だけの受注 (金額のある受注の件数と合計) */
   remaining: { ledgerOnly: { n: number; total: number }; slipOnly: { n: number; total: number } };
 }
@@ -129,6 +128,8 @@ export function planReconcile(db: Database): ReconcilePair[] {
       const rate = 1 + taxRate(s.salesDate!);
       const taxGap = rate > 1 ? Math.min(gap(l.total, Math.round(s.total / rate)), gap(l.total, Math.round(s.total * rate))) : 1;
       if (g > 0.03 && taxGap > 0.002) continue;
+      // 同じ会社の 2 つの現場 (台帳の施工場所に現場の名前があり、伝票の施工場所は別の現場) は、金額が同じでもまとめない
+      if (l.customerId === s.customerId && otherSite(l.siteAddress, s.siteAddress, customerById.get(s.customerId)?.address)) continue;
       const evidence = nameEvidence(l, s);
       let amountLabel: string;
       let amountScore: number;
@@ -197,11 +198,19 @@ function monthsAround(date: string): string[] {
   return [k(y, m), ...(d <= 7 ? [prev] : []), ...(d >= 24 ? [next] : [])];
 }
 
+/** まとめ先の受注に残す施工場所: 伝票の施工場所 (現場の名前・番地つき) があればそれ、なければ台帳の地区のまま */
+function siteOfPair(main: Order, slips: Order[], customerAddress: string | undefined): string {
+  const sites = [...new Set(slips.map((s) => (s.siteAddress ?? "").trim()).filter((t) => t && t !== (customerAddress ?? "").trim()))];
+  return sites.length ? sites.join("・").slice(0, 200) : main.siteAddress;
+}
+
 /** 照合した組をまとめる (db を直接書き換える。画面では mutate の中で呼ぶ) */
 export function applyReconcile(db: Database, pairs: ReconcilePair[], opts: { now: string }): ReconcileReport {
   const orderById = new Map(db.orders.map((o) => [o.id, o]));
+  const addressOf = new Map(db.customers.map((c) => [c.id, c.address]));
   const remove = new Map<string, string>(); // 消す受注 → まとめ先
   const customerMoves = new Map<string, Set<string>>(); // 台帳の顧客 → まとめ先の得意先の顧客
+  const movedOrders = new Map<string, { from: string; to: string }>(); // お客様が変わった台帳の受注
   for (const p of pairs) {
     const ls = p.ledgerIds.map((id) => orderById.get(id)).filter((o): o is Order => Boolean(o));
     const ss = p.slipOrderIds.map((id) => orderById.get(id)).filter((o): o is Order => Boolean(o));
@@ -212,14 +221,16 @@ export function applyReconcile(db: Database, pairs: ReconcilePair[], opts: { now
       const notes = s.progressNotes.filter((n) => !main.progressNotes.some((m) => m.id === n.id));
       main.progressNotes = [...main.progressNotes, ...notes].sort((a, b) => a.at.localeCompare(b.at));
       for (const w of s.workerIds) if (!main.workerIds.includes(w)) main.workerIds = [...main.workerIds, w];
-      main.siteAddress ||= s.siteAddress;
       remove.set(s.id, main.id);
     }
+    // 現場の名前を残す (台帳は顧客の名前の欄に現場の名前を書いていたため、得意先の顧客にすると現場が分からなくなる)
+    main.siteAddress = siteOfPair(main, ss, addressOf.get(ss[0].customerId));
     // お客様: 台帳の顧客なら、伝票の得意先の顧客 (得意先コード・電話・住所のある方) にする
     const slipCustomer = ss[0].customerId;
     for (const l of ls) {
       if (l.customerId !== slipCustomer && LEDGER_CUSTOMER.test(l.customerId) && slipCustomer.startsWith("c_s")) {
         (customerMoves.get(l.customerId) ?? customerMoves.set(l.customerId, new Set()).get(l.customerId)!).add(slipCustomer);
+        movedOrders.set(l.id, { from: l.customerId, to: slipCustomer });
         l.customerId = slipCustomer;
       }
       l.updatedAt = opts.now;
@@ -230,24 +241,42 @@ export function applyReconcile(db: Database, pairs: ReconcilePair[], opts: { now
   repoint(db, remove, "orders");
   db.orders = db.orders.filter((o) => !remove.has(o.id));
 
-  // 台帳の顧客: 1 つの得意先にだけまとめた顧客は、ほかの記録も付け替えて消す (2 つ以上に分かれた顧客は残す)
-  const customerMerge = new Map<string, string>();
-  for (const [from, to] of customerMoves) if (to.size === 1) customerMerge.set(from, [...to][0]);
-  if (customerMerge.size) {
-    const customerById = new Map(db.customers.map((c) => [c.id, c]));
-    for (const [from, to] of customerMerge) {
-      const src = customerById.get(from);
-      const dst = customerById.get(to);
-      if (!src || !dst) {
-        customerMerge.delete(from);
-        continue;
+  // お客様が変わった受注につながる記録 (予定・アンケートなど。前のお客様のもの) も付け替える
+  if (movedOrders.size) {
+    for (const [name, value] of Object.entries(db as unknown as Record<string, unknown>)) {
+      if (!Array.isArray(value) || name === "orders" || name === "customers" || name === "auditLogs") continue;
+      for (const r of value as Record<string, unknown>[]) {
+        if (!r || typeof r !== "object" || typeof r.customerId !== "string") continue;
+        const oid = typeof r.orderId === "string" ? r.orderId : r.parentType === "order" ? r.parentId : r.relatedType === "order" ? r.relatedId : undefined;
+        const m = typeof oid === "string" ? movedOrders.get(oid) : undefined;
+        if (m && r.customerId === m.from) r.customerId = m.to;
       }
-      dst.area ||= src.area;
-      if (src.code) dst.tags = [...new Set([...dst.tags, ...src.tags, `旧コード:${src.code}`])];
-      if (src.createdAt < dst.createdAt) dst.createdAt = src.createdAt;
     }
-    repoint(db, customerMerge, "customers");
-    db.customers = db.customers.filter((c) => !customerMerge.has(c.id));
+  }
+
+  // 台帳の顧客: 受注がすべて 1 つの得意先にまとまった顧客だけ、ほかの記録も付け替えて消す。
+  // ほかの受注が残る顧客 (同じ名字・地区の別の人の受注を持つ顧客など) は残す (残った受注を別の得意先に付け替えないように)
+  const still = new Set(db.orders.map((o) => o.customerId));
+  const customerById = new Map(db.customers.map((c) => [c.id, c]));
+  const merge = new Map<string, Customer>();
+  for (const [from, to] of customerMoves) {
+    const dst = to.size === 1 && !still.has(from) ? customerById.get([...to][0]) : undefined;
+    const src = customerById.get(from);
+    if (!src || !dst) continue;
+    merge.set(from, dst);
+    dst.area ||= src.area;
+    if (src.code) dst.tags = [...new Set([...dst.tags, ...src.tags.filter((t) => t !== "法人・業者" || dst.type === "corporate"), `旧コード:${src.code}`])];
+    if (src.createdAt < dst.createdAt) dst.createdAt = src.createdAt;
+    // 台帳の顧客にあとから登録した電話番号 (ほかの連絡先も) は、まとめ先の「ほかの電話番号」に残す
+    for (const c of [...(src.phone ? [{ id: `cc_${src.id}`, relation: "統合した顧客の電話", phone: src.phone }] : []), ...(src.contacts ?? [])]) {
+      const d = c.phone.replace(/\D/g, "");
+      if (d.length < 9 || dst.phone.replace(/\D/g, "") === d || (dst.contacts ?? []).some((x) => x.phone.replace(/\D/g, "") === d)) continue;
+      dst.contacts = [...(dst.contacts ?? []), c];
+    }
+  }
+  if (merge.size) {
+    moveCustomerRecords(db, merge, opts.now);
+    db.customers = db.customers.filter((c) => !merge.has(c.id));
   }
 
   const left = { ledgerOnly: { n: 0, total: 0 }, slipOnly: { n: 0, total: 0 } };
@@ -258,7 +287,14 @@ export function applyReconcile(db: Database, pairs: ReconcilePair[], opts: { now
     bucket.n++;
     bucket.total += o.total;
   }
-  return { pairs, ordersRemoved: remove.size, customersMerged: customerMerge.size, remaining: left };
+  return {
+    pairs,
+    ordersRemoved: remove.size,
+    customersMerged: merge.size,
+    removedOrders: [...remove].map(([id, into]) => ({ id, into })),
+    mergedCustomers: [...merge].map(([id, to]) => ({ id, into: to.id })),
+    remaining: left,
+  };
 }
 
 /** 全部の表の記録で、id の参照 (項目の値・配列の要素) を付け替える。変更履歴は当時の記録なので変えない */

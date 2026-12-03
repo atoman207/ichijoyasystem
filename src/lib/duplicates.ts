@@ -1,5 +1,6 @@
 import type { Customer, Database, StoreId } from "@/lib/db/types";
 import { notesPhones } from "@/lib/customer-contacts";
+import { companyInAddress, companyMatcher } from "@/lib/company-name";
 
 /**
  * 既存顧客との重複確認
@@ -8,6 +9,8 @@ import { notesPhones } from "@/lib/customer-contacts";
  * 一畳屋の運用では住所がいちばんの目印 (同じ氏名・電話が別住所で登録されることがある)。
  * - high: 住所+氏名、住所+電話、電話のみ (住所の入力がない／同じ)、メール、氏名+郵便番号
  * - check: 住所のみ・同じ姓+地区、電話は一致するが住所が異なる (別住所の可能性)
+ *   会社 (法人) は、会社名が同じ・登録済みの会社の名前を含むお名前 (「○○ハウス 現場の名前」)・会社の事業名・住所の欄に書かれた会社名
+ *   (お客様のご要望 2026-12-03「■1」: 同じ会社を案件ごとに登録しない。src/lib/company-name.ts)
  * - sameName (参考): 氏名だけが一致
  * high と check があるときは、確認のうえで登録する (顧客登録・問い合わせからの登録・CSV 取込)
  */
@@ -100,6 +103,9 @@ export function findDuplicateCustomers(db: Pick<Database, "customers">, input: D
   // 住所だけでも照合する (電話・氏名がなくても候補を出す)
   if (!name && !phones.size && !email && address.length < 4) return { high, check, sameName, sameNameTotal };
 
+  const companyByName = companyMatcher(input.name);
+  const companyByAddress = companyInAddress(input.address);
+
   for (const c of db.customers) {
     if (c.id === excludeId) continue;
     const reasons: string[] = [];
@@ -145,6 +151,13 @@ export function findDuplicateCustomers(db: Pick<Database, "customers">, input: D
 
     if (reasons.length) {
       high.push(view(c, reasons));
+      continue;
+    }
+
+    // 会社 (法人): 同じ会社名・登録済みの会社の名前や事業名を含むお名前・住所の欄に書かれた会社名
+    const company = companyByName(c) ?? companyByAddress(c);
+    if (company) {
+      check.unshift(view(c, [company.reason]));
       continue;
     }
 

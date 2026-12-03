@@ -66,7 +66,6 @@ export function QuoteEditor({
   products,
   initialItems = [],
   initialDiscount = 0,
-  defaultCategory,
   initialTaxIncluded = false,
   initialTaxMode,
   categories = [],
@@ -78,7 +77,6 @@ export function QuoteEditor({
   products: Product[];
   initialItems?: EditorItem[];
   initialDiscount?: number;
-  defaultCategory?: ServiceCategory;
   /** 単価を税込で入力する (手書き見積書の「税込」)。initialTaxMode があればそちらを使う */
   initialTaxIncluded?: boolean;
   /** 税の書き方 (内税 = 標準・外税・非課税。お客様のご要望 2026-11-24「①」。src/lib/quote-calc.ts) */
@@ -144,11 +142,8 @@ export function QuoteEditor({
         return autoOnLoad || !unit ? withAuto(row) : row;
       });
     }
-    const first = products.find((p) => p.category === (defaultCategory ?? "tatami")) ?? products[0];
-    const misc = products.find((p) => p.id === "p_misc");
-    const base: Row[] = [{ key: nextKey(), productId: first?.id, name: first?.name ?? "", spec: [first?.grade, first?.sizeLabel].filter(Boolean).join(" / "), qty: 6, unit: first?.unit ?? "式", unitPrice: first?.unitPrice ?? 0, itemCategory: "", dokoMaterialId: "", unitTouched: false, catTouched: false, unitFree: !UNIT_SET.has(first?.unit ?? "式"), flag: false }];
-    if (misc) base.push({ key: nextKey(), productId: misc.id, name: misc.name, spec: "", qty: 1, unit: misc.unit, unitPrice: misc.unitPrice, itemCategory: "", dokoMaterialId: "", unitTouched: true, catTouched: false, unitFree: !UNIT_SET.has(misc.unit), flag: false });
-    return base;
+    // 手入力の見積は空の状態から (お客様のご要望 2026-12-03「■2」: 「古畳 引取・処分」「諸経費」を最初から入れない。必要な項目だけその都度追加する)
+    return [];
   });
   const [discount, setDiscount] = useState(initialDiscount);
 
@@ -261,7 +256,27 @@ export function QuoteEditor({
             <span className="px-1 text-right">金額</span>
             <span />
           </div>
-          <div className="divide-y divide-line border-line @4xl:border-t">
+          {rows.length === 0 && (
+            <div className="relative px-4 py-6 text-center @4xl:border-t @4xl:border-line" data-testid="quote-lines-empty">
+              <p className="text-sm text-ink-2">明細はまだありません</p>
+              <p className="mt-0.5 text-xs text-ink-3">必要な項目だけ追加してください。</p>
+              <button type="button" onClick={add} className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white hover:opacity-90 pointer-coarse:min-h-11" data-testid="quote-lines-add-first">
+                <Plus className="h-4 w-4" /> 明細を追加
+              </button>
+              {/* 明細が 1 行もないまま保存しようとしたら、ここで止めて知らせる (入力した内容が消えないように、送信の前に) */}
+              <input
+                type="text"
+                required
+                value=""
+                onChange={() => {}}
+                onInvalid={(e) => e.currentTarget.setCustomValidity("明細を 1 行以上追加してください")}
+                tabIndex={-1}
+                aria-label="明細がありません"
+                className="pointer-events-none absolute bottom-2 left-1/2 h-px w-px opacity-0"
+              />
+            </div>
+          )}
+          <div className={`divide-y divide-line border-line ${rows.length ? "@4xl:border-t" : ""}`}>
             {rows.map((r, i) => (
               <div key={r.key} data-row-key={r.key} role="group" aria-label={`明細 ${i + 1} 行目${r.flag ? " (要確認)" : ""}`} className={`grid grid-cols-2 gap-x-2 gap-y-2 p-3 @md:grid-cols-4 @4xl:grid-cols-(--qcols) @4xl:items-start @4xl:gap-x-1.5 @4xl:gap-y-0 @4xl:px-2 @4xl:py-1.5 ${r.flag ? "bg-warn-soft/60" : ""}`}>
                 <div className="col-span-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 @md:col-span-4 @4xl:hidden">

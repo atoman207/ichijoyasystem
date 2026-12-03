@@ -58,6 +58,7 @@ import { assertCaseStore, assertStore, choice, fail, requireActionUser, resolveS
 import { isPlaceText, placeTextOrEmpty } from "@/lib/maps/address";
 import { guessAddKind, parseAddKind } from "@/lib/case-additions";
 import { sampleAllowed } from "@/lib/ai/sample";
+import { hasLegalForm } from "@/lib/company-name";
 
 /**
  * 受付 (すべての問い合わせの共通の入口。src/lib/reception.ts)
@@ -446,7 +447,7 @@ async function chooseReceptionCustomer(user: User, id: string, formData: FormDat
       code: nextCustomerCode(d),
       name,
       kana: f.kana,
-      type: !f.customerName && f.companyName ? "corporate" : "individual",
+      type: (!f.customerName && f.companyName) || hasLegalForm(f.customerName || f.companyName) ? "corporate" : "individual",
       phone: f.phone,
       ...(f.otherPhone ? { contacts: [{ id: newId("ct"), relation: "その他", phone: f.otherPhone }] } : {}),
       ...(f.email ? { email: f.email } : {}),

@@ -222,7 +222,7 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
         {!inquiry && !caseRoot && <QuoteCaseChoice initialCustomerId={customer?.id} initialCustomerName={customer?.name} />}
         <div>
           <div className="label">明細</div>
-          <QuoteEditor products={db.products} defaultCategory={docCategoryValue} initialItems={initialItems} autoOnLoad initialDiscount={typeof ex.discount === "number" ? ex.discount : 0} initialTaxMode={taxModeDefault} {...itemCategoryProps(db, docCategoryValue)} doko={dokoChoiceInfo(db, toDateKey(new Date()))} />
+          <QuoteEditor products={db.products} initialItems={initialItems} autoOnLoad initialDiscount={typeof ex.discount === "number" ? ex.discount : 0} initialTaxMode={taxModeDefault} {...itemCategoryProps(db, docCategoryValue)} doko={dokoChoiceInfo(db, toDateKey(new Date()))} />
         </div>
         <Field label="施工内容 (見積書に印字し、受注に引き継ぎます)" hint="例: 和室6畳 表替え (さくら)。家具の移動・古畳の引取を含みます">
           <Textarea name="workDetails" rows={3} defaultValue={defaultWork} />

@@ -40,6 +40,7 @@ import { resetAddressKnowledge } from "@/lib/address-save";
 import { propagateCustomerAddress, setRef } from "@/lib/maps/store";
 import { SCHEDULE_DEFAULT_ID, scheduleDefaultChanges, scheduleDefaultSettings, validScheduleStore, writeScheduleDefault, type ScheduleDefaultSettings } from "@/lib/schedule-default";
 import { CUSTOMER_CREATOR_LABEL, OPS_SETTINGS_ID, opsSettings, type OpsSettings } from "@/lib/ops-settings";
+import { applyCorporateMerge, corporateMergeCsv, planCorporateMerge, type CorporateMergeSpec } from "@/lib/corporate-merge";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -96,6 +97,9 @@ export const maxDuration = 60;
  *   task = held-cash: 以前の方法で「現場で受け取った (店舗での確認待ち)」と記録したまま、まだ現金出納帳に記帳していない現金の入金を、入金予定に戻す
  *     (お客様のご要望 2026-12-02「■2」: 現金出納帳への記帳をもって入金確定・売掛金の消込)。入金の記録を取り消し (変更履歴に内容と理由。現金出納帳の行はないので
  *     打ち消しの行は作らない)、請求書・案件の状態を戻す。領収書はそのまま = 現金出納帳の「現金の入金予定」に出る。既定は確認だけ、apply=1 で書き込み
+ *   task = corporate-merge: 法人の顧客の重複の統合と登録項目の修正 (お客様のご要望 2026-12-03「■1」。src/lib/corporate-merge.ts)。会社・お客様の名前はコードに書かず、
+ *     本文 (JSON) = { slips: [{ no, code, site }], merges: [{ from, to, reason, site?, pairs? }], fields, brands, skip } (顧客コード・受注番号・伝票№) で受け取る。
+ *     既定は確認だけ (件数・実行できない理由)、csv=1 で全件の一覧、apply=1 で書き込み (1 回のトランザクション。受注・顧客ごとに変更履歴)。何度実行しても同じ
  *   task = avatars: 社員の顔写真を登録する (お客様のご要望 2026-11-26「顔写真は弊社ホームページのスタッフ紹介から」)。写真と社員はコードに書かず、
  *     本文 (JSON) = { photos: [{ userId, name (確かめ用。社員の名前と同じ), image (JPEG・PNG・WebP の base64。512 KB まで), note? }] } で受け取る。
  *     今の写真と同じ中身なら何もしない。前の写真は以前の写真に残し、ファイルは消さない (src/lib/avatar-photos.ts)。既定は確認だけ、apply=1 で書き込み、社員ごとに変更履歴
@@ -130,6 +134,7 @@ export async function POST(req: Request) {
   if (task === "held-cash") return heldCashFix(url);
   if (task === "voucher-case") return voucherCaseFix(url);
   if (task === "voucher-repair") return voucherRepairFix(url);
+  if (task === "corporate-merge") return corporateMergeFix(url, req);
   if (task !== "quote-line-units") return NextResponse.json({ error: "unknown task" }, { status: 400 });
   const from = url.searchParams.get("from") ?? "";
   const to = url.searchParams.get("to") ?? from;
@@ -1025,4 +1030,31 @@ async function voucherRepairFix(url: URL) {
   const today = toDateKey(new Date());
   const done = await mutate((db) => applyVoucherRepair(db, SYSTEM_USER, input, today));
   return NextResponse.json({ ...done, applied: done.ok, at: nowIso() });
+}
+
+/** 法人の顧客の重複の統合 (お客様のご要望 2026-12-03「■1」) */
+async function corporateMergeFix(url: URL, req: Request) {
+  const spec = (await req.json().catch(() => null)) as CorporateMergeSpec | null;
+  if (!spec || typeof spec !== "object") return NextResponse.json({ error: "本文 (JSON) を送ってください" }, { status: 400 });
+  const db0 = await syncDb();
+  const plan = planCorporateMerge(db0, spec);
+  if (url.searchParams.get("csv") === "1") return new NextResponse(corporateMergeCsv(db0, plan), { headers: { "Content-Type": "text/csv; charset=utf-8" } });
+  const pairs = [...plan.pairs, ...plan.merges.flatMap((m) => m.pairs)];
+  const summary = {
+    relink: plan.relink.moves.length,
+    pairs: pairs.length,
+    pairsAmount: pairs.reduce((a, p) => a + p.slipTotal, 0),
+    merges: plan.merges.length,
+    sites: plan.sites.length,
+    types: plan.types.length,
+    fields: plan.fields.length,
+    brands: plan.brands.length,
+    left: plan.left,
+    problems: plan.problems,
+    customers: db0.customers.length,
+    orders: db0.orders.length,
+  };
+  if (url.searchParams.get("apply") !== "1" || plan.problems.length) return NextResponse.json({ ok: !plan.problems.length, applied: false, ...summary });
+  const result = await mutate((db) => applyCorporateMerge(db, spec, { now: nowIso(), userId: SYSTEM_USER, newId, audit: (e) => addAudit(db, { userId: SYSTEM_USER, ...e }) }));
+  return NextResponse.json({ ok: true, applied: true, ...summary, result, at: nowIso() });
 }

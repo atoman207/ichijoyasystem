@@ -35,6 +35,7 @@ import { linkInquiryFromForm } from "@/lib/actions/inquiries";
 import { InquiryLinkSearch } from "@/components/features/LinkSearch";
 import { Camera, Link2 } from "lucide-react";
 import { CustomerCaseGroupsCard, customerCaseGroups } from "@/components/customers/CustomerCases";
+import { CustomerBrandsCard } from "@/components/customers/CustomerBrandsCard";
 
 export default async function CustomerDetailPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ msg?: string; err?: string; cases?: string }> }) {
   const { id } = await params;
@@ -79,6 +80,8 @@ export default async function CustomerDetailPage({ params, searchParams }: { par
   const changeApprovals = db.approvals.filter((a) => a.type === "customer_change" && a.targetId === c.id);
   const pendingChange = changeApprovals.find((a) => a.status === "pending");
   const returnTo = `/customers/${c.id}`;
+  // まとめた顧客の旧コードは数だけ (会社は何十件もあるため。押さえると一覧・検索は旧コードでもできる)
+  const oldCodes = c.tags.filter((tag) => tag.startsWith("旧コード:")).map((tag) => tag.slice(5));
   const billed = t.invoices.filter((i) => i.status !== "void");
   // 媒体 (当社を知ったきっかけ。全社共通の分類): 最初の問い合わせ > 顧客の媒体 (販売管理ソフト) > 初回接点 (src/lib/media.ts)
   const media = customerMedia(mediaIndex(db), c, db.inquiries.filter((i) => i.customerId === c.id));
@@ -104,7 +107,7 @@ export default async function CustomerDetailPage({ params, searchParams }: { par
       <Flash msg={msg} err={err} />
       <PageHeader
         title={c.name}
-        badge={<span className="flex gap-1">{c.tradeStopped && <Badge tone="critical">取引停止</Badge>}{c.type === "corporate" && <Badge tone="info" dot={false}>法人・施設</Badge>}{c.tags.map((tag) => <Badge key={tag} dot={false}>{tag}</Badge>)}</span>}
+        badge={<span className="flex gap-1">{c.tradeStopped && <Badge tone="critical">取引停止</Badge>}{c.type === "corporate" && <Badge tone="info" dot={false}>法人・施設</Badge>}{c.tags.filter((tag) => !tag.startsWith("旧コード:")).map((tag) => <Badge key={tag} dot={false}>{tag}</Badge>)}{oldCodes.length > 0 && <span title={oldCodes.join("・")}><Badge dot={false}>旧コード {oldCodes.length} 件</Badge></span>}</span>}
         description={`${c.code} · ${c.kana} · 担当 ${userName(c.assignedUserId)} · 登録 ${fmtDate(c.createdAt)}`}
         back={{ href: "/customers", label: "顧客一覧" }}
         actions={
@@ -199,6 +202,7 @@ export default async function CustomerDetailPage({ params, searchParams }: { par
             )}
           </Card>
           {!viewOnly && <BillingTermsCard customer={c} user={user} />}
+          {!viewOnly && canEditCaseStore(user, c.storeId) && <CustomerBrandsCard customer={c} returnTo={returnTo} />}
           <MapInfoCard db={db} user={user} target={{ type: "customer", id: c.id }} returnTo={returnTo} />
         </div>
 
@@ -219,7 +223,7 @@ export default async function CustomerDetailPage({ params, searchParams }: { par
             canAdd={canAccessStore(user, c.storeId)}
           />
           {/* 進行中の案件・過去の案件 (お客様のご要望 2026-11-26「■7」: 基本情報 + 進行中 + 過去。写真・資料は各案件の画面にもまとまる) */}
-          <CustomerCaseGroupsCard groups={caseGroups} all={cases === "all"} allHref={`/customers/${c.id}?cases=all#cases-past`} />
+          <CustomerCaseGroupsCard groups={caseGroups} showSite={c.type === "corporate"} all={cases === "all"} allHref={`/customers/${c.id}?cases=all#cases-past`} />
           <AttachmentsCard db={db} user={user} parent={{ type: "customer", id: c.id }} customerId={c.id} returnTo={`/customers/${c.id}`} />
           <Card>
             <CardHeader title="外部とのやりとり履歴" description={`${t.comms.length} 件 · 電話・メール・LINE・Web・対面のやりとりを案件に紐付けて残します。メール・LINE は「相手に送信する」で送れます`} />

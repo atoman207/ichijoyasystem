@@ -155,14 +155,17 @@ export function CustomerCasesCard({ rows, all, allHref }: { rows: CaseRow[]; all
  * 1 つの案件 (src/lib/case-group.ts) に問い合わせ・見積・受注がいくつあっても 1 行。押すと案件の記録 (受注・見積・問い合わせ) と明細が開き、
  * 「案件の画面を開く」で見積・施工内容・金額・やりとり・写真・資料をすべて確認できる
  */
-function CaseGroupItem({ g }: { g: CaseGroupRow }) {
+function CaseGroupItem({ g, showSite }: { g: CaseGroupRow; showSite?: boolean }) {
   return (
     <li className="rounded-xl border border-line" data-testid="customer-case-group">
       <details className="group/c">
         <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 hover:bg-subtle/60 [&::-webkit-details-marker]:hidden">
           <ChevronDown className="h-4 w-4 shrink-0 text-ink-3 transition-transform group-open/c:rotate-180" aria-hidden />
           <span className="text-xs text-ink-3 tnum">{g.dateLabel}</span>
-          <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink">{g.title || "(件名なし)"}</span>
+          <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink">
+            {g.title || "(件名なし)"}
+            {showSite && g.site ? <span className="ml-2 text-xs font-normal text-ink-2" data-testid="customer-case-site">現場: {g.site}</span> : null}
+          </span>
           <Badge tone={g.open ? STAGE_TONE[g.stage] : "neutral"}>{g.stageLabel}</Badge>
           {g.payment && g.payment.tone !== "good" && (
             <Badge tone={g.payment.tone === "critical" ? "critical" : g.payment.tone === "warn" ? "warn" : "info"} dot={false}>
@@ -200,7 +203,8 @@ function CaseGroupItem({ g }: { g: CaseGroupRow }) {
   );
 }
 
-export function CustomerCaseGroupsCard({ groups, all, allHref }: { groups: CaseGroupRow[]; all: boolean; allHref: string }) {
+/** showSite = 会社の顧客 (1 つの会社に現場ごとの案件がいくつもある) は、行に現場も出す (お客様のご要望 2026-12-03「■1」) */
+export function CustomerCaseGroupsCard({ groups, all, allHref, showSite }: { groups: CaseGroupRow[]; all: boolean; allHref: string; showSite?: boolean }) {
   const open = groups.filter((g) => g.open);
   const past = groups.filter((g) => !g.open);
   const shown = all ? past : past.slice(0, 30);
@@ -212,7 +216,7 @@ export function CustomerCaseGroupsCard({ groups, all, allHref }: { groups: CaseG
         {open.length ? (
           <ul className="space-y-1.5">
             {open.map((g) => (
-              <CaseGroupItem key={g.key} g={g} />
+              <CaseGroupItem key={g.key} g={g} showSite={showSite} />
             ))}
           </ul>
         ) : (
@@ -224,7 +228,7 @@ export function CustomerCaseGroupsCard({ groups, all, allHref }: { groups: CaseG
         {past.length ? (
           <ul className="space-y-1.5">
             {shown.map((g) => (
-              <CaseGroupItem key={g.key} g={g} />
+              <CaseGroupItem key={g.key} g={g} showSite={showSite} />
             ))}
           </ul>
         ) : (

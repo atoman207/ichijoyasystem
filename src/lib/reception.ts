@@ -8,6 +8,7 @@ import { isPlaceholderCustomer, placeholderMatches } from "@/lib/placeholder-mat
 import { isMediaKey } from "@/lib/media";
 import { kanaForSave } from "@/lib/kana";
 import { expandMemoMarks, memoMarkLabels } from "@/lib/memo-marks";
+import { brandInTexts, brandsOf, companyMatcher } from "@/lib/company-name";
 
 /**
  * 受付 (すべての問い合わせの共通の入口)
@@ -438,6 +439,16 @@ export function matchReception(db: MatchDb, user: User, f: ReceptionFields, toda
   // 町名だけの一致 (移行した顧客の地区「○○」など) は住所の一致に数えない (同じ町のほかのお宅)。名字の候補の並びの手がかりにだけ使う
   const scored: (CustomerCandidate & { score: number; phoneOtherAddress?: boolean })[] = [];
   const hasAddress = Boolean(f.address?.trim());
+  // 会社 (法人): 会社名・会社の事業名 (お名前・会社名の欄のどちらでも。内容に書かれた事業名も)
+  const corpByName = companyMatcher(f.customerName);
+  const corpByCompany = companyMatcher(f.companyName);
+  const brandText = [f.customerName, f.companyName, f.summary, f.detail];
+  const corpOf = (c: Customer) => {
+    const h = corpByCompany(c) ?? corpByName(c);
+    if (h) return h.reason;
+    const b = brandInTexts(brandsOf(c), brandText);
+    return b ? `「${b.name}」は登録済みの会社の事業` : "";
+  };
   for (const c of db.customers) {
     if (!visible(c)) continue;
     const addr = hasAddress ? addressMatch(f.address, c.address) : undefined;
@@ -452,6 +463,8 @@ export function matchReception(db: MatchDb, user: User, f: ReceptionFields, toda
     } else if (phoneHit) {
       const other = hasAddress && Boolean(c.address) && !townHit;
       cand = { customer: c, level: "phone", reason: ["電話番号が一致", nameText ? `${nameText}も一致` : "", townHit ? "同じ町名" : "", other ? "住所は異なる (別の住所の可能性。住所で確かめてください)" : ""].filter(Boolean).join("・"), score: 200 + (name === "full" ? 40 : name ? 20 : 0) + (townHit ? 15 : 0) - (other ? 30 : 0), phoneOtherAddress: other };
+    } else if (corpOf(c)) {
+      cand = { customer: c, level: "name", reason: corpOf(c), score: 180 };
     } else if (name) {
       cand = { customer: c, level: "name", reason: [name === "full" ? "お名前が一致" : "名字が一致", townHit ? "同じ町名" : ""].filter(Boolean).join("・"), score: 100 + (name === "full" ? 20 : 0) + (townHit ? 40 : 0) };
     }

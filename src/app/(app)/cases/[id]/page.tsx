@@ -39,6 +39,7 @@ import { CaseContentEditor } from "@/components/features/CaseContentEditor";
 import { inquiryContentEdit } from "@/lib/case-content";
 import { CasePlaces } from "@/components/maps/CasePlaces";
 import { casePlacesView } from "@/lib/maps/place-view";
+import { CaseBrandCard } from "@/components/features/CaseBrandCard";
 
 /**
  * 案件の画面 (お客様のご要望 2026-11-26「■4 顧客と案件の定義・管理イメージ」「■6 一つの案件に対する複数見積」)
@@ -176,6 +177,9 @@ export default async function CasePage({ params, searchParams }: { params: Promi
 
       {/* 現場住所・顧客住所とそれぞれの地図。違えば一目で分かるように (お客様のご要望 2026-12-01「■1」) */}
       {places && <CasePlaces view={places} returnTo={returnTo} className="mb-4 rounded-2xl border border-line/70 bg-panel p-3 shadow-card" />}
+
+      {/* 会社の事業名 (請求書に明記。事業名を登録した会社の案件だけ。お客様のご要望 2026-12-03「■1」) */}
+      {anchor && <div className="mb-4 empty:hidden"><CaseBrandCard db={db} recordId={anchor.rec.id} canEdit={canEdit} returnTo={returnTo} /></div>}
 
       {/* この案件でできること (それぞれの画面を開き直して、お客様・案件を探し直さなくてよい) */}
       <Card className="mb-4">

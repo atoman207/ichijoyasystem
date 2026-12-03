@@ -134,43 +134,121 @@ export interface CustomerDeleteResult {
   cancelled: number;
 }
 
+/** この行のお客様 from を指す項目を to に書き換える (指していなければ false) */
+function repointRow(r: Row, from: string, to: Customer, at: string): boolean {
+  if (!refersTo(r, from)) return false;
+  if (r.customerId === from) r.customerId = to.id;
+  if (r.parentType === "customer" && r.parentId === from) r.parentId = to.id;
+  if (r.linkedType === "customer" && r.linkedId === from) r.linkedId = to.id;
+  if (r.relatedType === "customer" && r.relatedId === from) r.relatedId = to.id;
+  if (r.targetType === "customer" && r.targetId === from) r.targetId = to.id;
+  if (typeof r.href === "string" && r.href.startsWith(`/customers/${from}`)) r.href = `/customers/${to.id}${r.href.slice(`/customers/${from}`.length)}`;
+  if (Array.isArray(r.refs)) {
+    r.refs = (r.refs as Row[]).map((x) => (x && x.type === "customer" && x.id === from ? { ...x, id: to.id, href: `/customers/${to.id}`, label: `顧客 ${to.code} ${to.name}` } : x));
+  }
+  if ("updatedAt" in r) r.updatedAt = at;
+  return true;
+}
+
+/** この行が指しているお客様の ID (customerId・種類と ID の組・文書の下書きの関係する記録) */
+function customerIdsOf(r: Row): string[] {
+  const out: string[] = [];
+  const add = (v: unknown) => {
+    if (typeof v === "string" && v) out.push(v);
+  };
+  add(r.customerId);
+  if (r.parentType === "customer") add(r.parentId);
+  if (r.linkedType === "customer") add(r.linkedId);
+  if (r.relatedType === "customer") add(r.relatedId);
+  if (r.targetType === "customer") add(r.targetId);
+  if (r.recordType === "customer") add(r.recordId);
+  if (Array.isArray(r.refs)) for (const x of r.refs as Row[]) if (x && x.type === "customer") add(x.id);
+  return out;
+}
+
+/** 取込書類の読み取り結果 (extracted) の中のお客様の ID を書き換える */
+function repointExtracted(doc: Row, map: Map<string, Customer>) {
+  const ex = doc.extracted as Row | undefined;
+  if (!ex || typeof ex !== "object") return;
+  const own = typeof ex._customerId === "string" ? map.get(ex._customerId) : undefined;
+  const link = ex._case as Row | undefined;
+  const linked = link && typeof link === "object" && typeof link.customerId === "string" ? map.get(link.customerId) : undefined;
+  if (!own && !linked) return;
+  doc.extracted = { ...ex, ...(own ? { _customerId: own.id } : {}), ...(linked ? { _case: { ...link, customerId: linked.id } } : {}) };
+}
+
+/**
+ * 何人ものお客様の記録をまとめて移す (法人の重複の統合。src/lib/corporate-merge.ts・sales-reconcile.ts)。全部の表を 1 回だけ見る。
+ * お客様の住所の場所の結び付け (mapLocationRefs) は消す (統合先は統合先の住所で決まる)。お客様の行は消さない (呼び出し側が消す)。
+ * 戻り値 = 移したお客様ごとの記録の数
+ */
+export function moveCustomerRecords(db: Database, map: Map<string, Customer>, at: string): Map<string, CustomerRecordCount[]> {
+  const counts = new Map<string, Map<string, number>>();
+  for (const [key, rows] of Object.entries(db)) {
+    if (!Array.isArray(rows) || SKIP.has(key)) continue;
+    if (key === "mapLocationRefs") {
+      if ((rows as Row[]).some((r) => r && r.recordType === "customer" && map.has(String(r.recordId)))) {
+        (db as unknown as Record<string, unknown[]>)[key] = (rows as Row[]).filter((r) => !(r && r.recordType === "customer" && map.has(String(r.recordId))));
+      }
+      continue;
+    }
+    for (const raw of rows as unknown[]) {
+      if (!raw || typeof raw !== "object") continue;
+      // 取込書類の読み取り結果の中のお客様 (受付で決めたお客様・撮影を始めた案件のお客様)
+      if (key === "documents") repointExtracted(raw as Row, map);
+      for (const from of new Set(customerIdsOf(raw as Row))) {
+        const to = map.get(from);
+        if (!to || !repointRow(raw as Row, from, to, at) || MINOR.has(key)) continue;
+        const m = counts.get(from) ?? counts.set(from, new Map()).get(from)!;
+        m.set(key, (m.get(key) ?? 0) + 1);
+      }
+    }
+  }
+  return new Map([...counts].map(([from, m]) => [from, [...m].map(([key, count]) => ({ key, label: tableLabel(key), count }))]));
+}
+
+/** 統合するお客様の電話番号 (統合先にない番号だけ)・タグ・メモを統合先に足す。お名前・住所・メールなどの重要情報は変えない */
+export function carryCustomerInfo(from: Customer, to: Customer, newId: (prefix: string) => string): { phones: string[]; tags: string[]; notes: boolean } {
+  const phones: string[] = [];
+  const tags: string[] = [];
+  let notes = false;
+  const has = (p: string) => {
+    const d = digits(p);
+    return d.length > 0 && (digits(to.phone) === d || (to.contacts ?? []).some((c) => digits(c.phone) === d));
+  };
+  const add = (p: string | undefined, relation: string) => {
+    const d = digits(p);
+    if (d.length < 9 || has(p!) || (to.contacts ?? []).length >= 30) return;
+    to.contacts = [...(to.contacts ?? []), { id: newId("cc"), relation, phone: p!.trim(), note: `${from.code} ${from.name} 様 (統合して削除) の電話番号` }];
+    phones.push(p!.trim());
+  };
+  add(from.phone, "統合した顧客の電話");
+  for (const c of from.contacts ?? []) add(c.phone, c.relation || "統合した顧客の電話");
+  for (const t of from.tags ?? []) if (t && t !== "予定表から登録" && !to.tags.includes(t)) tags.push(t);
+  if (tags.length) to.tags = [...to.tags, ...tags];
+  const memo = (from.notes ?? "").trim();
+  if (memo && !(to.notes ?? "").includes(memo)) {
+    to.notes = `${(to.notes ?? "").trim()}${to.notes?.trim() ? "\n" : ""}[${from.code} ${from.name} 様から統合] ${memo}`.slice(0, 4000);
+    notes = true;
+  }
+  return { phones, tags, notes };
+}
+
 /**
  * 削除する (mutate の中で呼ぶ。確かめは customerDeleteBlocker で先に)。to があれば記録をすべて to に移してから削除する。
  * 変更履歴は呼び出し側で残す (削除の前の登録内容は result と一緒に呼び出し側が残す)
  */
 export function applyCustomerDelete(db: Database, from: Customer, to: Customer | undefined, opts: { at: string; newId: (prefix: string) => string; decidedBy: string }): CustomerDeleteResult {
-  const moved: CustomerRecordCount[] = [];
   const id = from.id;
-  for (const [key, rows] of Object.entries(db)) {
-    if (!Array.isArray(rows) || SKIP.has(key)) continue;
-    if (key === "mapLocationRefs") {
-      // お客様の住所の場所の結び付け (ID は mlr_customer_<顧客>) は消す (統合先は統合先の住所で決まる)
-      (db as unknown as Record<string, unknown[]>)[key] = (rows as Row[]).filter((r) => !(r && r.recordType === "customer" && r.recordId === id));
-      continue;
+  let moved: CustomerRecordCount[] = [];
+  if (to) {
+    moved = moveCustomerRecords(db, new Map([[id, to]]), opts.at).get(id) ?? [];
+  } else {
+    // お客様の住所の場所の結び付け (ID は mlr_customer_<顧客>)・お客様あての変更のお知らせは消す
+    for (const key of ["mapLocationRefs", "changeNotices"] as const) {
+      const rows = db[key] as unknown[];
+      (db as unknown as Record<string, unknown[]>)[key] = rows.filter((r) => !(r && (key === "mapLocationRefs" ? (r as Row).recordType === "customer" && (r as Row).recordId === id : refersTo(r as Row, id))));
     }
-    if (key === "changeNotices" && !to) {
-      (db as unknown as Record<string, unknown[]>)[key] = (rows as Row[]).filter((r) => !(r && refersTo(r, id)));
-      continue;
-    }
-    if (!to) continue;
-    let count = 0;
-    for (const raw of rows as unknown[]) {
-      if (!raw || typeof raw !== "object") continue;
-      const r = raw as Row;
-      if (!refersTo(r, id)) continue;
-      if (r.customerId === id) r.customerId = to.id;
-      if (r.parentType === "customer" && r.parentId === id) r.parentId = to.id;
-      if (r.linkedType === "customer" && r.linkedId === id) r.linkedId = to.id;
-      if (r.relatedType === "customer" && r.relatedId === id) r.relatedId = to.id;
-      if (r.targetType === "customer" && r.targetId === id) r.targetId = to.id;
-      if (typeof r.href === "string" && r.href.startsWith(`/customers/${id}`)) r.href = `/customers/${to.id}${r.href.slice(`/customers/${id}`.length)}`;
-      if (Array.isArray(r.refs)) {
-        r.refs = (r.refs as Row[]).map((x) => (x && x.type === "customer" && x.id === id ? { ...x, id: to.id, href: `/customers/${to.id}`, label: `顧客 ${to.code} ${to.name}` } : x));
-      }
-      if ("updatedAt" in r) r.updatedAt = opts.at;
-      count++;
-    }
-    if (count && !MINOR.has(key)) moved.push({ key, label: tableLabel(key), count });
   }
   // このお客様の閲覧の申請・削除の申請 (承認待ち) は取り下げにする
   let cancelled = 0;
@@ -182,34 +260,13 @@ export function applyCustomerDelete(db: Database, from: Customer, to: Customer |
     a.decisionComment = to ? `お客様を ${to.code} ${to.name} 様に統合して削除したため` : "お客様を削除したため";
     cancelled++;
   }
-  const phones: string[] = [];
-  const tags: string[] = [];
-  let notes = false;
+  let carried: { phones: string[]; tags: string[]; notes: boolean } = { phones: [], tags: [], notes: false };
   if (to) {
-    // 電話番号 (統合先にない番号だけ)・タグ・メモを統合先に足す。お名前・住所・メールなどの重要情報は変えない
-    const has = (p: string) => {
-      const d = digits(p);
-      return d.length > 0 && (digits(to.phone) === d || (to.contacts ?? []).some((c) => digits(c.phone) === d));
-    };
-    const add = (p: string | undefined, relation: string) => {
-      const d = digits(p);
-      if (d.length < 9 || has(p!) || (to.contacts ?? []).length >= 30) return;
-      to.contacts = [...(to.contacts ?? []), { id: opts.newId("cc"), relation, phone: p!.trim(), note: `${from.code} ${from.name} 様 (統合して削除) の電話番号` }];
-      phones.push(p!.trim());
-    };
-    add(from.phone, "統合した顧客の電話");
-    for (const c of from.contacts ?? []) add(c.phone, c.relation || "統合した顧客の電話");
-    for (const t of from.tags ?? []) if (t && t !== "予定表から登録" && !to.tags.includes(t)) tags.push(t);
-    if (tags.length) to.tags = [...to.tags, ...tags];
-    const memo = (from.notes ?? "").trim();
-    if (memo && !(to.notes ?? "").includes(memo)) {
-      to.notes = `${(to.notes ?? "").trim()}${to.notes?.trim() ? "\n" : ""}[${from.code} ${from.name} 様から統合] ${memo}`.slice(0, 4000);
-      notes = true;
-    }
+    carried = carryCustomerInfo(from, to, opts.newId);
     to.updatedAt = opts.at;
   }
   db.customers = db.customers.filter((c) => c.id !== id);
-  return { moved, movedTotal: moved.reduce((a, r) => a + r.count, 0), phones, tags, notes, cancelled };
+  return { moved, movedTotal: moved.reduce((a, r) => a + r.count, 0), ...carried, cancelled };
 }
 
 /** 変更履歴に残す削除の前の登録内容 (復元の手がかり) */

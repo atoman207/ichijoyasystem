@@ -19,6 +19,7 @@ import { amendMessage, amendOrderQuote, parseSalesItems, salesConfirmed } from "
 import { changeSalesDate, salesDateMessage } from "@/lib/sales-date";
 import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { choice, fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
+import { caseBrandOf, NO_BRAND, setCaseBrand } from "@/lib/customer-brands";
 
 /** 知らせの文の日付: 今年は 12/03、ほかの年は 2027/01/05 (年の選び間違いに気づけるように) */
 const md = (d: string) => (d.slice(0, 4) === toDateKey(new Date()).slice(0, 4) ? d.slice(5).replace("-", "/") : d.replaceAll("-", "/"));
@@ -101,6 +102,19 @@ export async function saveSales(orderId: string, formData: FormData) {
         changed = true;
       }
       if (changed) done.push("件名");
+    }
+
+    // 請求書に明記する事業名 (事業名を登録した会社の案件だけ。お客様のご要望 2026-12-03「■1」。src/lib/customer-brands.ts)
+    if (formData.has("caseBrand")) {
+      const info = caseBrandOf(db, o.id);
+      const raw = str(formData, "caseBrand");
+      const value = raw === "auto" ? "" : raw;
+      const now0 = info.source === "chosen" ? (info.brand ?? NO_BRAND) : "";
+      if (info.brands.length && value !== now0 && (!value || value === NO_BRAND || info.brands.some((b) => b.name === value))) {
+        const r = setCaseBrand(db, o.id, value, { by: user.id, at: now });
+        addAudit(db, { userId: user.id, action: "update", entity: "order", entityId: o.id, entityLabel: o.number, summary: `請求書などに明記する事業名: ${r.before ?? "なし"} → ${r.after ?? "なし"} (売上確定・請求書発行の画面)`, storeId: o.storeId, changes: [{ field: "brand", before: r.before ?? null, after: r.after ?? null }] });
+        done.push("事業名");
+      }
     }
 
     // 明細・金額 (見積から作った受注。見積の新しい版として残す)

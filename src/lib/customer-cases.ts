@@ -171,6 +171,8 @@ export interface CaseGroupRow {
   amount?: number;
   amountLabel: string;
   counts: { inquiries: number; quotes: number; orders: number };
+  /** 現場 (施工場所)。会社の顧客の画面で、案件ごとの現場を一覧の行に出す */
+  site?: string;
   /** 入金の状況 (新システムの受注のある案件。src/lib/payment-status.ts。お客様のご要望 2026-11-29「■1」) */
   payment?: { label: string; tone: "neutral" | "info" | "accent" | "warn" | "good" | "critical" };
   /** 案件の記録 (受注・見積 (受注にならなかった見積も履歴として)・見積のない問い合わせ)。新しい順 */
@@ -214,6 +216,7 @@ export function customerCaseGroups(db: Database, t: { inquiries: Inquiry[]; quot
       amount: s.amount,
       amountLabel: s.amountLabel,
       counts: s.counts,
+      site: records.find((r) => r.site)?.site,
       payment: groupPayment(db, m.orders),
       records,
     });

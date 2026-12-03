@@ -10,6 +10,7 @@ import { PrintToolbar } from "@/components/features/PrintToolbar";
 import { addresseeName } from "@/lib/person-name";
 import { customerNameIndex, docAddresses } from "@/lib/pdf/data";
 import { IchijoyaLogo } from "@/components/brand/Logo";
+import { caseBrandOf } from "@/lib/customer-brands";
 
 export const dynamic = "force-dynamic";
 
@@ -29,7 +30,7 @@ export default async function QuotePrintPage({ params }: { params: Promise<{ id:
   const order = db.orders.find((o) => o.quoteId === q.id && o.status !== "cancelled");
   const site = [q.siteAddress, order?.siteAddress].find((a) => a && a !== customer?.address);
   // 住所は市・郡から (県外は県名から)・郵便番号つき (src/lib/pdf/data.ts の docAddresses)
-  const addr = docAddresses(db, customer, site);
+  const addr = docAddresses(db, customer, site, caseBrandOf(db, q.id, customer).brand);
   await recordOutputs(user, [{ kind: "quote", refId: q.id, number: q.number, version: q.version, storeId: q.storeId, customerId: q.customerId, orderId: order?.id, via: "view" }]);
 
   return (

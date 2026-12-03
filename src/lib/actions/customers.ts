@@ -24,6 +24,7 @@ import { propagateCustomerAddress } from "@/lib/maps/store";
 import { postalForSave } from "@/lib/postal/lookup";
 import { addressForSave } from "@/lib/address-save";
 import { kanaForSave } from "@/lib/kana";
+import { hasLegalForm } from "@/lib/company-name";
 
 function parseTags(s: string): string[] {
   return s.split(/[,、\s]+/).map((t) => t.trim()).filter(Boolean);
@@ -104,7 +105,8 @@ export async function createCustomer(formData: FormData) {
       code,
       name,
       kana: kanaForSave(str(formData, "kana")),
-      type: choice(formData, "type", ["individual", "corporate"] as const, "individual"),
+      // 法人格の書かれた名前 ((株)・有限会社など) は、種別を選び忘れても法人・施設で登録する (お客様のご要望 2026-12-03「■1」)
+      type: hasLegalForm(name) ? "corporate" : choice(formData, "type", ["individual", "corporate"] as const, "individual"),
       phone: str(formData, "phone"),
       email: str(formData, "email") || undefined,
       lineId: str(formData, "lineId") || undefined,

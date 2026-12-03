@@ -31,6 +31,7 @@ import { invoiceTitleOf } from "@/lib/doc-title-sync";
 import { activeReceipts } from "@/lib/receipts";
 import { isSitePath } from "@/lib/site-path";
 import { isDateKey } from "@/lib/calendar";
+import { caseBrandOf, NO_BRAND } from "@/lib/customer-brands";
 
 export const metadata: Metadata = { title: "売上確定・請求書発行" };
 
@@ -58,6 +59,7 @@ export default async function SalesClosePage({ params, searchParams }: { params:
   const back = returnTo ?? `/orders/${o.id}`;
   const self = `/orders/${o.id}/sales${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ""}`;
   const customer = db.customers.find((c) => c.id === o.customerId);
+  const caseBrand = caseBrandOf(db, o.id, customer);
   const q = o.quoteId ? db.quotes.find((x) => x.id === o.quoteId) : undefined;
   const confirmed = salesConfirmed(o);
   const open = ["confirmed", "scheduled", "in_progress"].includes(o.status);
@@ -206,6 +208,18 @@ export default async function SalesClosePage({ params, searchParams }: { params:
               <DocTitleInput defaultValue={invoice?.title && invoice.title !== o.title ? invoice.title : invoiceTitleOf(db, o)} items={q?.items} />
             </Field>
             <Textarea name="workDetails" aria-label="施工内容" rows={3} maxLength={2000} defaultValue={o.workDetails ?? q?.workDetails ?? ""} placeholder="例: 和室6畳 表替え (さくら)・襖 2 枚 張替え" />
+            {/* 会社の事業名 (請求書に明記。事業名を登録した会社の案件だけ。お客様のご要望 2026-12-03「■1」) */}
+            {caseBrand.brands.length > 0 && (
+              <Field label="請求書に明記する事業名" className="mt-3" hint="請求書・納品書の「現場」に事業名を印字します">
+                <Select name="caseBrand" defaultValue={caseBrand.source === "chosen" ? (caseBrand.brand ?? NO_BRAND) : "auto"} data-testid="sales-brand">
+                  <option value="auto">自動 ({caseBrand.auto ?? "事業名なし"})</option>
+                  {caseBrand.brands.map((b) => (
+                    <option key={b.name} value={b.name}>{b.name}</option>
+                  ))}
+                  <option value={NO_BRAND}>事業名なし (会社の案件)</option>
+                </Select>
+              </Field>
+            )}
           </Card>
 
           <Card>

@@ -10,7 +10,8 @@ import { PrintToolbar } from "@/components/features/PrintToolbar";
 import { IchijoyaLogo } from "@/components/brand/Logo";
 import { documentSettings } from "@/lib/doc-settings";
 import { addresseeName } from "@/lib/person-name";
-import { customerNameIndex, docAddresses } from "@/lib/pdf/data";
+import { customerNameIndex, docAddresses, lineSite } from "@/lib/pdf/data";
+import { caseBrandOf } from "@/lib/customer-brands";
 
 export const dynamic = "force-dynamic";
 
@@ -29,10 +30,10 @@ export default async function InvoicePrintPage({ params }: { params: Promise<{ i
   const store = db.stores.find((s) => s.id === inv.storeId)!;
   const settings = documentSettings(db);
   // まとめ請求 (src/lib/billing.ts): 案件ごとに 1 行 (税込)
-  const batchItems = inv.orderLines?.map((l) => ({ id: l.orderId, name: `${l.number} ${l.title}`, spec: [l.site ? `現場: ${l.site}` : "", `施工完了 ${fmtDate(l.salesDate ?? l.completedAt)}`].filter(Boolean).join(" / "), qty: 1, unit: "式", unitPrice: l.amount, amount: l.amount }));
+  const batchItems = inv.orderLines?.map((l) => ({ id: l.orderId, name: `${l.number} ${l.title}`, spec: [lineSite(db, l) ? `現場: ${lineSite(db, l)}` : "", `施工完了 ${fmtDate(l.salesDate ?? l.completedAt)}`].filter(Boolean).join(" / "), qty: 1, unit: "式", unitPrice: l.amount, amount: l.amount }));
   const items = batchItems?.length ? batchItems : inv.items?.length ? inv.items : quote && quote.total === inv.total ? quote.items : [{ id: "x", name: inv.title ?? order?.title ?? "工事一式", spec: undefined, qty: 1, unit: "式", unitPrice: inv.subtotal, amount: inv.subtotal }];
   // 住所は市・郡から (県外は県名から)・郵便番号つき (src/lib/pdf/data.ts の docAddresses)
-  const addr = docAddresses(db, customer, batchItems?.length ? undefined : order?.siteAddress);
+  const addr = docAddresses(db, customer, batchItems?.length ? undefined : order?.siteAddress, batchItems?.length ? undefined : caseBrandOf(db, order?.id, customer).brand);
   const itemsSum = items.reduce((a, i) => a + i.amount, 0);
   // 税込の明細 (内税) は合計と比べる。税抜の明細は税抜の小計と比べる (差 = 値引き)
   const taxIncluded = Boolean(batchItems?.length || inv.taxIncluded);
