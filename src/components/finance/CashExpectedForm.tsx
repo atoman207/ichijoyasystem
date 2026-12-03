@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { PaymentMethod } from "@/lib/db/types";
 import { postCashReceipts } from "@/lib/actions/payments";
@@ -77,6 +77,23 @@ function Row({ r, canPost }: { r: ExpectedRow; canPost: boolean }) {
   // 記帳の前の確かめ: 現金出納帳に入る額・あとで入る額
   const soldCash = own && sold === "1" && bookOk ? bookN : 0;
   const ready = !bad && !over && sum > 0 && vouchers.length < 2 && (!own || (bookOk && sold !== "" && (premiumAmount === 0 || premium !== "")));
+  // 誤りのあるあいだは送信しない (サーバーで断られると画面が描き直され、入れた内容が消えるため)。理由は現金の欄に出る
+  const problem = !on
+    ? ""
+    : bad
+      ? "金額は 0 以上の数字で入れてください。"
+      : vouchers.length > 1
+        ? "商品券は 1 つの欄にまとめて入れてください。"
+        : over
+          ? `内訳の合計 ${yen(sum)} が請求の残り ${yen(r.remaining)} を超えています。「現金」には、工事代金として受け取った現金だけを入れてください (商品券の代金は足しません)。`
+          : sum <= 0
+            ? "受け取った金額を入れてください。"
+            : "";
+  const cashRef = useRef<HTMLInputElement>(null);
+  const bookRef = useRef<HTMLInputElement>(null);
+  useEffect(() => cashRef.current?.setCustomValidity(problem), [problem]);
+  const bookProblem = !on || !own || book.trim() === "" || bookOk ? "" : bookOver ? `販売した額が額面 ${yen(face)} を超えています。` : "販売した額を 1 円以上の数字で入れてください。";
+  useEffect(() => bookRef.current?.setCustomValidity(bookProblem), [bookProblem, own]);
   const waits = [
     ...parts.filter((p) => (p.method === "card" || p.method === "paypay") && num(p.amount) > 0).map((p) => `${methodLabel(p.method)} ${yen(num(p.amount))}`),
     ...(hasVoucher && kind === "external" ? [`商品券の換金 ${yen(face)}`] : []),
@@ -97,7 +114,7 @@ function Row({ r, canPost }: { r: ExpectedRow; canPost: boolean }) {
         {canPost ? (
           <label className="flex items-center gap-1 text-xs text-ink-3">
             現金
-            <input name={`amount:${r.invoiceId}`} inputMode="numeric" value={cash} onChange={(e) => { setCash(e.target.value); setOn(true); }} className="field w-28 text-right tnum" aria-label={`${r.number} の受け取った現金`} />
+            <input ref={cashRef} name={`amount:${r.invoiceId}`} inputMode="numeric" value={cash} onChange={(e) => { setCash(e.target.value); setOn(true); }} className="field w-28 text-right tnum" aria-label={`${r.number} の受け取った現金`} />
           </label>
         ) : (
           <span className="font-semibold tnum">{yen(r.amount)}</span>
@@ -140,9 +157,9 @@ function Row({ r, canPost }: { r: ExpectedRow; canPost: boolean }) {
                     <div className="space-y-1.5 rounded-lg border border-line bg-panel p-2">
                       <label className="block">
                         <span className="text-[11px] font-medium text-ink-2">① 商品券を販売した額 (お客様から受け取った額)</span>
-                        <input name={`vb:${r.invoiceId}`} inputMode="numeric" value={book} onChange={(e) => { setBook(e.target.value); setOn(true); }} required={on} placeholder="例: 額面 60,000 円を 50,000 円で販売 → 50000" className="field mt-0.5 h-8 py-1 text-xs" aria-label="商品券を販売した額" />
+                        <input ref={bookRef} name={`vb:${r.invoiceId}`} inputMode="numeric" value={book} onChange={(e) => { setBook(e.target.value); setOn(true); }} required={on} placeholder="例: 額面 60,000 円を 50,000 円で販売 → 50000" className="field mt-0.5 h-8 py-1 text-xs" aria-label="商品券を販売した額" />
                       </label>
-                      {bookOver && <p className="font-medium text-critical-ink">販売した額が額面 {yen(face)} を超えています。</p>}
+                      {bookProblem && <p className="font-medium text-critical-ink">{bookProblem}</p>}
                       <fieldset>
                         <legend className="text-[11px] font-medium text-ink-2">② 商品券の代金</legend>
                         <label className="mt-0.5 flex items-start gap-1.5">
@@ -176,14 +193,10 @@ function Row({ r, canPost }: { r: ExpectedRow; canPost: boolean }) {
             </div>
           )}
           {on && (
-            <div className={`mt-1 ${over || bad || vouchers.length > 1 ? "font-medium text-critical-ink" : "text-ink-3"}`} data-testid="cash-expected-sum">
-              {bad
-                ? "金額は 0 以上の数字で入れてください。"
-                : vouchers.length > 1
-                  ? "商品券は 1 つの欄にまとめて入れてください。"
-                  : over
-                    ? `内訳の合計 ${yen(sum)} が請求の残り ${yen(r.remaining)} を超えています。`
-                    : `内訳の合計 ${yen(sum)}${sum < r.remaining ? ` (残り ${yen(r.remaining - sum)} は未入金のまま)` : " (全額 = 入金済みになります)"}`}
+            <div className={`mt-1 ${problem ? "font-medium text-critical-ink" : "text-ink-3"}`} data-testid="cash-expected-sum">
+              {problem
+                ? problem
+                : `内訳の合計 ${yen(sum)}${sum < r.remaining ? ` (残り ${yen(r.remaining - sum)} は未入金のまま)` : " (全額 = 入金済みになります)"}`}
             </div>
           )}
           {on && (hasVoucher || waits.length > 0) && ready && (
