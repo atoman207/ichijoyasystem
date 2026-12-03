@@ -88,7 +88,7 @@ export function PurchaseForm({ db, user, initial, action, cancelHref, mode, back
         <div className="label">店舗・科目の内訳 (任意)</div>
         <PurchaseSplitsEditor stores={db.stores.map((s) => ({ id: s.id, name: s.name }))} accounts={[...PURCHASE_ACCOUNTS]} initial={initial.splits} defaultStoreId={initial.storeId ?? (finance ? "hq" : user.storeId)} defaultAccount={initial.account ?? "仕入高"} />
       </div>
-      <Field label="計上の区分" hint="未設定は仕入先の設定・支払方法から (総合振込 = 買掛金、都度振込・口座振替・カード = 未払金、現金 = 支払済みの経費)。月の買掛一覧に載るのは買掛金だけです">
+      <Field label="計上の区分" hint="未設定は仕入先の設定・支払方法から (総合振込 = 買掛金、都度振込・口座振替・カード・現金 = 支払時に計上)。月の買掛一覧には総合振込の買掛金・未払金が載ります">
         <Select name="bookAs" defaultValue={initial.bookAs ?? ""}>
           <option value="">(自動)</option>
           {(Object.keys(BOOK_AS_LABEL) as (keyof typeof BOOK_AS_LABEL)[]).map((k) => <option key={k} value={k}>{BOOK_AS_LABEL[k]}</option>)}

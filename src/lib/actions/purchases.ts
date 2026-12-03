@@ -9,6 +9,7 @@ import { AUTO_APPROVAL_NOTE, settleOwnApproval } from "@/lib/approval-decide";
 import { toDateKey } from "@/lib/format";
 import { cleanSplits } from "@/lib/payables/book";
 import { similarPurchases } from "@/lib/payables/match";
+import { liveTransferOf } from "@/lib/payables/transfer";
 import { BOOK_AS_LABEL, PURCHASE_ACCOUNTS, PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
 import { canEditSuppliers, canPay, canRegisterPurchase, canSeeAllStores, canViewPurchase } from "@/lib/auth/permissions";
 import { relinkDocumentAttachments } from "@/lib/attachments";
@@ -339,6 +340,8 @@ export async function markPurchasePaid(id: string, formData: FormData) {
     const p = db.purchases.find((x) => x.id === id);
     if (!p) fail("/purchases", "仕入請求書が見つかりません。");
     if (p.status !== "approved") fail(back, "支払承認済み (支払待ち) の請求書のみ支払完了にできます。");
+    const bt = liveTransferOf(db.settings).get(p.id);
+    if (bt) fail(back, `この請求書は総合振込 ${bt.no} に入っています (二重払いを防ぐため、ここでは支払完了にできません)。「支払の管理」→「総合振込」でまとめて支払完了にするか、その振込を取り消してください。`);
     p.status = "paid";
     p.paidAt = paidAt;
     p.payMethod = method;

@@ -1,7 +1,7 @@
 import Link from "@/components/ui/Link";
 import type { Database, StoreId, User } from "@/lib/db/types";
 import { canAccessStore, canPay, canSeeAllStores, canViewPurchase } from "@/lib/auth/permissions";
-import { PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
+import { BOOK_AS_LABEL, PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
 import { clearedOf, payMonthSettings, payPlan } from "@/lib/payables/schedule";
 import { savePayAdjust, savePayFee } from "@/lib/actions/payables";
 import { isActiveSupplier } from "@/lib/suppliers";
@@ -42,7 +42,7 @@ export function ScheduleTab({ db, user, month, store }: { db: Database; user: Us
             <tbody>
               {g.rows.map((r) => (
                 <Tr key={r.supplierId}>
-                  <Td><Link href={`/suppliers/${r.supplierId}`} className="font-medium hover:text-accent">{r.name}</Link>{r.nonInvoice && <span className="ml-1 text-[11px] text-warn-ink">非インボイス</span>}{r.hasOther && <div className="text-[11px] text-ink-3">買掛金以外を含む</div>}</Td>
+                  <Td><Link href={`/suppliers/${r.supplierId}`} className="font-medium hover:text-accent">{r.name}</Link>{r.nonInvoice && <span className="ml-1 text-[11px] text-warn-ink">非インボイス</span>}{r.books.some((b) => b !== "payable") && <div className="text-[11px] text-ink-3">{r.books.map((b) => BOOK_AS_LABEL[b]).join("・")}</div>}</Td>
                   <Td align="right">{r.opening ? yen(r.opening) : "-"}</Td>
                   <Td align="right" className="font-medium">{yen(clearedOf(r))}</Td>
                   <Td align="right">{r.offset ? yen(r.offset) : "-"}</Td>

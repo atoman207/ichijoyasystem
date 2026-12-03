@@ -1,5 +1,5 @@
 import type { Customer, Database, Inquiry, Order, Quote } from "@/lib/db/types";
-import { isPlaceText, sameFullAddress } from "./address";
+import { areaMatches, isPlaceText, normalizeAddress, sameFullAddress } from "./address";
 
 /**
  * 案件の現場住所 (お客様のご要望 2026-12-01「■1 顧客住所と現場住所の管理」)
@@ -8,6 +8,8 @@ import { isPlaceText, sameFullAddress } from "./address";
  * - 現場住所は 受注 → 見積 → 問い合わせ の順に見る。どれにもなければ、追加した先の案件 (caseId) の現場住所
  * - 登録がない・顧客住所と同じ文字なら「登録なし」= 顧客住所を使う (registeredSiteOf は "")
  * - 受注・見積に場所の文字があれば、それが今の現場住所 (顧客住所と同じ文字なら「登録なし」と同じ)
+ * - 追加した先が移行した受注で、施工場所が番地のない地区だけ (売上台帳の地区「田崎」など)、顧客住所がその地区の番地までの住所なら、
+ *   引き継がずに顧客住所を使う (お客様のご連絡 2026-12-03)
  * このファイルは画面・API・テストから使う (サーバー専用の import をしない)
  */
 
@@ -80,7 +82,14 @@ export function registeredSiteOf(db: SiteDb, chain: SiteChain, customerAddress: 
   // 進行中の案件に追加した問い合わせ・見積は、その案件の現場住所
   const caseId = chain.quote?.caseId ?? chain.inquiry?.caseId;
   if (!caseId || depth > 3 || caseId === chain.quote?.id || caseId === chain.inquiry?.id) return "";
-  return registeredSiteOf(db, siteChainOf(db, caseId), customerAddress, depth + 1);
+  const parent = siteChainOf(db, caseId);
+  const site = registeredSiteOf(db, parent, customerAddress, depth + 1);
+  return site && parent.order?.source === "import" && isAreaOf(site, customerAddress) ? "" : site;
+}
+
+/** 番地のない地区だけの文字が、番地まである顧客住所の地区か */
+function isAreaOf(site: string, customerAddress: string | undefined): boolean {
+  return normalizeAddress(site).precision !== "house" && normalizeAddress(customerAddress).precision === "house" && areaMatches(site, customerAddress);
 }
 
 /** 記録の ID から (顧客住所は記録のお客様から) */

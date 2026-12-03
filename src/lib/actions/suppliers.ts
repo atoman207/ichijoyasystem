@@ -9,10 +9,11 @@ import { BILL_CYCLE_LABEL, BILL_VIA_LABEL, BOOK_AS_LABEL, PURCHASE_PAY_METHOD_LA
 import { fieldLabel } from "@/lib/field-labels";
 import { choice, fail, numField, requireActionUser, str, withMsg } from "./guards";
 import { kanaForSave } from "@/lib/kana";
+import { bankLabel, bankProblems, cleanBank } from "@/lib/payables/zengin";
 
 const FIELDS: (keyof Supplier)[] = ["name", "kana", "kind", "category", "contactName", "phone", "fax", "email", "postalCode", "address", "paymentTerms", "closingDay", "payMonthOffset", "payDay", "bankInfo", "registrationNumber", "lineId", "chatworkRoomId", "notes", "active", "payMethod"];
 
-const PROFILE_KEYS: (keyof SupplierPayProfile)[] = ["cycle", "arriveDay", "baseMonth", "via", "viaNote", "feeBearer", "fee", "nonInvoice", "bookAs"];
+const PROFILE_KEYS: Exclude<keyof SupplierPayProfile, "bank">[] = ["cycle", "arriveDay", "baseMonth", "via", "viaNote", "feeBearer", "fee", "nonInvoice", "bookAs"];
 
 /** フォームの取引先の項目 */
 function readSupplier(formData: FormData, back: string): Omit<Supplier, "id" | "createdAt" | "updatedAt"> {
@@ -55,7 +56,13 @@ function readSupplier(formData: FormData, back: string): Omit<Supplier, "id" | "
     fee: int("fee", 0, 10000, "振込手数料"),
     nonInvoice: formData.get("nonInvoice") === "on" || undefined,
     bookAs: pick<BookAs>("bookAs", BOOK_AS_LABEL),
+    bank: cleanBank({ bankCode: str(formData, "bankCode"), bankName: str(formData, "bankName"), branchCode: str(formData, "branchCode"), branchName: str(formData, "branchName"), type: str(formData, "accountType"), number: str(formData, "accountNumber"), holder: str(formData, "accountHolder") }),
   };
+  // 総合振込のファイルに使う口座: 入れるなら全部 (銀行・支店のコード・口座番号・名義のカナ) を確かめる
+  if (profile.bank) {
+    const problems = bankProblems(profile.bank);
+    if (problems.length) fail(back, `総合振込の振込先の口座を確かめてください (${problems.join("・")})。使わないときは、口座の欄をすべて空にしてください。`);
+  }
   const payProfile = Object.values(profile).some((v) => v !== undefined) ? (JSON.parse(JSON.stringify(profile)) as SupplierPayProfile) : undefined;
   return {
     name: name.slice(0, 100),
@@ -114,6 +121,8 @@ export async function updateSupplier(id: string, formData: FormData) {
     Object.assign(s, next);
     const changes = diffChanges(before, s, FIELDS);
     for (const k of PROFILE_KEYS) if ((before.payProfile?.[k] ?? "") !== (s.payProfile?.[k] ?? "")) changes.push({ field: `payProfile.${k}`, before: before.payProfile?.[k], after: s.payProfile?.[k] });
+    const bankText = (p: SupplierPayProfile | undefined) => (p?.bank ? bankLabel(p.bank) : "");
+    if (bankText(before.payProfile) !== bankText(s.payProfile)) changes.push({ field: "payProfile.bank", before: bankText(before.payProfile), after: bankText(s.payProfile) });
     if (!changes.length) fail(back, "変更はありませんでした。");
     s.updatedAt = nowIso();
     addAudit(db, { userId: user.id, action: "update", entity: "supplier", entityId: id, entityLabel: s.name, summary: `取引先の情報を変更 (${changes.map((c) => fieldLabel("supplier", c.field)).join("・")})`, storeId: "hq", changes });

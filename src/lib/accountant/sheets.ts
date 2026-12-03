@@ -4,7 +4,7 @@ import { arMonthly, arMonthlyCsv } from "@/lib/ar-monthly";
 import { AR_LEDGER_HEADER, RECEIPT_KIND_LABEL, arLedger, arLedgerRows, receiptKinds, type ArBasis } from "@/lib/ar-ledger";
 import { arOpeningOf, openingLabel, openingWaiting } from "@/lib/ar-opening";
 import { cashMonth } from "@/lib/cashbook";
-import { CASH_SOURCE_LABEL, PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
+import { BOOK_AS_LABEL, CASH_SOURCE_LABEL, PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
 import { categoryName } from "@/lib/mgmt/categories";
 import { transferSummary } from "@/lib/mgmt/transfers";
 import { monthlyMovement } from "@/lib/mgmt/stock";
@@ -120,17 +120,20 @@ export function apMonthlySheet(db: Database, c: SheetCtx, scope: ApScope): XShee
     name: `${c.month.replace("-", ".")}買掛一覧`,
     rows: [
       title(`${ym(c.month)} 買掛一覧 (${AP_SCOPE_LABEL[scope]})`),
-      head(["仕入先", "非インボイス", "店舗", "科目", `${prev}月残`, `${mon}月仕入`, `${mon}月支払`, `${mon}月残`]),
+      head(["仕入先", "非インボイス", "区分", "店舗", "科目", `${prev}月残`, `${mon}月仕入`, `${mon}月支払`, `${mon}月残`]),
       ...a.suppliers.flatMap((s) => [
-        row([s.name, s.nonInvoice ? "☆" : "", "", "計", s.opening, s.purchases, s.payments, s.closing], T),
-        ...s.rows.map((r) => row(["", "", stores.get(r.storeId) ?? r.storeId, r.account, r.opening, r.purchases, r.payments, r.closing])),
+        row([s.name, s.nonInvoice ? "☆" : "", s.books.map((b) => BOOK_AS_LABEL[b]).join("・"), "", "計", s.opening, s.purchases, s.payments, s.closing], T),
+        ...s.rows.map((r) => row(["", "", BOOK_AS_LABEL[r.book], stores.get(r.storeId) ?? r.storeId, r.account, r.opening, r.purchases, r.payments, r.closing])),
       ]),
-      row(["総計", "", "", "", a.totals.opening, a.totals.purchases, a.totals.payments, a.totals.closing], T),
+      row(["総計", "", "", "", "", a.totals.opening, a.totals.purchases, a.totals.payments, a.totals.closing], T),
       [],
-      head(["科目ごと", "", "", "", "前月残", "当月仕入", "当月支払", "当月残"]),
-      ...a.byAccount.map((r) => row([r.account, "", "", "", r.opening, r.purchases, r.payments, r.closing])),
+      head(["計上の区分ごと", "", "", "", "", "前月残", "当月仕入", "当月支払", "当月残"]),
+      ...a.byBook.map((r) => row([BOOK_AS_LABEL[r.book], "", "", "", "", r.opening, r.purchases, r.payments, r.closing])),
+      [],
+      head(["科目ごと", "", "", "", "", "前月残", "当月仕入", "当月支払", "当月残"]),
+      ...a.byAccount.map((r) => row([r.account, "", "", "", "", r.opening, r.purchases, r.payments, r.closing])),
     ],
-    widths: [28, 10, 12, 18, 13, 13, 13, 13],
+    widths: [28, 10, 12, 12, 18, 13, 13, 13, 13],
     page: A4,
   };
 }

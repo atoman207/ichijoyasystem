@@ -138,10 +138,12 @@ export async function setCaseSite(caseId: string, formData: FormData) {
       return Boolean(o && o !== chain.order && (["completed", "invoiced", "paid", "cancelled"].includes(o.status) || completedCaseLock(db, user, o).locked));
     };
     let changed = 0;
+    // 顧客住所がそのまま書いてある記録は「登録なし」と同じなので、外すときは変えない
+    const asCustomer = (t?: string) => !next && isPlaceText(t) && !reg(t);
     for (const inq of inquiries) {
       // ほかの問い合わせ・見積は、書かれた現場が同じときだけ (空のものは案件の現場住所を使うので、そのまま)
       if (inq !== chain.inquiry && (!(reg(inq.siteAddress) && sameAsCurrent(inq.siteAddress)) || finished(inq.id))) continue;
-      if ((inq.siteAddress ?? "") === next || !canEditCaseStore(user, inq.storeId)) continue;
+      if ((inq.siteAddress ?? "") === next || asCustomer(inq.siteAddress) || !canEditCaseStore(user, inq.storeId)) continue;
       const b = inq.siteAddress;
       inq.siteAddress = next || undefined;
       inq.updatedAt = now;
@@ -150,7 +152,7 @@ export async function setCaseSite(caseId: string, formData: FormData) {
     }
     for (const q of quotes) {
       if (q !== chain.quote && (["rejected", "expired"].includes(q.status) || !(reg(q.siteAddress) && sameAsCurrent(q.siteAddress)) || finished(q.id))) continue;
-      if ((q.siteAddress ?? "") === next || !canEditCaseStore(user, q.storeId)) continue;
+      if ((q.siteAddress ?? "") === next || asCustomer(q.siteAddress) || !canEditCaseStore(user, q.storeId)) continue;
       const b = q.siteAddress;
       q.siteAddress = next || undefined;
       q.updatedAt = now;
@@ -171,6 +173,17 @@ export async function setCaseSite(caseId: string, formData: FormData) {
       if (db.schedule.some((e) => e.orderId === o.id && e.source === "order")) syncOrderEvent(db, o, user.id);
       propagateOrderSite(db, user, o, b);
       addAudit(db, { userId: user.id, action: "update", entity: "order", entityId: o.id, entityLabel: o.number, summary: "施工場所 (現場住所) を変更", storeId: o.storeId, changes: [{ field: "siteAddress", before: b ?? null, after: after || null }] });
+    }
+    // 登録を外しても、追加した先の案件 (終わった受注など) の現場住所を引き継ぐ記録: その案件の記録は変えず、この記録に「顧客住所を使う」と書いて外す
+    // (お客様のご連絡 2026-12-03: 終わった案件に追加した問い合わせでは、何も変わらず「変更はありませんでした」になり外せなかった)
+    const heir = next ? undefined : (chain.quote ?? chain.inquiry);
+    if (heir && registeredSiteOf(db, chain, own)) {
+      if (!isPlaceText(own)) fail(ret, "この案件は、追加した先の案件の現場住所を使っています。外して顧客住所を使うには、先にお客様の情報に住所を登録してください。");
+      const b = heir.siteAddress;
+      heir.siteAddress = own;
+      heir.updatedAt = now;
+      changed += 1;
+      addAudit(db, { userId: user.id, action: "update", entity: heir === chain.quote ? "quote" : "inquiry", entityId: heir.id, entityLabel: heir.number, summary: "現場住所の登録を外した (追加した先の案件の現場住所を引き継がず、顧客住所を使う)", storeId: heir.storeId, changes: [{ field: "siteAddress", before: b ?? null, after: own }] });
     }
     if (!changed) fail(ret, "変更はありませんでした。");
     refreshSiteEvents(db, user, follow);

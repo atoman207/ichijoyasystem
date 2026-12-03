@@ -5,7 +5,7 @@ import { CASH_IN_ACCOUNTS, CASH_OUT_ACCOUNTS, EXPENSE_ACCOUNTS, EXPENSE_METHOD_L
 import { encodeShiftJis } from "@/lib/sjis";
 import { awaitsCompletion, invoiceOrderIds, isRecognizedSale, liveInvoicesOfOrder, orderTaxIndex } from "@/lib/billing";
 import { purchaseMethodOf } from "@/lib/ar-ap";
-import { bookAsExplicit, splitsOf } from "@/lib/payables/book";
+import { bookAsOf, splitsOf } from "@/lib/payables/book";
 import { apportion } from "@/lib/mgmt/decimal";
 import { cashAccountsOf, isCustomAccount, type CashAccountMaster } from "@/lib/cash-accounts";
 
@@ -24,8 +24,9 @@ import { cashAccountsOf, isCustomAccount, type CashAccountMaster } from "@/lib/c
  *          (税理士事務所の回答 2026-12-03「■3」。通帳の 1 行 = 普通預金の金額)
  *   経費   経費の日付 (承認済み・精算済み)   借方 経費の勘定科目 / 貸方 未払金 (立替・カード)
  *   精算   精算日 (現金・振込の経費)         借方 未払金 / 貸方 現金・普通預金
- *   仕入   請求日 (却下を除く)   借方 仕入の勘定科目  / 貸方 買掛金
- *   支払   支払日                借方 買掛金          / 貸方 普通預金・現金・未払金。
+ *   仕入   請求日 (却下を除く)   借方 仕入の勘定科目  / 貸方 買掛金・未払金 (計上の区分。総合振込 = 買掛金か未払金)
+ *          計上の区分が「支払時に計上」(都度振込・口座振替・カード・現金) の仕入は請求日には計上しない (お客様のご回答 2026-12-03「■6」)
+ *   支払   支払日                借方 買掛金・未払金  / 貸方 普通預金・現金・未払金。「支払時に計上」は 借方 仕入の勘定科目 (店舗 × 科目の内訳) / 貸方 普通預金・現金
  *          出す支払方法は設定 (accounting_scope。既定は 総合振込と現金): お客様は総合振込以外 (口座振替・都度振込など) を通帳から仕訳している (2026-11-23「■5」)
  *   現金出納 手入力の入出金 (銀行預入・小口現金の補充など)。入金・精算・仕入の支払から自動で記帳した行は上の仕訳と重なるため除く
  * 勘定科目名と税区分は 設定 → 会計データ で会計ソフトの設定に合わせる (settings の id = "accounting")。
@@ -142,13 +143,13 @@ export const ACCOUNTING_SCOPE_ID = "accounting_scope";
 export interface AccountingScope {
   /** 仕入の支払 (買掛金 / 預金・現金) の仕訳を出す支払方法。ほかの方法は通帳から仕訳する (会計データに出さない) */
   paymentMethods: PurchasePayMethod[];
-  /** 上の方法以外で払う仕入の計上 (仕入 / 買掛金) を出すか。exclude = 出さない (通帳から 仕入 / 普通預金 で仕訳しているとき) */
+  /** 上の方法以外で払う、買掛金・未払金にした仕入の計上 (仕入 / 買掛金・未払金) を出すか。exclude = 出さない (通帳から 仕入 / 普通預金 で仕訳しているとき) */
   nonBulkPurchases: "include" | "exclude";
 }
 
 /**
  * 既定: 総合振込と現金の支払だけを出す。お客様は総合振込以外 (口座振替・都度振込・カードなど) を各銀行口座の通帳から仕訳しているため (2026-11-23)。
- * 現金は通帳に出ないため出す (現金出納帳の自動の行は仕訳に重ねない)。仕入の計上 (仕入 / 買掛金) はすべて出す
+ * 現金は通帳に出ないため出す (現金出納帳の自動の行は仕訳に重ねない)。仕入の計上 (仕入 / 買掛金・未払金) は、計上の区分が買掛金・未払金のものを出す
  */
 export const DEFAULT_ACCOUNTING_SCOPE: AccountingScope = { paymentMethods: ["bulk_transfer", "cash"], nonBulkPurchases: "include" };
 
@@ -394,22 +395,25 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
   for (const p of db.purchases) {
     if (!storeOk(p.storeId) || p.status === "rejected") continue;
     const name = supplier(p.supplierId);
-    // 計上の区分 (買掛金 / 未払金・支払済みの経費) を人が選んだ仕入だけ、貸方を未払金にする (選んでいなければこれまでどおり買掛金。経理の第 1 段階)
-    const booked = bookAsExplicit(p, supplierById.get(p.supplierId));
-    const credit = booked && booked !== "payable" ? s.accrued : s.payable;
+    // 計上の区分 (請求書 → 仕入先 → 支払方法): 買掛金・未払金は請求日に計上して支払で消し込む / 支払時に計上 (都度振込など) は支払日に科目で直接仕訳する (2026-12-03「■6」)
+    const book = bookAsOf(p, supplierById.get(p.supplierId));
+    const credit = book === "accrued" ? s.accrued : s.payable;
+    // 店舗・科目の内訳があれば 1 行ずつ (借方の科目・部門。消費税は金額で按分し、合計は請求書と一致)。貸方は請求書の店舗のまま
+    const parts = splitsOf(p);
+    const taxes = parts.length > 1 && p.taxAmount > 0 && parts.every((x) => x.amount > 0) ? apportion(p.taxAmount, parts.map((x) => x.amount)) : parts.map((_, i) => (i === 0 ? p.taxAmount : 0));
+    const debits = parts.map((x, i) => ({ amount: x.amount, debit: side((p.splits?.length ? x.account : p.account) || s.purchaseDefault, s.taxPurchase, x.amount, x.storeId, taxes[i]) }));
     // 支払の仕訳を出さない方法 (通帳から仕訳) で払う仕入の計上も出さない設定のとき。支払方法が分からない仕入は出す
     const method = purchaseMethodOf(p, supplierById.get(p.supplierId));
     const skipPurchase = scope.nonBulkPurchases === "exclude" && method !== undefined && !scope.paymentMethods.includes(method);
-    if (want("purchase") && inRange(p.invoiceDate, q) && !skipPurchase) {
-      // 店舗・科目の内訳があれば 1 行ずつ (借方の科目・部門。消費税は金額で按分し、合計は請求書と一致)。貸方は請求書の店舗のまま
-      const parts = splitsOf(p);
-      const taxes = parts.length > 1 && p.taxAmount > 0 && parts.every((x) => x.amount > 0) ? apportion(p.taxAmount, parts.map((x) => x.amount)) : parts.map((_, i) => (i === 0 ? p.taxAmount : 0));
-      parts.forEach((x, i) => rows.push({ date: p.invoiceDate, kind: "purchase", ref: p.number, partner: name, memo: `${p.number} ${name} ${p.description}`.trim(), debit: side((p.splits?.length ? x.account : p.account) || s.purchaseDefault, s.taxPurchase, x.amount, x.storeId, taxes[i]), credit: side(credit, s.taxNone, x.amount, p.storeId) }));
+    if (want("purchase") && book !== "expense" && inRange(p.invoiceDate, q) && !skipPurchase) {
+      for (const x of debits) rows.push({ date: p.invoiceDate, kind: "purchase", ref: p.number, partner: name, memo: `${p.number} ${name} ${p.description}`.trim(), debit: x.debit, credit: side(credit, s.taxNone, x.amount, p.storeId) });
     }
     if (want("payment") && p.status === "paid" && inRange(p.paidAt, q) && scope.paymentMethods.includes(p.payMethod ?? "transfer")) {
       const method = p.payMethod ?? "transfer";
       const cr = method === "cash" ? s.cash : method === "card" ? s.accrued : method === "other" ? s.suspenseOut : s.bank;
-      rows.push({ date: p.paidAt!, kind: "payment", ref: p.number, partner: name, memo: `${p.number} ${name} 支払 (${PURCHASE_PAY_METHOD_LABEL[method]})${p.payReference ? ` ${p.payReference}` : ""}`, debit: side(credit, s.taxNone, p.amount, p.storeId), credit: side(cr, s.taxNone, p.amount, p.storeId) });
+      const memo = `${p.number} ${name} 支払 (${PURCHASE_PAY_METHOD_LABEL[method]})${p.payReference ? ` ${p.payReference}` : ""}`;
+      if (book === "expense") for (const x of debits) rows.push({ date: p.paidAt!, kind: "payment", ref: p.number, partner: name, memo: `${memo} ${p.description}`.trim(), debit: x.debit, credit: side(cr, s.taxNone, x.amount, p.storeId) });
+      else rows.push({ date: p.paidAt!, kind: "payment", ref: p.number, partner: name, memo, debit: side(credit, s.taxNone, p.amount, p.storeId), credit: side(cr, s.taxNone, p.amount, p.storeId) });
     }
   }
   if (want("cash")) {

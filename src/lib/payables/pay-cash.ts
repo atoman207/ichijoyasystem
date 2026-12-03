@@ -4,6 +4,7 @@ import { addAudit, nowIso } from "@/lib/db/store";
 import { postCash } from "@/lib/cashbook";
 import { payDateOf } from "@/lib/suppliers";
 import { splitsOf } from "@/lib/payables/book";
+import { liveTransferOf } from "@/lib/payables/transfer";
 
 /**
  * 店舗の現金での支払 (現金出納帳の出金の記帳で未払いの請求書を選んだとき。経理の第 1 段階 2026-12-03)。mutate の中で呼ぶ。
@@ -14,6 +15,8 @@ export function payPurchaseCash(db: Database, userId: string, purchaseId: string
   if (!x || (x.storeId !== p.storeId && !splitsOf(x).some((s) => s.storeId === p.storeId))) return { error: "選んだ仕入請求書が見つかりません (この店舗の請求書を選んでください)。" };
   if (x.status === "paid") return { error: `${x.number} はすでに支払完了です。` };
   if (x.status !== "approved") return { error: `${x.number} はまだ支払の承認が済んでいません。仕入・買掛の画面で支払依頼をして、承認のあとに記帳してください。` };
+  const bt = liveTransferOf(db.settings).get(x.id);
+  if (bt) return { error: `${x.number} は総合振込 ${bt.no} に入っています (二重払いを防ぐため、現金の支払は記帳できません)。` };
   if (p.amount !== x.amount) return { error: `金額が請求書 ${x.number} の金額 (¥${x.amount.toLocaleString("ja-JP")}) と違います。請求書の全額を記帳してください (金額が違うときは請求書を直してから)。` };
   const supplier = db.suppliers.find((s) => s.id === x.supplierId)?.name;
   const due = payDateOf(x);

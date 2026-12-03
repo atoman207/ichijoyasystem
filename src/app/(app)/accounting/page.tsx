@@ -125,7 +125,7 @@ export default async function AccountingPage({ searchParams }: { searchParams: P
           )}
           <Note>
             仕訳の作り方: 売上は受注の売上計上日 (= 施工完了日。個人・法人とも。経営ダッシュボードと同じ日付) に計上します (売掛金 / 売上高)。請求書の発行日 (法人のまとめ請求の締め日など) とは別です。受注が見つからない請求書だけは発行日で計上します。
-            入金は入金日 (現金・普通預金・未収入金 / 売掛金)。商品券は使った日に 商品券 (額面) / 売掛金、その場で販売した代金は 現金 / 商品券、プレミアム分・換金の入金は 普通預金 / 商品券 です。売上計上の月より前の月に受け取った入金は 前受金 で受け、売上計上日に 前受金 / 売掛金 へ自動で振り替えます (「振替伝票」のタブ)。経費は経費の日付で承認済み・精算済みのもの (勘定科目 / 未払金) と精算日 (未払金 / 現金・普通預金)、仕入は請求日 (勘定科目 / 買掛金)、仕入の支払は支払日 (買掛金 / 普通預金・現金。設定した支払方法だけ)、現金出納帳は手入力の入出金 (銀行預入など) です。
+            入金は入金日 (現金・普通預金・未収入金 / 売掛金)。商品券は使った日に 商品券 (額面) / 売掛金、その場で販売した代金は 現金 / 商品券、プレミアム分・換金の入金は 普通預金 / 商品券 です。売上計上の月より前の月に受け取った入金は 前受金 で受け、売上計上日に 前受金 / 売掛金 へ自動で振り替えます (「振替伝票」のタブ)。経費は経費の日付で承認済み・精算済みのもの (勘定科目 / 未払金) と精算日 (未払金 / 現金・普通預金)、仕入は、総合振込で払うもの (計上の区分が買掛金・未払金) は請求日 (勘定科目 / 買掛金・未払金) と支払日 (買掛金・未払金 / 普通預金)、都度振込・口座振替・カード・現金で払うもの (支払時に計上) は支払日に 勘定科目 / 普通預金・現金 (支払の仕訳は設定した支払方法だけ)、現金出納帳は手入力の入出金 (銀行預入など) です。
             販売管理ソフトから移行した過去の売上 (移行データの受注。入金済み・請求書なし) は、移行前の会計で処理済みのため含めません (過去の期間の仕訳は変わりません)。
           </Note>
         </div>
@@ -137,16 +137,16 @@ export default async function AccountingPage({ searchParams }: { searchParams: P
           <CardHeader title="会計データに出す仕入の支払" description="総合振込以外の支払 (口座振替・都度振込・カードなど) は各銀行口座の通帳から仕訳している、というお客様の運用に合わせています (既定: 総合振込と現金を出す)。変更は次の出力から使われ、変更履歴に残ります" />
           <form action={updateAccountingScope} className="space-y-3">
             <fieldset>
-              <legend className="label">支払の仕訳 (買掛金 / 預金・現金) を出す支払方法</legend>
+              <legend className="label">支払の仕訳 (買掛金・未払金 / 預金、支払時に計上するものは 科目 / 預金・現金) を出す支払方法</legend>
               <div className="flex flex-wrap gap-3">
                 {(Object.keys(PURCHASE_PAY_METHOD_LABEL) as (keyof typeof PURCHASE_PAY_METHOD_LABEL)[]).map((m) => (
                   <label key={m} className="flex items-center gap-1.5 text-sm"><input type="checkbox" name="paymentMethods" value={m} defaultChecked={scope.paymentMethods.includes(m)} className="h-4 w-4" /> {PURCHASE_PAY_METHOD_LABEL[m]}</label>
                 ))}
               </div>
             </fieldset>
-            <Field label="上の方法以外で払う仕入の計上 (仕入 / 買掛金)">
+            <Field label="上の方法以外で払う仕入のうち、計上の区分を買掛金・未払金にしたものの計上 (仕入 / 買掛金・未払金)">
               <Select name="nonBulkPurchases" defaultValue={scope.nonBulkPurchases}>
-                <option value="include">出す (通帳からは 買掛金 / 普通預金 で支払だけを仕訳する)</option>
+                <option value="include">出す (通帳からは 買掛金・未払金 / 普通預金 で支払だけを仕訳する)</option>
                 <option value="exclude">出さない (通帳から 仕入 / 普通預金 で仕訳する)</option>
               </Select>
             </Field>
@@ -154,7 +154,7 @@ export default async function AccountingPage({ searchParams }: { searchParams: P
           </form>
           <p className="mt-3 text-[11px] leading-relaxed text-ink-3">
             現金の支払は通帳に出ないため、既定で出します (現金出納帳に自動で記帳した行は仕訳に重ねません)。カード払いの仕入は、引き落としの通帳から仕訳します。
-            仕入の計上を「出す」のままで通帳から 仕入 / 普通預金 と仕訳すると、仕入が二重になります。税理士事務所の仕訳の仕方に合わせてください。支払方法は仕入先の「いつもの支払方法」と、支払完了のときの方法です。
+            都度振込・口座振替などの仕入は、計上の区分が「支払時に計上」のため請求日には計上しません (通帳から、支払の内容の科目と店舗で仕訳します)。計上の区分で買掛金・未払金を選んだものは、通帳から 買掛金・未払金 / 普通預金 で仕訳してください。支払方法は仕入先の「いつもの支払方法」と、支払完了のときの方法です。
           </p>
         </Card>
         <Card>

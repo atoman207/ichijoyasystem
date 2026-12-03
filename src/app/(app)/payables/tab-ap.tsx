@@ -2,6 +2,7 @@ import Link from "@/components/ui/Link";
 import type { Database, StoreId, User } from "@/lib/db/types";
 import { canSeeAllStores, canViewPurchase } from "@/lib/auth/permissions";
 import { AP_SCOPE_LABEL, apMonthly, type ApScope } from "@/lib/payables/ap-monthly";
+import { BOOK_AS_LABEL } from "@/lib/constants";
 import { fmtMonth, yen } from "@/lib/format";
 import { AutoApplyForm } from "@/components/schedule/AutoApplyForm";
 import { Card, CardHeader, EmptyRow, Field, Input, LinkButton, Note, Select, Stat, Table, Td, Th, Tr } from "@/components/ui";
@@ -27,7 +28,7 @@ export function ApTab({ db, user, month, store, scope: raw }: { db: Database; us
       <div className="grid grid-cols-2 gap-3 @3xl:grid-cols-4">
         <Stat label={`${prev}月末の残`} value={yen(a.totals.opening)} />
         <Stat label={`${mon}月の仕入`} value={yen(a.totals.purchases)} />
-        <Stat label={`${mon}月の支払`} value={yen(a.totals.payments)} sub="買掛金の消込額" />
+        <Stat label={`${mon}月の支払`} value={yen(a.totals.payments)} sub="買掛金・未払金の消込額" />
         <Stat label={`${mon}月末の残`} value={yen(a.totals.closing)} sub={a.check.diff === 0 ? "未払いの一覧と一致" : `未払いの一覧と差 ${yen(a.check.diff)}`} tone={a.check.diff === 0 ? undefined : "critical"} />
       </div>
       {a.unset > 0 && <Note tone="warn">支払方法が未設定の仕入先が {a.unset} 社あります。「いつもの支払方法」を設定すると、総合振込の分に正しく入ります。<Link href="/finance?tab=ap&method=unset" className="text-accent hover:underline">一覧を見る</Link></Note>}
@@ -37,12 +38,12 @@ export function ApTab({ db, user, month, store, scope: raw }: { db: Database; us
           {a.suppliers.length === 0 && <EmptyRow colSpan={7}>この月の買掛はありません</EmptyRow>}
           {a.suppliers.flatMap((s) => [
             <Tr key={s.supplierId} className="bg-subtle/60">
-              <Td className="font-semibold"><Link href={`/suppliers/${s.supplierId}`} className="hover:text-accent">{s.name}</Link>{s.nonInvoice && <span className="ml-1 text-[11px] text-warn-ink">非インボイス</span>}</Td>
+              <Td className="font-semibold"><Link href={`/suppliers/${s.supplierId}`} className="hover:text-accent">{s.name}</Link>{s.nonInvoice && <span className="ml-1 text-[11px] text-warn-ink">非インボイス</span>}<span className="ml-1 text-[11px] font-normal text-ink-3">{s.books.map((b) => BOOK_AS_LABEL[b]).join("・")}</span></Td>
               <Td /><Td className="text-xs text-ink-3">計</Td>
               <Td align="right" className="font-semibold">{yen(s.opening)}</Td><Td align="right" className="font-semibold">{yen(s.purchases)}</Td><Td align="right" className="font-semibold">{yen(s.payments)}</Td><Td align="right" className="font-semibold">{yen(s.closing)}</Td>
             </Tr>,
             ...s.rows.map((r) => (
-              <Tr key={`${s.supplierId}|${r.storeId}|${r.account}`}>
+              <Tr key={`${s.supplierId}|${r.storeId}|${r.account}|${r.book}`}>
                 <Td /><Td className="text-xs">{stores.get(r.storeId)?.shortName ?? r.storeId}</Td><Td className="text-xs">{r.account}</Td>
                 <Td align="right">{yen(r.opening)}</Td><Td align="right">{yen(r.purchases)}</Td><Td align="right">{yen(r.payments)}</Td><Td align="right">{yen(r.closing)}</Td>
               </Tr>
@@ -52,7 +53,7 @@ export function ApTab({ db, user, month, store, scope: raw }: { db: Database; us
         </tbody>
       </Table>
       <div className="grid grid-cols-1 gap-4 @4xl:grid-cols-2">
-        {[{ t: "科目ごと", list: a.byAccount.map((r) => ({ k: r.account, ...r })) }, { t: "店舗ごと", list: a.byStore.map((r) => ({ k: stores.get(r.storeId)?.name ?? r.storeId, ...r })) }].map((g) => (
+        {[{ t: "科目ごと", list: a.byAccount.map((r) => ({ k: r.account, ...r })) }, { t: "計上の区分ごと (買掛金・未払金)", list: a.byBook.map((r) => ({ k: BOOK_AS_LABEL[r.book], ...r })) }, { t: "店舗ごと", list: a.byStore.map((r) => ({ k: stores.get(r.storeId)?.name ?? r.storeId, ...r })) }].map((g) => (
           <Card key={g.t}>
             <CardHeader title={g.t} />
             <div className="overflow-x-auto">
@@ -64,7 +65,7 @@ export function ApTab({ db, user, month, store, scope: raw }: { db: Database; us
           </Card>
         ))}
       </div>
-      <Note>{fmtMonth(month)}の買掛一覧。仕入 = 請求日がこの月の仕入請求書、支払 = 支払日がこの月のもの (請求書の金額 = 買掛金の消込額)。店舗・科目は仕入請求書の「店舗・科目の内訳」(なければ店舗と勘定科目) です。このシステムより前の未払いは、請求日が前の月の仕入請求書として登録すると前月残に入ります。</Note>
+      <Note>{fmtMonth(month)}の買掛一覧。仕入 = 請求日がこの月の仕入請求書、支払 = 支払日がこの月のもの (請求書の金額 = 買掛金・未払金の消込額)。店舗・科目は仕入請求書の「店舗・科目の内訳」(なければ店舗と勘定科目) です。このシステムより前の未払いは、請求日が前の月の仕入請求書として登録すると前月残に入ります。</Note>
     </div>
   );
 }

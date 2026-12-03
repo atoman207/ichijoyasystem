@@ -463,6 +463,22 @@ export const PURCHASE_ACCOUNTS = [
   "機械装置",
   "器具・備品",
   "建物付属設備費",
+  // 通帳の仕訳でお使いの科目 (2026-12-03「■6」)
+  "畳材料(団地分)",
+  "自社商品外注費",
+  "地代家賃",
+  "保険料",
+  "諸会費",
+  "車両経費",
+  "運賃",
+  "交通費",
+  "交際費",
+  "会議費",
+  "図書費",
+  "顧問料",
+  "租税公課",
+  "法定福利費",
+  "雑損失",
 ] as const;
 
 /** 請求書の送り方 (請求の締め。経理の第 1 段階 2026-12-03) */
@@ -478,7 +494,7 @@ export const BILLING_SEND_LABEL: Record<BillingSendBy, string> = {
 export const BOOK_AS_LABEL: Record<BookAs, string> = {
   payable: "買掛金",
   accrued: "未払金",
-  expense: "支払済みの経費",
+  expense: "支払時に計上",
 };
 
 /** 仕入先の請求書の受け取り方 */

@@ -123,7 +123,9 @@ export default async function CasePage({ params, searchParams }: { params: Promi
           : quotes.at(-1)
             ? { type: "quote", rec: quotes.at(-1)! }
             : undefined;
-  const places = anchor ? casePlacesView(db, user, anchor.rec.id, { memberIds: [...liveOrders.map((o) => o.id), ...pendingQuotes.map((q) => q.id)] }) : undefined;
+  // 終わった受注だけの案件に追加した問い合わせ (対応中) があれば、その問い合わせの現場を出す (終わった受注の施工場所は変えられないため。お客様のご連絡 2026-12-03)
+  const added = anchor?.type === "order" && !openOrder ? inquiries.filter((i) => i.caseId && !i.deleted && ["new", "in_progress", "quoted"].includes(i.status)).at(-1) : undefined;
+  const places = anchor ? casePlacesView(db, user, (added ?? anchor.rec).id, { memberIds: [...liveOrders.map((o) => o.id), ...pendingQuotes.map((q) => q.id)] }) : undefined;
   const anchorParam = anchor ? `${anchor.type === "order" ? "orderId" : anchor.type === "quote" ? "quoteId" : "inquiryId"}=${anchor.rec.id}` : "";
 
   // 次の操作 (ここから今までの画面のその操作の場所を開く)

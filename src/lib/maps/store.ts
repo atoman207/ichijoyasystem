@@ -5,6 +5,7 @@ import { missingTables, recheckMissingTables } from "@/lib/db/supabase";
 import { syncOrderEvent } from "@/lib/db/schedule";
 import { toDateKey } from "@/lib/format";
 import { normalizeAddress, sameAddressText, sameHouse } from "./address";
+import { registeredSiteOf, siteChainOf } from "./case-site";
 import { basePlaceOfEvent, eventLocationMode, inquiryLocationId, mapIndex, touchMapIndex, type MapRecordType, type ResolvedPlace } from "./resolve";
 
 /**
@@ -179,8 +180,19 @@ export function propagateCustomerAddress(db: Database, user: Pick<User, "id">, c
     if (["rejected", "expired"].includes(q.status)) continue;
     const prev = q.siteAddress;
     q.siteAddress = undefined;
+    // 追加した先の案件の現場住所を引き継がずに顧客住所を使う見積 (現場住所の登録を外したもの) は、新しい顧客住所を書いておく
+    if (q.caseId && registeredSiteOf(db, siteChainOf(db, q.id), c.address)) q.siteAddress = c.address;
     q.updatedAt = nowIso();
-    addAudit(db, { userId: user.id, action: "update", entity: "quote", entityId: q.id, entityLabel: q.number, summary: "お客様の住所の変更に合わせて施工場所を「お客様の住所と同じ」に変更", storeId: q.storeId, changes: [{ field: "siteAddress", before: prev, after: undefined }] });
+    addAudit(db, { userId: user.id, action: "update", entity: "quote", entityId: q.id, entityLabel: q.number, summary: "お客様の住所の変更に合わせて施工場所を「お客様の住所と同じ」に変更", storeId: q.storeId, changes: [{ field: "siteAddress", before: prev, after: q.siteAddress }] });
+  }
+  for (const i of db.inquiries) {
+    // 既存の案件に追加した問い合わせで、現場住所の登録を外したもの (= 顧客住所を書いてある) も同じ
+    if (i.customerId !== c.id || !i.caseId || i.deleted || ["won", "lost", "closed"].includes(i.status) || !i.siteAddress || !sameSpot(i.siteAddress, beforeAddress)) continue;
+    const prev = i.siteAddress;
+    i.siteAddress = undefined;
+    if (registeredSiteOf(db, siteChainOf(db, i.id), c.address)) i.siteAddress = c.address;
+    i.updatedAt = nowIso();
+    addAudit(db, { userId: user.id, action: "update", entity: "inquiry", entityId: i.id, entityLabel: i.number, summary: "お客様の住所の変更に合わせて現場住所を「お客様の住所と同じ」に変更", storeId: i.storeId, changes: [{ field: "siteAddress", before: prev, after: i.siteAddress }] });
   }
   touchMapIndex();
   const events = db.schedule.filter((e) => e.customerId === c.id || (e.orderId && changedOrders.has(e.orderId)));

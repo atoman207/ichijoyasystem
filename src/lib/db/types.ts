@@ -10,6 +10,7 @@ import type { AllocationRun, Bom, ExpenseClass, ItemCategory, Material, Material
 export type * from "./types-mgmt";
 import type { JobSpec, ProductionJob, ResourceBooking, ScheduleHold } from "./types-plan";
 import type { AvatarPhoto } from "../avatar-photos";
+import type { PayeeBank } from "../payables/zengin";
 export type * from "./types-plan";
 import type { AttendanceDay, AttendanceLine, AttendanceMonth, AttendanceRequest, HolidayWork, LeaveGrant, LeaveRequest } from "./types-hr";
 export type * from "./types-hr";
@@ -947,7 +948,7 @@ export interface Supplier {
   payProfile?: SupplierPayProfile;
 }
 
-/** 計上の区分: payable = 買掛金 (買掛一覧に載せる) / accrued = 未払金 / expense = 支払済みの経費 (その場で払う) */
+/** 計上の区分: payable = 買掛金 (買掛一覧に載せる) / accrued = 未払金 / expense = 支払時に計上 (支払の内容の科目で直接仕訳) */
 export type BookAs = "payable" | "accrued" | "expense";
 
 /** 請求書の受け取り方 */
@@ -970,6 +971,8 @@ export interface SupplierPayProfile {
   /** 適格請求書発行事業者ではない (非インボイス) */
   nonInvoice?: boolean;
   bookAs?: BookAs;
+  /** 振込先の口座 (総合振込のファイルに使う。src/lib/payables/zengin.ts) */
+  bank?: PayeeBank;
 }
 
 /** 仕入請求書の店舗 × 科目の内訳 (合計 = 請求書の金額。1 枚の請求書を複数の店舗・科目に分けるとき) */

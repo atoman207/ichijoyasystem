@@ -204,7 +204,13 @@ section("会計データ: 出す仕入の支払 (既定 = 総合振込と現金)
   eq(ACC.accountingScope(db), { paymentMethods: ["bulk_transfer", "cash"], nonBulkPurchases: "include" }, "既定の設定");
   const rows = ACC.buildJournal(db, { from: "2030-06-01", to: "2030-07-31" });
   eq(rows.filter((r) => r.kind === "payment").map((r) => r.ref).sort(), ["PUR-pb1", "PUR-pc1"], "支払の仕訳: 総合振込と現金だけ (口座振替・都度振込は通帳から)");
-  eq(rows.filter((r) => r.kind === "purchase").map((r) => r.ref).sort(), ["PUR-pb1", "PUR-pb2", "PUR-pc1", "PUR-pd1", "PUR-pt1"], "仕入の計上はすべて (却下を除く)");
+  eq(rows.filter((r) => r.kind === "purchase").map((r) => r.ref).sort(), ["PUR-pb1", "PUR-pb2"], "仕入の計上は総合振込の分 (都度振込・口座振替・現金は支払時に計上。却下を除く)");
+  eq(rows.filter((r) => r.kind === "payment").map((r) => [r.ref, r.debit.account === "買掛金", r.credit.account]).sort(), [["PUR-pb1", true, "普通預金"], ["PUR-pc1", false, "現金"]], "総合振込は 買掛金 / 普通預金、現金は 科目 / 現金");
+  {
+    const all = sampleDb();
+    all.settings.push({ id: ACC.ACCOUNTING_SCOPE_ID, value: { paymentMethods: ["bulk_transfer", "transfer", "debit", "cash"], nonBulkPurchases: "include" }, updatedAt: T });
+    eq(ACC.buildJournal(all, { from: "2030-06-01", to: "2030-07-31", kinds: ["payment"] }).map((r) => [r.ref, r.debit.account === "買掛金"]).sort(), [["PUR-pb1", true], ["PUR-pc1", false], ["PUR-pd1", false], ["PUR-pt1", false]], "都度振込・口座振替の支払も出す設定なら、支払日に 科目 / 普通預金 で直接 (二重に計上しない)");
+  }
   const ex = ACC.excludedPayments(db, { from: "2030-06-01", to: "2030-07-31" });
   eq([ex.count, ex.amount, ex.byMethod.map((m) => m.method).sort()], [2, 9900, ["debit", "transfer"]], "出さない支払の件数・金額 (画面の確認用)");
   db.settings.push({ id: ACC.ACCOUNTING_SCOPE_ID, value: { paymentMethods: ["bulk_transfer"], nonBulkPurchases: "exclude" }, updatedAt: T });

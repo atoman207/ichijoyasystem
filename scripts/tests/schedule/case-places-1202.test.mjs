@@ -5,6 +5,7 @@
  * 2. 過去の予定の場所は変えない
  * 3. 追加の問い合わせから現場住所を直しても、終わった元の案件の問い合わせ・見積は変えない
  * 4. 引取・納品の日程の画面で受注の施工場所を変えると、問い合わせの予定 (案件の場所に合わせているもの) も新しい現場にする
+ * 5. 終わった受注に追加した問い合わせの現場住所を外せる (お客様のご連絡 2026-12-03)。移行した受注の地区だけの施工場所は引き継がない
  * AI・外部への送信は使わない。データは一時フォルダーの JSON (サンプルデータ)。地域・人の名前は架空のもの
  */
 import fs from "node:fs";
@@ -164,6 +165,53 @@ r = await act(staff, () => HA.saveOrderHandovers("o_h2", form({ handovers: "[]",
 eq(get("orders", "o_h2").siteAddress, NEW, `受注の施工場所を変更 (${r.msg ?? r.err})`);
 eq(get("schedule", "ev_h2").location, NEW, "問い合わせの予定の場所も新しい現場");
 eq(RS.placeOfEvent(db(), get("schedule", "ev_h2")).addressText, NEW, "地図も新しい現場");
+
+section("5. 終わった受注に追加した問い合わせの現場住所を外す (お客様のご連絡 2026-12-03)");
+const HOME = "熊本市南区田迎2丁目3-86";
+await store.mutate((x) => {
+  x.customers.push({ id: "c_h", code: "C-99002", name: "見本 花子", kana: "", type: "individual", phone: "", postalCode: "", address: HOME, storeId: "nishi", preferredChannel: "phone", firstContactChannel: "unknown", tags: [], notes: "", createdAt: now, updatedAt: now });
+  x.customers.push({ id: "c_n", code: "C-99003", name: "見本 次郎", kana: "", type: "individual", phone: "", postalCode: "", address: "", storeId: "nishi", preferredChannel: "phone", firstContactChannel: "unknown", tags: [], notes: "", createdAt: now, updatedAt: now });
+  const order = (id, number, customerId, siteAddress, extra = {}) => x.orders.push({ id, number, customerId, storeId: "nishi", title: "襖張替え", category: "fusuma", contractDate: "2025-08-01", salesDate: "2025-08-20", total: 60000, status: "paid", workerIds: [], siteAddress, progressNotes: [], createdBy: staff.id, createdAt: now, updatedAt: now, ...extra });
+  const inq = (id, number, customerId, caseId) => x.inquiries.push({ id, number, customerId, contactName: "見本", channel: "phone", storeId: "nishi", category: "fusuma", summary: "襖の手直し", detail: "", status: "in_progress", receivedAt: now, createdBy: staff.id, updatedAt: now, caseId });
+  order("o_old", "O-OLD", "c_h", "田迎", { source: "import" });
+  inq("inq_old", "INQ-OLD", "c_h", "o_old");
+  order("o_far", "O-FAR", "c_h", SITE);
+  inq("inq_far", "INQ-FAR", "c_h", "o_far");
+  order("o_sys", "O-SYS", "c_h", "田迎");
+  inq("inq_sys", "INQ-SYS", "c_h", "o_sys");
+  order("o_no", "O-NO", "c_n", SITE);
+  inq("inq_no", "INQ-NO", "c_n", "o_no");
+  x.schedule.push({ id: "ev_far", title: "見本 花子 様 確認", kind: "visit", date: future(4), slot: "am", storeId: "nishi", assigneeIds: [staff.id], source: "manual", createdBy: staff.id, createdAt: now, updatedBy: staff.id, updatedAt: now, inquiryId: "inq_far", customerId: "c_h", location: SITE });
+});
+const placesOf = (id) => CP.casePlacesOf(db(), id);
+eq([placesOf("inq_old").state, placesOf("inq_old").siteText, placesOf("inq_old").site.addressText], ["unregistered", "", HOME], "移行した受注の地区だけの施工場所 (田迎) は引き継がず、顧客住所を使う");
+eq(get("orders", "o_old").siteAddress, "田迎", "移行した受注の施工場所はそのまま");
+eq(placesOf("inq_sys").siteText, "田迎", "システムで登録した受注の現場住所は、これまでどおり引き継ぐ");
+eq(placesOf("inq_far").site.addressText, SITE, "別の場所の現場住所は引き継ぐ");
+r = await act(otherStaff, () => CQ.setCaseSite("inq_far", form({ clear: "1", returnTo: "/inquiries/inq_far" })));
+ok(r.msg?.includes("登録を外しました") && !r.err, `終わった受注に追加した問い合わせで登録を外せる (${r.msg ?? r.err})`);
+eq([placesOf("inq_far").siteText, placesOf("inq_far").site.addressText, placesOf("inq_far").state], ["", HOME, "unregistered"], "顧客住所を使う");
+eq(get("orders", "o_far").siteAddress, SITE, "終わった受注の施工場所は変えない");
+eq(get("schedule", "ev_far").location, HOME, "案件の場所に合わせている予定も顧客住所に");
+ok(db().auditLogs.some((l) => l.entityId === "inq_far" && /登録を外した/.test(l.summary)), "変更履歴に残す");
+r = await act(otherStaff, () => CQ.setCaseSite("inq_far", form({ clear: "1", returnTo: "/inquiries/inq_far" })));
+ok(/変更はありません/.test(r.err ?? ""), "もう一度押しても何も変えない");
+r = await act(otherStaff, () => CQ.setCaseSite("inq_sys", form({ siteAddress: "", returnTo: "/inquiries/inq_sys" })));
+eq([r.err, placesOf("inq_sys").siteText, placesOf("inq_sys").site.addressText], [null, "", HOME], "空にして保存しても外せる");
+r = await act(otherStaff, () => CQ.setCaseSite("inq_no", form({ clear: "1", returnTo: "/inquiries/inq_no" })));
+ok(/お客様の情報に住所を登録/.test(r.err ?? ""), `顧客住所がなければ断る (${r.err})`);
+// 顧客住所を変えると、外した問い合わせは新しい顧客住所 (引き継ぎに戻らない)
+const MST = await imp("lib/maps/store.ts");
+const HOME2 = "熊本市南区田迎2丁目5-1";
+await store.mutate((x) => {
+  const c = x.customers.find((y) => y.id === "c_h");
+  const before = c.address;
+  c.address = HOME2;
+  MST.propagateCustomerAddress(x, admin, c, before);
+});
+eq([placesOf("inq_far").siteText, placesOf("inq_far").site.addressText, get("inquiries", "inq_far").siteAddress], ["", HOME2, HOME2], "顧客住所の変更に合わせる");
+r = await act(otherStaff, () => CQ.setCaseSite("inq_far", form({ siteAddress: NEW, returnTo: "/inquiries/inq_far" })));
+eq(placesOf("inq_far").site.addressText, NEW, "あとで現場住所を登録し直せる");
 
 console.log(`\n${pass} passed, ${fails.length} failed`);
 if (fails.length) {

@@ -1,4 +1,4 @@
-import type { Database, PurchaseInvoice, PurchasePayMethod, StoreId, Supplier } from "@/lib/db/types";
+import type { BookAs, Database, PurchaseInvoice, PurchasePayMethod, StoreId, Supplier } from "@/lib/db/types";
 import { purchaseMethodOf } from "@/lib/ar-ap";
 import { bookAsOf } from "@/lib/payables/book";
 import { recurringRows } from "@/lib/payables/recurring";
@@ -60,8 +60,8 @@ export interface PayPlanRow {
   paid: number;
   purchases: PurchaseInvoice[];
   adjusts: PayAdjust[];
-  /** 買掛金以外 (未払金など) を含む */
-  hasOther: boolean;
+  /** 計上の区分 (この月に支払う請求書にあるもの) */
+  books: BookAs[];
 }
 
 export interface PayPlanGroup {
@@ -95,7 +95,7 @@ export function payPlan(db: Pick<Database, "purchases" | "suppliers" | "settings
   const rowOf = (s: Supplier | undefined, supplierId: string, method: PurchasePayMethod | undefined): PayPlanRow => {
     const key = `${method ?? "unset"}|${supplierId}`;
     let r = rows.get(key);
-    if (!r) rows.set(key, (r = { supplierId, name: s?.name ?? "(仕入先不明)", nonInvoice: Boolean(s?.payProfile?.nonInvoice), method, feeBearer: s?.payProfile?.feeBearer, opening: 0, invoiced: 0, offset: 0, add: 0, fee: 0, transfer: 0, outflow: 0, paid: 0, purchases: [], adjusts: [], hasOther: false }));
+    if (!r) rows.set(key, (r = { supplierId, name: s?.name ?? "(仕入先不明)", nonInvoice: Boolean(s?.payProfile?.nonInvoice), method, feeBearer: s?.payProfile?.feeBearer, opening: 0, invoiced: 0, offset: 0, add: 0, fee: 0, transfer: 0, outflow: 0, paid: 0, purchases: [], adjusts: [], books: [] }));
     return r;
   };
   for (const p of db.purchases) {
@@ -112,7 +112,8 @@ export function payPlan(db: Pick<Database, "purchases" | "suppliers" | "settings
     if (!when.startsWith(month)) continue;
     r.invoiced += p.amount;
     if (p.status === "paid") r.paid += p.amount;
-    if (bookAsOf(p, s) !== "payable") r.hasOther = true;
+    const book = bookAsOf(p, s);
+    if (!r.books.includes(book)) r.books.push(book);
     r.purchases.push(p);
   }
   for (const a of st.adjusts) {

@@ -342,21 +342,45 @@ section("6b. 銀行への振込 1 回ごとの仕訳 (税理士事務所の回�
 
 section("7. 計上の区分・店舗 × 科目の内訳・月の買掛一覧");
 {
-  eq([BOOK.bookAsOfMethod("bulk_transfer"), BOOK.bookAsOfMethod(undefined), BOOK.bookAsOfMethod("debit"), BOOK.bookAsOfMethod("cash")], ["payable", "payable", "accrued", "expense"], "支払方法からの自動の区分 (未設定は漏れないように買掛金)");
+  eq([BOOK.bookAsOfMethod("bulk_transfer"), BOOK.bookAsOfMethod(undefined), BOOK.bookAsOfMethod("debit"), BOOK.bookAsOfMethod("cash")], ["payable", "payable", "expense", "expense"], "支払方法からの自動の区分 (総合振込・未設定 = 買掛金、ほかは支払時に計上)");
+  eq(
+    [
+      BOOK.bookAsOf({ status: "paid", payMethod: "transfer", invoiceDate: "2031-03-31", paidAt: "2031-03-31" }, { payMethod: "bulk_transfer" }),
+      BOOK.bookAsOf({ status: "paid", payMethod: "transfer", invoiceDate: "2031-03-31", paidAt: "2031-04-10" }, { payMethod: "bulk_transfer" }),
+      BOOK.bookAsOf({ status: "paid", payMethod: "transfer", invoiceDate: "2031-03-31", paidAt: "2031-04-10" }, { payMethod: "transfer" }),
+    ],
+    ["expense", "payable", "expense"],
+    "総合振込の仕入先に都度振込で払った: 同じ月なら支払時に計上・翌月なら計上済みの買掛金のまま",
+  );
   eq([BOOK.bookAsOf({ status: "approved", bookAs: "accrued" }, { payMethod: "bulk_transfer" }), BOOK.bookAsOf({ status: "approved" }, { payMethod: "bulk_transfer", payProfile: { bookAs: "expense" } })], ["accrued", "expense"], "請求書の区分 → 仕入先の設定の順");
   const st = ["koshi", "tamana"];
   eq(BOOK.cleanSplits([{ storeId: "koshi", account: "畳材料", amount: 6000 }, { storeId: "koshi", account: "畳材料", amount: 1000 }, { storeId: "tamana", account: "襖材料", amount: 4000 }], 11000, st, ["畳材料", "襖材料"]).splits, [{ storeId: "koshi", account: "畳材料", amount: 7000 }, { storeId: "tamana", account: "襖材料", amount: 4000 }], "同じ店舗・科目はまとめる");
   ok(BOOK.cleanSplits([{ storeId: "koshi", account: "畳材料", amount: 6000 }], 11000, st, ["畳材料"]).error, "合計が請求書と合わなければ断る");
   const db = makeDb();
-  db.suppliers = [{ id: "s1", name: "浦川", category: "", paymentTerms: "", closingDay: 31, payMethod: "bulk_transfer", payProfile: { cycle: "monthly", feeBearer: "theirs", fee: 165 } }, { id: "s2", name: "電力", category: "", paymentTerms: "", closingDay: 31, payMethod: "debit" }, { id: "s3", name: "佐藤", category: "", paymentTerms: "", closingDay: 31, payMethod: "bulk_transfer", payProfile: { feeBearer: "ours", fee: 165 } }];
+  db.suppliers = [{ id: "s1", name: "畳材料店", category: "", paymentTerms: "", closingDay: 31, payMethod: "bulk_transfer", payProfile: { cycle: "monthly", feeBearer: "theirs", fee: 165 } }, { id: "s4", name: "広告社", category: "", paymentTerms: "", closingDay: 31, payMethod: "bulk_transfer", payProfile: { bookAs: "accrued" } }, { id: "s2", name: "電力", category: "", paymentTerms: "", closingDay: 31, payMethod: "debit" }, { id: "s3", name: "佐藤", category: "", paymentTerms: "", closingDay: 31, payMethod: "bulk_transfer", payProfile: { feeBearer: "ours", fee: 165 } }];
   purchase(db, { id: "p1", invoiceDate: "2031-02-28", amount: 11000, status: "paid", paidAt: "2031-03-31", payMethod: "bulk_transfer" });
   purchase(db, { id: "p2", invoiceDate: "2031-03-31", amount: 22000, splits: [{ storeId: "koshi", account: "畳材料", amount: 12000 }, { storeId: "tamana", account: "襖材料", amount: 10000 }] });
   purchase(db, { id: "p3", supplierId: "s2", invoiceDate: "2031-03-15", amount: 5000 });
   purchase(db, { id: "p4", invoiceDate: "2031-03-10", amount: 999, status: "rejected" });
   const a = APM.apMonthly(db, "2031-03", { scope: "bulk" });
-  eq(a.suppliers.map((s) => [s.name, s.opening, s.purchases, s.payments, s.closing]), [["浦川", 11000, 22000, 11000, 22000]], "総合振込の買掛一覧 (口座振替・却下は載せない)");
+  eq(a.suppliers.map((s) => [s.name, s.opening, s.purchases, s.payments, s.closing]), [["畳材料店", 11000, 22000, 11000, 22000]], "総合振込の買掛一覧 (口座振替・却下は載せない)");
   eq(a.suppliers[0].rows.map((r) => [r.storeId, r.account, r.opening, r.purchases, r.payments, r.closing]), [["koshi", "仕入高", 11000, 0, 11000, 0], ["koshi", "畳材料", 0, 12000, 0, 12000], ["tamana", "襖材料", 0, 10000, 0, 10000]], "仕入先 × 店舗 × 科目");
-  eq([a.check.diff, APM.apMonthly(db, "2031-03", { scope: "accrued" }).totals.closing, APM.apMonthly(db, "2031-03", { scope: "all" }).totals.closing], [0, 5000, 27000], "未払いの一覧と一致・未払金・すべて");
+  eq([a.check.diff, APM.apMonthly(db, "2031-03", { scope: "accrued" }).totals.closing, APM.apMonthly(db, "2031-03", { scope: "all" }).totals.closing], [0, 0, 27000], "未払いの一覧と一致・未払金 (口座振替は載せない)・すべて");
+  // 総合振込の未払金 (広告など) も税理士に渡す買掛一覧に載る (お客様の買掛一覧と同じ範囲)
+  {
+    const d2 = structuredClone(db);
+    purchase(d2, { id: "p6", number: "PUR-p6", supplierId: "s4", invoiceDate: "2031-03-25", amount: 8800 });
+    purchase(d2, { id: "p7", number: "PUR-p7", invoiceDate: "2031-02-28", amount: 3300, status: "paid", paidAt: "2031-03-10", payMethod: "transfer" });
+    purchase(d2, { id: "p8", number: "PUR-p8", invoiceDate: "2031-03-05", amount: 4400, status: "paid", paidAt: "2031-03-12", payMethod: "transfer" });
+    const x = APM.apMonthly(d2, "2031-03", { scope: "bulk" });
+    eq(x.suppliers.map((s) => [s.name, s.books, s.opening, s.purchases, s.payments, s.closing]).sort(), [["広告社", ["accrued"], 0, 8800, 0, 8800], ["畳材料店", ["payable"], 14300, 22000, 14300, 22000]], "総合振込の未払金も載る・前の月に計上した分を都度振込で払っても残が合う・同じ月に都度振込で払った分は載せない");
+    eq([x.check.diff, x.byBook.map((r) => [r.book, r.closing]).sort(), APM.apMonthly(d2, "2031-02", { scope: "bulk" }).totals.closing], [0, [["accrued", 8800], ["payable", 22000]], x.totals.opening], "買掛金・未払金の別・前の月の残と一致");
+    const jr = ACC.buildJournal(d2, { from: "2031-02-01", to: "2031-03-31", kinds: ["purchase", "payment"] });
+    eq(jr.filter((r) => r.ref === "PUR-p6").map((r) => r.credit.account), ["未払金"], "未払金の仕入先は 科目 / 未払金");
+    eq(jr.filter((r) => ["PUR-p7", "PUR-p8"].includes(r.ref)).map((r) => [r.ref, r.kind, r.debit.account, r.credit.account]), [["PUR-p7", "purchase", "仕入高", "買掛金"]], "都度振込の支払は通帳から (前の月に計上した分だけが残る)");
+    const sh = (await imp("lib/accountant/sheets.ts")).apMonthlySheet(d2, { month: "2031-03", inScope: () => true, canViewPurchase: () => true }, "bulk");
+    ok(sh.rows.some((r) => r.map((c) => (c && typeof c === "object" ? c.v : c)).includes("未払金")), "Excel の買掛一覧に区分 (買掛金・未払金) が出る");
+  }
   eq(APM.apMonthly(db, "2031-03", { scope: "bulk", storeId: "tamana" }).totals.closing, 10000, "店舗で絞れる (内訳の店舗)");
   eq(APM.apMonthly(db, "2031-04", { scope: "bulk" }).totals.opening, a.totals.closing, "翌月の前月残 = 当月残");
   // 支払予定表
@@ -365,7 +389,7 @@ section("7. 計上の区分・店舗 × 科目の内訳・月の買掛一覧");
   db.settings.push({ id: "pay_adjust:2031-04", value: { adjusts: [{ id: "x1", supplierId: "s3", method: "bulk_transfer", kind: "offset", amount: 3000, memo: "相殺", by: "u", at }], fees: {} }, updatedAt: at });
   const pl = SCH.payPlan(db, "2031-04", {});
   const bulk = pl.groups.find((g) => g.method === "bulk_transfer");
-  eq(bulk.rows.map((r) => [r.name, r.invoiced, r.offset, r.fee, r.transfer, r.outflow, SCH.clearedOf(r)]).sort(), [["佐藤", 33000, 3000, 165, 30000, 30165, 33000], ["浦川", 22000, 0, 165, 21835, 22000, 22000]].sort(), "先方負担は振込額から引く・当方負担は別に払う・相殺しても消込額は請求額");
+  eq(bulk.rows.map((r) => [r.name, r.invoiced, r.offset, r.fee, r.transfer, r.outflow, SCH.clearedOf(r)]).sort(), [["佐藤", 33000, 3000, 165, 30000, 30165, 33000], ["畳材料店", 22000, 0, 165, 21835, 22000, 22000]].sort(), "先方負担は振込額から引く・当方負担は別に払う・相殺しても消込額は請求額");
   eq(pl.groups.map((g) => g.method), ["bulk_transfer", "debit"], "支払方法別");
   // 会計データ: 内訳・区分
   const j = ACC.buildJournal(db, { from: "2031-03-31", to: "2031-03-31", kinds: ["purchase"] });
@@ -373,7 +397,7 @@ section("7. 計上の区分・店舗 × 科目の内訳・月の買掛一覧");
   db.purchases.find((p) => p.id === "p3").bookAs = "accrued";
   eq(ACC.buildJournal(db, { from: "2031-03-15", to: "2031-03-15", kinds: ["purchase"] })[0].credit.account, "未払金", "区分を未払金にした仕入は貸方が未払金");
   db.purchases.find((p) => p.id === "p3").bookAs = undefined;
-  eq(ACC.buildJournal(db, { from: "2031-03-15", to: "2031-03-15", kinds: ["purchase"] })[0].credit.account, "買掛金", "区分を選んでいない仕入の仕訳はこれまでどおり");
+  eq(ACC.buildJournal(db, { from: "2031-03-15", to: "2031-03-15", kinds: ["purchase"] }).length, 0, "口座振替の仕入は請求日に計上しない (通帳から支払の内容で仕訳)");
 }
 
 section("8. 請求書の到着チェック・定期の支払");
@@ -547,6 +571,143 @@ section("10. 月末の確認・税理士への一括出力");
   const f = (await imp("lib/accountant/files.ts")).accountantFiles(store.getDb().settings, "2026-11")[0];
   r = await act(admin, () => A_ACC.removeAccountantFile(form({ month: "2026-11", id: f.id })));
   eq((await imp("lib/accountant/files.ts")).accountantFiles(store.getDb().settings, "2026-11").length, 0, "添付の資料を消せる");
+}
+
+section("総合振込 (全銀協の形式のファイル)");
+{
+  const Z = await imp("lib/payables/zengin.ts");
+  const T = await imp("lib/payables/transfer.ts");
+  const A_T = await imp("lib/actions/bulk-transfer.ts");
+  const ROUTE = await imp("app/api/payables/transfer/route.ts");
+  // 文字
+  eq(Z.toZenginText("株式会社").bad.length > 0, true, "漢字はカナにできない (知らせる)");
+  eq(
+    [Z.toZenginText("カ)タタミヤ").text, Z.toZenginText("カ）たたみや　ほんてん").text, Z.toZenginText("ｶ)ﾀﾀﾐﾔ").text, Z.toZenginText("ガッツ・ヴォー").text, Z.toZenginText("プラス abc−1").text, Z.toZenginText("ヲー").text],
+    ["ｶ)ﾀﾀﾐﾔ", "ｶ)ﾀﾀﾐﾔ ﾎﾝﾃﾝ", "ｶ)ﾀﾀﾐﾔ", "ｶﾞﾂﾂ.ｳﾞｵ-", "ﾌﾟﾗｽ ABC-1", "ｵ-"],
+    "全角・ひらがな・小さい文字・長音・中点を、銀行で使える半角の文字にそろえる",
+  );
+  // 口座
+  const bank = Z.cleanBank({ bankCode: "０１８２", bankName: "ヒゴ", branchCode: "1", branchName: "ほんてん", type: "1", number: "12345", holder: "カ)タタミザイリョウ" });
+  eq(bank, { bankCode: "0182", bankName: "ヒゴ", branchCode: "001", branchName: "ほんてん", type: "1", number: "0012345", holder: "ｶ)ﾀﾀﾐｻﾞｲﾘﾖｳ" }, "口座の入力をそろえる (桁・全角・名義)");
+  eq([Z.cleanBank({ type: "1" }), Z.bankProblems(undefined).length, Z.bankProblems({ ...bank, number: "0000000" }).length, Z.bankProblems({ ...bank, holder: "畳材料" }).length, Z.bankProblems(bank).length], [undefined, 1, 1, 1, 0], "空の口座・番号なし・漢字の名義を知らせる");
+  // ファイル (肥後銀行の作成基準の桁)
+  const sender = { clientCode: "0000012345", clientName: "ｲﾁｼﾞﾖｳﾔ", bankCode: "0182", bankName: "ﾋｺﾞ", branchCode: "001", type: "1", number: "7654321", codeKind: "0", newline: "crlf" };
+  const r0 = Z.zenginRecords(sender, "2031-04-30", [{ bank, amount: 21835 }, { bank: { ...bank, bankName: "漢字銀行", type: "2", number: "0000007" }, amount: 30000 }]);
+  eq([r0.error, r0.records.map((x) => [...x].length), r0.total], [undefined, [120, 120, 120, 120, 120], 51835], "1 レコード 120 桁・ヘッダー / データ / トレーラ / エンド");
+  const [h, d1, d2, tr, en] = r0.records.map((x) => [...x]);
+  const cut = (a, from, n) => a.slice(from, from + n).join("");
+  eq([cut(h, 0, 4), cut(h, 4, 10), cut(h, 14, 40).trimEnd(), cut(h, 54, 4), cut(h, 58, 4), cut(h, 62, 15).trimEnd(), cut(h, 77, 3), cut(h, 80, 15).trim(), cut(h, 95, 1), cut(h, 96, 7), cut(h, 103, 17)], ["1210", "0000012345", "ｲﾁｼﾞﾖｳﾔ", "0430", "0182", "ﾋｺﾞ", "001", "", "1", "7654321", " ".repeat(17)], "ヘッダー: 種別 21・会社コード・会社名・振込指定日・取引銀行と支店・口座");
+  eq([cut(d1, 0, 5), cut(d1, 5, 15).trimEnd(), cut(d1, 20, 3), cut(d1, 23, 15).trimEnd(), cut(d1, 38, 4), cut(d1, 42, 1), cut(d1, 43, 7), cut(d1, 50, 30).trimEnd(), cut(d1, 80, 10), cut(d1, 90, 1), cut(d1, 91, 20), cut(d1, 111, 9)], ["20182", "ﾋｺﾞ", "001", "ﾎﾝﾃﾝ", "    ", "1", "0012345", "ｶ)ﾀﾀﾐｻﾞｲﾘﾖｳ", "0000021835", "0", "0".repeat(20), " ".repeat(9)], "データ: 振込先・預金種目・口座番号・受取人・金額");
+  eq([cut(d2, 5, 15).trim(), cut(d2, 42, 1)], ["", "2"], "カナにできない銀行名は省略 (スペース)・当座は 2");
+  eq([tr.join(""), en.join("")], [`8${"000002"}${"000000051835"}${" ".repeat(101)}`, `9${" ".repeat(119)}`], "トレーラ: 件数・合計 / エンド");
+  const bytes = Z.zenginBytes(r0.records, "crlf");
+  eq([bytes.length, Z.zenginBytes(r0.records, "none").length, bytes[120], bytes[121], bytes[14], Buffer.from(bytes.slice(0, 4)).toString("latin1")], [610, 600, 13, 10, 0xb2, "1210"], "改行あり / なし・半角カナは 1 バイト (Shift_JIS)");
+  ok(/会社コード/.test(Z.zenginRecords({ ...sender, clientCode: "123" }, "2031-04-30", [{ bank, amount: 1 }]).error) && /金額/.test(Z.zenginRecords(sender, "2031-04-30", [{ bank, amount: 0 }]).error) && /口座/.test(Z.zenginRecords(sender, "2031-04-30", [{ bank: { ...bank, branchCode: "" }, amount: 1 }]).error), "不備があればファイルを作らない");
+  eq(Z.holderTruncated({ ...bank, holder: "ｱ".repeat(31) }), true, "30 文字を超える名義を知らせる");
+  // 銀行の休業日
+  const closed = T.bankClosed({ settings: [] });
+  eq(["2026-12-05", "2026-12-06", "2026-12-07", "2026-12-31", "2027-01-01", "2027-01-04", "2026-11-23"].map(closed), [true, true, false, true, true, false, true], "銀行の休業日 (土日・祝日・12/31〜1/3)");
+  eq(T.bankDayOnOrBefore({ settings: [] }, "2027-01-02"), "2026-12-30", "前の営業日");
+
+  // 操作: 口座の登録 → 作成 → 出力 → 支払完了・取り消し
+  const todayKey = toDateKey(new Date());
+  const nextMonth = (() => {
+    const [y, m] = todayKey.split("-").map(Number);
+    return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
+  })();
+  const due = T.bankDayOnOrBefore({ settings: [] }, `${nextMonth}-25`);
+  const inv = `${todayKey.slice(0, 7)}-01`;
+  const db0 = makeDb();
+  const sup = (id, name, extra = {}) => ({ id, name, category: "畳表", paymentTerms: "", closingDay: 31, payMethod: "bulk_transfer", payProfile: { feeBearer: "theirs", fee: 165, bank: { ...bank, number: `000000${id.slice(1)}` } }, ...extra });
+  db0.suppliers = [sup("s1", "畳材料店"), sup("s2", "広告社", { payProfile: { bookAs: "accrued", feeBearer: "ours", fee: 330, bank: { ...bank, number: "0000002" } } }), sup("s3", "口座なし商店", { payProfile: {} }), sup("s4", "都度振込店", { payMethod: "transfer" })];
+  purchase(db0, { id: "b1", number: "AP-B1", supplierId: "s1", invoiceDate: inv, dueDate: due, amount: 22000 });
+  purchase(db0, { id: "b2", number: "AP-B2", supplierId: "s1", invoiceDate: inv, dueDate: due, amount: 11000 });
+  purchase(db0, { id: "b3", number: "AP-B3", supplierId: "s2", invoiceDate: inv, dueDate: due, amount: 33000 });
+  purchase(db0, { id: "b4", number: "AP-B4", supplierId: "s3", invoiceDate: inv, dueDate: due, amount: 5000 });
+  purchase(db0, { id: "b5", number: "AP-B5", supplierId: "s1", invoiceDate: inv, dueDate: due, amount: 7000, status: "pending_approval" });
+  purchase(db0, { id: "b6", number: "AP-B6", supplierId: "s4", invoiceDate: inv, dueDate: due, amount: 9000 });
+  purchase(db0, { id: "b7", number: "AP-B7", supplierId: "s2", invoiceDate: "2026-09-01", dueDate: "2026-09-30", amount: 1000 });
+  db0.settings.push({ id: `pay_adjust:${nextMonth}`, value: { adjusts: [{ id: "x1", supplierId: "s2", method: "bulk_transfer", kind: "offset", amount: 3000, memo: "相殺", by: "u_admin", at }], fees: {} }, updatedAt: at });
+  await store.mutate((x) => {
+    for (const k of Object.keys(db0)) x[k] = db0[k];
+  });
+  const cand = T.transferCandidates(store.getDb(), nextMonth);
+  eq(cand.map((c) => [c.name, c.invoices.map((i) => [i.number, i.selectable, i.late]), c.bankProblems.length]).sort(), [["口座なし商店", [["AP-B4", true, false]], 1], ["広告社", [["AP-B7", true, true], ["AP-B3", true, false]], 0], ["畳材料店", [["AP-B1", true, false], ["AP-B2", true, false], ["AP-B5", false, false]], 0]].sort(), "候補: 総合振込だけ・承認前は選べない・前の月までの未払い・口座の不備");
+  const ids = ["b1", "b2", "b3"];
+  const built = T.buildTransferRows(store.getDb(), nextMonth, ids);
+  eq([built.error, built.rows.map((r) => [r.name, r.invoiced, r.offset, r.fee, r.amount]).sort(), built.total], [undefined, [["広告社", 33000, 3000, 330, 30000], ["畳材料店", 33000, 0, 165, 32835]].sort(), 62835], "仕入先ごとに 1 件: 先方負担は手数料を引く・当方負担は引かない・相殺を引く");
+  const plan = SCH.payPlan(store.getDb(), nextMonth, {}).groups.find((g) => g.method === "bulk_transfer").rows.filter((r) => r.name === "広告社")[0];
+  eq(plan.transfer, 30000, "支払予定表の振込額と同じ");
+  ok(/口座/.test(T.buildTransferRows(store.getDb(), nextMonth, ["b4"]).error) && /承認/.test(T.buildTransferRows(store.getDb(), nextMonth, ["b5"]).error) && /支払予定にない/.test(T.buildTransferRows(store.getDb(), nextMonth, ["b6"]).error) && /選んで/.test(T.buildTransferRows(store.getDb(), nextMonth, []).error), "口座なし・承認前・総合振込でない請求書は断る");
+  let r = await act(mgr, () => A_T.createTransfer(form({ month: nextMonth, date: due, expected: 62835, purchaseId: ids })));
+  ok(/本部スタッフ・管理者/.test(r.err ?? ""), "店長は作れない");
+  r = await act(admin, () => A_T.createTransfer(form({ month: nextMonth, date: due, expected: 62000, purchaseId: ids })));
+  ok(/合計/.test(r.err ?? ""), "画面の合計と違えば作らない");
+  r = await act(admin, () => A_T.createTransfer(form({ month: nextMonth, date: todayKey, expected: 62835, purchaseId: ids })));
+  ok(/明日以降/.test(r.err ?? ""), "振込指定日は明日以降");
+  r = await act(admin, () => A_T.createTransfer(form({ month: nextMonth, date: `${Number(nextMonth.slice(0, 4)) + (nextMonth.endsWith("-01") ? 0 : 1)}-01-01`, expected: 62835, purchaseId: ids })));
+  ok(/休業日|明日以降/.test(r.err ?? ""), "銀行の休業日は断る");
+  r = await act(admin, () => A_T.createTransfer(form({ month: nextMonth, date: due, expected: 62835, purchaseId: ids })));
+  ok(/作成しました \(2 件 · ¥62,835\)/.test(r.msg ?? ""), `作成 (${r.msg ?? r.err})`);
+  let b = T.transferBatches(store.getDb().settings)[0];
+  eq([b.no, b.date, b.count, b.total], [`FB-${due.slice(0, 4)}${due.slice(5, 7)}-1`, due, 2, 62835], "番号・振込指定日・件数・合計");
+  r = await act(admin, () => A_T.createTransfer(form({ month: nextMonth, date: due, expected: 62835, purchaseId: ids })));
+  ok(/すでに総合振込/.test(r.err ?? ""), "同じ請求書を 2 回入れない");
+  r = await act(admin, () => A_PUR.markPurchasePaid("b1", form({ paidAt: todayKey, payMethod: "transfer" })));
+  ok(/総合振込 FB-/.test(r.err ?? ""), "振込に入っている請求書は、ほかの方法で支払完了にできない");
+  // 出力
+  const get = async (user, id) => {
+    globalThis.__testUser = user;
+    try {
+      return await ROUTE.GET(new Request(`http://test.local/api/payables/transfer?id=${id}`));
+    } finally {
+      globalThis.__testUser = undefined;
+    }
+  };
+  let res = await get(admin, b.id);
+  ok(res.status === 303 && /振込元の設定/.test(decodeURIComponent(res.headers.get("location"))), "振込元の設定がなければ出力しない");
+  r = await act(admin, () => A_T.saveTransferSender(form({ clientCode: "12345", clientName: "一畳屋", bankCode: "0182", branchCode: "001", returnTo: "/payables?tab=transfer" })));
+  ok(/会社名に使えない文字/.test(r.err ?? ""), `会社名が漢字なら断る (${r.err ?? r.msg})`);
+  r = await act(admin, () => A_T.saveTransferSender(form({ clientCode: "12345", clientName: "イチジョウヤ", bankCode: "0182", branchCode: "1", type: "1", number: "7654321", codeKind: "0", newline: "crlf" })));
+  eq([T.transferSender(store.getDb().settings).clientCode, T.transferSender(store.getDb().settings).clientName, T.transferSender(store.getDb().settings).branchCode], ["0000012345", "ｲﾁｼﾞﾖｳﾔ", "001"], "振込元の設定 (桁・カナをそろえる)");
+  eq((await get(mgr, b.id)).status, 403, "店長は出力できない");
+  res = await get(admin, b.id);
+  const body = Buffer.from(await res.arrayBuffer());
+  eq([res.status, body.length, body.slice(0, 4).toString("latin1"), body.slice(122 * 3, 122 * 3 + 19).toString("latin1")], [200, 122 * 5, "1210", "8000002000000062835"], "ファイル: 120 桁 + 改行・件数と合計が一致");
+  eq(T.transferBatches(store.getDb().settings)[0].outputs.length, 1, "出力の記録");
+  ok(store.getDb().auditLogs.some((l) => l.action === "export" && l.entityId === b.id), "出力を変更履歴に残す");
+  // 口座を変えたら出力を断る → 取り消して作り直す
+  const s1 = store.getDb().suppliers.find((s) => s.id === "s1");
+  const bankForm = (over = {}) => form({ name: "畳材料店", category: "畳表", paymentTerms: "", closingDay: 31, payMethod: "bulk_transfer", feeBearer: "theirs", fee: 165, bankCode: "0182", branchCode: "002", accountType: "1", accountNumber: "777", accountHolder: "カ)タタミ", active: "on", ...over });
+  r = await act(admin, () => A_SUP.updateSupplier("s1", bankForm({ accountHolder: "畳" })));
+  ok(/口座名義/.test(r.err ?? "") && s1.payProfile.bank.number === "0000001", "名義が漢字の口座は登録しない");
+  r = await act(admin, () => A_SUP.updateSupplier("s1", bankForm()));
+  const sAfter = store.getDb().suppliers.find((s) => s.id === "s1");
+  ok(/変更しました/.test(r.msg ?? "") && sAfter.payProfile.bank.number === "0000777" && sAfter.payProfile.bank.branchCode === "002", "仕入先の口座を登録");
+  ok(store.getDb().auditLogs.some((l) => l.entityId === "s1" && (l.changes ?? []).some((c) => c.field === "payProfile.bank" && /0000001/.test(c.before) && /0000777/.test(c.after))), "口座の変更前後を変更履歴に残す");
+  res = await get(admin, b.id);
+  ok(res.status === 303 && /口座が、この振込を作ったあとに変わっています/.test(decodeURIComponent(res.headers.get("location"))), "作ったあとに口座が変わった振込は出力しない");
+  r = await act(admin, () => A_T.cancelTransfer(form({ id: b.id })));
+  ok(/理由/.test(r.err ?? ""), "取り消しは理由が必要");
+  r = await act(admin, () => A_T.cancelTransfer(form({ id: b.id, reason: "口座の変更" })));
+  ok(/取り消しました/.test(r.msg ?? "") && store.getDb().purchases.filter((p) => ids.includes(p.id)).every((p) => p.status === "approved"), "取り消しても請求書は支払待ちのまま");
+  eq((await get(admin, b.id)).status, 303, "取り消した振込は出力しない");
+  r = await act(admin, () => A_T.createTransfer(form({ month: nextMonth, date: due, expected: 62835, purchaseId: ids })));
+  b = T.transferBatches(store.getDb().settings).find((x) => !x.cancelled);
+  eq(b?.no, `FB-${due.slice(0, 4)}${due.slice(5, 7)}-2`, "作り直すと次の番号 (相殺も引き継ぐ)");
+  r = await act(admin, () => A_T.markTransferPaid(form({ id: b.id, paidAt: due })));
+  ok(/今日まで/.test(r.err ?? ""), "先の日付では支払完了にできない");
+  r = await act(admin, () => A_T.markTransferPaid(form({ id: b.id, paidAt: todayKey })));
+  const paid = store.getDb().purchases.filter((p) => ids.includes(p.id));
+  ok(/3 枚を支払完了/.test(r.msg ?? "") && paid.every((p) => p.status === "paid" && p.paidAt === todayKey && p.payMethod === "bulk_transfer" && p.payReference === `総合振込 ${b.no}`), "まとめて支払完了 (総合振込)");
+  r = await act(admin, () => A_T.markTransferPaid(form({ id: b.id, paidAt: todayKey })));
+  ok(/すでに支払完了/.test(r.err ?? ""), "2 回は支払完了にできない");
+  eq((await get(admin, b.id)).status, 303, "支払完了の振込のファイルは出力しない");
+  r = await act(admin, () => A_T.cancelTransfer(form({ id: b.id, reason: "x" })));
+  ok(/取り消せません/.test(r.err ?? ""), "支払完了の振込は取り消せない");
+  const pj = ACC.buildJournal(store.getDb(), { from: todayKey, to: todayKey, kinds: ["payment"] });
+  eq(pj.map((x) => [x.ref, x.debit.account, x.credit.account, x.debit.amount]).sort(), [["AP-B1", "買掛金", "普通預金", 22000], ["AP-B2", "買掛金", "普通預金", 11000], ["AP-B3", "未払金", "普通預金", 33000]], "仕訳: 買掛金・未払金 / 普通預金 (消込額 = 請求額)");
+  eq(T.transferCandidates(store.getDb(), nextMonth).map((c) => [c.name, c.offset]).sort(), [["口座なし商店", 0], ["広告社", 0], ["畳材料店", 0]].sort(), "使った相殺は次の振込に重ねない");
 }
 
 fs.rmSync(work, { recursive: true, force: true });

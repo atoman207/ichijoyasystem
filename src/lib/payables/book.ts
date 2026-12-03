@@ -2,12 +2,13 @@ import type { BookAs, Expense, PurchaseInvoice, PurchasePayMethod, PurchaseAccou
 import { purchaseMethodOf } from "@/lib/ar-ap";
 
 /**
- * 計上の区分 (買掛金 / 未払金 / 支払済みの経費) と 店舗 × 科目の内訳 (経理の第 1 段階 2026-12-03)
+ * 計上の区分 (買掛金 / 未払金 / 支払時に計上) と 店舗 × 科目の内訳 (経理の第 1 段階 2026-12-03)
  * ------------------------------------------------------------
  * 決め方: 仕入請求書で選んだ区分 → 仕入先の設定 → 支払方法から自動
- *   総合振込・支払方法が未設定 = 買掛金 (いまの買掛一覧と同じ範囲。未設定は漏れないように買掛金に入れて「未設定」と出す)
- *   都度振込・口座振替・カード・その他 = 未払金 / 現金 = 支払済みの経費
- * 買掛一覧 (月) に載せるのは買掛金だけ。会計データの科目は、人が区分を選んだときだけ変える (src/lib/accounting.ts の bookAsExplicit)
+ *   総合振込・支払方法が未設定 = 買掛金 (未設定は漏れないように買掛金に入れて「未設定」と出す。未払金の仕入先は仕入先の画面で選ぶ)
+ *   都度振込・口座振替・カード・現金・その他 = 支払時に計上 (支払の内容の科目で直接仕訳する。買掛一覧に載せない)
+ * (お客様のご回答 2026-12-03「■6」: 総合振込は買掛一覧で店舗・費用を把握しているため、通帳の仕訳では買掛金・未払金。都度振込は支払内容に応じて個別に仕訳)
+ * 税理士に渡す買掛一覧 (月) は総合振込の買掛金と未払金。会計データの仕訳もこの区分で作る (src/lib/accounting.ts)
  */
 
 export function bookAsExplicit(p: Pick<PurchaseInvoice, "bookAs">, s: Pick<Supplier, "payProfile"> | undefined): BookAs | undefined {
@@ -15,15 +16,19 @@ export function bookAsExplicit(p: Pick<PurchaseInvoice, "bookAs">, s: Pick<Suppl
 }
 
 export function bookAsOfMethod(m: PurchasePayMethod | undefined): BookAs {
-  if (!m || m === "bulk_transfer") return "payable";
-  return m === "cash" ? "expense" : "accrued";
+  return !m || m === "bulk_transfer" ? "payable" : "expense";
 }
 
-export function bookAsOf(p: Pick<PurchaseInvoice, "bookAs" | "payMethod" | "status">, s: Pick<Supplier, "payProfile" | "payMethod"> | undefined): BookAs {
-  return bookAsExplicit(p, s) ?? bookAsOfMethod(purchaseMethodOf(p, s));
+export function bookAsOf(p: Pick<PurchaseInvoice, "bookAs" | "payMethod" | "status"> & Partial<Pick<PurchaseInvoice, "invoiceDate" | "paidAt">>, s: Pick<Supplier, "payProfile" | "payMethod"> | undefined): BookAs {
+  const explicit = bookAsExplicit(p, s);
+  if (explicit) return explicit;
+  const auto = bookAsOfMethod(purchaseMethodOf(p, s));
+  // 総合振込 (か未設定) の仕入先の請求書を、計上した月より後に別の方法で払ったとき: 計上した月の買掛金を消さない (買掛金のまま支払で消し込む)
+  if (auto === "expense" && p.status === "paid" && p.paidAt && p.invoiceDate && p.paidAt.slice(0, 7) > p.invoiceDate.slice(0, 7) && bookAsOfMethod(s?.payMethod) === "payable") return "payable";
+  return auto;
 }
 
-/** 経費精算の区分: 精算済みの現金・振込 = 支払済みの経費 / 法人カード・精算待ち = 未払金 */
+/** 経費精算の区分: 精算済みの現金・振込 = 支払時に計上 / 法人カード・精算待ち = 未払金 */
 export function expenseBookAs(e: Pick<Expense, "paymentMethod" | "status">): BookAs {
   return e.status === "paid" && e.paymentMethod !== "card" ? "expense" : "accrued";
 }

@@ -1,5 +1,6 @@
 import type { Supplier } from "@/lib/db/types";
 import { BILL_CYCLE_LABEL, BILL_VIA_LABEL, BOOK_AS_LABEL, PURCHASE_PAY_METHOD_LABEL, SUPPLIER_KIND_LABEL } from "@/lib/constants";
+import { ACCOUNT_TYPE_LABEL } from "@/lib/payables/zengin";
 import { Field, Input, Select, Textarea } from "@/components/ui";
 
 /** 仕入先・協力業者の入力欄 (登録・変更で共通) */
@@ -71,7 +72,7 @@ export function SupplierFields({ s }: { s?: Partial<Supplier> }) {
             </Select>
           </Field>
           <Field label="振込手数料 (円)"><Input name="fee" type="number" min={0} max={10000} defaultValue={s?.payProfile?.fee} placeholder="例: 165" /></Field>
-          <Field label="計上の区分" hint="未設定は支払方法から (総合振込 = 買掛金、都度振込・口座振替・カード = 未払金、現金 = 支払済みの経費)" className="col-span-2">
+          <Field label="計上の区分" hint="未設定は支払方法から (総合振込 = 買掛金、都度振込・口座振替・カード・現金 = 支払時に計上)。総合振込で未払金にする仕入先は、ここで未払金を選びます" className="col-span-2">
             <Select name="bookAs" defaultValue={s?.payProfile?.bookAs ?? ""}>
               <option value="">(支払方法から自動)</option>
               {(Object.keys(BOOK_AS_LABEL) as (keyof typeof BOOK_AS_LABEL)[]).map((k) => <option key={k} value={k}>{BOOK_AS_LABEL[k]}</option>)}
@@ -80,8 +81,20 @@ export function SupplierFields({ s }: { s?: Partial<Supplier> }) {
           <label className="col-span-2 flex items-center gap-2 self-end pb-2 text-sm text-ink"><input type="checkbox" name="nonInvoice" defaultChecked={s?.payProfile?.nonInvoice} className="h-4 w-4" /> 非インボイス (適格請求書発行事業者ではない)</label>
         </div>
       </fieldset>
+      <fieldset className="rounded-lg border border-line p-3">
+        <legend className="px-1 text-xs font-medium text-ink">総合振込の振込先の口座 (銀行に取り込むファイルに使います)</legend>
+        <div className="grid grid-cols-2 gap-3 @xl:grid-cols-4">
+          <Field label="銀行コード (4 桁)"><Input name="bankCode" defaultValue={s?.payProfile?.bank?.bankCode} inputMode="numeric" /></Field>
+          <Field label="銀行名"><Input name="bankName" defaultValue={s?.payProfile?.bank?.bankName} maxLength={40} /></Field>
+          <Field label="支店コード (3 桁)"><Input name="branchCode" defaultValue={s?.payProfile?.bank?.branchCode} inputMode="numeric" /></Field>
+          <Field label="支店名"><Input name="branchName" defaultValue={s?.payProfile?.bank?.branchName} maxLength={40} /></Field>
+          <Field label="預金種目"><Select name="accountType" defaultValue={s?.payProfile?.bank?.type ?? "1"}>{(Object.keys(ACCOUNT_TYPE_LABEL) as (keyof typeof ACCOUNT_TYPE_LABEL)[]).map((k) => <option key={k} value={k}>{ACCOUNT_TYPE_LABEL[k]}</option>)}</Select></Field>
+          <Field label="口座番号"><Input name="accountNumber" defaultValue={s?.payProfile?.bank?.number} inputMode="numeric" /></Field>
+          <Field label="口座名義 (カナ)" hint="半角カナに直します。例: カ)タタミヤ" className="col-span-2"><Input name="accountHolder" defaultValue={s?.payProfile?.bank?.holder} maxLength={100} /></Field>
+        </div>
+      </fieldset>
       <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
-        <Field label="振込先" hint="銀行・支店・種別・口座番号・名義"><Input name="bankInfo" defaultValue={s?.bankInfo} /></Field>
+        <Field label="振込先 (メモ)" hint="銀行・支店・種別・口座番号・名義。総合振込のファイルには上の口座を使います"><Input name="bankInfo" defaultValue={s?.bankInfo} /></Field>
         <Field label="登録番号 (適格請求書)" hint="T + 13 桁"><Input name="registrationNumber" defaultValue={s?.registrationNumber} placeholder="T1234567890123" /></Field>
         <Field label="LINE ユーザー ID" hint="LINE で連絡するとき (U で始まる 33 文字)"><Input name="lineId" defaultValue={s?.lineId} /></Field>
         <Field label="Chatwork ルーム ID" hint="この取引先とのやりとりのルーム (数字)"><Input name="chatworkRoomId" defaultValue={s?.chatworkRoomId} /></Field>

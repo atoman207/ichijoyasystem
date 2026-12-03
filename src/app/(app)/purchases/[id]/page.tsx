@@ -13,6 +13,7 @@ import { Badge, Button, Card, CardHeader, Dl, Field, Flash, Input, LinkButton, N
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { PurchaseSplitsEditor } from "@/components/features/PurchaseSplitsEditor";
 import { bookAsExplicit, bookAsOf } from "@/lib/payables/book";
+import { liveTransferOf } from "@/lib/payables/transfer";
 import { AttachmentsCard } from "@/components/attachments/AttachmentsCard";
 import { ApprovalDecision, ApprovalHistoryCard, HistoryCard, RecordStamp } from "@/components/features/History";
 
@@ -36,6 +37,8 @@ export default async function PurchaseDetailPage({ params, searchParams }: { par
   const returnTo = `/purchases/${id}`;
   const editable = (p.status === "received" || p.status === "disputed") && canRegisterPurchase(user);
   const today = toDateKey(new Date());
+  /** この請求書が入っている (支払完了でも取り消しでもない) 総合振込 */
+  const transfer = liveTransferOf(db.settings).get(p.id);
 
   return (
     <div className="max-w-5xl">
@@ -121,7 +124,8 @@ export default async function PurchaseDetailPage({ params, searchParams }: { par
               {p.status === "paid" && <p className="text-sm text-good-ink">支払完了 ({fmtDate(p.paidAt)})</p>}
             </div>
           </Card>
-          {p.status === "approved" && canPay(user) && (
+          {transfer && <Note>この請求書は <Link href={`/payables?tab=transfer&month=${transfer.month}#batches`} className="text-accent hover:underline">総合振込 {transfer.no}</Link> (振込指定日 {fmtDate(transfer.date)}) に入っています。支払完了は総合振込の画面でまとめて登録します。</Note>}
+          {p.status === "approved" && canPay(user) && !transfer && (
             <Card>
               <CardHeader title="支払完了の登録" description="支払った日・方法・振込の記録を残します。現金で払ったときは店舗の現金出納帳に出金として記帳します" />
               <form action={markPurchasePaid.bind(null, p.id)} className="grid grid-cols-1 gap-3 @xl:grid-cols-4">
