@@ -47,6 +47,7 @@ export const REGISTRY_CATEGORIES = [
   "協力業者・仕入先",
   "店舗・設備・車両",
   "売上・実績",
+  "経理・会計",
   "予定・作業日報",
   "人事・労務",
   "参考資料 (社外)",
@@ -102,8 +103,8 @@ export interface SourceFolder {
 }
 export const SOURCE_FOLDERS: SourceFolder[] = [
   { folder: "01_社内ルール・マニュアル", label: "社内ルール・マニュアル", holds: "社内総合マニュアル・顧客対応マニュアル・事務改善シート・書類の保管期限・旅費規程", action: "materials", category: "社内ルール", visibility: "manager" },
-  { folder: "02_お客様対応・アンケート", label: "お客様対応・アンケート", holds: "アンケートはがき・アンケートの集計・TEL待ちリスト・点検とテレアポ", action: "materials", category: "お客様対応", visibility: "manager" },
-  { folder: "03_売上・実績", label: "売上・実績", holds: "店舗別の売上台帳・販売管理ソフトの売上明細 (CSV)・税理士送付の売掛一覧・月別売上集計", action: "materials", category: "売上・実績", visibility: "hq" },
+  { folder: "02_お客様対応・アンケート", label: "お客様対応・アンケート", holds: "アンケートはがき・アンケートの集計・TEL待ちリスト・点検とテレアポ・電話の着信履歴 (CTI)", action: "materials", category: "お客様対応", visibility: "manager" },
+  { folder: "03_売上・実績", label: "売上・実績", holds: "店舗別の売上台帳・販売管理ソフトの売上明細 (CSV)・税理士送付の売掛一覧・月別売上集計・税理士送付の通帳 (銀行の入出金明細)・出納帳 (通帳の仕訳)", action: "materials", category: "売上・実績", visibility: "hq" },
   { folder: "04_予定表・作業日報", label: "予定表・作業日報", holds: "予定スプレッド (月ごと・過去分)・店舗の作業日報・休日カレンダー", action: "materials", category: "予定・作業日報", visibility: "manager" },
   { folder: "05_販促・広告", label: "販促・広告", holds: "チラシ・折込とポスティング・DM・口コミ・パンフレット・SNS・YouTube・イベント・名刺・看板・販促の計画と分析", action: "materials", category: "販促・広告", visibility: "manager" },
   { folder: "06_研修・教育", label: "研修・教育", holds: "研修・教育カリキュラムとその進み具合", action: "materials", category: "研修・教育", visibility: "manager" },
@@ -111,7 +112,7 @@ export const SOURCE_FOLDERS: SourceFolder[] = [
   { folder: "08_経営・計画", label: "経営・計画", holds: "経営事項審査・新店舗の工程", action: "materials", category: "経営・計画", visibility: "hq" },
   { folder: "09_事務手続き・書式", label: "事務手続き・書式", holds: "事務の覚書・届出の様式・工事予定日・工程表 (近隣への案内)・行政 (市役所など) の様式と見積・入札の申請", action: "materials", category: "事務手続き・書式", visibility: "hq" },
   { folder: "10_補助金・助成金", label: "補助金・助成金", holds: "補助金・助成金・くまモンの申請 (計画・様式・実績報告・写真)", action: "materials", category: "補助金・申請", visibility: "hq" },
-  { folder: "11_取引先・仕入先", label: "取引先・仕入先", holds: "取引先の請求書・見積書・発注書と発注の管理 (リフォーム発注管理票)・契約と取引先の情報・税理士送付の買掛一覧・支払予定", action: "materials", category: "協力業者・仕入先", visibility: "hq" },
+  { folder: "11_取引先・仕入先", label: "取引先・仕入先", holds: "取引先の請求書・見積書・発注書と発注の管理 (リフォーム発注管理票)・契約と取引先の情報・税理士送付の買掛一覧・支払予定・買掛支払管理 (1ファイル化の試作。総合振込分のみ)・支払予定", action: "materials", category: "協力業者・仕入先", visibility: "hq" },
   { folder: "12_商品・価格", label: "商品・価格", holds: "縁 (ヘリ) のラインナップと在庫・取扱商品 (クロス・クラッシーノ)・ミニ畳体験・畳材料原価の単価表 (新原本)", action: "materials", category: "商品・価格", visibility: "hq" },
   { folder: "13_店舗・設備・車両", label: "店舗・設備・車両", holds: "車両点検表・設備・畳の製造と材料 (発注・移動・棚卸)", action: "materials", category: "店舗・設備・車両", visibility: "hq" },
   { folder: "14_施工事例", label: "施工事例", holds: "施工事例の写真と資料 (畳・襖・クロス・畳勉強会)", action: "materials", category: "施工・作業手順", visibility: "all" },
@@ -150,7 +151,10 @@ export const RULES: RegistryRule[] = [
 
   /* ---- システムのデータに取込済み (要約だけ) ---- */
   { id: "ar-accountant", test: /売掛一覧/, action: "materials", category: "売上・実績", visibility: "hq", note: "税理士送付の売掛一覧 (前残マイナス = 前受金)。システムの売掛は入出金の予定 → 売掛一覧 (/finance?tab=ar)" },
-  { id: "ap-accountant", test: /買掛一覧|買掛支払|支払予定表/, action: "materials", category: "協力業者・仕入先", visibility: "hq", note: "税理士送付の買掛・支払予定。システムの買掛は入出金の予定 → 買掛一覧 (/finance?tab=ap)" },
+  { id: "ap-accountant", test: /買掛一覧|買掛支払|支払予定表/, action: "materials", category: "協力業者・仕入先", visibility: "hq", note: "税理士送付の買掛・支払予定 (総合振込分のみ。都度振込・口座振替・カード払い・店舗の現金購入は含まない。買掛支払管理は支払予定表と買掛一覧を1ファイルにまとめた試作)。システムの買掛は入出金の予定 → 買掛一覧 (/finance?tab=ap)" },
+  // 税理士へ毎月送る通帳・出納帳 (2026-12-03 お客様の資料: 2026 年 9 月分)。9 月までは Excel で仕訳し、10 月からエプソンの財務会計 (ベーシック Ver.26.10) を税理士事務所と共同で使う
+  { id: "bank-statement", test: /^03_売上・実績\/税理士送付\/通帳・出納帳\/.*\.pdf$/, action: "materials", category: "経理・会計", visibility: "hq", note: "銀行の入出金明細 (肥後銀行のインターネットバンキング・商工中金)。メインの通帳 (肥後銀行 上通支店の普通預金) は毎月ほぼ同じ仕訳のため、いまは税理士事務所がエプソンの会計ソフトで仕訳する。振込の入金 (カード・PayPay・畳プレミアム商品券) の突き合わせと、買掛金・未払金の区分の確認に使う。PDF の文字が読めない場合は台帳の場所だけ" },
+  { id: "cashbook-accountant", test: /出納帳\d{4}\.\d+[^/]*\.xlsx$/, action: "materials", category: "経理・会計", visibility: "hq", note: "本部・店舗の出納帳 (月ごと)。シート = 預金ごとの通帳の仕訳 (勘定科目・店番・税率つき。9 月まで Excel で仕訳していたもの)・振替伝票 (商品券・前受金)・店舗ごとの現金出納帳。システムの現金出納帳・会計データ (仕訳・振替伝票) の照合に使う。給与・社会保険料は合計の行だけで個人別の内訳は含まない" },
   { id: "tatami-cost-sheet", test: /畳材料原価|新原本含む/, action: "materials", category: "商品・価格", visibility: "hq", note: "畳材料原価の単価表 (新原本)。管理会計 → 材料・単価・材料構成 で取込・一覧管理。単価変更は適用開始日以降の受注だけに効く" },
   { id: "monthly-sales-summary", test: /月別売上集計/, action: "materials", category: "売上・実績", visibility: "hq", note: "月別売上集計表 (税理士・社内集計の控え)" },
   { id: "sales-ledger", test: /^03_売上・実績\/.*売上\.xlsx$/, action: "structured", category: "売上・実績", visibility: "hq", importedTo: "orders・customers (売上台帳)", note: "店舗別の売上台帳。受注・顧客として取込済み。シート「新原本」右上の畳材料原価単価表は管理会計 → 材料・単価で取込" },
@@ -168,6 +172,7 @@ export const RULES: RegistryRule[] = [
   },
   { id: "holiday-calendar", test: /休日カレンダー/, action: "structured", category: "予定・作業日報", visibility: "manager", importedTo: "holidays (会社の休業日・社内行事)", note: "休日カレンダー。会社の休業日・社内行事として取込済み (予定表 → 休日カレンダー)" },
   { id: "tel-wait", test: /TEL待ちリスト/, action: "structured", category: "お客様対応", visibility: "manager", importedTo: "inquiries (TEL待ち・イベント来店)", note: "お客様の連絡待ちの一覧。問い合わせとして取込済み" },
+  { id: "cti-log", test: /CTI\.CSV$/i, action: "materials", category: "お客様対応", visibility: "hq", note: "CTIの電話着信履歴 (着信時刻・電話番号・表示得意先。問い合わせの過去の記録)。システムへの取込はしない" },
   // アンケートハガキ（回答）のタブごとの CSV (Google スプレッドシートのダウンロード)。ピボット・フォームの回答は全店・社員ごとの点数のため本部以上
   { id: "survey-answers-pivot", test: /アンケートハガキ[^/]*(ピボット|計算表)[^/]*\.csv$/, action: "structured", category: "お客様対応", visibility: "hq", importedTo: "kpi_basis (返信率の分母の個人件数)・surveys の集計 (KPI の返信率・①〜④)", note: "アンケートはがきのピボット (店舗・社員ごとの枚数と合計点・ハガキ個人件数)。個人件数は KPI → 分母・照合 で取り込み、枚数・平均はシステムが同じ集計を作る (全店・社員ごとの数字のため本部以上)" },
   { id: "survey-answers-form", test: /アンケートハガキ[^/]*フォームの回答[^/]*\.csv$/, action: "structured", category: "お客様対応", visibility: "hq", importedTo: "surveys (お客様アンケート・集計月)", note: "アンケートはがきの回答 (Google フォーム)。お客様アンケートとして取込済み、集計月は KPI → 分母・照合 で取込 (全店・社員ごとの点数のため本部以上)" },

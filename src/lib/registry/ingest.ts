@@ -5,7 +5,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import type { KnowledgeVisibility } from "@/lib/db/types";
-import { extractBuiltin, kindOfExt, textSections, type Section } from "./extract";
+import { extractBuiltin, isGarbledText, kindOfExt, textSections, type Section } from "./extract";
 import { dateFromName, guessCategory, storeFromPath, type Classification, type RegistryAction } from "./classify";
 import { buildDoc } from "./build";
 import { upsertDoc, type MaterialsSqlite } from "./materials-db";
@@ -26,6 +26,7 @@ function pdfText(buf: Buffer): Promise<string> {
     execFile("pdftotext", ["-enc", "UTF-8", "-layout", file, "-"], { maxBuffer: 64 * 1024 * 1024, timeout: 60_000 }, (err, stdout) => {
       fs.rmSync(dir, { recursive: true, force: true });
       if (err) reject(new Error((err as NodeJS.ErrnoException).code === "ENOENT" ? "このサーバーでは PDF の文字を読めません (pdftotext がありません)" : `PDF を読めません: ${err.message.slice(0, 80)}`));
+      else if (isGarbledText(String(stdout))) reject(new Error("PDF の文字の情報が壊れていて読めません (画面の印刷で作った PDF など。元のデータ・CSV があれば追加してください)"));
       else resolve(String(stdout).replace(/[ 　]{3,}/g, " | ").replace(/^ \| /gm, ""));
     });
   });

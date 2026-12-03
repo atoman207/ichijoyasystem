@@ -3,7 +3,7 @@ import { cleanRooms, roomTotals, roomsFromSheetMemo, fmtQty, type TatamiWork } f
 import { orderRooms } from "@/lib/tatami-rooms";
 import { classifyLine, HANDOVER_ITEM } from "@/lib/handover";
 import { lineKind } from "@/lib/line-kind";
-import { countsFromLines, countsFromText, stripKindWords, type WorkLine } from "@/lib/work-summary";
+import { countsFromLines, countsFromText, maxCounts, stripKindWords, type WorkLine } from "@/lib/work-summary";
 import { addDays } from "@/lib/format";
 import { isClosedDay } from "@/lib/schedule-capacity";
 import { shortDate } from "@/lib/calendar";
@@ -246,7 +246,8 @@ function eventCandidates(db: Database, events: ScheduleEvent[], coveredOrders: S
     if (e.kind !== "pickup" || e.source === "order" || (e.orderId && coveredOrders.has(e.orderId))) continue;
     const memo = e.memo ?? "";
     const first = e.source === "import" ? memo.split("\n")[0] : memo;
-    const c = countsFromText(`${e.title}\n${first}`);
+    // 件名とメモの両方に同じ枚数があれば多いほう (足さない)
+    const c = maxCounts(countsFromText(e.title), countsFromText(first));
     const h = countsFromText(memo);
     const qty = Math.max(c.tatami, h.herinashi);
     if (!qty && !h.herinashiSeen && !c.seen.tatami) continue;

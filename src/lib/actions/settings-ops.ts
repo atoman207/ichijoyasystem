@@ -8,6 +8,7 @@ import type { Database } from "@/lib/db/types";
 import { canExportAccounting, canManageIntegrations, canManageSettings, canManageUser } from "@/lib/auth/permissions";
 import { APPROVAL_SETTINGS_ID, approvalSettings, manYen } from "@/lib/approval-rules";
 import { ACCOUNTING_FLAGS, ACCOUNTING_LABEL, ACCOUNTING_SETTINGS_ID, accountingSettings } from "@/lib/accounting";
+import { EPSON_SETTINGS_ID, epsonSettings, parseCodeTable } from "@/lib/accounting-epson";
 import { NOTIFY_EVENT_LABEL, NOTIFY_SETTINGS_ID, notifySettings, type NotifyEvent } from "@/lib/notify/events";
 import { isEmail } from "@/lib/notify/channels";
 import { sendAndRecord, type Outgoing } from "@/lib/notify/send";
@@ -80,6 +81,31 @@ export async function updateAccountingSettings(formData: FormData) {
   });
   revalidatePath("/accounting");
   redirect(withMsg(back, "会計データの設定を保存しました。次に出力するデータから使われます。"));
+}
+
+/** エプソンの財務会計 (仕訳データ取込) の科目コード・部門コードの対応表 */
+export async function updateEpsonCodes(formData: FormData) {
+  const back = "/accounting?tab=settings";
+  const user = await requireActionUser();
+  if (!canExportAccounting(user)) fail(back, "会計の設定は本部スタッフ・管理者が変更します。");
+  await assertSettingsTable(back);
+  const accountsText = str(formData, "accountsText").slice(0, 20_000);
+  const departmentsText = str(formData, "departmentsText").slice(0, 5_000);
+  const problems = [...parseCodeTable(accountsText).errors.map((e) => `科目: ${e}`), ...parseCodeTable(departmentsText).errors.map((e) => `部門: ${e}`)];
+  if (problems.length) fail(back, `${problems.slice(0, 3).join(" / ")}${problems.length > 3 ? ` ほか ${problems.length - 3} 件` : ""}`);
+  await mutate((db) => {
+    const before = epsonSettings(db);
+    saveSetting(db, EPSON_SETTINGS_ID, { accountsText, departmentsText }, user.id);
+    const after = epsonSettings(db);
+    const changes = [
+      ...(before.accounts.size !== after.accounts.size || before.accountsText.trim() !== after.accountsText.trim() ? [{ field: "エプソンの科目コード", before: `${before.accounts.size} 科目`, after: `${after.accounts.size} 科目` }] : []),
+      ...(before.departmentsText.trim() !== after.departmentsText.trim() ? [{ field: "エプソンの部門コード", before: `${before.departments.size} 部門`, after: `${after.departments.size} 部門` }] : []),
+    ];
+    if (!changes.length) fail(back, "変更はありませんでした。");
+    addAudit(db, { userId: user.id, action: "update", entity: "settings", entityId: EPSON_SETTINGS_ID, entityLabel: "エプソンの会計ソフトの科目コード", summary: `エプソンの会計ソフトの科目・部門のコードを変更 (科目 ${after.accounts.size}・部門 ${after.departments.size})`, changes });
+  });
+  revalidatePath("/accounting");
+  redirect(withMsg(back, "エプソンの会計ソフトの科目・部門のコードを保存しました。次に出力するデータから使われます。"));
 }
 
 /** 社内通知の種類ごとのオン・オフ (メール・Chatwork) */

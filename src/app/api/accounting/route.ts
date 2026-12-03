@@ -3,7 +3,8 @@ import { getSessionUser } from "@/lib/auth/session";
 import { addAudit, mutate, nowIso, syncDb } from "@/lib/db/store";
 import { canExportAccounting } from "@/lib/auth/permissions";
 import { toCsv } from "@/lib/csv";
-import { buildJournal, cashJournalAccountOf, genericRows, plainCsv, yayoiRows, type JournalKind } from "@/lib/accounting";
+import { accountingSettings, buildJournal, cashJournalAccountOf, genericRows, plainCsv, yayoiRows, type JournalKind } from "@/lib/accounting";
+import { epsonCsv, epsonRows, epsonSettings } from "@/lib/accounting-epson";
 import { recordSlipExport, slipBalanceSheet, slipMonth, transferSlipSheet } from "@/lib/transfer-slips";
 import { writeXlsx } from "@/lib/xlsx-write";
 import { bookStartOf, inBook, signed, sortCash } from "@/lib/cashbook";
@@ -32,7 +33,7 @@ const isDate = (v: string | null): v is string => Boolean(v && /^\d{4}-\d{2}-\d{
  * 会計処理用のデータの出力 (本部スタッフ・管理者)
  * /api/accounting?kind=journal|slips|sales|invoices|payments|expenses|purchases|cashbook&from=YYYY-MM-DD&to=YYYY-MM-DD[&store=koshi]
  *   sales = 売上計上日 (施工完了日) の売上 (仕訳の売上と同じ範囲) / invoices = 請求書の発行日の一覧 (以前の sales)
- *   kind=journal: &format=generic (汎用・BOM 付き UTF-8 / &encoding=sjis で Shift_JIS) | yayoi (弥生会計のインポート形式・Shift_JIS) [&journal=sales,receipt,…]
+ *   kind=journal: &format=generic (汎用・BOM 付き UTF-8 / &encoding=sjis で Shift_JIS) | yayoi (弥生会計のインポート形式・Shift_JIS) | epson (エプソンの財務会計 ベーシックの仕訳データ取込・ヘッダー有・Shift_JIS) [&journal=sales,receipt,…]
  *   kind=slips: 振替伝票の Excel (.xlsx。前受金・商品券の残高のシートつき。全店舗の 1 か月分は、出力した内容の控えを残す = src/lib/transfer-slips.ts)
  * 書き出しは変更履歴に残す
  */
@@ -64,8 +65,8 @@ export async function GET(req: Request) {
   const user_ = (id?: string) => db.users.find((u) => u.id === id)?.name ?? "";
   const inRange = (d?: string) => Boolean(d && d >= from! && d <= to!);
   const storeOk = (id: StoreId) => !store || store === id;
-  const format = kind === "journal" ? (p.get("format") === "yayoi" ? "yayoi" : "generic") : "detail";
-  const label = `${KIND_LABEL[kind]}${format === "yayoi" ? " (弥生会計形式)" : ""} ${from}〜${to}${store ? ` · ${storeName(store)}` : ""}`;
+  const format = kind === "journal" ? (p.get("format") === "yayoi" ? "yayoi" : p.get("format") === "epson" ? "epson" : "generic") : "detail";
+  const label = `${KIND_LABEL[kind]}${format === "yayoi" ? " (弥生会計形式)" : format === "epson" ? " (エプソンの財務会計形式)" : ""} ${from}〜${to}${store ? ` · ${storeName(store)}` : ""}`;
   const stamp = `${from.replace(/-/g, "")}-${to.replace(/-/g, "")}${store ? `_${store}` : ""}`;
 
   await mutate((d) => {
@@ -94,6 +95,7 @@ export async function GET(req: Request) {
     const kinds = (p.get("journal") ?? "").split(",").filter(Boolean) as JournalKind[];
     const rows = buildJournal(db, { from, to, storeId: store, kinds });
     if (format === "yayoi") return file(plainCsv(yayoiRows(rows), "sjis"), `仕訳_弥生会計_${stamp}.csv`, "shift_jis");
+    if (format === "epson") return file(epsonCsv(epsonRows(rows, epsonSettings(db), accountingSettings(db))), `仕訳_エプソン_${stamp}.csv`, "shift_jis");
     const sjis = p.get("encoding") === "sjis";
     return file(plainCsv(genericRows(rows), sjis ? "sjis" : "utf8"), `仕訳_${stamp}.csv`, sjis ? "shift_jis" : "utf-8");
   }

@@ -1,7 +1,7 @@
 /**
  * お客様のご要望 2026-11-26「■ 二重登録の防止と見積から受注への動線改善」のテスト
  * ① どこから受注を登録しても、同じ案件の登録済みの引き取り・納品の予定 (手入力・予定表の取込・引取から足した納品) を使い回して二重にしない
- *   (src/lib/db/handover-events.ts)。「新しく追加する」を選んだときだけ使い回さない (existingEvents = add)
+ *   (src/lib/db/handover-events.ts)。「同じ日程に、追加の予定として登録する」を選んだときだけ使い回さない (existingEvents = add)
  * ③ 見積を受注にする画面の日程の案は 手書きの日時 → 登録済みの予定 (引き継ぐ) → 訪問の日、なければ未定 (src/lib/quote-order-plan.ts)
  * ① 案件を決めずに開いた見積の作成で、お客様の案件を選べる (caseId = 案件 / new)。② 見積を登録したら「受注登録へ進む」(?next=1)
  * データは一時フォルダーの JSON (サンプルデータ)。名前は架空
@@ -110,7 +110,7 @@ await store.mutate((x) => {
   cust("c_dp_a1"); inq("inq_dp_a1", "c_dp_a1"); quote("q_dp_a1", "c_dp_a1", "inq_dp_a1");
   ev("ev_dp_a_visit", "onsite_quote", d1, { inquiryId: "inq_dp_a1", customerId: "c_dp_a1", startTime: "10:00" });
   ev("ev_dp_a_deliv", "delivery", d5, { inquiryId: "inq_dp_a1", customerId: "c_dp_a1", slot: "pm" });
-  // B: 同じ形で「新しく追加する」を選ぶ
+  // B: 同じ形で「同じ日程に、追加の予定として登録する」を選ぶ
   cust("c_dp_b1"); inq("inq_dp_b1", "c_dp_b1"); quote("q_dp_b1", "c_dp_b1", "inq_dp_b1");
   ev("ev_dp_b_visit", "onsite_quote", d1, { inquiryId: "inq_dp_b1", customerId: "c_dp_b1", startTime: "10:00" });
   ev("ev_dp_b_deliv", "delivery", d5, { inquiryId: "inq_dp_b1", customerId: "c_dp_b1" });
@@ -155,7 +155,7 @@ section("2. 受注にする: 登録済みの予定を使い回して二重にし
   eq([dv.source, dv.kind, dv.date, dv.orderId === o.id], ["order", "delivery", d5, true], "手入力の納品の予定が受注の納品の予定になる");
 }
 
-section("3. 「登録済みの予定はそのまま残して新しく追加する」");
+section("3. 「同じ日程に、追加の予定として登録する」");
 {
   const before = db().schedule.length;
   const p = planOf("q_dp_b1");

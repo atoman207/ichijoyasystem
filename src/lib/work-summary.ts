@@ -7,6 +7,7 @@
  * 数量の元:
  * - 明細 (見積・受注): countsFromLines。品名・仕様で種類を決める (src/lib/line-kind.ts)。縁・引手・値引き・諸経費は数えない
  * - 文字 (予定表の件名・メモ。移行した予定表の「畳 表替え12 / 襖 張替3」、手書きのメモの「タ6フ1」「縁無半12」): countsFromText
+ * - 同じ仕事を 2 か所に書いた文字 (件名とメモ・問い合わせの要件と内容) は足さずに多いほう: maxCounts (お客様のご要望 2026-12-03「数量が二倍」)
  * 予定表の件名の右の「引き取り」「納品」などの言葉は表示しない (種類はアイコンと色で表す。stripKindWords)。
  *
  * ブラウザーとサーバーの両方から使う純粋関数。
@@ -102,6 +103,9 @@ const KEY_OF: Record<string, WorkKey> = { 畳: "tatami", 襖: "fusuma", フス�
 const SHORTHAND = /(?<![ァ-ヶー])([タフシア])(?![ァ-ヶー])(新)?(\d{1,3})?(半)?/g;
 /** 「畳 表替え6・新調2」の「・新調2」(同じ品目の続き) */
 const CONTINUED = /^[ \t]*・[ \t]*([^\d\s/、,()（）・]{0,8}?)[ \t]*(\d{1,3}(?:\.\d)?)(?![\d:/])/;
+/** 大きさごとの書き方「障子大2枚・中2枚」「障子は大4枚、中2枚」(1 つ目にも大きさが書いてあるときだけ続きを足す。「障子8枚、大4枚…」は内訳なので足さない) */
+const SIZED = /(?:特大|大|中|小)(?:サイズ)?$/;
+const SIZE_CONTINUED = /^[ \t]*[枚本面]?(?:[ \t]*[・、,][ \t]*|[ \t]+|)(?:特大|大|中|小)(?:サイズ)?[ \t]*(\d{1,3}(?:\.\d)?)(?![\d:/])/;
 /** 数量だけの文かを確かめるとき: 「・新調2」をどこでも外す */
 const CONTINUED_ANY = /・[ \t]*(?:新調|新規|新品|表替え?|裏返し?|張替え?)[ \t]*\d{1,3}(?:\.\d)?/g;
 /** 数量のない品目の言葉 (「障子見積のみ」「10時 畳」「アミ戸見積り」)。部屋の広さ「6畳」・「畳縁」「畳表」は除く */
@@ -137,6 +141,13 @@ export function countsFromText(text: string | undefined, opts: { shorthand?: boo
         if (NEW_WORK.test(x[1])) addFresh(c, key, k2);
       }
       rest = rest.slice(x[0].length);
+    }
+    if (SIZED.test(m[2])) {
+      for (let x = SIZE_CONTINUED.exec(rest); x; x = SIZE_CONTINUED.exec(rest)) {
+        const k2 = Number(x[1]);
+        if (k2 > 0 && k2 <= 300) c[key] = round(c[key] + k2);
+        rest = rest.slice(x[0].length);
+      }
     }
   }
   if (!found && opts.shorthand) {
@@ -182,6 +193,31 @@ export function mergeCounts(a: WorkCounts, b: WorkCounts): WorkCounts {
   }
   for (const k of WORK_KEYS) addFresh(c, k, (a.fresh?.[k] ?? 0) + (b.fresh?.[k] ?? 0));
   c.herinashi = round(a.herinashi + b.herinashi);
+  c.herinashiSeen = a.herinashiSeen || b.herinashiSeen;
+  c.herinashiHalf = a.herinashiHalf || b.herinashiHalf;
+  return c;
+}
+
+/** 文 (予定の件名・メモ・作業内容) に書いてある品目。書いていなければ空。1 つ目 (件名) では手書きの省略 (タ・フ・シ・ア) を読まない */
+export function itemsInTexts(texts: (string | undefined)[]): WorkKey[] {
+  const c = texts.reduce((acc, t, i) => maxCounts(acc, countsFromText(t, { shorthand: i > 0 })), emptyCounts());
+  return WORK_KEYS.filter((k) => c[k] > 0 || c.seen[k]);
+}
+
+/**
+ * 同じ仕事について 2 か所に書かれた数え方 (予定の件名とメモ・問い合わせの要件と内容) をまとめる。足さずに、品目ごとに多いほうを使う
+ * (お客様のご要望 2026-12-03: 要件と内容の両方に「障子4枚」とある予定が「シ8」になっていた)
+ */
+export function maxCounts(a: WorkCounts, b: WorkCounts): WorkCounts {
+  const c = emptyCounts();
+  for (const k of WORK_KEYS) {
+    c[k] = Math.max(a[k], b[k]);
+    if (a.seen[k] || b.seen[k]) c.seen[k] = true;
+    const fa = a.fresh?.[k] ?? 0;
+    const fb = b.fresh?.[k] ?? 0;
+    addFresh(c, k, a[k] > b[k] ? fa : b[k] > a[k] ? fb : Math.max(fa, fb));
+  }
+  c.herinashi = Math.max(a.herinashi, b.herinashi);
   c.herinashiSeen = a.herinashiSeen || b.herinashiSeen;
   c.herinashiHalf = a.herinashiHalf || b.herinashiHalf;
   return c;

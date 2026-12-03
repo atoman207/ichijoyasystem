@@ -2,18 +2,20 @@
 
 import { useState } from "react";
 import type { OrderHandover } from "@/lib/db/types";
-import { handoverGroups } from "@/lib/handover";
+import { HANDOVER_ROLE_LABEL, cleanHandovers, handoverGroups, type HandoverGroup } from "@/lib/handover";
+import { matchOutcomes, type EventOutcome } from "@/lib/handover-match";
 import { convertQuoteToOrder } from "@/lib/actions/quotes";
 import { HandoverEditor } from "./HandoverEditor";
 import { Button } from "@/components/ui";
-import type { QuoteOrderPlan } from "./quick-types";
+import type { PlanEvent, QuoteOrderPlan } from "./quick-types";
 
 /**
  * 見積を受注にする (品目ごとの引取日・納品日 (施工日) を同じ画面で。お客様のご要望 2026-11-25「③④」・2026-11-26「③ 受注登録時の日程設定」)。
  * 予定表の小さな画面 (CaseWork) と見積の画面 (#to-order) で共通。材料は src/lib/quote-order-plan.ts の quoteOrderPlan。
  * - 日程の案は 手書きの日時 → 同じ案件の登録済みの引き取り・納品の予定 (引き継ぐ) → 訪問の日。引取日・納品日はそれぞれ「未定」にもできる
- * - 同じ案件の登録済みの予定 (訪問・引き取り・納品) をどう使うかを出す。既定は使い回す (二重にしない)。
- *   「登録済みの予定はそのまま残して新しく追加する」を選ぶと existingEvents = add (src/lib/db/handover-events.ts の noAdopt)
+ * - 同じ案件の登録済みの予定 (訪問・引き取り・納品・施工) が、上の日程で受注登録するとどうなるかを予定ごとに出す (PlanNote。サーバーと同じ判定 = src/lib/handover-match.ts)。
+ *   お客様のご要望 2026-12-03: チェックなし (既定) = 登録済みの予定に紐付け、予定や作業数量を二重に登録しない・違う日程を入れたらその日程に移る /
+ *   チェックあり = 同じ日程に追加の予定として登録する (existingEvents = add。src/lib/db/handover-events.ts の noAdopt)
  * - 「日程未定」(お客様のご要望 2026-12-02「■2」: 受注していても日程が決まっていないことがある): 日程の欄を出さずに、品目だけ (日付なし) で受注登録する。
  *   予定表には載せず、登録済みの予定にも触れない。日程が決まったら受注の画面の「引取・納品の日程」で入れる
  * - errorTo = 入力の誤りで戻る先 (見積の登録のあとの選択の画面 QuoteNextGate から開いたとき)
@@ -21,56 +23,64 @@ import type { QuoteOrderPlan } from "./quick-types";
 
 const yen = (n: number) => `¥${Math.round(n).toLocaleString("ja-JP")}`;
 const md = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
+const groupText = (g: HandoverGroup) => `${md(g.date)} ${HANDOVER_ROLE_LABEL[g.role]}${g.start ? ` (${g.start})` : g.slot ? ` (${g.slot === "am" ? "午前" : "午後"})` : ""}`;
 
-/**
- * 受注にしたとき予定表がどうなるか (お客様のご要望 2026-11-25): 作業 (引取・1 日の施工) が訪問 (見積・現調・現見) と同じ日なら、その訪問の予定を
- * 「現見」に切り替える (新しい予定は足さない)。別の日なら訪問の予定は残して、作業の予定を足す。サーバーの判定は src/lib/visit-adopt.ts
- */
-export function VisitNote({ rows, visits }: { rows: OrderHandover[]; visits: { date: string; label: string; time: string }[] }) {
-  const work = handoverGroups(rows).filter((g) => g.role === "pickup" || (g.role === "install" && !g.endDate));
-  if (!visits.length || !work.length) return null;
-  const switched = visits.filter((v) => work.some((g) => g.date === v.date));
-  const kept = visits.filter((v) => !switched.includes(v));
-  const added = work.filter((g) => !visits.some((v) => v.date === g.date));
-  return (
-    <div className="mt-2 space-y-1 rounded-lg border border-accent/30 bg-accent-soft/30 px-2.5 py-1.5 text-[11px] leading-relaxed text-ink" data-testid="visit-note">
-      {switched.map((v) => (
-        <p key={`s${v.date}`}>
-          <span className="font-semibold text-accent-ink">{md(v.date)} の{v.label}{v.time ? ` (${v.time})` : ""}の予定を「現見」に切り替えます</span> (同じ日に作業するため、新しい予定は足しません)。
-        </p>
-      ))}
-      {kept.length > 0 && added.length > 0 && (
-        <p>
-          {kept.map((v) => `${md(v.date)} の${v.label}`).join("・")}の予定はそのまま残し、{added.map((g) => md(g.date)).join("・")} の作業の予定を追加します (見積のみの訪問で、作業は別の日)。
-        </p>
-      )}
-      {!switched.length && <p className="text-ink-2">訪問の日にその場で作業する (現見になった) ときは、引取日 (施工日) を訪問の日 ({visits.map((v) => md(v.date)).join("・")}) にしてください。訪問の予定がそのまま「現見」に切り替わります。</p>}
-    </div>
-  );
+/** 登録済みの予定がどうなるか (1 件分の文) */
+function outcomeText(x: EventOutcome): { text: string; note: string; used: boolean } {
+  const g = x.group;
+  const role = g ? HANDOVER_ROLE_LABEL[g.role] : "";
+  if (x.how === "same" && g) return { text: "この予定に紐付けます", note: "新しい予定は足しません", used: true };
+  if (x.how === "visit" && g) return g.role === "delivery" ? { text: "この受注の「納品」の予定にします", note: "新しい予定は足しません", used: true } : { text: "「現見」に切り替えて、この受注の予定にします", note: "同じ日の作業のため、新しい予定は足しません", used: true };
+  if (x.how === "move" && g) return { text: `${md(g.date)} に日程を移します`, note: `この${role}の予定を使います。${md(x.event.date)} には残りません`, used: true };
+  if (x.how === "absorb" && g) return { text: `${md(g.date)} の予定にまとめます`, note: `${md(x.event.date)} には残りません`, used: true };
+  return { text: "そのまま残ります", note: "", used: false };
 }
 
-/** 同じ案件の登録済みの引き取り・納品の予定をどう使うか (既定 = この受注の予定として使い回す) */
-function ExistingNote({ rows, existing, addNew }: { rows: OrderHandover[]; existing: QuoteOrderPlan["existing"]; addNew: boolean }) {
-  if (!existing.length) return null;
-  const groups = handoverGroups(rows);
-  const roleCount = { pickup: groups.filter((g) => g.role === "pickup").length, delivery: groups.filter((g) => g.role === "delivery").length };
-  const used = { pickup: 0, delivery: 0 };
+/**
+ * 受注にしたとき、同じ案件の登録済みの予定がどうなるか・新しく載る予定。
+ * 使わない予定は、これからの予定と 31 日以内の訪問 (見積・現調・現見) だけ出す
+ */
+export function PlanNote({ rows, plan, addNew }: { rows: OrderHandover[]; plan: Pick<QuoteOrderPlan, "visits" | "existing" | "today">; addNew: boolean }) {
+  const all: PlanEvent[] = [...plan.visits, ...plan.existing];
+  if (!all.length) return null;
+  const clean = cleanHandovers(rows).rows;
+  const groups = handoverGroups(clean);
+  const out = matchOutcomes(groups, clean, all, { today: plan.today, addNew });
+  const labelOf = (id: string) => all.find((e) => e.id === id)!;
+  const recent = new Date(Date.parse(plan.today) - 31 * 864e5).toISOString().slice(0, 10);
+  const visitIds = new Set(plan.visits.map((v) => v.id));
+  const shown = out.events.filter((x) => x.how !== "keep" || (x.event.linked && x.event.date >= plan.today) || (visitIds.has(x.event.id) && x.event.date >= recent)).sort((a, b) => a.event.date.localeCompare(b.event.date));
+  const keptJobs = shown.filter((x) => x.how === "keep" && !visitIds.has(x.event.id));
+  const work = groups.filter((g) => g.role === "pickup" || (g.role === "install" && !g.endDate));
+  const openVisits = out.events.filter((x) => visitIds.has(x.event.id) && x.how === "keep" && x.event.date >= recent);
+  const switched = out.events.some((x) => x.how === "visit");
   return (
-    <div className="mt-2 space-y-1 rounded-lg border border-warn/40 bg-warn-soft/40 px-2.5 py-1.5 text-[11px] leading-relaxed text-ink" data-testid="existing-note">
-      <p className="font-semibold text-warn-ink">この案件には予定表に登録済みの予定があります</p>
-      <ul className="space-y-0.5">
-        {existing.map((e) => {
-          const reuse = !addNew && used[e.kind] < roleCount[e.kind];
-          if (reuse) used[e.kind] += 1;
-          return (
-            <li key={e.id}>
-              ・{md(e.date)} {e.label}
-              {e.time ? ` (${e.time})` : ""} →{" "}
-              {reuse ? <span className="font-medium text-accent-ink">この受注の{e.label}の予定として使います (上の日程に合わせて日時を変えます。二重にしません)</span> : <span className="text-ink-2">そのまま残します</span>}
-            </li>
-          );
-        })}
-      </ul>
+    <div className="mt-2 space-y-1 rounded-lg border border-accent/30 bg-accent-soft/30 px-2.5 py-1.5 text-[11px] leading-relaxed text-ink" data-testid="plan-note">
+      <p className="font-semibold text-accent-ink">{addNew ? "登録済みの予定はそのまま残し、上の日程に予定を追加します" : "この案件の登録済みの予定 (上の日程で受注登録すると)"}</p>
+      {shown.length > 0 && (
+        <ul className="space-y-0.5">
+          {shown.map((x) => {
+            const e = labelOf(x.event.id);
+            const t = outcomeText(x);
+            return (
+              <li key={e.id} data-outcome={x.how}>
+                ・{md(e.date)} {e.label}
+                {e.time ? ` (${e.time})` : ""} → <span className={t.used ? "font-medium text-accent-ink" : "text-ink-2"}>{t.text}</span>
+                {t.note && <span className="text-ink-2"> ({t.note})</span>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {out.added.length > 0 && (
+        <p data-testid="plan-added">
+          予定表に{addNew ? "追加で" : "新しく"}載る予定: {out.added.map(groupText).join("・")}
+        </p>
+      )}
+      {!addNew && keptJobs.length > 0 && <p className="text-ink-2">残る予定が不要なときは、予定表でその予定を削除してください。</p>}
+      {!addNew && !switched && openVisits.length > 0 && work.length > 0 && (
+        <p className="text-ink-2">訪問の日にその場で作業する (現見になった) ときは、引取日 (施工日) を訪問の日 ({[...new Set(openVisits.map((x) => md(x.event.date)))].join("・")}) にしてください。訪問の予定がそのまま「現見」に切り替わります。</p>
+      )}
     </div>
   );
 }
@@ -131,12 +141,7 @@ export function QuoteToOrderForm({ plan, returnTo, submitLabel, errorTo }: { pla
       currentUserId={plan.currentUserId}
       submitLabel={submitLabel ?? (plan.own ? "受注を登録して予定表に載せる" : "受注を登録 (承認を申請) して予定表に載せる")}
       hidden={{ ...base, existingEvents: addNew ? "add" : "reuse" }}
-      planNote={(rows) => (
-        <>
-          <VisitNote rows={rows} visits={addNew ? [] : plan.visits} />
-          <ExistingNote rows={rows} existing={plan.existing} addNew={addNew} />
-        </>
-      )}
+      planNote={(rows) => <PlanNote rows={rows} plan={plan} addNew={addNew} />}
       extra={
         <div className="space-y-1.5">
           <p className="rounded-lg bg-info-soft px-3 py-2 text-[11px] leading-relaxed text-info-ink">
@@ -150,8 +155,11 @@ export function QuoteToOrderForm({ plan, returnTo, submitLabel, errorTo }: { pla
             <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-line px-2.5 py-1.5 text-[11px] text-ink">
               <input type="checkbox" checked={addNew} onChange={(e) => setAddNew(e.target.checked)} className="mt-0.5 h-4 w-4 accent-accent" data-testid="existing-add-new" />
               <span>
-                登録済みの予定はそのまま残して、受注の予定を新しく追加する
-                <span className="block text-ink-3">(別の工事の予定など、使い回さない理由があるときだけ。通常は印を付けずに登録すると、登録済みの予定がこの受注の予定に変わり、二重になりません)</span>
+                同じ日程に、追加の予定として登録する
+                <span className="block text-ink-3">
+                  (通常はチェックしません。チェックなし: 登録済みの予定に紐付けるので、予定や枚数は二重になりません。違う日程を入れたときは、その日程に予定が載ります。
+                  チェックあり: 登録済みの予定はそのまま残し、上の日程に予定を追加します)
+                </span>
               </span>
             </label>
           )}

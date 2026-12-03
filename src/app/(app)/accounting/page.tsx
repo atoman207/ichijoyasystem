@@ -4,12 +4,13 @@ import { getDb } from "@/lib/db/store";
 import { canExportAccounting } from "@/lib/auth/permissions";
 import { fmtDate, toDateKey, yen } from "@/lib/format";
 import { ACCOUNTING_LABEL, JOURNAL_KIND_LABEL, accountingScope, accountingSettings, buildJournal, excludedPayments, journalTotals, type JournalKind } from "@/lib/accounting";
-import { updateAccountingSettings } from "@/lib/actions/settings-ops";
+import { updateAccountingSettings, updateEpsonCodes } from "@/lib/actions/settings-ops";
+import { epsonProblems, epsonSettings, usedAccounts } from "@/lib/accounting-epson";
 import { updateAccountingScope } from "@/lib/actions/billing";
 import { PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
 import type { StoreId } from "@/lib/db/types";
 import { SlipsTab } from "./tab-slips";
-import { Button, Card, CardHeader, Field, Flash, Input, LinkButton, LinkTabs, Note, PageHeader, Select, Table, Td, Th, Tr } from "@/components/ui";
+import { Button, Card, CardHeader, Field, Flash, Input, LinkButton, LinkTabs, Note, PageHeader, Select, Table, Td, Th, Textarea, Tr } from "@/components/ui";
 
 const DETAILS: [string, string][] = [
   ["sales", "売上の明細 (売上計上日 = 施工完了日)"],
@@ -35,6 +36,9 @@ export default async function AccountingPage({ searchParams }: { searchParams: P
   const rows = from <= to ? buildJournal(db, { from, to, storeId: store }) : [];
   const totals = journalTotals(rows);
   const settings = accountingSettings(db);
+  // エプソンの財務会計の仕訳データ取込 (科目・部門のコードの対応表。対応表にない科目は出力の前に知らせる)
+  const epson = epsonSettings(db);
+  const epsonCheck = epsonProblems(rows, epson);
   // 会計データに出す仕入の支払 (既定: 総合振込と現金。ほかは通帳から仕訳。src/lib/accounting.ts の accountingScope)
   const scope = accountingScope(db);
   const excluded = from <= to ? excludedPayments(db, { from, to, storeId: store }) : { count: 0, amount: 0, byMethod: [] };
@@ -106,8 +110,16 @@ export default async function AccountingPage({ searchParams }: { searchParams: P
                 <div className="flex flex-col gap-2">
                   <LinkButton href={`/api/accounting?${qs({ kind: "journal", format: "generic" })}`} size="sm" download>仕訳 (汎用・UTF-8)</LinkButton>
                   <LinkButton href={`/api/accounting?${qs({ kind: "journal", format: "generic", encoding: "sjis" })}`} variant="secondary" size="sm" download>仕訳 (汎用・Shift_JIS)</LinkButton>
+                  <LinkButton href={`/api/accounting?${qs({ kind: "journal", format: "epson" })}`} size="sm" download>仕訳 (エプソンの財務会計 ベーシック)</LinkButton>
                   <LinkButton href={`/api/accounting?${qs({ kind: "journal", format: "yayoi" })}`} variant="secondary" size="sm" download>仕訳 (弥生会計のインポート形式)</LinkButton>
                 </div>
+                <p className="mt-2 text-[11px] text-ink-3">エプソンの形式は、財務会計の [連動] タブ → [仕訳データ取込] で「ヘッダー有」を選んで取り込むものです (Shift_JIS・1 行に借方 1 つ・貸方 1 つ・消費税コード 02 / 32 / 00)。科目と部門のコードは「科目名・税区分・出す支払の設定」の対応表を使います。初めは 1 か月分で取り込みを確かめてください。</p>
+                {rows.length > 0 && (epsonCheck.accounts.length > 0 || epsonCheck.departments.length > 0) && (
+                  <Note tone="warn">
+                    エプソンの形式で、コードを入れていない科目・部門があります: {[...epsonCheck.accounts.map((a) => `${a.name} (${a.count})`), ...epsonCheck.departments.map((d) => `部門 ${d.name} (${d.count})`)].join("・")}。このままだとコードが空で出力されるため、会計ソフトに取り込めないことがあります。<a href={`${base}?tab=settings#epson`} className="text-accent underline">設定でコードを入れる</a>
+                  </Note>
+                )}
+                {rows.length > 0 && epsonCheck.clippedMemos > 0 && <p className="mt-2 text-[11px] text-ink-3">エプソンの摘要は全角 20 文字までのため、{epsonCheck.clippedMemos} 件の摘要を短くして出力します (全文は汎用の CSV に残ります)。</p>}
                 <p className="mt-2 text-[11px] text-ink-3">弥生会計の形式は「仕訳日記帳」のインポート用 (25 項目・見出しなし・Shift_JIS) です。取り込む前に、科目名と税区分が会計ソフトの設定と同じか確かめてください。</p>
               </Card>
               <Card>
@@ -168,6 +180,25 @@ export default async function AccountingPage({ searchParams }: { searchParams: P
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="storeAsDepartment" defaultChecked={settings.storeAsDepartment} className="h-4 w-4" /> 部門に店舗名を入れる (店舗別に集計する場合)</label>
             <label className="flex items-start gap-2 text-sm"><input type="checkbox" name="advanceAcrossMonths" defaultChecked={settings.advanceAcrossMonths} className="mt-0.5 h-4 w-4" /> <span>前受金にするのは、月をまたぐ入金だけ<span className="block text-[11px] text-ink-3">受け取った月のうちに売上になった入金は、はじめから売掛金の回収として扱い、振替伝票を作りません (社内総合マニュアルの決まり)。外すと、売上日より前の入金はすべて前受金になります</span></span></label>
             <label className="flex items-start gap-2 text-sm"><input type="checkbox" name="slipCards" defaultChecked={settings.slipCards} className="mt-0.5 h-4 w-4" /> <span>カード・電子決済の {settings.cardReceivable} / {settings.receivable} も振替伝票に入れる<span className="block text-[11px] text-ink-3">決済したときに売掛金から未収入金へ振り替え、銀行への入金は 普通預金 / {settings.cardReceivable} です。外しても仕訳 (CSV) には出ます</span></span></label>
+            <Button type="submit" size="sm">保存</Button>
+          </form>
+        </Card>
+        <Card id="epson">
+          <CardHeader title="エプソンの会計ソフトの科目コード・部門コード" description="エプソンの財務会計 ベーシック (Ver.26.10) の仕訳データ取込は、科目を「コード + 名前」で取り込みます。税理士事務所の科目マスターのコードを入れてください。変更は次の出力から使われ、変更履歴に残ります" />
+          <form action={updateEpsonCodes} className="space-y-3">
+            <div className="grid grid-cols-1 gap-3 @3xl:grid-cols-2">
+              <Field label="科目のコード (1 行に 1 科目: 科目名,コード)">
+                <Textarea name="accountsText" rows={12} defaultValue={epson.accountsText} placeholder={"普通預金,131\n売掛金,151\n売上高,511\n(会計ソフトの科目名が違うときは 3 つ目に: 売上高,511,売上)"} className="font-mono text-xs" />
+              </Field>
+              <Field label="部門のコード (1 行に 1 部門: 店舗名,コード)">
+                <Textarea name="departmentsText" rows={12} defaultValue={epson.departmentsText} placeholder={"合志店,1\n中央店,2"} className="font-mono text-xs" />
+              </Field>
+            </div>
+            <p className="text-[11px] leading-relaxed text-ink-3">
+              部門の初期値は、出納帳の店番 (合志 1・中央 2・玉名 3・西 4・本部 5) と同じ番号です。会計ソフトの部門コードと違うときは直してください。
+              システムの仕訳に出てくる科目: {usedAccounts(rows).join("・") || "(出力の画面で期間を選ぶと表示されます)"}。
+              コードを入れていない科目はコードを空にして出力します (出力の画面で知らせます)。インボイス情報の列は付けず、会計ソフトの科目マスターの設定で決まります。
+            </p>
             <Button type="submit" size="sm">保存</Button>
           </form>
         </Card>

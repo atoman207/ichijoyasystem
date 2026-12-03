@@ -316,8 +316,10 @@ function quickWork(db: Database, user: User, e: ScheduleEvent): QuickWork | unde
   if (o) out.order = { id: o.id, number: o.number, status: ORDER_STATUS[o.status]?.label ?? o.status, href: `/orders/${o.id}` };
   // ③④ 受注にする (品目ごとの日程つき)
   if (q && !o && canCase) {
+    // 納品の予定から開いたときは引取日にしない (納品の日程は登録済みの予定から引き継ぐ)
+    const fallbackDate = VISIT_KINDS.includes(e.kind) || e.kind === "pickup" ? e.date : e.kind === "delivery" ? undefined : e.date >= today ? e.date : today;
     // 手書きの見積書に引取日がなければ、訪問 (見積・現調・現見) の日 = その場で作業 (現見) を初期値にする。登録済みの引き取り・納品の予定があればその日程を引き継ぐ
-    const plan = quoteOrderPlan(db, user, q, { fallbackDate: VISIT_KINDS.includes(e.kind) || e.date >= today ? e.date : today, workerIds: e.assigneeIds, inquiryId: chain?.inquiry?.id });
+    const plan = quoteOrderPlan(db, user, q, { fallbackDate, workerIds: e.assigneeIds, inquiryId: chain?.inquiry?.id });
     if (plan && "blocked" in plan) out.orderBlocked = plan.blocked;
     else if (plan) out.toOrder = plan;
   }

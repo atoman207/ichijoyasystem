@@ -1,6 +1,7 @@
 import type { Database, ScheduleEvent, ScheduleKind, StoreId } from "@/lib/db/types";
 import { addDays, toDateKey } from "@/lib/format";
 import { dayOfWeek, eventDays, isDateKey, normTime, toMinutes } from "@/lib/calendar";
+import { countsFromText, maxCounts } from "@/lib/work-summary";
 
 /**
  * 店舗の 1 日の仕事量の上限 (予定の候補日の提案に使う)
@@ -93,19 +94,15 @@ export interface Work {
   amido: number;
 }
 
-const WORK_KEY: Record<string, keyof Work> = { 畳: "tatami", 襖: "fusuma", 障子: "shoji", 網戸: "amido" };
-
-/** 予定の件名・メモから仕事量を読む (例:「畳 表替え6 / 襖 張替3」→ 畳 6 枚・襖 3 枚) */
+/**
+ * 予定の件名・メモから仕事量を読む (例:「畳 表替え6 / 襖 張替3」→ 畳 6 枚・襖 3 枚)。読み方は予定表の仕事内容と同じ (src/lib/work-summary.ts の countsFromText。
+ * 以前は「畳 表替え 6畳・襖 7枚」の 1 つ目の単位「畳」と「7」をつないで畳 13 枚と読んでいた)。
+ * 件名とメモの両方に同じ数量が書いてあることが多い (受注の予定の件名「引き取り (畳 表替え 6枚)」と移行したメモ「畳 表替え6」) ので、
+ * 足さずに品目ごとに多いほう (お客様のご要望 2026-12-03「数量が二倍」)
+ */
 export function workOf(e: Pick<ScheduleEvent, "title" | "memo">): Work {
-  const w: Work = { tatami: 0, fusuma: 0, shoji: 0, amido: 0 };
-  const text = `${e.title ?? ""}\n${e.memo ?? ""}`.normalize("NFKC");
-  for (const m of text.matchAll(/(畳|襖|障子|網戸)[ \t]*([^\d\s/、,()]{0,6}?)[ \t]*(\d{1,3})(?![\d:/])/g)) {
-    // 「畳縁」「畳表」のような品名の一部や、「6畳」のような部屋の広さは数えない (「畳」の直後が品名の文字のとき)
-    if (m[1] === "畳" && /^(縁|表[^替]|床|寄せ)/.test(m[2])) continue;
-    const n = Number(m[3]);
-    if (n > 0 && n <= 200) w[WORK_KEY[m[1]]] += n;
-  }
-  return w;
+  const c = maxCounts(countsFromText(e.title), countsFromText(e.memo));
+  return { tatami: c.tatami, fusuma: c.fusuma, shoji: c.shoji, amido: c.amido };
 }
 
 /* ---------------- 休業日 ---------------- */

@@ -227,8 +227,9 @@ export function syncOrderEvent(db: Database, o: Order, actorId: string, times?: 
     main.updatedAt = now;
     return main;
   }
-  // 施工の日に同じ案件の訪問 (見積・現調・現見) の予定があれば、新しい予定を足さずに「現見」に切り替える (1 日の施工だけ。お客様のご要望 2026-11-25)
-  const single = !fields.endDate;
+  // 施工の日に同じ案件の訪問 (見積・現調・現見) の予定があれば、新しい予定を足さずに「現見」に切り替える (1 日の施工だけ。お客様のご要望 2026-11-25)。
+  // 「同じ日程に、追加の予定として登録する」(noAdopt) のときは切り替えずに足す
+  const single = !fields.endDate && !opts.noAdopt;
   const visit = single ? sameDayVisit(db, { orderId: o.id, quoteId: o.quoteId, inquiryId: quote?.inquiryId, customerId: o.customerId }, o.scheduledStart) : undefined;
   if (visit) {
     // 担当者は訪問した人のまま (いなければ受注の施工担当)

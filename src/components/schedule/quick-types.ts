@@ -2,6 +2,7 @@ import type { CaseRequestKind, MediaKey, QuoteItem, ReceiptPart, ScheduleKind, S
 import type { TaxMode } from "@/lib/quote-calc";
 import type { AttachmentView } from "@/lib/attachments";
 import type { HandoverFormRow } from "@/lib/handover";
+import type { MatchEvent } from "@/lib/handover-match";
 import type { FormStore, FormUser } from "./form-parts";
 import type { ReceiptCheck } from "@/lib/receipts";
 import type { CasePanel } from "@/lib/case-panel";
@@ -257,6 +258,9 @@ export interface QuickDocs {
   batchHref: string;
 }
 
+/** 受注登録の画面で案内する登録済みの予定 */
+export type PlanEvent = MatchEvent & { label: string; time: string };
+
 /**
  * 見積を受注にする画面の材料 (予定表の小さな画面の「受注にする」と見積の画面の「受注登録」で共通。src/lib/quote-order-plan.ts)
  */
@@ -280,7 +284,8 @@ export interface QuoteOrderPlan {
   stores: FormStore[];
   currentUserId: string;
   /** 同じ案件の訪問 (見積・現調・現見) の予定。作業 (引取・施工) がその日なら新しい予定を足さずに「現見」に切り替わる */
-  visits: { date: string; label: string; time: string }[];
-  /** 同じ案件の登録済みの引き取り・納品の予定 (受注の予定として使い回す。二重にしない) */
-  existing: { id: string; kind: "pickup" | "delivery"; date: string; label: string; time: string }[];
+  visits: PlanEvent[];
+  /** 同じ案件の登録済みの引き取り・納品・施工の予定 (受注の予定として紐付ける。二重にしない。src/lib/handover-match.ts) */
+  existing: PlanEvent[];
+  today: string;
 }

@@ -15,6 +15,7 @@ import {
   linkedCluster,
   newHandoverId,
   rowText,
+  splitLabel,
   type HandoverFormRow,
 } from "@/lib/handover";
 import { shortDate } from "@/lib/calendar";
@@ -306,7 +307,8 @@ export function HandoverEditor({
 
   /**
    * 同じ品目を分けて納品する (お客様のご要望 2026-11-25「④」: 襖・障子・網戸の納品を 2 日に分けるなど)。
-   * 引き取りは同じ日時のまま、納品日が空の 2 回目の行を足す。名前に数量を書き分ける (例: 襖 4枚 / 襖 2枚)
+   * 引き取りは同じ日時のまま、納品日が空の 2 回目の行を足す。名前に数量を書き分ける (例: 襖 4枚 / 襖 2枚)。
+   * 足した行の名前には枚数を写さない (写したままだと予定表の数量が二重になる。書かなければ残りの枚数)
    */
   const splitRow = (id: string) =>
     setRows((rs) => {
@@ -315,7 +317,7 @@ export function HandoverEditor({
       const src = rs[i];
       const base = src.label.trim() || HANDOVER_ITEM[src.item].label;
       const n = rs.filter((r) => r.item === src.item).length + 1;
-      const copy: Row = { ...src, id: newHandoverId(), label: `${base.replace(/\s*\(\d+回目\)$/, "")} (${n}回目)`, same: false, deliveryDate: "", deliveryStart: "", deliveryEnd: "", deliverySlot: "", deliveryMode: "", linked: false };
+      const copy: Row = { ...src, id: newHandoverId(), label: splitLabel(base, n), same: false, deliveryDate: "", deliveryStart: "", deliveryEnd: "", deliverySlot: "", deliveryMode: "", linked: false };
       return [...rs.slice(0, i + 1), copy, ...rs.slice(i + 1)];
     });
 

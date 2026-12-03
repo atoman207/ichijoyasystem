@@ -7,7 +7,7 @@ import type { Database, ScheduleEvent, ScheduleKind, StoreId } from "@/lib/db/ty
  * 受注の予定に切り替える (種類は「現見」。担当者・メモ・時間はそのまま)。作業が別の日なら、訪問の予定は残して作業の予定を足す。
  * 同じ案件 = 同じ受注・見積・問い合わせの予定、または案件のつながっていないそのお客様の予定 (予定表から直接入れた訪問)。
  * 切り替えた予定 = source "order" の「現見」。日程を別の日に動かす・受注を取り消すと、訪問の予定に戻す (消さない: restoreVisit)
- * import は型だけ (handover-events.ts・schedule.ts・予定表の小さな画面のデータで共通)
+ * どの予定を使うか (同じ日の引き取りの予定 → 訪問 → …) は src/lib/handover-match.ts。import は型だけ (handover-events.ts・schedule.ts・予定表の小さな画面のデータで共通)
  */
 
 export const VISIT_KINDS: readonly ScheduleKind[] = ["survey", "site_survey", "onsite_quote"];
@@ -39,11 +39,6 @@ export function sameDayVisit(db: Pick<Database, "schedule">, k: CaseKeys, date: 
   return db.schedule
     .filter((e) => !used.has(e.id) && e.date === date && (!e.endDate || e.endDate === e.date) && isCaseVisit(e, k))
     .sort((a, b) => Number(b.kind === "onsite_quote") - Number(a.kind === "onsite_quote") || time(a).localeCompare(time(b)))[0];
-}
-
-/** 案件のすべての訪問の予定 (予定表の小さな画面の「受注にする」で、どの日なら切り替わるかを見せる) */
-export function caseVisits(db: Pick<Database, "schedule">, k: CaseKeys): ScheduleEvent[] {
-  return db.schedule.filter((e) => isCaseVisit(e, k)).sort((a, b) => a.date.localeCompare(b.date) || time(a).localeCompare(time(b)));
 }
 
 /** 訪問から切り替えた受注の予定か (受注の予定で種類が現見) */

@@ -401,7 +401,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
               };
               return { ...base, desc: `${base.desc}${sync}`, ok: base.ok && !ks.some((s) => s.failCount) };
             })(),
-            { name: "会計ソフト (弥生・freee・マネーフォワードなど)", status: "CSV で出力", ok: true, desc: "売上・入金・経費・仕入・現金出納の仕訳と明細を、会計データの出力 (/accounting) から CSV で出力します (汎用・弥生会計のインポート形式)。" },
+            { name: "会計ソフト (エプソンの財務会計・弥生・freee・マネーフォワードなど)", status: "CSV で出力", ok: true, desc: "売上・入金・経費・仕入・現金出納の仕訳と明細を、会計データの出力 (/accounting) から CSV で出力します (エプソンの財務会計 ベーシックの仕訳データ取込・汎用・弥生会計のインポート形式)。" },
           ].map((i) => (
             <Card key={i.name}>
               <div className="flex items-start justify-between gap-2">

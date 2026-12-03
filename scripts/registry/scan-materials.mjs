@@ -142,6 +142,7 @@ function spreadsheet(abs) {
 function pdf(abs, title) {
   if (!pdftotext) throw new Error("pdftotext がありません");
   const text = execFileSync("pdftotext", ["-enc", "UTF-8", "-layout", abs, "-"], { maxBuffer: 128 * 1024 * 1024, timeout: 120_000 }).toString("utf8");
+  if (E.isGarbledText(text)) throw new Error("PDF の文字の情報が壊れていて読めません (画面の印刷で作った PDF など。元のデータ・CSV があれば置いてください)");
   // 列をそろえる空白 (3 つ以上) は区切りにする
   const clean = text.replace(/[ 　]{3,}/g, " | ").replace(/^ \| /gm, "");
   return { sections: E.textSections(title, clean, { pages: true }) };

@@ -71,9 +71,10 @@ function emptyWork(): Work {
   return { tatami: 0, fusuma: 0, shoji: 0, amido: 0 };
 }
 
-/** 文字から作業の明細を推定する (「畳 表替え6 / 襖 張替3」) */
+/** 文字から作業の明細を推定する (「畳 表替え6 / 襖 張替3」)。1 行目 = 件名・2 行目から = メモ (両方に書いた同じ数量は足さない) */
 export function itemsFromText(m: Masters, text: string): JobItem[] {
-  const w = workOf({ title: text, memo: "" });
+  const i = text.indexOf("\n");
+  const w = workOf(i < 0 ? { title: text, memo: "" } : { title: text.slice(0, i), memo: text.slice(i + 1) });
   const out: JobItem[] = [];
   for (const k of Object.keys(w) as (keyof Work)[]) {
     if (!w[k]) continue;

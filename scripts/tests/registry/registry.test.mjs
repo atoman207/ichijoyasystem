@@ -110,6 +110,15 @@ section("分類: 規則・個人情報の除外・全店の数字は本部以上
   eq(C.classifyPath("05_販促・広告/折込・ポスティング/2025年度/合志/x.xlsx", "spreadsheet").storeId, "koshi", "店舗のフォルダー (合志) は分野のフォルダーの下でも店舗");
   ok(C.SOURCE_FOLDERS.every((x) => !C.storeFromPath(x.folder) && C.FOLDER_LABEL[x.folder] === x.label), "分野のフォルダー名に店舗の名前を入れない (店舗の判定を変えない)・表示名");
   ok(C.SOURCE_FOLDERS.every((x) => C.classifyPath(`${x.folder}/まだ規則のない資料.xlsx`, "spreadsheet").ruleId !== "generic"), "どの分野のフォルダーに置いても規則に当たる");
+  {
+    const bank = "03_売上・実績/税理士送付/通帳・出納帳/肥後銀行2026.9.pdf";
+    const book = "03_売上・実績/税理士送付/通帳・出納帳/本部・店舗出納帳2026.9.xlsx";
+    eq([C.classifyPath(bank, "pdf").ruleId, C.classifyPath(bank, "pdf").category, C.classifyPath(bank, "pdf").visibility], ["bank-statement", "経理・会計", "hq"], "税理士送付の通帳 (銀行の入出金明細) は 経理・会計・本部以上");
+    eq([C.classifyPath(book, "spreadsheet").ruleId, C.classifyPath(book, "spreadsheet").action, C.classifyPath(book, "spreadsheet").visibility], ["cashbook-accountant", "materials", "hq"], "本部・店舗出納帳は資料庫・本部以上 (名前の「本部」で店舗の資料にならない)");
+    ok(C.REGISTRY_CATEGORIES.includes("経理・会計"), "分類に「経理・会計」");
+    ok(E.isGarbledText("012\u00034 \u000356789 | 78\u00034 \u00039 | 78 | \u000e\u000f\u000e\u0010\u0011\u0012\u000f\u0013\u000f\u0014\u0015\u0003\u0012\u0016\u0017\n".repeat(4)), "文字の情報が壊れた PDF (制御文字だらけ) は読めないものにする");
+    ok(!E.isGarbledText("普通預金お取引明細表\n２０２６年９月１日から２０２６年９月３０日まで\n株式会社 一畳屋 様\n商工組合中央金庫\n\f次のページ 2026-09-07 返済 162,289"), "ふつうの PDF の文字 (改ページを含む) は読む");
+  }
   const readme = fs.existsSync(path.join(root, "source/README.md")) ? fs.readFileSync(path.join(root, "source/README.md"), "utf8") : "";
   ok(readme && C.SOURCE_FOLDERS.every((x) => readme.includes(`\`${x.folder}/\``)), "source/README.md (コミットする説明) にすべての分野のフォルダー");
   const blank = C.piiSignals("生年月日\n年　月　日\n口座番号");

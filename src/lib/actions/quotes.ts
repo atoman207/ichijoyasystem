@@ -5,10 +5,10 @@ import { revalidatePath } from "next/cache";
 import { addAudit, getDb, mutate, newId, nextNumber, nowIso } from "@/lib/db/store";
 import { categoryName, isItemCategory, syncInvoiceLineCategories } from "@/lib/mgmt/categories";
 import { closedReason } from "@/lib/mgmt/close";
-import type { Approval, Database, OrderHandover, Quote, QuoteItem, StoreId, User } from "@/lib/db/types";
+import type { Approval, Database, OrderHandover, Quote, QuoteItem, ScheduleEvent, StoreId, User } from "@/lib/db/types";
 import { AUTO_APPROVAL_NOTE, settleOwnApproval } from "@/lib/approval-decide";
 import { addDays, toDateKey } from "@/lib/format";
-import { CATEGORY_LABEL, CHANNEL_LABEL } from "@/lib/constants";
+import { CATEGORY_LABEL, CHANNEL_LABEL, SCHEDULE_KIND } from "@/lib/constants";
 import { approvalSettings, manYen, quoteNeedsAdmin } from "@/lib/approval-rules";
 import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { syncOrderEvent } from "@/lib/db/schedule";
@@ -578,6 +578,22 @@ export async function sendQuote(id: string, formData: FormData) {
 }
 
 /** お客様の承諾 → 受注 (契約承認待ち) を作成 */
+const monthDay = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
+
+/** 受注の予定が、登録済みの予定に紐付いたか・日程を移したか・新しく足したかの知らせ */
+function scheduleNote(events: ScheduleEvent[], before: Map<string, { date: string; kind: ScheduleEvent["kind"] }>): string {
+  const label = (e: ScheduleEvent) => `${monthDay(e.date)} ${SCHEDULE_KIND[e.kind].label}`;
+  const old = events.filter((e) => before.has(e.id));
+  const linked = old.filter((e) => before.get(e.id)!.date === e.date);
+  const moved = old.filter((e) => before.get(e.id)!.date !== e.date);
+  const added = events.filter((e) => !before.has(e.id));
+  return [
+    linked.length ? ` 登録済みの予定 (${linked.map(label).join("・")}) に紐付けました (新しい予定は足していません)。` : "",
+    moved.length ? ` 登録済みの予定の日程を移しました (${moved.map((e) => `${monthDay(before.get(e.id)!.date)} → ${label(e)}`).join("・")})。` : "",
+    added.length ? ` 予定表に ${added.map(label).join("・")} の予定を追加しました。` : "",
+  ].join("");
+}
+
 /**
  * 見積から受注 (契約) を登録する。
  * onsite = 1 (予定表の小さな画面・見積の画面の「現場で受注」。お客様のご要望 2026-11-25「③」): 承認前 (下書き・承認待ち) の見積も受注にできる。
@@ -678,7 +694,8 @@ export async function convertQuoteToOrder(id: string, formData: FormData) {
     else if (scheduledStart && hasHandoverItems(hvLines, q.category)) {
       created.handovers = suggestHandovers({ lines: hvLines, category: q.category, pickupText: q.siteInfo?.pickupAt, deliveryText: q.siteInfo?.deliveryAt, pickupDate: scheduledStart, ref: today });
     }
-    // 同じ案件の登録済みの引き取り・納品の予定は使い回す (二重にしない)。「新しく追加する」を選んだときだけ使い回さない
+    // 同じ案件の登録済みの予定に紐付ける (二重にしない。違う日程なら新しい日程に移る)。「同じ日程に、追加の予定として登録する」のときだけ紐付けずに足す
+    const eventsBefore = new Map(db.schedule.map((e) => [e.id, { date: e.date, kind: e.kind }]));
     if (created.scheduledStart) syncOrderEvent(db, created, user.id, undefined, { noAdopt: str(formData, "existingEvents") === "add" });
     syncHandoverMemo(db, created);
     refreshSiteEvents(db, user, siteEvents);
@@ -688,7 +705,11 @@ export async function convertQuoteToOrder(id: string, formData: FormData) {
     scheduleLink = scheduleCheckLink(dates, created.storeId);
     // 同じ日の訪問 (見積・現調・現見) の予定は、新しい予定を足さずに「現見」に切り替えた (src/lib/visit-adopt.ts)
     const switched = db.schedule.filter((e) => e.orderId === orderId && isAdoptedVisit(e));
-    if (switched.length) visitNote = ` ${switched.map((e) => `${Number(e.date.slice(5, 7))}/${Number(e.date.slice(8, 10))}`).join("・")} の訪問の予定を「現見」に切り替えました (新しい予定は足していません)。`;
+    if (switched.length) visitNote = ` ${switched.map((e) => monthDay(e.date)).join("・")} の訪問の予定を「現見」に切り替えました (新しい予定は足していません)。`;
+    visitNote += scheduleNote(
+      db.schedule.filter((e) => e.orderId === orderId && e.source === "order" && !isAdoptedVisit(e)),
+      eventsBefore,
+    );
     const r = requiredRole(db, q.storeId, q.total, user.id);
     role = r;
     approvalId = newId("ap");

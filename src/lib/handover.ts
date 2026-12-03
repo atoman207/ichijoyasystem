@@ -18,6 +18,7 @@ import type { HandoverItem, HandoverSlot, OrderHandover } from "@/lib/db/types";
 import { isDateKey, normTime, shortDate, toMinutes } from "@/lib/calendar";
 import { addDays } from "@/lib/format";
 import { lineKind, type LineInfo } from "@/lib/line-kind";
+import type { WorkKey } from "@/lib/work-summary";
 
 export interface HandoverItemDef {
   label: string;
@@ -41,6 +42,8 @@ export const HANDOVER_ITEM: Record<HandoverItem, HandoverItemDef> = {
 };
 
 export const HANDOVER_ITEMS = Object.keys(HANDOVER_ITEM) as HandoverItem[];
+/** 予定表の仕事内容の品目 (work-summary.ts)。その他・リフォームは数える品目が決まらない */
+export const HANDOVER_WORK_KEY: Partial<Record<HandoverItem, WorkKey>> = { tatami_omote: "tatami", tatami_ura: "tatami", tatami_new: "tatami", fusuma: "fusuma", shoji: "shoji", amido: "amido" };
 export const isHandoverItem = (v: unknown): v is HandoverItem => typeof v === "string" && v in HANDOVER_ITEM;
 
 /** 予定表の予定の役割 */
@@ -52,6 +55,18 @@ export const MAX_HANDOVERS = 20;
 
 export const handoverLabel = (r: Pick<OrderHandover, "item" | "label">): string => r.label?.trim() || HANDOVER_ITEM[r.item].label;
 export const isInstall = (r: Pick<OrderHandover, "item">): boolean => HANDOVER_ITEM[r.item].mode === "install";
+
+/** 「分けて納品」で足した行の名前「襖 6枚 (2回目)」を、元の名前と何回目かに分ける */
+export function splitLabelBase(label: string): { base: string; nth?: number } {
+  const m = label.trim().match(/^(.*?)\s*[(（](\d{1,2})回目[)）]$/);
+  return m ? { base: m[1].trim(), nth: Number(m[2]) } : { base: label.trim() };
+}
+
+/** 「分けて納品」で足す行の名前: 枚数は外す (同じ枚数のままだと予定表の数量が二重になる。書かなければ残りの枚数。お客様のご要望 2026-12-03) */
+export function splitLabel(label: string, nth: number): string {
+  const base = splitLabelBase(label).base.replace(/\s*\d{1,3}(?:\.\d)?\s*(?:枚|帖|本|面|組|畳)\s*$/, "").trim();
+  return `${base} (${nth}回目)`;
+}
 
 /** 午前・午後 (時刻を決めない時間帯) */
 export const HANDOVER_SLOT_LABEL: Record<HandoverSlot, string> = { am: "午前", pm: "午後" };

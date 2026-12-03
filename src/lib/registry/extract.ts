@@ -185,6 +185,17 @@ export function zipListing(buf: Buffer): string {
     .join("\n");
 }
 
+/**
+ * 文字の情報が壊れた PDF か (画面の印刷で作った PDF などで、フォントに文字コードがなく pdftotext が制御文字や無関係な記号を返す)。
+ * 読めない文字を資料庫に入れると検索の邪魔になるため、台帳の場所だけにする。制御文字 (改行・タブ以外) が 1% を超えたら壊れていると見る
+ */
+export function isGarbledText(text: string): boolean {
+  const visible = text.replace(/\s/g, "");
+  if (visible.length < 40) return false;
+  const ctrl = (visible.match(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g) ?? []).length;
+  return ctrl / visible.length > 0.01;
+}
+
 /** 文字のファイル (CSV・テキスト・PDF の文字) を、見出しやページの区切りで節に分ける。区切りがなければ 1 節 */
 export function textSections(title: string, text: string, opts: { pages?: boolean } = {}): Section[] {
   const clean = text.replace(/\r\n?/g, "\n").replace(/[ \t　]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
