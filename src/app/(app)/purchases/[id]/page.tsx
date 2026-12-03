@@ -10,6 +10,7 @@ import { fmtDate, fmtDateTime, toDateKey, yen } from "@/lib/format";
 import { PURCHASE_PAY_METHOD_LABEL, PURCHASE_STATUS, SUPPLIER_KIND_LABEL } from "@/lib/constants";
 import { payDateOf, supplierKindOf, termsLabel } from "@/lib/suppliers";
 import { Badge, Button, Card, CardHeader, Dl, Field, Flash, Input, LinkButton, Note, PageHeader, Select, StatusBadge, StoreTag } from "@/components/ui";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { AttachmentsCard } from "@/components/attachments/AttachmentsCard";
 import { ApprovalDecision, ApprovalHistoryCard, HistoryCard, RecordStamp } from "@/components/features/History";
 
@@ -115,6 +116,7 @@ export default async function PurchaseDetailPage({ params, searchParams }: { par
             <Card>
               <CardHeader title="支払完了の登録" description="支払った日・方法・振込の記録を残します。現金で払ったときは店舗の現金出納帳に出金として記帳します" />
               <form action={markPurchasePaid.bind(null, p.id)} className="grid grid-cols-1 gap-3 @xl:grid-cols-4">
+                <NoEnterSubmit />
                 <Field label="支払日"><Input type="date" name="paidAt" defaultValue={today} /></Field>
                 <Field label="支払方法">
                   <Select name="payMethod" defaultValue={db.suppliers.find((x) => x.id === p.supplierId)?.payMethod ?? "transfer"}>

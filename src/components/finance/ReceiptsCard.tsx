@@ -6,6 +6,7 @@ import { canAccessStore, canCorrectPayment, canIssueReceipt, canVoidReceipt } fr
 import { invoiceAccessInfo } from "@/lib/case-access";
 import { activeReceipts, addresseeLooksPartial, canFixReceiptPayments, partLabel, receiptChecks, receiptDraft, receiptHeading, receiptLinkedPayments, receiptWanted, RECEIPT_TO_PAYMENT, pendingReceiptCash, unrecordedByMethod } from "@/lib/receipts";
 import Link from "@/components/ui/Link";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { DOC_OUTPUT_VIA_LABEL, outputLabel, outputSummary, outputsOf } from "@/lib/doc-outputs";
 import { recordReceiptPayments, voidReceipt } from "@/lib/actions/receipts";
 import { PAYMENT_METHOD_LABEL } from "@/lib/constants";
@@ -115,6 +116,7 @@ export function ReceiptsCard({ db, user, inv, returnTo, editId }: { db: Database
                   <div className="flex flex-wrap items-start gap-3">
                     {unrecorded && canAccessStore(user, r.storeId) && (
                       <form action={recordReceiptPayments.bind(null, r.id)} className="flex flex-wrap items-center gap-1.5">
+                        <NoEnterSubmit />
                         <input type="hidden" name="returnTo" value={returnTo} />
                         <input type="date" name="date" defaultValue={toDateKey(new Date())} className="field w-auto" aria-label="入金日" />
                         <button type="submit" className="rounded-lg border border-accent/40 px-2 py-1 text-[11px] font-medium text-accent hover:bg-accent-soft">
@@ -127,6 +129,7 @@ export function ReceiptsCard({ db, user, inv, returnTo, editId }: { db: Database
                       <details className="text-[11px]">
                         <summary className="cursor-pointer text-critical-ink">取り消す (書き損じ・作り直し)</summary>
                         <form action={voidReceipt.bind(null, r.id)} className="mt-1 flex flex-wrap items-center gap-1.5">
+                          <NoEnterSubmit />
                           <input type="hidden" name="returnTo" value={returnTo} />
                           <input name="reason" required maxLength={200} placeholder="理由 (例: 内訳の誤り)" className="field w-56" aria-label="取り消しの理由" />
                           <button type="submit" className="rounded-lg border border-critical/40 px-2 py-1 font-medium text-critical-ink hover:bg-critical-soft">

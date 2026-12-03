@@ -5,6 +5,8 @@
  * 保存・確定ボタンを押した場合のみ確定する」。
  * 1. 判定 (src/components/ui/enter-guard.ts の blocksImplicitSubmit): 1 行の入力欄の Enter は止める・変換中・改行・ボタンは止めない
  * 2. 見積の作成・編集・売上確定・予定表の小さな画面の明細の修正のフォームに <NoEnterSubmit /> がある
+ * 3. 現金出納帳の記帳・入金の登録 (お客様のご要望 2026-12-03「金額等の数値を入力する際に Enter キーを押すと記帳されてしまう。
+ *    Enter キーでは記帳されないように」): 現金出納帳に記帳する・入金を記録するフォームに <NoEnterSubmit /> がある・金種表も Enter では記録しない
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -57,9 +59,63 @@ for (const [file, open, label] of forms) {
   ok(body.includes("<NoEnterSubmit />"), `${label}: フォームの中に <NoEnterSubmit />`);
   ok(/import \{ NoEnterSubmit \} from "@\/components\/ui\/NoEnterSubmit";/.test(src), `${label}: NoEnterSubmit を読み込んでいる`);
 }
+
+console.log("\n3. 現金出納帳の記帳・入金の登録");
+/** 開始タグの文字 open で始まるフォームの本文 (すべて) */
+const bodiesOf = (src, open) => {
+  const out = [];
+  for (let at = src.indexOf(open); at >= 0; at = src.indexOf(open, at + 1)) out.push(src.slice(at, src.indexOf("</form>", at)));
+  return out;
+};
+const cash = [
+  ["src/app/(app)/cashbook/page.tsx", "<form action={createCashEntry}", "現金出納帳: 入金・出金の記帳と繰越の登録", 3],
+  ["src/app/(app)/cashbook/page.tsx", "<form action={updateCashEntry.bind(null, editing.id)}", "現金出納帳: 記帳の修正", 1],
+  ["src/app/(app)/cashbook/page.tsx", "<form action={cancelPayment.bind(null, c.sourceId)}", "現金出納帳: 訂正 (入金の取消し)", 1],
+  ["src/components/finance/CashExpectedForm.tsx", "<form action={postCashReceipts}", "現金の入金予定の記帳 (内訳の金額を含む)", 1],
+  ["src/components/finance/CashExtras.tsx", "<form action={confirmCashDeposits}", "以前の方法の現金の記帳", 1],
+  ["src/components/finance/CashCountForm.tsx", "<form action={saveCashCount}", "金種表の記録", 1],
+  ["src/app/(app)/invoices/[id]/page.tsx", "<form action={recordPayment.bind(null, inv.id)}", "請求書: 入金を登録", 1],
+  ["src/app/(app)/invoices/[id]/page.tsx", "<form action={settlePayment.bind(null, p.id)}", "請求書: 決済会社からの入金の確認", 1],
+  ["src/app/(app)/invoices/[id]/page.tsx", "<form action={cancelPayment.bind(null, p.id)}", "請求書: 入金の取消し", 1],
+  ["src/components/features/CaseStatusCard.tsx", "<form action={recordCollection.bind(null, o.id)}", "受注: 納品時の集金・決済の記録", 1],
+  ["src/components/finance/ReceiptForm.tsx", "<form action={issueReceipt}", "領収書の発行 (入金の記録を含む)", 1],
+  ["src/components/finance/ReceiptsCard.tsx", "<form action={recordReceiptPayments.bind(null, r.id)}", "領収書の内訳で入金を記録", 1],
+  ["src/components/finance/ReceiptsCard.tsx", "<form action={voidReceipt.bind(null, r.id)}", "領収書の取り消し", 1],
+  ["src/components/finance/ReceiptEditForm.tsx", "<form action={reviseReceipt.bind(null, p.receiptId)}", "領収書の修正", 1],
+  ["src/components/finance/SettleBulk.tsx", "<form action={settlePaymentsBulk}", "未収入金のまとめての消込 (銀行入金額)", 1],
+  ["src/app/(app)/finance/page.tsx", "<form action={cancelSettlement.bind(null, b.id)}", "銀行への入金の記録の取り消し", 1],
+  ["src/app/(app)/expenses/[id]/page.tsx", "<form action={markExpensePaid.bind(null, e.id)}", "経費の精算 (現金は出納帳に記帳)", 1],
+  ["src/app/(app)/purchases/[id]/page.tsx", "<form action={markPurchasePaid.bind(null, p.id)}", "仕入の支払完了 (現金は出納帳に記帳)", 1],
+];
+for (const [file, open, label, count] of cash) {
+  const src = fs.readFileSync(path.join(root, file), "utf8");
+  const bodies = bodiesOf(src, open);
+  ok(bodies.length === count, `${label}: フォームが ${count} つ (${bodies.length})`);
+  ok(bodies.length > 0 && bodies.every((b) => b.indexOf("<NoEnterSubmit />") > 0), `${label}: どのフォームにも <NoEnterSubmit />`);
+  // 押せない送信ボタンが「最初の送信ボタン」になるように、ほかの送信ボタンより前に置く
+  ok(bodies.every((b) => b.search(/type="submit"/) < 0 || b.indexOf("<NoEnterSubmit />") < b.search(/type="submit"/)), `${label}: 送信のボタンより前にある`);
+  ok(/import \{ NoEnterSubmit \} from "@\/components\/ui\/NoEnterSubmit";/.test(src), `${label}: NoEnterSubmit を読み込んでいる`);
+}
+// 現金出納帳の画面に、文字・数字の入力欄のあるフォームを足したら必ず付ける (店舗・月の絞り込み = GET は除く)
+for (const file of ["src/app/(app)/cashbook/page.tsx", "src/app/(app)/cashbook/accounts/page.tsx", ...fs.readdirSync(path.join(root, "src/components/finance")).map((f) => `src/components/finance/${f}`)]) {
+  if (!file.endsWith(".tsx")) continue;
+  const src = fs.readFileSync(path.join(root, file), "utf8");
+  const missing = bodiesOf(src, "<form ").filter((b) => /<(input|Input)\b(?![^>]*type="(hidden|radio|checkbox)")/.test(b.replace(/<input type="hidden"[^>]*>/g, "")) && !b.includes("<NoEnterSubmit />"));
+  // 締め日・支払期限の設定 (BillingTermsCard) は記帳ではない
+  if (file.endsWith("BillingTermsCard.tsx")) continue;
+  ok(missing.length === 0, `${file.split("/").pop()}: 入力欄のあるフォームはどれも Enter で送信しない${missing.length ? ` — ${missing[0].slice(0, 60)}` : ""}`);
+}
+const count = fs.readFileSync(path.join(root, "src/components/finance/CashCountForm.tsx"), "utf8");
+ok(count.includes("focusAt(e.shiftKey ? i - 1 : i + 1)"), "金種表: Enter で次の金種の欄へ・Shift + Enter で前へ (そのまま)");
+ok(!/focusSubmit|data-count-submit|もう一度 Enter で記録/.test(count), "金種表: 最後の欄の Enter でも記録のボタンに移らない (Enter を続けて押しても記録しない)");
+ok(count.includes("Enter キーでは記録しません"), "金種表: 説明の文も「Enter キーでは記録しません」");
+
+console.log("\n4. 部品");
 const comp = fs.readFileSync(path.join(root, "src/components/ui/NoEnterSubmit.tsx"), "utf8");
 ok(comp.startsWith('"use client"'), "NoEnterSubmit はブラウザーで動く部品");
 ok(comp.includes('closest("form")') && comp.includes("preventDefault") && comp.includes("removeEventListener"), "置いたフォームの Enter を止め、画面を閉じたら外す");
+
+ok(/<button type="submit" disabled tabIndex=\{-1\} \/>/.test(comp) && /<span ref=\{ref\} hidden aria-hidden/.test(comp), "スクリプトが動く前も送信しない (先頭の押せない送信ボタン。画面には出ない・Tab でも移らない)");
 
 console.log(`\n${pass} passed, ${fails.length} failed`);
 if (fails.length) {

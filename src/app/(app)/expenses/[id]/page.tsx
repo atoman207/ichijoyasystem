@@ -8,6 +8,7 @@ import { deleteExpense, markExpensePaid, submitExpense } from "@/lib/actions/exp
 import { fmtDate, fmtDateTime, toDateKey, yen } from "@/lib/format";
 import { EXPENSE_METHOD_LABEL, EXPENSE_STATUS } from "@/lib/constants";
 import { Badge, Button, Card, CardHeader, Dl, Field, Flash, Input, LinkButton, Note, PageHeader, StatusBadge, StoreTag } from "@/components/ui";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { AttachmentsCard } from "@/components/attachments/AttachmentsCard";
 import { ApprovalDecision, ApprovalHistoryCard, HistoryCard, RecordStamp } from "@/components/features/History";
 import { AiSummary } from "@/components/features/AiSummary";
@@ -62,6 +63,7 @@ export default async function ExpenseDetailPage({ params, searchParams }: { para
               {(editable || (e.status === "denied" && canViewExpense(user, e))) && <form action={deleteExpense.bind(null, e.id)}><Button type="submit" variant="danger">削除</Button></form>}
               {e.status === "approved" && canPay(user) && (
                 <form action={markExpensePaid.bind(null, e.id)} className="flex flex-wrap items-end gap-2">
+                  <NoEnterSubmit />
                   <Field label="精算日"><Input type="date" name="paidAt" defaultValue={toDateKey(new Date())} /></Field>
                   <Button type="submit">精算済みにする</Button>
                   {e.paymentMethod === "cash" && <span className="text-[11px] text-ink-3">現金の経費は現金出納帳に出金として記帳します</span>}

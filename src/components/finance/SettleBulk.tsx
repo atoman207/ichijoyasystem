@@ -5,6 +5,7 @@ import Link from "next/link";
 import { settlePaymentsBulk } from "@/lib/actions/payments";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { buttonClass } from "@/components/ui";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 
 /**
  * 決済会社からの入金・商品券の換金のまとめての消込 (お客様のご要望 2026-11-29「■1 入金状況・消込処理」)
@@ -54,6 +55,7 @@ export function SettleBulk({ rows, today, returnTo }: { rows: SettleRow[]; today
   if (!rows.length) return <p className="rounded-xl border border-line bg-panel px-4 py-6 text-center text-sm text-ink-3">決済会社からの入金待ち・換金待ちの入金はありません。</p>;
   return (
     <form action={settlePaymentsBulk} className="space-y-3" data-testid="settle-bulk">
+      <NoEnterSubmit />
       <input type="hidden" name="returnTo" value={returnTo} />
       {sel.map((r) => (
         <input key={r.id} type="hidden" name="paymentId" value={r.id} />

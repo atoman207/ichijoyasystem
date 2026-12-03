@@ -16,6 +16,7 @@ import { cashBalance, cashMonth } from "@/lib/cashbook";
 import { createCashEntry, deleteCashEntry, reconcileCashEntry, updateCashEntry } from "@/lib/actions/cashbook";
 import type { CashEntry, StoreId } from "@/lib/db/types";
 import { Badge, Button, Card, CardHeader, EmptyRow, Field, Flash, Input, LinkButton, Note, PageHeader, Select, Stat, Table, Td, Th, Tr } from "@/components/ui";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 
 function shiftMonth(month: string, n: number): string {
   const [y, m] = month.split("-").map(Number);
@@ -165,6 +166,7 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
                       <details className="mt-1 text-[11px]">
                         <summary className="cursor-pointer text-accent">訂正 (取り消してやり直す)</summary>
                         <form action={cancelPayment.bind(null, c.sourceId)} className="mt-1 space-y-1">
+                          <NoEnterSubmit />
                           <input type="hidden" name="returnTo" value={`${returnTo}#cash-expected`} />
                           <input name="reason" required maxLength={200} placeholder="理由 (例: 金額の誤り)" className="field h-7 py-0.5 text-[11px]" aria-label="取り消す理由" />
                           <button type="submit" className="rounded border border-critical/40 px-1.5 py-0.5 text-critical-ink hover:bg-critical-soft">入金を取り消す</button>
@@ -208,6 +210,7 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
                 <Card>
                   <CardHeader title={`${editing.number} を修正`} action={<Link href={returnTo} className="text-xs text-ink-3 hover:underline">閉じる</Link>} />
                   <form action={updateCashEntry.bind(null, editing.id)} className="space-y-2">
+                    <NoEnterSubmit />
                     <input type="hidden" name="returnTo" value={returnTo} />
                     <CashEntryFields direction={editing.direction} opening={editing.source === "opening"} editing values={editing} accounts={choicesOf(editing.direction, editing.account)} today={today} />
                     <Button type="submit" size="sm">修正する</Button>
@@ -220,6 +223,7 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
           <Card>
             <CardHeader title="入金を記帳" description="例: 小口現金の補充・銀行からの引き出し。請求書のあるお客様からの現金は、上の「現金の入金予定」から記帳します (売掛金が消し込まれます)" />
             <form action={createCashEntry} className="space-y-2">
+              <NoEnterSubmit />
               <input type="hidden" name="storeId" value={storeId} />
               <input type="hidden" name="direction" value="in" />
               <input type="hidden" name="returnTo" value={returnTo} />
@@ -232,6 +236,7 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
           <Card>
             <CardHeader title="出金を記帳" description="例: 銀行への預け入れ・現金での少額の支払 (経費の申請が必要なものは経費精算から)" />
             <form action={createCashEntry} className="space-y-2">
+              <NoEnterSubmit />
               <input type="hidden" name="storeId" value={storeId} />
               <input type="hidden" name="direction" value="out" />
               <input type="hidden" name="returnTo" value={returnTo} />
@@ -243,6 +248,7 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
             <Card>
               <CardHeader title="繰越 (残高の起点) を登録" description="帳簿を始める日の朝の手元現金の額 (店舗ごとに 1 回)。この日より前の日付の記帳は繰越の額に含まれるものとして、残高に数えません" />
               <form action={createCashEntry} className="space-y-2">
+                <NoEnterSubmit />
                 <input type="hidden" name="storeId" value={storeId} />
                 <input type="hidden" name="kind" value="opening" />
                 <input type="hidden" name="returnTo" value={returnTo} />

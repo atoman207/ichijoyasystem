@@ -17,6 +17,7 @@ import { settlePayment } from "@/lib/actions/cases";
 import { fmtDate, toDateKey, yen } from "@/lib/format";
 import { CHANNEL_LABEL, INVOICE_STATUS, PAYMENT_METHOD_LABEL } from "@/lib/constants";
 import { Badge, Button, Card, CardHeader, Dl, Field, Flash, Input, LinkButton, Note, PageHeader, Select, StatusBadge, StoreTag, Textarea, buttonClass } from "@/components/ui";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { HistoryCard, RecordStamp } from "@/components/features/History";
 import { ContactList } from "@/components/features/Contacts";
 import { SendDocumentCard } from "@/components/features/SendDocument";
@@ -105,6 +106,7 @@ export default async function InvoiceDetailPage({ params, searchParams }: { para
             <Card id="payment">
               <CardHeader title="入金を登録" description="現金・振込・カード・PayPay・商品券など。支払方法を併用したときは方法ごとに登録します。登録すると売掛残高と案件の状態に反映されます。現金は登録と同時に店舗の現金出納帳に記帳し、入金が確定します (現金出納帳の「現金の入金予定」からも記帳できます)" />
               <form action={recordPayment.bind(null, inv.id)} className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @5xl:grid-cols-4">
+                <NoEnterSubmit />
                 <Field label="入金日"><Input type="date" name="date" defaultValue={today} /></Field>
                 <Field label="金額"><Input type="number" name="amount" defaultValue={inv.expectedAmount ?? remaining} min={1} max={remaining} /></Field>
                 <PaymentMethodFields defaultMethod={customer?.type === "corporate" ? "transfer" : "cash"} />
@@ -147,6 +149,7 @@ export default async function InvoiceDetailPage({ params, searchParams }: { para
                   <span className="flex items-center gap-2">
                     {awaitsSettlement(p) && canSettlePayments(user, inv.storeId) && (
                       <form action={settlePayment.bind(null, p.id)} className="flex items-center gap-1">
+                        <NoEnterSubmit />
                         <input type="hidden" name="returnTo" value={returnTo} />
                         <input type="date" name="settledOn" defaultValue={today} className="field h-7 w-36 py-0.5 text-xs" aria-label="入金を確認した日" />
                         <Button type="submit" size="sm" variant="secondary">入金を確認</Button>
@@ -160,6 +163,7 @@ export default async function InvoiceDetailPage({ params, searchParams }: { para
                     <details className="mt-1">
                       <summary className="cursor-pointer text-[11px] text-critical-ink">この入金を取り消す (訂正)</summary>
                       <form action={cancelPayment.bind(null, p.id)} className="mt-1 flex flex-wrap items-end gap-2 rounded-lg bg-critical-soft/40 p-2">
+                        <NoEnterSubmit />
                         <input type="hidden" name="returnTo" value={returnTo} />
                         <label className="block min-w-[14rem] flex-1">
                           <span className="text-[11px] text-ink-3">取り消す理由 (必須)</span>

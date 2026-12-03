@@ -6,6 +6,7 @@ import { PAYMENT_METHOD_LABEL } from "@/lib/constants";
 import { fmtDate, toDateKey, yen } from "@/lib/format";
 import { userName } from "@/lib/db/queries";
 import { Badge, Button, Card, CardHeader, Field, Input, Select } from "@/components/ui";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { isBatchInvoice, liveInvoicesOfOrder, usesBatchBilling } from "@/lib/billing";
 
 /** 受注・施工の画面: 案件の状態 (進捗・仕様・日程・請求・入金・事務処理) */
@@ -101,6 +102,7 @@ export function CaseStatusCard({ db, order: o, user, locked = false }: { db: Dat
         <details className="mt-3 rounded-lg border border-line px-3 py-2" open={!required && invoices.length === 0}>
           <summary className="cursor-pointer text-sm font-medium text-accent">納品時の集金・決済を記録する</summary>
           <form action={recordCollection.bind(null, o.id)} className="mt-3 grid grid-cols-1 items-end gap-3 @xl:grid-cols-4">
+            <NoEnterSubmit />
             <Field label="金額"><Input type="number" name="amount" defaultValue={remaining} min={1} required /></Field>
             <Field label="方法">
               <Select name="method" defaultValue={o.plannedPayment === "card" ? "card" : o.plannedPayment === "epay" ? "paypay" : o.plannedPayment === "transfer" ? "transfer" : "cash"}>

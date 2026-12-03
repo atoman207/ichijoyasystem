@@ -6,6 +6,7 @@ import type { PaymentMethod } from "@/lib/db/types";
 import { postCashReceipts } from "@/lib/actions/payments";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { buttonClass } from "@/components/ui";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { VoucherOwnOptions } from "./VoucherOwnOptions";
 
 /**
@@ -129,6 +130,7 @@ function Row({ r, canPost }: { r: ExpectedRow; canPost: boolean }) {
 export function CashExpectedForm({ rows, today, returnTo, canPost }: { rows: ExpectedRow[]; today: string; returnTo: string; canPost: boolean }) {
   return (
     <form action={postCashReceipts} className="space-y-2" data-testid="cash-expected-form">
+      <NoEnterSubmit />
       <input type="hidden" name="returnTo" value={returnTo} />
       <ul className="divide-y divide-line rounded-lg border border-line text-sm">
         {rows.map((r) => (

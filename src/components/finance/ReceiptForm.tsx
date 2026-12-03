@@ -6,6 +6,7 @@ import { Receipt } from "lucide-react";
 import type { ReceiptPart } from "@/lib/db/types";
 import { issueReceipt } from "@/lib/actions/receipts";
 import { Button } from "@/components/ui";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { HeadingFields, PartsAlerts, PartsFieldset, RecordExtras, receiptYen as yen, usePartRows } from "./receipt-fields";
 
 /**
@@ -50,6 +51,7 @@ export function ReceiptForm(p: ReceiptFormProps) {
 
   return (
     <form action={issueReceipt} className={clsx("@container space-y-2.5", p.compact && "text-sm")} data-testid="receipt-form">
+      <NoEnterSubmit />
       <input type="hidden" name="invoiceId" value={p.invoiceId} />
       <input type="hidden" name="returnTo" value={p.returnTo} />
       <input type="hidden" name="parts" value={JSON.stringify(parts)} />

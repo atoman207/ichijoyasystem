@@ -4,6 +4,7 @@ import { useMemo, useRef, useState } from "react";
 import { CircleCheck, CircleAlert } from "lucide-react";
 import { buttonClass } from "@/components/ui";
 import { PendingButton } from "@/components/ui/PendingButton";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { saveCashCount } from "@/lib/actions/cashbook";
 import { DENOMINATION_INPUT_ORDER, bookOn, countOf, countVerdict, denominationLabel, type Denomination } from "@/lib/cash-count";
 
@@ -13,7 +14,8 @@ const mmdd = (d: string) => (/^\d{4}-\d{2}-\d{2}$/.test(d) ? `${Number(d.slice(5
 /**
  * 金種表の入力 (お客様のご要望 2026-12-01「■2」: できるだけ少ない操作で数え、残高の一致・不一致をひと目で)
  * - 枚数を入れるたびに合計を出し、その日までの帳簿の残高と比べる。一致 = 緑・不一致 = 赤の大きな文字で差額
- * - Enter キーで次の金種の欄へ (Shift + Enter で前へ)。最後の欄の Enter は「数えた枚数を記録」のボタンへ (Enter だけでは保存しない)
+ * - Enter キーで次の金種の欄へ (Shift + Enter で前へ)。最後の欄の Enter は何もしない = 記録は「数えた枚数を記録」のボタンを押したときだけ
+ *   (お客様のご要望 2026-12-03「Enter キーでは記帳されないように」。以前は最後の欄の Enter でボタンへ移り、もう 1 回の Enter で記録していた)
  * - 2,000円札はほとんど使わないので一番右下 (DENOMINATION_INPUT_ORDER の最後)
  */
 export function CashCountForm({
@@ -37,22 +39,14 @@ export function CashCountForm({
   const [vals, setVals] = useState<Record<string, string>>(() => Object.fromEntries(DENOMINATION_INPUT_ORDER.map((d) => [d, initial[d] ? String(initial[d]) : ""])));
   const [date, setDate] = useState(today);
   const inputs = useRef<(HTMLInputElement | null)[]>([]);
-  const form = useRef<HTMLFormElement | null>(null);
-  const focusSubmit = () => form.current?.querySelector<HTMLButtonElement>("button[data-count-submit]")?.focus();
 
   const total = useMemo(() => DENOMINATION_INPUT_ORDER.reduce((a, d) => a + d * countOf(vals[d]), 0), [vals]);
   const book = useMemo(() => bookOn(deltas, date), [deltas, date]);
   const touched = DENOMINATION_INPUT_ORDER.some((d) => (vals[d] ?? "").trim() !== "");
   const v = countVerdict(total, book);
 
-  const focusAt = (i: number) => {
-    if (i < 0) return;
-    if (i >= DENOMINATION_INPUT_ORDER.length) {
-      focusSubmit();
-      return;
-    }
-    inputs.current[i]?.focus();
-  };
+  // 最初の欄より前・最後の欄より後へは動かない (ボタンには移さない)
+  const focusAt = (i: number) => inputs.current[i]?.focus();
   // 変換中 (IME) の Enter は確定なので動かない
   const isEnter = (e: React.KeyboardEvent) => e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229;
   const onCountKey = (i: number) => (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -60,14 +54,10 @@ export function CashCountForm({
     e.preventDefault();
     focusAt(e.shiftKey ? i - 1 : i + 1);
   };
-  const toButton = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (!isEnter(e)) return;
-    e.preventDefault();
-    focusSubmit();
-  };
 
   return (
-    <form ref={form} action={saveCashCount} className="space-y-3" data-testid="cash-count-form">
+    <form action={saveCashCount} className="space-y-3" data-testid="cash-count-form">
+      <NoEnterSubmit />
       <input type="hidden" name="returnTo" value={`${returnTo}#cash-count`} />
       <input type="hidden" name="storeId" value={storeId} />
       <div className="grid grid-cols-2 gap-2 @xl:grid-cols-5">
@@ -144,17 +134,17 @@ export function CashCountForm({
       <div className="flex flex-wrap items-end gap-2">
         <label className="block">
           <span className="label">数えた日</span>
-          <input type="date" name="date" value={date} onChange={(e) => setDate(e.target.value || today)} onKeyDown={toButton} className="field w-auto" />
+          <input type="date" name="date" value={date} onChange={(e) => setDate(e.target.value || today)} className="field w-auto" />
         </label>
         <label className="block min-w-[12rem] flex-1">
           <span className="label">メモ</span>
-          <input name="note" maxLength={200} placeholder="例: 閉店後に店長が確認" onKeyDown={toButton} className="field" />
+          <input name="note" maxLength={200} placeholder="例: 閉店後に店長が確認" className="field" />
         </label>
-        <PendingButton type="submit" data-count-submit="1" className={buttonClass("primary", "sm")}>
+        <PendingButton type="submit" className={buttonClass("primary", "sm")}>
           数えた枚数を記録
         </PendingButton>
       </div>
-      <p className="text-[11px] text-ink-3">Enter キーで次の金種の欄へ移ります (Shift + Enter で前の欄へ)。最後の欄で Enter を押すと「数えた枚数を記録」のボタンへ移り、もう一度 Enter で記録します。</p>
+      <p className="text-[11px] text-ink-3">Enter キーで次の金種の欄へ移ります (Shift + Enter で前の欄へ)。Enter キーでは記録しません。数え終わったら「数えた枚数を記録」を押してください。</p>
     </form>
   );
 }

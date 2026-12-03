@@ -2,6 +2,7 @@ import Link from "@/components/ui/Link";
 import type { Database, StoreId, User } from "@/lib/db/types";
 import { Card, CardHeader, buttonClass } from "@/components/ui";
 import { PendingButton } from "@/components/ui/PendingButton";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { canConfirmCashDeposit } from "@/lib/auth/permissions";
 import { awaitsDeposit } from "@/lib/payment-status";
 import { confirmCashDeposits } from "@/lib/actions/payments";
@@ -53,6 +54,7 @@ export function CashExtras({ db, user, storeId, today, returnTo }: { db: Databas
         </ol>
         {held.length > 0 && (
           <form action={confirmCashDeposits} className="mb-3 space-y-2 rounded-lg border border-warn/40 bg-warn-soft/40 p-2" data-testid="held-cash-form">
+            <NoEnterSubmit />
             <input type="hidden" name="returnTo" value={`${returnTo}#cash-expected`} />
             <p className="text-xs text-warn-ink">以前の方法で「現場で受け取った」と記録した現金 ({held.length} 件 {yen(heldTotal)})。店舗で確かめて記帳してください。</p>
             <ul className="divide-y divide-line rounded-lg border border-line bg-surface text-sm">

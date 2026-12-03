@@ -14,6 +14,7 @@ import { addDays, fmtDate, toDateKey, yen } from "@/lib/format";
 import { EXPENSE_METHOD_LABEL, PAYMENT_METHOD_LABEL, PURCHASE_STATUS } from "@/lib/constants";
 import { isOpenPurchase, payDateOf } from "@/lib/suppliers";
 import { Badge, EmptyRow, Flash, LinkTabs, PageHeader, Stat, StatusBadge, StoreTag, Table, Td, Th, Tr } from "@/components/ui";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 
 /** 入出金の予定: 未入金 (お客様からの入金待ち) と支払待ち (仕入の支払・経費の精算) の一覧 */
 export default async function FinancePage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
@@ -169,6 +170,7 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
                       <details className="mt-0.5">
                         <summary className="cursor-pointer text-critical-ink">取り消す (入金待ちに戻す)</summary>
                         <form action={cancelSettlement.bind(null, b.id)} className="mt-1 flex flex-wrap items-center gap-1">
+                          <NoEnterSubmit />
                           <input type="hidden" name="returnTo" value={`${base}?tab=settlement`} />
                           <input name="reason" required maxLength={200} placeholder="理由 (例: 金額の誤り)" className="field h-7 w-40 py-0.5 text-[11px]" aria-label="取り消す理由" />
                           <button type="submit" className="rounded border border-critical/40 px-1.5 py-0.5 text-critical-ink hover:bg-critical-soft">取り消す</button>
