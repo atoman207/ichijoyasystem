@@ -72,11 +72,11 @@ export function createInquiryRequest(db: Database, p: RequestInput): Thread {
  * 日程を登録した・日程未定にしたときに、その問い合わせの「訪問日程の打ち合わせ」の依頼を完了にする (依頼者にメンションで知らせる)。
  * 完了にした依頼を返す
  */
-export function closeScheduleRequests(db: Database, inquiryId: string, userId: string, text: string): Thread[] {
+export function closeScheduleRequests(db: Database, inquiryId: string, userId: string, text: string, opts: { /** 日程のほかの依頼も完了にする */ all?: boolean; /** 依頼した人にメンションしない (対応済みのまとめての片付け) */ quiet?: boolean } = {}): Thread[] {
   const now = nowIso();
   const done: Thread[] = [];
   for (const t of db.threads) {
-    if (!isInquiryRequest(t) || t.relatedId !== inquiryId || !isOpenRequest(t) || (t.purpose ?? "schedule") !== "schedule") continue;
+    if (!isInquiryRequest(t) || t.relatedId !== inquiryId || !isOpenRequest(t) || (!opts.all && (t.purpose ?? "schedule") !== "schedule")) continue;
     const before = t.taskStatus;
     t.taskStatus = "confirmed";
     t.status = "done";
@@ -86,7 +86,7 @@ export function closeScheduleRequests(db: Database, inquiryId: string, userId: s
     t.confirmedBy = userId;
     t.updatedAt = now;
     t.participants = [...new Set([...t.participants, userId].filter((x) => x !== SYSTEM_USER))];
-    db.messages.push({ id: newId("msg"), threadId: t.id, userId, body: `${text} (依頼を完了にしました)`, at: now, mentions: t.createdBy !== userId && t.createdBy !== SYSTEM_USER ? [t.createdBy] : [], event: "confirm" });
+    db.messages.push({ id: newId("msg"), threadId: t.id, userId, body: `${text} (依頼を完了にしました)`, at: now, mentions: !opts.quiet && t.createdBy !== userId && t.createdBy !== SYSTEM_USER ? [t.createdBy] : [], event: "confirm" });
     addAudit(db, { userId, action: "status", entity: "thread", entityId: t.id, entityLabel: t.title, summary: `業務依頼を完了 (${text})`, storeId: t.storeId, changes: [{ field: "taskStatus", before: before ?? null, after: "confirmed" }] });
     done.push(t);
   }

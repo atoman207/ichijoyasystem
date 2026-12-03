@@ -3,7 +3,7 @@ import { awaitsDeposit, awaitsSettlement } from "@/lib/payment-status";
 import { siteInfoText } from "@/lib/site-info";
 import { customerPhonesText } from "@/lib/customer-contacts";
 import { allocatePaid, invoiceOrderIds, usesBatchBilling } from "@/lib/billing";
-import { isInquiryOnly } from "@/lib/inquiry-flow";
+import { isInquiryHandled, isInquiryOnly } from "@/lib/inquiry-flow";
 import { progressIndex, type ProgressIndex } from "@/lib/inquiry-progress";
 
 /**
@@ -254,7 +254,7 @@ export function inquiryCase(i: Inquiry, ix: CaseIndex, today: string): CaseRow {
   const only = isInquiryOnly(i);
   const p = lost ? undefined : ix.progress?.of(i);
   const moved = p ? `${p.order ? `受注 ${p.order.number}` : `見積 ${p.quote?.number ?? ""}`}${p.stage === "completed" ? " で施工完了" : " を登録済み"} (${p.via === "customer" ? "同じお客様" : "同じ案件"})` : "";
-  const detail = only ? "問い合わせのみ (対応不要)" : lost ? "失注・対応終了" : moved ? moved : next ? `見積日程決定・訪問前 (${md(next)})` : visits.length ? "訪問済・見積作成待ち" : customer ? "基本情報あり・見積日程未定" : "顧客情報未登録 (やり取りのみ)";
+  const detail = only ? "問い合わせのみ (対応不要)" : isInquiryHandled(i) ? "対応済み" : lost ? "失注・対応終了" : moved ? moved : next ? `見積日程決定・訪問前 (${md(next)})` : visits.length ? "訪問済・見積作成待ち" : customer ? "基本情報あり・見積日程未定" : "顧客情報未登録 (やり取りのみ)";
   return {
     key: `i:${i.id}`,
     kind: "inquiry",

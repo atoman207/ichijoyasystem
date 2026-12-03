@@ -61,8 +61,8 @@ const section = (t) => console.log(`\n■ ${t}`);
 async function act(user, fn) {
   globalThis.__testUser = user;
   try {
-    await fn();
-    return { msg: null, err: null };
+    const value = await fn();
+    return { msg: null, err: null, value };
   } catch (e) {
     if (e && typeof e.digest === "string" && e.digest.startsWith("NEXT_REDIRECT")) {
       const u = new URL(e.url, "http://test.local");
@@ -325,6 +325,52 @@ const Q = await imp("lib/db/queries.ts");
   await act(koshiStaff, () => IA.setInquiryOnly("inq_o1", form({})));
   await act(koshiStaff, () => IA.setInquiryStatus("inq_o1", "in_progress"));
   eq([get("inq_o1").status, get("inq_o1").inquiryOnly], ["in_progress", undefined], "状態を「対応中」に変えたら「問い合わせのみ」の印を外す");
+}
+
+/* ================================================================== */
+section("5b. 対応済み (問い合わせ一覧のボタン。お客様のご要望 2026-12-03「■10」)");
+{
+  eq([F.FLOW_STATE.handled.label, F.FLOW_TABS.includes("handled"), F.isUnhandledState("handled"), F.isUndatedState("handled")], ["対応済み", true, false, false], "対応状況「対応済み」(未対応・日程未定に含めない・一覧のタブ)");
+  await store.mutate((x) => {
+    x.inquiries.push(
+      { id: "inq_h1", number: "INQ-H-1", contactName: "テスト対応", channel: "phone", storeId: "koshi", category: "tatami", summary: "折返しの依頼", detail: "内容はそのまま", status: "in_progress", receivedAt: nowIso, createdBy: hq.id, assignedUserId: koshiStaff.id, updatedAt: nowIso, nextAction: "折返し", nextActionDue: "2026-01-01" },
+      { id: "inq_h2", number: "INQ-H-2", contactName: "テスト見積済", channel: "phone", storeId: "koshi", category: "tatami", summary: "見積済", detail: "", status: "quoted", receivedAt: nowIso, createdBy: hq.id, updatedAt: nowIso },
+    );
+  });
+  const get = (id) => db().inquiries.find((i) => i.id === id);
+  const state = (id) => F.inquiryFlow(get(id), F.flowIndex(db()), new Date()).state;
+  await act(hq, () => IA.requestInquiry("inq_h1", form({ storeId: "koshi", purpose: "contact", due: "today" })));
+  ok(F.isUnhandledState(state("inq_h1")) && F.canMarkHandled(get("inq_h1"), state("inq_h1")), "依頼中の問い合わせ: ボタンを出す");
+  const before = Q.storeKpis(db()).find((k) => k.storeId === "koshi").openInquiries;
+  const other = db().users.find((u) => u.active && u.role === "store_staff" && u.storeId !== "koshi") ?? koshiStaff;
+  let r = await act(other, () => IA.markInquiryHandled("inq_h1"));
+  let i = get("inq_h1");
+  eq([r.err, r.value?.ok, i.status, i.inquiryOnly?.done, i.inquiryOnly?.by, i.inquiryOnly?.prevStatus, i.nextAction, i.nextActionDue, i.detail], [null, true, "closed", true, other.id, "in_progress", undefined, undefined, "内容はそのまま"], `対応済みにする (どの店舗の社員でも): 状態は完了・誰・前の状態を残す・内容はそのまま ${r.value?.error ?? ""}`);
+  eq([state("inq_h1"), F.isInquiryOnly(get("inq_h1")), F.canMarkHandled(get("inq_h1"), "handled")], ["handled", false, false], "対応状況 = 対応済み (問い合わせのみ とは別)");
+  const th = db().threads.filter((t) => t.relatedId === "inq_h1");
+  ok(th.length > 0 && th.every((t) => t.taskStatus === "confirmed"), "開いたままの依頼 (連絡の依頼も) は完了にする");
+  ok(db().messages.filter((m) => th.some((t) => t.id === m.threadId) && m.event === "confirm").every((m) => (m.mentions ?? []).length === 0), "依頼した人にはメンションしない");
+  eq(Q.storeKpis(db()).find((k) => k.storeId === "koshi").openInquiries, before - 1, "ホームの「未対応・対応中の問い合わせ」から外れる");
+  const log = db().auditLogs.filter((l) => l.entity === "inquiry" && l.entityId === "inq_h1").at(-1);
+  ok(/対応済み/.test(log?.summary ?? "") && (log?.changes ?? []).some((c) => c.field === "status" && c.before === "in_progress" && c.after === "closed"), "変更履歴に残す");
+  r = await act(other, () => IA.markInquiryHandled("inq_h1"));
+  ok(r.value?.ok === false && /すでに/.test(r.value?.error ?? ""), `2 回は押せない (${r.value?.error})`);
+  r = await act(koshiStaff, () => IA.unmarkInquiryHandled("inq_h1"));
+  i = get("inq_h1");
+  eq([r.value?.ok, i.status, i.inquiryOnly, F.isUnhandledState(state("inq_h1"))], [true, "in_progress", undefined, true], "元に戻す: 前の状態 (対応中) に戻り、未対応に入る");
+  // 見積済みの問い合わせも片付けられ、元に戻すと見積済みに戻る
+  r = await act(koshiStaff, () => IA.markInquiryHandled("inq_h2"));
+  eq([r.value?.ok, state("inq_h2")], [true, "handled"], "見積提出済の問い合わせも対応済みにできる");
+  r = await act(koshiStaff, () => IA.unmarkInquiryHandled("inq_h2"));
+  eq([r.value?.ok, get("inq_h2").status, state("inq_h2")], [true, "quoted", "quoted"], "元に戻すと見積提出済に戻る");
+  // 対応済みのあとに見積へ進んだら、そちらを優先する
+  await act(koshiStaff, () => IA.markInquiryHandled("inq_h2"));
+  await store.mutate((x) => void (x.inquiries.find((q) => q.id === "inq_h2").status = "quoted"));
+  eq(state("inq_h2"), "quoted", "対応済みのあとに見積へ進んだら「見積提出済」");
+  // 失注・問い合わせのみには出さない
+  r = await act(koshiStaff, () => IA.markInquiryHandled("inq_o3"));
+  ok(r.value?.ok === false && get("inq_o3").status === "lost", "失注の問い合わせは変えない");
+  ok(!F.canMarkHandled(get("inq_o3"), "closed") && !F.canMarkHandled({ status: "in_progress" }, "ordered"), "失注・受注にはボタンを出さない");
 }
 
 /* ================================================================== */

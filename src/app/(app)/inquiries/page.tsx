@@ -17,11 +17,12 @@ import { inquiryMapMark } from "@/lib/maps/list-marks";
 import { mapIndex } from "@/lib/maps/resolve";
 import { MapMarkIcon } from "@/components/maps/MapMarkIcon";
 import { isPlaceholderCustomer } from "@/lib/customer-link";
-import { FLOW_STATE, FLOW_TABS, dueLabel, effectiveInquiryStatus, flowIndex, inquiryFlow, isUndatedState, type FlowState } from "@/lib/inquiry-flow";
+import { FLOW_STATE, FLOW_TABS, canMarkHandled, dueLabel, effectiveInquiryStatus, flowIndex, inquiryFlow, isUndatedState, type FlowState } from "@/lib/inquiry-flow";
 import { isUndatedOrder } from "@/lib/order-dates";
 import { Badge } from "@/components/ui";
-import { canDeleteInquiryDirect, canRequestInquiryDelete } from "@/lib/auth/permissions";
+import { canDeleteInquiryDirect, canEditCaseStore, canRequestInquiryDelete } from "@/lib/auth/permissions";
 import { deletedLabel, inquiryDeleteBlocker, inquiryOnlyEvents, isDeletedInquiry, isLiveInquiry, pendingInquiryDelete } from "@/lib/inquiry-delete";
+import { HandledButton } from "@/components/inquiries/HandledButton";
 import { DeleteInquiryButton } from "@/components/inquiries/DeleteInquiry";
 import { buildCaseMap } from "@/lib/case-group";
 
@@ -235,6 +236,14 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
                           <div className={`text-[11px] ${f.overdue ? "font-medium text-critical-ink" : "text-ink-3"}`}>
                             {f.who.join("・")}
                             {f.dueAt ? `${f.who.length ? " · " : ""}期限 ${dueLabel(f.dueAt, now)}` : ""}
+                          </div>
+                        )}
+                        {/* 対応したのに対応中として残っている問い合わせを、一覧で確認しながら片付ける (お客様のご要望 2026-12-03「■10」) */}
+                        {canEditCaseStore(user, i.storeId) && canMarkHandled(i, f.state) && <HandledButton inquiryId={i.id} number={i.number} handled={false} />}
+                        {f.state === "handled" && (
+                          <div className="text-[11px] leading-snug text-ink-3">
+                            {i.inquiryOnly ? `${userName(i.inquiryOnly.by)} · ${fmtDateTime(i.inquiryOnly.at)}` : ""}
+                            {canEditCaseStore(user, i.storeId) && <HandledButton inquiryId={i.id} number={i.number} handled />}
                           </div>
                         )}
                       </div>

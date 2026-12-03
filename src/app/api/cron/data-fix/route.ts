@@ -42,6 +42,7 @@ import { SCHEDULE_DEFAULT_ID, scheduleDefaultChanges, scheduleDefaultSettings, v
 import { CUSTOMER_CREATOR_LABEL, OPS_SETTINGS_ID, opsSettings, type OpsSettings } from "@/lib/ops-settings";
 import { applyCorporateMerge, corporateMergeCsv, planCorporateMerge, type CorporateMergeSpec } from "@/lib/corporate-merge";
 import { applyCutover, cutoverCsv, planCutover, type CutoverInput } from "@/lib/sales-cutover";
+import { applySlipTax, planSlipTax, slipTaxCsv } from "@/lib/slip-tax";
 import { applyFaxMobile, planFaxMobile, type FaxMobileHint } from "@/lib/fax-mobile";
 import { applyCashLink, planCashLink, type CashLinkInput } from "@/lib/cash-link";
 import { applyPersonMigrate, personMigrateCsv, type PersonMigrateSpec } from "@/lib/person-migrate";
@@ -108,6 +109,9 @@ export const maxDuration = 60;
  *     伝票の番号だけを残し、コンパスだけの売上を登録し、以前の CSV で項目がずれていた伝票の金額・施工場所・建物名・電話を直す。本文 (JSON) = { slips, previous (以前の CSV の
  *     同じ伝票), stores?: { 伝票№: 店舗 }, customers?: { 得意先コード: お客様の ID } } (scripts/ops/sales-cutover.mjs が 2 つの CSV から作る)。
  *     既定は確認だけ (件数)、csv=1 で全件の一覧、apply=1 で書き込み (1 回の mutate。記録ごとに変更履歴)。何度実行しても同じ
+ *   task = slip-tax: 移行した過去の売上の消費税の直し (お客様のご連絡 2026-12-03「■9」。税込の金額にさらに消費税を加えていた売上。src/lib/slip-tax.ts)。
+ *     本文 (JSON) = { slips } (最終の CSV の伝票。scripts/ops/slip-tax.mjs が分けて送る)。既定は確認だけ (件数と差額・年ごと)、csv=1 で一覧、apply=1 で書き込み
+ *     (limit = 1 回に書く件数。続きはもう一度。受注ごとに変更履歴)。何度実行しても同じ
  *   task = fax-mobile: コンパスの FAX 番号の欄に入っていた携帯電話番号を携帯電話として登録し直す (「■3」。src/lib/fax-mobile.ts)。誰の携帯か (続柄・名前) はコードに書かず、
  *     本文 (JSON) = { hints?: { 顧客コード: { relation?, name?, note? } } } で受け取る。既定は確認だけ、apply=1 で書き込み、お客様ごとに変更履歴
  *   task = cash-link: 手で記帳した現金の入金の行を、入金の記録につなぐ (「■1」。src/lib/cash-link.ts)。invoice = 請求書の番号・cash = 現金出納帳の行の番号。
@@ -151,6 +155,7 @@ export async function POST(req: Request) {
   if (task === "voucher-repair") return voucherRepairFix(url);
   if (task === "corporate-merge") return corporateMergeFix(url, req);
   if (task === "sales-cutover") return salesCutoverFix(url, req);
+  if (task === "slip-tax") return slipTaxFix(url, req);
   if (task === "fax-mobile") return faxMobileFix(url, req);
   if (task === "cash-link") return cashLinkFix(url);
   if (task === "customer-persons") return customerPersonsFix(url, req);
@@ -1058,7 +1063,7 @@ async function corporateMergeFix(url: URL, req: Request) {
   const db0 = await syncDb();
   const plan = planCorporateMerge(db0, spec);
   if (url.searchParams.get("csv") === "1") return new NextResponse(corporateMergeCsv(db0, plan), { headers: { "Content-Type": "text/csv; charset=utf-8" } });
-  const pairs = [...plan.pairs, ...plan.merges.flatMap((m) => m.pairs)];
+  const pairs = [...plan.pairs, ...plan.confirmed, ...plan.merges.flatMap((m) => m.pairs)];
   const summary = {
     relink: plan.relink.moves.length,
     pairs: pairs.length,
@@ -1075,6 +1080,28 @@ async function corporateMergeFix(url: URL, req: Request) {
   };
   if (url.searchParams.get("apply") !== "1" || plan.problems.length) return NextResponse.json({ ok: !plan.problems.length, applied: false, ...summary });
   const result = await mutate((db) => applyCorporateMerge(db, spec, { now: nowIso(), userId: SYSTEM_USER, newId, audit: (e) => addAudit(db, { userId: SYSTEM_USER, ...e }) }));
+  return NextResponse.json({ ok: true, applied: true, ...summary, result, at: nowIso() });
+}
+
+/** 移行した過去の売上の消費税の直し (お客様のご連絡 2026-12-03「■9」) */
+async function slipTaxFix(url: URL, req: Request) {
+  const body = (await req.json().catch(() => null)) as { slips?: unknown } | null;
+  const list = Array.isArray(body?.slips) && body.slips.length <= 20000 ? body.slips.map(normalizeSlip) : null;
+  if (!list || list.some((s) => !s)) return NextResponse.json({ error: "本文 (JSON) の slips を読み取れません" }, { status: 400 });
+  const slips = list as SalesSlip[];
+  const db0 = await syncDb();
+  const plan = planSlipTax(db0, slips);
+  if (url.searchParams.get("csv") === "1") return new NextResponse(slipTaxCsv(db0, plan), { headers: { "Content-Type": "text/csv; charset=utf-8" } });
+  const years: Record<string, { n: number; net: number }> = {};
+  for (const r of plan.rows) {
+    const y = (years[r.date.slice(0, 4)] ??= { n: 0, net: 0 });
+    y.n++;
+    y.net += r.after - r.before;
+  }
+  const summary = { slips: slips.length, rows: plan.rows.length, net: plan.rows.reduce((a, r) => a + r.after - r.before, 0), years, same: plan.same, undecided: plan.undecided, ledger: plan.ledger, missing: plan.missing, left: plan.left.slice(0, 200), leftCount: plan.left.length };
+  if (url.searchParams.get("apply") !== "1" || !plan.rows.length) return NextResponse.json({ ok: true, applied: false, ...summary });
+  const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 2000, 1), 5000);
+  const result = await mutate((db) => applySlipTax(db, slips, { now: nowIso(), limit, audit: (e) => addAudit(db, { userId: SYSTEM_USER, ...e }) }));
   return NextResponse.json({ ok: true, applied: true, ...summary, result, at: nowIso() });
 }
 

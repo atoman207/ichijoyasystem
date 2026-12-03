@@ -12,6 +12,8 @@ import { progressIndex, type ProgressIndex, type ProgressStage } from "@/lib/inq
  * - 未対応の自動の消し込み (お客様のご要望 2026-12-02 夜「■3」): 依頼が残っていても、見積・受注・施工完了まで進んでいれば
  *   「見積提出済」「受注」にする (つながっていない記録も同じ案件・同じお客様から判定。src/lib/inquiry-progress.ts。InquiryFlow.auto)
  * - 問い合わせのみ (「■4」): 履歴として残し、未対応に含めない (Inquiry.inquiryOnly。状態 inquiry_only)
+ * - 対応済み (お客様のご要望 2026-12-03「■10」): 対応が終わったのに対応中のまま残っている問い合わせを、一覧のボタンで片付ける
+ *   (同じ印 inquiryOnly の done = true。状態は完了・前の状態に戻せる。状態 handled)
  * import は型・定数・純粋関数だけ (画面・定期処理・テストで共通)
  */
 
@@ -93,7 +95,7 @@ export function storeMembers(db: Pick<Database, "users" | "stores">, storeId: St
 
 /* ---------------- 対応状況 ---------------- */
 
-export type FlowState = "request_waiting" | "adjusting" | "overdue" | "on_hold" | "scheduled" | "visited" | "quoted" | "ordered" | "inquiry_only" | "closed";
+export type FlowState = "request_waiting" | "adjusting" | "overdue" | "on_hold" | "scheduled" | "visited" | "quoted" | "ordered" | "handled" | "inquiry_only" | "closed";
 
 export const FLOW_STATE: Record<FlowState, { label: string; tone: "neutral" | "info" | "accent" | "warn" | "good" | "critical" }> = {
   request_waiting: { label: "担当者への依頼待ち", tone: "warn" },
@@ -104,12 +106,13 @@ export const FLOW_STATE: Record<FlowState, { label: string; tone: "neutral" | "i
   visited: { label: "訪問済み (見積の作成へ)", tone: "accent" },
   quoted: { label: "見積提出済", tone: "accent" },
   ordered: { label: "受注", tone: "good" },
+  handled: { label: "対応済み", tone: "neutral" },
   inquiry_only: { label: "問い合わせのみ", tone: "neutral" },
   closed: { label: "完了・失注", tone: "neutral" },
 };
 
 /** 一覧のタブの並び */
-export const FLOW_TABS: FlowState[] = ["request_waiting", "adjusting", "overdue", "on_hold", "scheduled", "visited", "quoted", "ordered", "inquiry_only", "closed"];
+export const FLOW_TABS: FlowState[] = ["request_waiting", "adjusting", "overdue", "on_hold", "scheduled", "visited", "quoted", "ordered", "handled", "inquiry_only", "closed"];
 
 /** 未対応 (担当者の対応が要る問い合わせ): 依頼待ち・日程調整中・期限超過。見積・受注・施工完了まで進んだもの・問い合わせのみ は入らない */
 export const UNHANDLED_STATES: readonly FlowState[] = ["request_waiting", "adjusting", "overdue"];
@@ -126,7 +129,20 @@ export const LEGACY_NO_ACTION_MARK = "[次の対応は不要として登録";
 
 /** 問い合わせのみ (履歴として残し、未対応に含めない) か */
 export function isInquiryOnly(inq: Pick<Inquiry, "inquiryOnly" | "status" | "detail">): boolean {
+  if (inq.inquiryOnly?.done) return false;
   return Boolean(inq.inquiryOnly) || (inq.status === "closed" && (inq.detail ?? "").includes(LEGACY_NO_ACTION_MARK));
+}
+
+/** 対応済み (一覧のボタンで片付けた問い合わせ)。あとで見積などに進んで状態が変わっていれば、そちらを優先する */
+export function isInquiryHandled(inq: Pick<Inquiry, "inquiryOnly" | "status">): boolean {
+  return inq.status === "closed" && Boolean(inq.inquiryOnly?.done);
+}
+
+/** 一覧の「対応済み」のボタンを出す問い合わせ (まだ終わっていないもの。受注・完了・失注・問い合わせのみ・削除済みには出さない) */
+export function canMarkHandled(inq: Pick<Inquiry, "inquiryOnly" | "status" | "deleted">, state: FlowState | undefined): boolean {
+  if (inq.deleted || !state) return false;
+  if (inq.status !== "new" && inq.status !== "in_progress" && inq.status !== "quoted") return false;
+  return state !== "ordered" && state !== "handled" && state !== "inquiry_only" && state !== "closed";
 }
 
 export interface InquiryFlow {
@@ -213,6 +229,8 @@ export function inquiryFlow(inq: Inquiry, ix: FlowIndex, now: Date): InquiryFlow
   // 見積・受注に進んだ案件
   const order = inq.quoteId ? ix.orderOfQuote.get(inq.quoteId) : undefined;
   if (order && order.status !== "cancelled") return make("ordered", ORDER_DONE.has(order.status) ? "施工完了 → 請求・入金を確かめる" : "施工の日程を決めて施工する", []);
+  // 対応済み (一覧のボタンで片付けた)
+  if (isInquiryHandled(inq)) return make("handled", "", []);
   // 問い合わせのみ (履歴として残し、未対応に含めない)
   if (isInquiryOnly(inq)) return make("inquiry_only", "", []);
   if (inq.status === "lost" || inq.status === "closed" || order?.status === "cancelled") return make("closed", "", []);

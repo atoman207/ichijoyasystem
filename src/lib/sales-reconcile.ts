@@ -69,6 +69,8 @@ export interface ReconcilePair {
   month: string;
   /** 照合の理由 (金額が同じ・お名前・日数) */
   reason: string;
+  /** 人が確かめた組: お客様は伝票の得意先にする (台帳の受注のお客様が別の得意先でも) */
+  toSlipCustomer?: boolean;
 }
 
 export interface ReconcileReport {
@@ -228,8 +230,9 @@ export function applyReconcile(db: Database, pairs: ReconcilePair[], opts: { now
     // お客様: 台帳の顧客なら、伝票の得意先の顧客 (得意先コード・電話・住所のある方) にする
     const slipCustomer = ss[0].customerId;
     for (const l of ls) {
-      if (l.customerId !== slipCustomer && LEDGER_CUSTOMER.test(l.customerId) && slipCustomer.startsWith("c_s")) {
-        (customerMoves.get(l.customerId) ?? customerMoves.set(l.customerId, new Set()).get(l.customerId)!).add(slipCustomer);
+      if (l.customerId !== slipCustomer && (p.toSlipCustomer || (LEDGER_CUSTOMER.test(l.customerId) && slipCustomer.startsWith("c_s")))) {
+        // 台帳の顧客 (得意先コードのない顧客) だけ、記録が残らなければまとめて消す。得意先どうしは受注だけを付け替える
+        if (LEDGER_CUSTOMER.test(l.customerId)) (customerMoves.get(l.customerId) ?? customerMoves.set(l.customerId, new Set()).get(l.customerId)!).add(slipCustomer);
         movedOrders.set(l.id, { from: l.customerId, to: slipCustomer });
         l.customerId = slipCustomer;
       }

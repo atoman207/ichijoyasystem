@@ -13,7 +13,7 @@ import { applyInquiryDelete, inquiryDeleteBlocker, pendingInquiryDelete, restore
 import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { candidateLabel, findDuplicateCustomers, needsConfirmation } from "@/lib/duplicates";
 import { linkInquiryLogs } from "@/lib/ai-intake";
-import { DUE_CHOICES, REQUEST_PURPOSE, dueAtFrom, dueLabel, isInquiryOnly, type DueChoice } from "@/lib/inquiry-flow";
+import { DUE_CHOICES, REQUEST_PURPOSE, canMarkHandled, dueAtFrom, dueLabel, flowIndex, inquiryFlow, isInquiryHandled, isInquiryOnly, type DueChoice } from "@/lib/inquiry-flow";
 import { closeScheduleRequests, createInquiryRequest } from "@/lib/inquiry-requests";
 import { addInquiryPhone, canLinkToCustomer, detachFromOtherCustomerCase, isPlaceholderCustomer, moveInquiryToCustomer, moveWholeCaseToCustomer, relinkBlocker, wholeCaseOf } from "@/lib/customer-link";
 import { adoptPlaceholderCase } from "@/lib/placeholder-customer";
@@ -667,6 +667,86 @@ export async function clearInquiryOnly(id: string, formData: FormData) {
   revalidatePath(`/inquiries/${id}`);
   revalidatePath("/inquiries");
   redirect(withMsg(back, "「問い合わせのみ」を外しました。下の「次にやること」から対応を続けてください。"));
+}
+
+class HandledError extends Error {}
+
+/**
+ * 問い合わせ一覧の「対応済み」(お客様のご要望 2026-12-03「■10」: 対応したのに対応中として残っている問い合わせを、一覧で確認しながら片付ける)。
+ * 状態は完了・印 inquiryOnly (done = true) に 誰・いつ・前の状態を残し、未対応・件数の知らせ・期限超過に含めない。
+ * 開いたままの依頼は完了にする (依頼した人へのメンションはしない)。見積・受注・予定はそのまま。「元に戻す」(unmarkInquiryHandled) で前の状態へ。
+ * 一覧の表示 (絞り込み・位置) を変えないよう、移動せずに結果を返す
+ */
+export async function markInquiryHandled(id: string): Promise<{ ok: boolean; error?: string; message?: string }> {
+  const user = await requireActionUser();
+  let label = "";
+  try {
+    await mutate((db) => {
+      const inq = db.inquiries.find((x) => x.id === id);
+      if (!inq || inq.deleted) throw new HandledError("問い合わせが見つかりません (削除された可能性があります)。画面を読み込み直してください。");
+      if (!canEditCaseStore(user, inq.storeId)) throw new HandledError("この問い合わせを変更する権限がありません。");
+      if (isInquiryHandled(inq)) throw new HandledError("すでに「対応済み」です。画面を読み込み直してください。");
+      if (!canMarkHandled(inq, inquiryFlow(inq, flowIndex(db), new Date()).state)) throw new HandledError(`状態が「${INQUIRY_STATUS[inq.status].label}」の問い合わせです。画面を読み込み直してください。`);
+      const now = nowIso();
+      const before = { status: inq.status, nextActionDue: inq.nextActionDue ?? null, scheduleHold: inq.scheduleHold ?? null };
+      inq.inquiryOnly = { at: now, by: user.id, prevStatus: inq.status, done: true };
+      inq.status = NO_ACTION_STATUS;
+      inq.nextAction = undefined;
+      inq.nextActionDue = undefined;
+      inq.scheduleHold = undefined;
+      inq.updatedAt = now;
+      label = inq.number;
+      addAudit(db, {
+        userId: user.id,
+        action: "status",
+        entity: "inquiry",
+        entityId: inq.id,
+        entityLabel: inq.number,
+        summary: "「対応済み」にしました (問い合わせ一覧)",
+        storeId: inq.storeId,
+        changes: [
+          { field: "status", before: before.status, after: inq.status },
+          { field: "inquiryOnly", before: null, after: inq.inquiryOnly },
+          ...(before.nextActionDue ? [{ field: "nextActionDue", before: before.nextActionDue, after: null }] : []),
+          ...(before.scheduleHold ? [{ field: "scheduleHold", before: before.scheduleHold, after: null }] : []),
+        ],
+      });
+      closeScheduleRequests(db, inq.id, user.id, "問い合わせを「対応済み」にしました", { all: true, quiet: true });
+    });
+  } catch (e) {
+    if (e instanceof HandledError) return { ok: false, error: e.message };
+    throw e;
+  }
+  revalidatePath("/inquiries");
+  revalidatePath(`/inquiries/${id}`);
+  return { ok: true, message: `${label} を「対応済み」にしました。` };
+}
+
+/** 「対応済み」を元に戻す (前の状態へ) */
+export async function unmarkInquiryHandled(id: string): Promise<{ ok: boolean; error?: string; message?: string }> {
+  const user = await requireActionUser();
+  let label = "";
+  try {
+    await mutate((db) => {
+      const inq = db.inquiries.find((x) => x.id === id);
+      if (!inq || inq.deleted) throw new HandledError("問い合わせが見つかりません (削除された可能性があります)。画面を読み込み直してください。");
+      if (!canEditCaseStore(user, inq.storeId)) throw new HandledError("この問い合わせを変更する権限がありません。");
+      if (!isInquiryHandled(inq)) throw new HandledError("「対応済み」ではありません。画面を読み込み直してください。");
+      const before = { status: inq.status, inquiryOnly: inq.inquiryOnly ?? null };
+      const prev = inq.inquiryOnly?.prevStatus;
+      inq.status = prev === "new" || prev === "in_progress" || prev === "quoted" ? prev : "in_progress";
+      inq.inquiryOnly = undefined;
+      inq.updatedAt = nowIso();
+      label = inq.number;
+      addAudit(db, { userId: user.id, action: "status", entity: "inquiry", entityId: inq.id, entityLabel: inq.number, summary: "「対応済み」を元に戻しました (対応を再開)", storeId: inq.storeId, changes: [{ field: "status", before: before.status, after: inq.status }, { field: "inquiryOnly", before: before.inquiryOnly, after: null }] });
+    });
+  } catch (e) {
+    if (e instanceof HandledError) return { ok: false, error: e.message };
+    throw e;
+  }
+  revalidatePath("/inquiries");
+  revalidatePath(`/inquiries/${id}`);
+  return { ok: true, message: `${label} を元の状態に戻しました。` };
 }
 
 /** 日程未定を外す (日程の打ち合わせを再開する) */

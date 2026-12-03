@@ -281,6 +281,62 @@ section("6. 開発担当用の手直し (/api/cron/data-fix) と画面の取込"
   ok(store.getDb().auditLogs.some((a) => a.entity === "cash" && a.entityId === "k1") && store.getDb().auditLogs.some((a) => a.entityId === "o_s801"), "変更履歴");
 }
 
+/* ================================================================== */
+section("7. 過去の売上の消費税の直し (slip-tax.ts。お客様のご連絡 2026-12-03「■9」)");
+{
+  const X = await imp("lib/slip-tax.ts");
+  const store = await imp("lib/db/store.ts");
+  const route = await imp("app/api/cron/data-fix/route.ts");
+  const call = async (qs, body) => {
+    const r = await route.POST(new Request(`http://test.local/api/cron/data-fix?task=${qs}`, { method: "POST", headers: { authorization: "Bearer test-cron-secret", "content-type": "application/json" }, body: JSON.stringify(body) }));
+    return { status: r.status, text: await r.text() };
+  };
+  const at = (no, date, amount, tax) => one(base(no, { 売上日: date.replaceAll("-", "/"), 引上日: "", 得意先コード: 1, 得意先名: "架空　税", 数量: 1, 単価: amount, 金額: amount, 消費税: tax }));
+  // 税込の金額に 5% を加えて登録していた / 税抜なのに税込で登録していた / 正しい / 決まらない / 台帳とまとめた / 人が直した / 請求書がある
+  const over = at(9001, "2010-05-10", 10500, 500);
+  const under = at(9002, "2022-05-10", 10000, 1000);
+  const good = at(9003, "2022-05-11", 11000, 1000);
+  const unknown = at(9004, "2010-05-12", 10000, undefined);
+  const onLedger = at(9005, "2010-05-13", 10500, 500);
+  const edited = at(9006, "2010-05-14", 10500, 500);
+  const billed = at(9007, "2010-05-15", 10500, 500);
+  const slips = [over, under, good, unknown, onLedger, edited, billed, at(9999, "2010-05-16", 1050, 50)];
+  const ord = (no, s, inclusive, extra = {}) => imported(no, s, "c_s10", inclusive, { total: Math.round(L.slipGross(s) * (inclusive ? 1 : 1 + L.taxRate(s.date))), ...extra });
+  const before = (o) => structuredClone(o);
+  await store.mutate((d) => {
+    d.orders.push(
+      ord(9001, over, false),
+      ord(9002, under, true),
+      ord(9003, good, true),
+      ord(9004, unknown, false),
+      { ...ord(9005, onLedger, false), id: "o_ledger9005", number: "O-9005" },
+      ord(9006, edited, false, { total: 12345 }),
+      ord(9007, billed, false),
+    );
+    d.invoices.push({ id: "inv_tax", number: "INV-TAX", orderId: "o_s9007", customerId: "c_s10", storeId: "tamana", status: "issued", total: 11025, paidAmount: 0, issueDate: "2030-12-01", dueDate: "2030-12-31", items: [], createdAt: T, updatedAt: T });
+  });
+  const o = (no) => store.getDb().orders.find((x) => x.id === `o_s${no}`);
+  const was = Object.fromEntries([9003, 9004, 9006, 9007].map((n) => [n, before(o(n))]));
+  eq((await call("slip-tax", { slips: "x" })).status, 400, "本文が読めなければ断る");
+  let j = JSON.parse((await call("slip-tax", { slips })).text);
+  eq([j.applied, j.rows, j.net, j.same, j.undecided, j.ledger, j.missing, j.leftCount], [false, 2, 10500 - 11025 + 1000, 1, 1, 1, 1, 2], "確認だけ: 直す 2 件・そのままの理由ごとの件数");
+  eq([o(9001).total, j.years["2010"], j.years["2022"]], [11025, { n: 1, net: -525 }, { n: 1, net: 1000 }], "確認だけでは書き込まない・年ごとの差額");
+  const csv = (await call("slip-tax&csv=1", { slips })).text;
+  ok(csv.includes("9001") && csv.includes("11025") && csv.includes("10500") && !csv.includes("9003"), "一覧の CSV (修正前・修正後)");
+  j = JSON.parse((await call("slip-tax&apply=1&limit=1", { slips })).text);
+  eq([j.applied, j.result.orders, j.result.rest], [true, 1, 1], "limit の件数ずつ書き込む (続きはもう一度)");
+  j = JSON.parse((await call("slip-tax&apply=1", { slips })).text);
+  eq([j.result.orders, j.result.rest, o(9001).total, o(9001).amounts.tatami, o(9002).total, o(9002).amounts.tatami], [1, 0, 10500, 10500, 11000, 11000], "税込の伝票に加えていた消費税を外す・税抜の伝票に消費税を加える");
+  ok(o(9001).progressNotes[0].body.includes("明細 (税込)") && o(9002).progressNotes[0].body.includes("明細 (税抜)") && o(9001).progressNotes[0].id === `pn_s9001_${over.fingerprint}`, "経過メモの書き方をそろえる (伝票の番号・控えはそのまま)");
+  for (const n of [9003, 9004, 9006, 9007]) eq(o(n), was[n], `変えない: ${n}`);
+  eq(store.getDb().orders.find((x) => x.id === "o_ledger9005").total, 11025, "売上台帳とまとめた売上は台帳の金額のまま");
+  const log = store.getDb().auditLogs.filter((a) => a.entityId === "o_s9001").at(-1);
+  eq(log.changes, [{ field: "total", before: 11025, after: 10500 }], "受注ごとの変更履歴 (変更前・変更後)");
+  j = JSON.parse((await call("slip-tax&apply=1", { slips })).text);
+  eq([j.applied, j.rows], [false, 0], "2 回目は何も書かない");
+  eq(X.planSlipTax(store.getDb(), [under]).same, 1, "直したあとは「正しい」");
+}
+
 console.log(`\n${pass} passed, ${fails.length} failed`);
 if (fails.length) {
   console.log("FAILED:\n - " + fails.join("\n - "));

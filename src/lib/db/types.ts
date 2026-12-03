@@ -325,6 +325,8 @@ export interface InquiryOnly {
   note?: string;
   /** 問い合わせのみにする前の状態 (登録のときに選んだときは空) */
   prevStatus?: InquiryStatus;
+  /** 対応済み (問い合わせ一覧の「対応済み」のボタン。お客様のご要望 2026-12-03「■10」)。問い合わせのみ ではなく、対応が終わった印 */
+  done?: boolean;
 }
 
 export interface InquiryScheduleHold {

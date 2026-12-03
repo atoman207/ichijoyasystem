@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { CaseViewBanner, ReadOnlyArea } from "@/components/features/CaseAccess";
 import { deletedLabel, inquiryDeleteBlocker, inquiryOnlyEvents, isDeletedInquiry, pendingInquiryDelete } from "@/lib/inquiry-delete";
 import { DeleteInquiryButton } from "@/components/inquiries/DeleteInquiry";
+import { HandledButton } from "@/components/inquiries/HandledButton";
 import { inquiryAccessInfo, deniedHref } from "@/lib/case-access";
 import { logRecordView } from "@/lib/record-views";
 import Link from "@/components/ui/Link";
@@ -25,7 +26,7 @@ import { CaseFlowBar } from "@/components/features/CaseFlowBar";
 import { CasePlaces } from "@/components/maps/CasePlaces";
 import { casePlacesView } from "@/lib/maps/place-view";
 import { InquiryActions, type ActionTab } from "@/components/inquiries/InquiryActions";
-import { REQUEST_PURPOSE, dueLabel, isInquiryOnly, isInquiryRequest, isOpenRequest, jstHour, requestTargetLabel, flowIndex } from "@/lib/inquiry-flow";
+import { REQUEST_PURPOSE, dueLabel, isInquiryHandled, isInquiryOnly, isInquiryRequest, isOpenRequest, jstHour, requestTargetLabel, flowIndex } from "@/lib/inquiry-flow";
 import { formStores, formUsers } from "@/components/schedule/form-data";
 import type { ScheduleKind } from "@/lib/db/types";
 import { findDuplicateCustomers, needsConfirmation } from "@/lib/duplicates";
@@ -142,6 +143,8 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
   const tabParam = tab === "request" || tab === "schedule" || tab === "hold" || tab === "only" ? (tab as ActionTab) : undefined;
   // 問い合わせのみ (履歴として残し、未対応に含めない。お客様のご要望 2026-12-02 夜「■4」)
   const only = !deleted && isInquiryOnly(inq);
+  // 対応済み (一覧のボタンで片付けた問い合わせ。お客様のご要望 2026-12-03「■10」)
+  const handled = !deleted && isInquiryHandled(inq);
   // 自動の消し込み: つながっていない見積・受注 (同じ案件・同じお客様) で進んだ問い合わせ (「■3」。src/lib/inquiry-progress.ts)
   const auto = deleted ? undefined : flow.inquiryFlow?.auto;
   const defaultTab: ActionTab = tabParam ?? (state === "request_waiting" || (state === "overdue" && !flow.inquiryFlow?.request && !inq.scheduleHold) ? "request" : "schedule");
@@ -193,6 +196,15 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
       <CaseFlowBar flow={flow} />
       {/* 先方の担当者 (法人・施設。お客様のご要望 2026-12-03) */}
       {!deleted && <div className="mb-4 empty:hidden"><CasePersonCard db={db} recordId={inq.id} canEdit={!viewOnly && canEditCaseStore(user, inq.storeId)} returnTo={`/inquiries/${inq.id}#case-person`} /></div>}
+      {handled && (
+        <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-subtle px-4 py-3 text-sm text-ink" data-testid="inquiry-handled-banner">
+          <Badge tone="neutral">対応済み</Badge>
+          <span className="text-xs text-ink-2">
+            対応が終わった問い合わせです。未対応には含めていません{inq.inquiryOnly ? ` (${userName(inq.inquiryOnly.by)} · ${fmtDateTime(inq.inquiryOnly.at)})` : ""}。
+          </span>
+          {canAct && <span className="ml-auto"><HandledButton inquiryId={inq.id} number={inq.number} handled /></span>}
+        </div>
+      )}
       {only && (
         <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-subtle px-4 py-3 text-sm text-ink" data-testid="inquiry-only-banner">
           <Badge tone="neutral">問い合わせのみ</Badge>

@@ -456,7 +456,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
                       <div className="mt-0.5 text-ink-3">
                         {fmtDate(i.receivedAt)} · {CHANNEL_LABEL[i.channel]}{i.media ? ` · ${mediaLabel(i.media)}` : ""}{i.assignedUserId ? ` · 担当 ${userName(i.assignedUserId)}` : ""}
                       </div>
-                      {f && ((i.status !== "won" && i.status !== "lost" && i.status !== "closed") || f.state === "inquiry_only") && <div className="mt-0.5 text-ink-2">対応状況: {f.label}{f.auto ? ` (${f.auto.kind === "order" ? "受注" : "見積"} ${f.auto.number} で自動で判定)` : ""}</div>}
+                      {f && ((i.status !== "won" && i.status !== "lost" && i.status !== "closed") || f.state === "inquiry_only" || f.state === "handled") && <div className="mt-0.5 text-ink-2">対応状況: {f.label}{f.auto ? ` (${f.auto.kind === "order" ? "受注" : "見積"} ${f.auto.number} で自動で判定)` : ""}</div>}
                       {i.detail && <p className="mt-1 line-clamp-6 whitespace-pre-wrap text-ink-2">{i.detail}</p>}
                       {(() => {
                         const edit = inquiryContentEdit(db, user, i);

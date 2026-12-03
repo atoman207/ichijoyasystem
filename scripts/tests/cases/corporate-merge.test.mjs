@@ -248,6 +248,67 @@ const run = () => store.mutate((x) => CM.applyCorporateMerge(x, spec, { now, use
   ok(o("o_l7") && db().orders.some((x) => x.id === "o_s80007"), "会社の別の現場はそれぞれ残る");
 }
 
+section("4b. 人が確かめた同じ売上の組 (個人・得意先どうし。お客様のご連絡 2026-12-03「■4・■6」)");
+{
+  await store.mutate((x) => {
+    x.customers.push(
+      cust("c_bbbbbbbbbb01", "C-90021", "塚木", { address: "菊池郡架空町", area: "架空町", notes: "売上台帳から取込 (テスト.xlsx)" }),
+      cust("c_s90021", "T-90021", "塚脇 稔", { address: "菊池郡架空町5-16" }),
+      cust("c_s90022", "T-90022", "現場 次郎", { address: "熊本市見本4-38" }),
+      cust("c_s90023", "T-90023", "(株)例示ケア", { type: "corporate", address: "熊本市架空7-3" }),
+      // 予定表の仮のお客様から正式な登録にした得意先 (ID が得意先の形ではない)
+      cust("c_bbbbbbbbbb02", "C-90022", "高田", { address: "架空市", area: "架空" }),
+      cust("cust_promoted", "C-90023", "髙田 幹雄", { address: "架空市3904" }),
+      cust("c_s90031", "T-90031", "例示の宿", { type: "corporate", phone: "0967-00-0811", address: "架空市黒川1230", notes: "【販売管理ソフト】得意先コード: 90031" }),
+      cust("c_s90032", "T-90032", "みほんホテル架空リゾート", { type: "corporate", phone: "0967-00-0811", address: "架空市黒川1230" }),
+      cust("c_s90033", "T-90033", "例示の宿 東京店", { type: "corporate", phone: "03-0000-7175", address: "東京都架空区瀬田4丁目29-11", notes: "【販売管理ソフト】得意先コード: 90033" }),
+    );
+    x.orders.push(
+      ledger("o_p1", "O-2030-0101", "c_bbbbbbbbbb01", "2030-11-10", 213400, "架空町"),
+      slip("80101", "c_s90021", "2030-11-10", 213400, "菊池郡架空町5-16", "u_cm"),
+      ledger("o_p2", "O-2030-0102", "c_s90022", "2030-11-02", 345400, "架空"),
+      slip("80102", "c_s90023", "2030-11-02", 345400, "熊本市架空7-3", "u_cm"),
+      ledger("o_p3", "O-2030-0103", "c_bbbbbbbbbb02", "2030-11-04", 20900, "架空市"),
+      slip("80103", "cust_promoted", "2030-11-04", 20900, "架空市3904"),
+      // 同じ得意先の別の受注は動かさない
+      ledger("o_p4", "O-2030-0104", "c_s90022", "2029-05-01", 8800, "架空"),
+    );
+  });
+  const spec2 = {
+    merges: [{ from: "T-90031", to: "T-90032", reason: "名称変更 (お客様の確認)", oldName: "例示の宿" }, { from: "T-90033", to: "T-90032", reason: "同じ会社 (お客様の確認)" }],
+    pairs: [
+      { ledger: ["O-2030-0101"], slips: ["S-80101"], reason: "お客様の確認" },
+      { ledger: ["O-2030-0102"], slips: ["S-80102"], reason: "お客様の確認" },
+      { ledger: ["O-2030-0103"], slips: ["S-80103"], reason: "お客様の確認" },
+    ],
+  };
+  const apply = (sp) => store.mutate((x) => CM.applyCorporateMerge(x, sp, { now, userId: "u_cm", newId: (p) => `${p}_t${Math.random().toString(36).slice(2, 8)}`, audit: (e) => store.addAudit(x, { userId: "u_cm", ...e }) }));
+  const p = CM.planCorporateMerge(db(), spec2);
+  eq([p.problems, p.confirmed.length, p.pairs.length], [[], 3, 0], "確かめた 3 組だけ (ほかの組を巻き込まない)");
+  ok(CM.corporateMergeCsv(db(), p).includes("O-2030-0102"), "一覧の CSV に出る");
+  const bad = CM.planCorporateMerge(db(), { pairs: [{ ledger: ["O-2030-0101"], slips: ["S-80102"], reason: "x" }, { ledger: ["O-2030-0999"], slips: ["S-80103"], reason: "x" }, { ledger: ["O-2030-0103"], slips: ["O-2030-0104"], reason: "x" }] });
+  eq(bad.problems.length, 3, "金額の合わない組・見つからない受注・伝票の受注でないものは断る");
+  const n0 = db().orders.length;
+  const sum0 = db().orders.filter((x) => !x.id.startsWith("o_s")).reduce((a, x) => a + x.total, 0);
+  const r = await apply(spec2);
+  const o = (id) => db().orders.find((x) => x.id === id);
+  const c = (code) => db().customers.find((x) => x.code === code);
+  eq([r.duplicateOrders, r.duplicateAmount, db().orders.length, db().orders.filter((x) => !x.id.startsWith("o_s")).reduce((a, x) => a + x.total, 0)], [3, 213400 + 345400 + 20900, n0 - 3, sum0], "伝票の受注 3 件だけが消える (台帳の金額・売上日はそのまま)");
+  eq([o("o_p1").customerId, o("o_p2").customerId, o("o_p3").customerId, o("o_p4").customerId], ["c_s90021", "c_s90023", "cust_promoted", "c_s90022"], "お客様は伝票の得意先へ (ほかの受注は動かさない)");
+  ok(!c("C-90021") && !c("C-90022") && c("T-90022"), "台帳の顧客はまとめて消し、得意先の顧客は残す");
+  ok(!/塚木|高田/.test(o("o_p1").siteAddress + o("o_p3").siteAddress), `個人のお名前を施工場所に入れない (${o("o_p1").siteAddress} / ${o("o_p2").siteAddress} / ${o("o_p3").siteAddress})`);
+  ok(o("o_p1").workerIds.includes("u_cm") && o("o_p1").progressNotes.some((x) => x.id.startsWith("pn_s80101")), "伝票の施工担当・明細を引き継ぐ");
+  ok(o("o_p2").progressNotes.some((x) => x.kind === "change" && /T-90022 現場 次郎/.test(x.body) && /T-90023/.test(x.body)), "台帳に書かれていたお客様を経過メモに残す");
+  ok(!o("o_p1").progressNotes.some((x) => x.kind === "change"), "台帳の顧客をまとめたときは経過メモを足さない (旧コードのタグに残る)");
+  const log = db().auditLogs.filter((l) => l.entity === "order" && l.entityId === "o_p1").at(-1);
+  ok(/^お客様の重複の統合/.test(log.summary), `個人の組は「お客様の重複の統合」 (${log.summary})`);
+  ok(c("T-90032").tags.includes("旧名:例示の宿") && c("T-90032").tags.includes("旧コード:T-90031"), "以前の名前・旧コードで検索できる");
+  ok(/東京都架空区瀬田4丁目29-11/.test(c("T-90032").notes) && !/黒川1230/.test(c("T-90032").notes), "統合先と違う住所だけをメモに残す");
+  ok((c("T-90032").contacts ?? []).some((x) => x.phone === "03-0000-7175"), "統合先にない電話番号を残す");
+  const r2 = await apply(spec2);
+  eq([r2.duplicateOrders, r2.movedOrders, r2.mergedCustomers], [0, 0, 0], "もう一度実行しても何も変わらない");
+}
+
 section("5. 事業名を請求書などに明記する");
 {
   const B = await imp("lib/customer-brands.ts");

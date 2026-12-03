@@ -27,7 +27,12 @@ export interface CorporateMergeSpec {
   /** 伝票№ → 得意先コードと施工場所 (販売管理ソフトの売上明細) */
   slips?: { no: string; code: string; site?: string }[];
   /** 統合 (顧客コード)。reason = 根拠。site = 移す受注の現場の名前 (なければ顧客の名前から)。pairs = 同じ売上の組 (受注番号) */
-  merges?: { from: string; to: string; reason: string; site?: string; pairs?: { ledger: string[]; slips: string[] }[] }[];
+  merges?: { from: string; to: string; reason: string; site?: string; /** 以前の名前で探せるように、統合先のタグに残す */ oldName?: string; pairs?: { ledger: string[]; slips: string[] }[] }[];
+  /**
+   * 人 (お客様) が確かめた、同じ売上の組 (受注番号)。個人のお客様・得意先どうしの組も (お客様のご連絡 2026-12-03「■4・■6」)。
+   * 金額・売上日・店舗は台帳の受注のまま、お客様は伝票の得意先 (コンパスの請求先) にする
+   */
+  pairs?: { ledger: string[]; slips: string[]; reason: string }[];
   /** 登録項目の修正 (顧客コード) */
   fields?: { code: string; set: Partial<Pick<Customer, "name" | "address" | "area" | "type" | "postalCode">>; reason: string }[];
   /** 事業名 (屋号) */
@@ -41,12 +46,15 @@ export interface MergeRow {
   toId: string;
   reason: string;
   site?: string;
+  oldName?: string;
   pairs: ReconcilePair[];
 }
 
 export interface CorporateMergePlan {
   relink: RelinkPlan;
   pairs: ReconcilePair[];
+  /** 人が確かめた同じ売上の組 (spec.pairs) */
+  confirmed: ReconcilePair[];
   merges: MergeRow[];
   sites: { orderId: string; before: string; after: string }[];
   types: string[];
@@ -65,6 +73,7 @@ const areaOnly = (t: string | undefined, areas: Set<string>) => {
 };
 
 const uniq = <T,>(xs: T[]) => [...new Set(xs)];
+const squash = (s: string | undefined) => (s ?? "").normalize("NFKC").replace(/[\s　]+/g, "");
 const taxOk = (a: number, b: number) => {
   const gap = (x: number, y: number) => Math.abs(x - y) / Math.max(1, Math.abs(x), Math.abs(y));
   return gap(a, b) <= 0.002 || gap(a * 1.1, b) <= 0.002 || gap(a, b * 1.1) <= 0.002;
@@ -161,7 +170,32 @@ export function planCorporateMerge(db: Database, spec: CorporateMergeSpec): Corp
         pairs.push({ ledgerIds: L.map((o) => o.id), slipOrderIds: S.map((o) => o.id), ledgerTotal: lt, slipTotal: st, month: (L[0].salesDate ?? "").slice(0, 7), reason: m.reason });
       }
     }
-    merges.push({ fromId: from.id, toId: to.id, reason: m.reason, site: m.site, pairs });
+    merges.push({ fromId: from.id, toId: to.id, reason: m.reason, site: m.site, oldName: m.oldName, pairs });
+  }
+
+  // 人が確かめた同じ売上の組 (個人・得意先どうしも)
+  const confirmed: ReconcilePair[] = [];
+  for (const p of spec.pairs ?? []) {
+    const label = `${p.ledger.join("+")} と ${p.slips.join("+")}`;
+    const L = p.ledger.map((n) => orderByNo.get(n)).filter((o): o is Order => Boolean(o));
+    const S = p.slips.map((n) => orderByNo.get(n)).filter((o): o is Order => Boolean(o));
+    // まとめ済み (伝票の受注はなく、伝票の番号が台帳の受注に残っている)
+    if (!S.length && L.length === p.ledger.length && p.slips.every((n) => L.some((o) => slipNosOf(o).includes(n.replace(/^S-/, ""))))) continue;
+    if (L.length !== p.ledger.length || S.length !== p.slips.length) problems.push(`${label}: 受注が見つかりません`);
+    else if (!L.every(isLedgerOnly) || !S.every(isSlipOrder)) problems.push(`${label}: 台帳の受注・伝票の受注ではありません`);
+    else if (uniq(L.map((o) => o.customerId)).length > 1 || uniq(S.map((o) => o.customerId)).length > 1) problems.push(`${label}: お客様が 1 人に決まりません`);
+    else if ([...L, ...S].some((o) => explicit.has(o.id))) problems.push(`${label}: ほかの組と重なっています`);
+    else {
+      const lt = L.reduce((a, o) => a + o.total, 0);
+      const st = S.reduce((a, o) => a + o.total, 0);
+      const days = Math.abs(Date.parse(L[0].salesDate ?? "") - Date.parse(S[0].salesDate ?? "")) / 86400000;
+      if (!taxOk(lt, st)) problems.push(`${label}: 金額が合いません (${lt} と ${st})`);
+      else if (!(days <= 31)) problems.push(`${label}: 日付が離れています`);
+      else {
+        for (const o of [...L, ...S]) explicit.add(o.id);
+        confirmed.push({ ledgerIds: L.map((o) => o.id), slipOrderIds: S.map((o) => o.id), ledgerTotal: lt, slipTotal: st, month: (L[0].salesDate ?? "").slice(0, 7), reason: p.reason, toSlipCustomer: true });
+      }
+    }
   }
 
   // 2. 同じ売上の組 (会社に関わるものだけ)。台帳の受注のお客様が伝票の得意先と別の得意先 (コードのある顧客) の組はまとめない
@@ -183,7 +217,7 @@ export function planCorporateMerge(db: Database, spec: CorporateMergeSpec): Corp
   // 4. 施工場所 (会社の受注。地区だけのもの)
   const siteOf = new Map((spec.slips ?? []).map((s) => [s.no, (s.site ?? "").trim()]));
   const sites: CorporateMergePlan["sites"] = [];
-  const paired = new Set([...pairs, ...merges.flatMap((m) => m.pairs)].flatMap((p) => [...p.ledgerIds, ...p.slipOrderIds]));
+  const paired = new Set([...pairs, ...confirmed, ...merges.flatMap((m) => m.pairs)].flatMap((p) => [...p.ledgerIds, ...p.slipOrderIds]));
   for (const o of db.orders) {
     if (o.source !== "import" || o.id.startsWith("o_s") || paired.has(o.id) || skip.has(o.number)) continue;
     const c = byId.get(customerOf(o));
@@ -221,7 +255,7 @@ export function planCorporateMerge(db: Database, spec: CorporateMergeSpec): Corp
     if (!c || !tag) problems.push(`${b.code}: 事業名を登録できません`);
     else if (!c.tags.includes(tag)) brands.push({ id: c.id, tag });
   }
-  return { relink, pairs, merges, sites, types, fields, brands, problems, left };
+  return { relink, pairs, confirmed, merges, sites, types, fields, brands, problems, left };
 }
 
 export interface CorporateMergeResult {
@@ -266,7 +300,7 @@ export function applyCorporateMerge(db: Database, spec: CorporateMergeSpec, opts
     });
   }
   // 2・3. 同じ売上の組を 1 件に
-  const all = [...plan.pairs, ...plan.merges.flatMap((m) => m.pairs)];
+  const all = [...plan.pairs, ...plan.confirmed, ...plan.merges.flatMap((m) => m.pairs)];
   const rec = applyReconcile(db, all, { now: opts.now });
   for (const r of rec.removedOrders) removedInto.set(r.id, r.into);
   for (const m of rec.mergedCustomers) mergedInto.set(m.id, m.into);
@@ -286,7 +320,11 @@ export function applyCorporateMerge(db: Database, spec: CorporateMergeSpec, opts
   for (const [id, to] of map) {
     const from = customers.get(id)!;
     const importNote = /^売上台帳から取込[^\n]*$/.test((from.notes ?? "").trim());
-    const carried = carryCustomerInfo({ ...from, notes: importNote ? "" : from.notes, tags: [...from.tags.filter((t) => t !== "法人・業者" || to.type === "corporate"), ...(from.code ? [`旧コード:${from.code}`] : [])] }, to, opts.newId);
+    // 統合先と違う住所 (支店・部署・旧住所) はメモに残す
+    const address = !importNote && /\d/.test(from.address ?? "") && squash(from.address) !== squash(to.address) ? `住所: ${from.address.trim()}` : "";
+    const notes = importNote ? "" : [(from.notes ?? "").trim(), address].filter(Boolean).join(" / ");
+    const oldName = plan.merges.find((m) => m.fromId === id)?.oldName?.trim();
+    const carried = carryCustomerInfo({ ...from, notes, tags: [...from.tags.filter((t) => t !== "法人・業者" || to.type === "corporate"), ...(oldName ? [`旧名:${oldName}`] : []), ...(from.code ? [`旧コード:${from.code}`] : [])] }, to, opts.newId);
     remapPersons(db, to.id, carried.persons);
     if (!to.kana && from.kana && companyKey(from.name) === companyKey(to.name)) to.kana = from.kana;
     to.area ||= from.area;
@@ -310,7 +348,17 @@ export function applyCorporateMerge(db: Database, spec: CorporateMergeSpec, opts
     const from = old && oldCustomers.get(old.customerId);
     const to = main && live.get(main.customerId);
     if (!main || !old || !from || !to || from.id === to.id || (main.siteAddress ?? "") !== old.site) continue;
+    if (p.toSlipCustomer && !isCompany(to)) continue; // 個人のお名前は現場の名前ではない
     main.siteAddress = siteText(cleanLabel(plan.merges.find((m) => m.fromId === from.id)?.site ?? siteLabelOf(from, to)), old.site, to);
+  }
+
+  // 得意先どうしの組: 台帳に書かれていたお客様 (元請け・現場のお名前) を経過メモに残す
+  for (const p of plan.confirmed) {
+    const main = db.orders.find((o) => p.ledgerIds.includes(o.id));
+    const from = main && oldCustomers.get(before.get(main.id)?.customerId ?? "");
+    const to = main && live.get(main.customerId);
+    if (!main || !from || !to || from.id === to.id || LEDGER_CUSTOMER.test(from.id)) continue;
+    main.progressNotes.push({ id: opts.newId("pn"), at: opts.now, userId: opts.userId, kind: "change", body: `同じ売上の 2 件を 1 件にまとめ、お客様を 売上台帳の ${from.code} ${from.name} から コンパスの得意先 ${to.code} ${to.name} にしました` });
   }
 
   // 4. 施工場所
@@ -353,6 +401,7 @@ export function applyCorporateMerge(db: Database, spec: CorporateMergeSpec, opts
   }
 
   // 変更履歴: 受注 (付け替え・施工場所)・まとめて消した伝票の受注・統合した顧客
+  const kindOf = (c: Customer | undefined) => (c && !isCompany(c) ? "お客様" : "法人");
   let movedOrders = 0;
   for (const o of db.orders) {
     const old = before.get(o.id);
@@ -369,7 +418,7 @@ export function applyCorporateMerge(db: Database, spec: CorporateMergeSpec, opts
       entity: "order",
       entityId: o.id,
       entityLabel: o.number,
-      summary: old.customerId !== o.customerId ? `法人の重複の統合: お客様を ${from?.code ?? ""} ${from?.name ?? ""} から ${to?.code ?? ""} ${to?.name ?? ""} に付け替え` : "施工場所に伝票の現場の名前・住所を入れました",
+      summary: old.customerId !== o.customerId ? `${kindOf(to)}の重複の統合: お客様を ${from?.code ?? ""} ${from?.name ?? ""} から ${to?.code ?? ""} ${to?.name ?? ""} に付け替え` : "施工場所に伝票の現場の名前・住所を入れました",
       storeId: o.storeId,
       changes,
     });
@@ -407,7 +456,7 @@ export function applyCorporateMerge(db: Database, spec: CorporateMergeSpec, opts
       entity: "customer",
       entityId: id,
       entityLabel: `${old.code} ${old.name}`,
-      summary: `法人の重複の統合: すべての記録を ${to?.code ?? ""} ${to?.name ?? ""} に移して削除${row ? ` (${row.reason})` : " (同じ売上が両方の顧客にあるため)"}`,
+      summary: `${kindOf(to)}の重複の統合: すべての記録を ${to?.code ?? ""} ${to?.name ?? ""} に移して削除${row ? ` (${row.reason})` : " (同じ売上が両方の顧客にあるため)"}`,
       storeId: old.storeId,
       changes: [{ field: "mergeInto", before: null, after: toId }, { field: "deletedRecord", before: customerSnapshot(old), after: null }],
     });
@@ -420,7 +469,7 @@ export function applyCorporateMerge(db: Database, spec: CorporateMergeSpec, opts
       entity: "customer",
       entityId: to.id,
       entityLabel: `${to.code} ${to.name}`,
-      summary: `法人の重複の統合: ${list.length} 件の顧客 (${list.slice(0, 8).join("、")}${list.length > 8 ? ` ほか ${list.length - 8} 件` : ""}) をこのお客様にまとめました`,
+      summary: `${kindOf(to)}の重複の統合: ${list.length} 件の顧客 (${list.slice(0, 8).join("、")}${list.length > 8 ? ` ほか ${list.length - 8} 件` : ""}) をこのお客様にまとめました`,
       storeId: to.storeId,
       changes: [{ field: "mergedFrom", before: null, after: list.join("、") }],
     });
@@ -447,7 +496,7 @@ export function corporateMergeCsv(db: Database, plan: CorporateMergePlan): strin
   const rows: unknown[][] = [["区分", "統合・修正する顧客", "今の住所・地区", "統合先・修正後", "受注番号 (残る売上)", "まとめる伝票の受注", "売上日", "金額 (残る)", "金額 (まとめる)", "現場", "根拠"]];
   const label = (id: string) => `${c.get(id)?.code ?? ""} ${c.get(id)?.name ?? ""}`.trim();
   for (const m of plan.relink.moves) rows.push(["受注の付け替え", label(m.fromId), c.get(m.fromId)?.address || c.get(m.fromId)?.area, label(m.toId), m.orderNumber, "", m.salesDate, m.total, "", o.get(m.orderId)?.siteAddress, `伝票№${m.slipNos.join("・")} の得意先`]);
-  for (const p of [...plan.pairs, ...plan.merges.flatMap((m) => m.pairs)]) {
+  for (const p of [...plan.pairs, ...plan.confirmed, ...plan.merges.flatMap((m) => m.pairs)]) {
     const l = p.ledgerIds.map((x) => o.get(x)!);
     const s = p.slipOrderIds.map((x) => o.get(x)!);
     rows.push(["同じ売上を 1 件に", label(l[0].customerId), c.get(l[0].customerId)?.address || c.get(l[0].customerId)?.area, label(s[0].customerId), l.map((x) => x.number).join(" "), s.map((x) => x.number).join(" "), l[0].salesDate, p.ledgerTotal, p.slipTotal, uniq(s.map((x) => x.siteAddress)).join("・"), p.reason]);
