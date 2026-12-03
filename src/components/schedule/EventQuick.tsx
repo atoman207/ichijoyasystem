@@ -13,7 +13,7 @@ import { CaseCustomerSearch } from "@/components/features/LinkSearch";
 import { MediaSelect } from "@/components/ops-reports/MediaFields";
 import { QUICK_MAX_ASSIGNEES, SCHEDULE_KIND } from "@/lib/constants";
 import type { ConflictQuery, ConflictReport } from "@/lib/calendar";
-import { addPairedDelivery, changeEventStore, checkScheduleConflicts, deleteScheduleEvent, quickUpdateScheduleEvent, updateEventWork } from "@/lib/actions/schedule";
+import { addPairedDelivery, changeEventStore, checkScheduleConflicts, deleteScheduleEvent, quickUpdateScheduleEvent, updateEventAssignees, updateEventWork } from "@/lib/actions/schedule";
 import { Button, buttonClass } from "@/components/ui";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { CasePlaces } from "@/components/maps/CasePlaces";
@@ -28,7 +28,7 @@ import { CaseSitePanel } from "./CaseSitePanel";
 /**
  * 予定表で予定を押したときの小さな画面 (お客様のご要望 2026-11-24「■3」「■4」、追加「②」「⑥」「⑦」「⑧」)
  * - 上 (スクロールせずに操作する欄): 現場住所・顧客住所とそれぞれの地図 (Google マップ・経路・住宅地図・登録・現場住所の変更) / 担当者の確認・変更 (最大 4 名) /
- *   引取・現見 ⇄ 納品の相手の予定 (納品予定の追加)
+ *   引取・現見 ⇄ 納品の相手の予定 (納品予定の追加)。担当者は案件の予定なら全社員が変更でき、売上確定のあとの案件・ほかの店舗の案件でも変更できる (お客様のご要望 2026-12-03)
  * - お客様は案件から引いた正しい情報 (問い合わせを既存の顧客にひも付けたあとは、その顧客の電話・住所)
  * - 日時・内容 (件名・メモ)・種類 (アイコン) をその場で変えて保存する。場所・案件の変更は「詳しく変更」(今までの変更の画面)
  * EventQuickHost は予定表のビューを包み、予定のリンク (data-ev) を押したときだけ開く (Ctrl・Shift で押したときは今までどおり別の画面)
@@ -314,8 +314,10 @@ function AssigneeRow({ data, returnTo }: { data: EventQuickData; returnTo: strin
   const byId = new Map(data.staff.map((s) => [s.id, s]));
   const changed = sel.join() !== data.assigneeIds.join();
   const report = useConflicts(
-    data.canEdit && (open || changed) ? { eventId: data.id, date: data.date, endDate: data.endDate, startTime: data.startTime, endTime: data.endTime, slot: data.startTime ? undefined : data.slot, assigneeIds: sel, caseRef: data.caseRef, kind: data.kind, storeId: data.storeId } : null,
+    data.canEditStaff && (open || changed) ? { eventId: data.id, date: data.date, endDate: data.endDate, startTime: data.startTime, endTime: data.endTime, slot: data.startTime ? undefined : data.slot, assigneeIds: sel, caseRef: data.caseRef, kind: data.kind, storeId: data.storeId } : null,
   );
+  // 重複の確認は新しく足した担当者だけ (外すだけの変更では聞かない。サーバーも同じ)
+  const addedReport = report ? { ...report, conflicts: report.conflicts.filter((c) => !data.assigneeIds.includes(c.userId)) } : null;
   const nameOf = (id: string, i: number) => byId.get(id)?.name ?? data.assignees[data.assigneeIds.indexOf(id)] ?? data.assignees[i] ?? "-";
   return (
     <TopRow label="担当" icon={<Users className="h-3.5 w-3.5" aria-hidden />} testId="event-quick-assignees">
@@ -327,7 +329,7 @@ function AssigneeRow({ data, returnTo }: { data: EventQuickData; returnTo: strin
               {s ? <StaffDot s={s} size="md" /> : <UserRound className="h-4 w-4 text-ink-3" aria-hidden />}
               {nameOf(id, i)}
               {s && s.storeId !== data.storeId && <span className="text-[10px] text-ink-3">{s.storeName}</span>}
-              {data.canEdit && (
+              {data.canEditStaff && (
                 <button type="button" onClick={() => setSel(sel.filter((x) => x !== id))} className="rounded-full p-0.5 text-ink-3 hover:bg-subtle hover:text-ink" aria-label={`${nameOf(id, i)} を担当から外す`}>
                   <X className="h-3 w-3" />
                 </button>
@@ -336,7 +338,7 @@ function AssigneeRow({ data, returnTo }: { data: EventQuickData; returnTo: strin
           );
         })}
         {sel.length === 0 && <span className="text-xs text-warn-ink">担当者が未定です</span>}
-        {data.canEdit && (
+        {data.canEditStaff && (
           <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className={buttonClass(open ? "soft" : "ghost", "sm")} data-testid="assignee-toggle">
             {open ? "閉じる" : sel.length ? "変更・追加" : "担当者を選ぶ"}
           </button>
@@ -344,14 +346,24 @@ function AssigneeRow({ data, returnTo }: { data: EventQuickData; returnTo: strin
       </div>
       {open && <StaffPicker staff={data.staff} selected={sel} onChange={setSel} storeName={data.storeName} busy={report?.busy} />}
       {changed && (
-        <form action={quickUpdateScheduleEvent.bind(null, data.id)} className="mt-1.5 space-y-1.5" data-testid="assignee-form">
+        <form action={updateEventAssignees.bind(null, data.id)} className="mt-1.5 space-y-1.5" data-testid="assignee-form">
           <input type="hidden" name="returnTo" value={returnTo} />
-          <input type="hidden" name="assigneesSent" value="1" />
+          <input type="hidden" name="back" value={reopenHref(returnTo, data.id)} />
           {sel.map((id) => (
             <input key={id} type="hidden" name="assigneeIds" value={id} />
           ))}
-          <ConflictNote report={report} />
-          {data.handover && <p className="text-[11px] text-ink-3">受注の引取・納品と連動する予定です。担当者はこの予定だけ変わります (日程の申請はいりません)。</p>}
+          <ConflictNote report={addedReport} />
+          {data.orderDone && !data.orderDone.cancelled && data.orderDone.staffFixed ? (
+            <p className="text-[11px] text-ink-3" data-testid="assignee-done-note">
+              {data.orderDone.status}の案件です。予定表の担当者だけが変わります。売上確定のときに決めた作業の担当 (実績) を直すときは
+              <a href={data.orderDone.staffHref} className="mx-0.5 font-medium text-accent hover:underline">
+                受注の画面の「作業の担当」
+              </a>
+              で変更してください。
+            </p>
+          ) : (
+            data.handover && <p className="text-[11px] text-ink-3">受注の引取・納品と連動する予定です。担当者はこの予定だけ変わります (日程の申請はいりません)。</p>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <Button type="submit" size="sm">
               担当者を保存
@@ -602,7 +614,10 @@ function QuickBody({ data, returnTo, onOpenEvent, onReload }: { data: EventQuick
       <CaseEditSection data={data} returnTo={returnTo} />
 
       {!data.canEdit ? (
-        <p className="rounded-lg bg-subtle px-3 py-2 text-xs text-ink-2">この予定は変更できません (登録者・担当者・店舗のメンバーが変更できます{data.synced ? "。完了した受注の予定は変えられません" : ""})。</p>
+        <p className="rounded-lg bg-subtle px-3 py-2 text-xs text-ink-2" data-testid="event-quick-locked">
+          {data.synced && data.orderDone ? `${data.orderDone.status}の案件のため、日時・種類などは変更できません。` : "この予定の日時・種類などは変更できません (登録者・担当者・店舗のメンバーが変更できます)。"}
+          {data.canEditStaff && "担当者は、上の「担当」で変更・追加・削除できます。"}
+        </p>
       ) : (
         <form action={quickUpdateScheduleEvent.bind(null, data.id)} className="space-y-3" data-testid="event-quick-form">
           <input type="hidden" name="returnTo" value={returnTo} />

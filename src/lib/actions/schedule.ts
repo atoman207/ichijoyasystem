@@ -7,7 +7,7 @@ import type { Approval, ChangeNoticeLine, Database, ScheduleEvent, ScheduleKind,
 import { parseDuplicateChoice, sameCaseSameDay, type DuplicateCandidate } from "@/lib/case-duplicates";
 import type { CaseDuplicateItem } from "@/lib/calendar";
 import { QUICK_MAX_ASSIGNEES, SCHEDULE_KIND, SCHEDULE_KINDS, SCHEDULE_REPEAT, type ScheduleRepeat } from "@/lib/constants";
-import { approverRole, canAccessStore, canEditCaseStore, canEditEvent, canManageCompanyEvents, canManageSettings } from "@/lib/auth/permissions";
+import { approverRole, canAccessStore, canEditCaseStore, canEditEvent, canEditEventStaff, canManageCompanyEvents, canManageSettings } from "@/lib/auth/permissions";
 import {
   addMonths,
   dateRange,
@@ -722,6 +722,77 @@ export async function quickUpdateScheduleEvent(id: string, formData: FormData) {
   fd.set("back", returnTo);
   fd.set("returnTo", returnTo);
   return updateScheduleEvent(id, fd);
+}
+
+/**
+ * 予定表の予定から担当者の変更・追加・削除 (予定表の小さな画面の「担当」。お客様のご要望 2026-12-03「予定表から担当者を変更できない案件がある」)
+ * ------------------------------------------------------------
+ * - 担当者だけを変える (日時・種類・場所・案件には触れない)。以前は予定の変更 (updateScheduleEvent) と同じ処理を通していたため、
+ *   売上確定・請求書の発行 (納品の前の準備を含む) を済ませた受注の予定と、ほかの店舗の予定では、担当者も変えられなかった
+ * - できる人は canEditEventStaff (案件の予定は全社員)。売上確定・請求・入金のあとも変えられる
+ * - 受注の施工予定 (品目ごとの日程のない受注) と連動する予定は、進行中の受注なら受注の施工担当も合わせる (これまでどおり)。終わった受注の記録は変えない
+ * - 確定した「作業の担当」(Order.workStaff = 売上・インセンティブの実績) は変えない (受注の画面の「作業の担当」で直す)
+ * - 重複の確認は新しく足した担当者だけ (外すだけの変更を、残る人の以前からの重複で止めない)
+ */
+export async function updateEventAssignees(id: string, formData: FormData) {
+  const user = await requireActionUser();
+  const returnTo = safePath(str(formData, "returnTo")) ?? `/schedule/${id}`;
+  // 断るときの戻り先 (予定の小さな画面を開き直す)
+  const back = safePath(str(formData, "back")) ?? returnTo;
+  const db0 = getDb();
+  const e = db0.schedule.find((x) => x.id === id);
+  if (!e) fail(returnTo, "予定が見つかりません (削除された可能性があります)。");
+  if (!canEditEventStaff(user, e)) fail(back, "この予定の担当者を変更する権限がありません (案件でない予定は、登録者・担当者・店舗のメンバーが変更できます)。");
+  // 有効な社員 + いまの担当者 (退職した社員を、ほかの人の追加で勝手に外さない)
+  const allowed = new Set([...db0.users.filter((u) => u.active).map((u) => u.id), ...e.assigneeIds]);
+  const next = [...new Set(formData.getAll("assigneeIds").map(String))].filter((a) => allowed.has(a));
+  if (next.length > QUICK_MAX_ASSIGNEES && next.some((a) => !e.assigneeIds.includes(a))) fail(back, `担当者は ${QUICK_MAX_ASSIGNEES} 名までです。`);
+  const added = next.filter((a) => !e.assigneeIds.includes(a));
+  const hits = added.length ? findConflicts({ ...e, assigneeIds: added }, db0.schedule.filter((x) => x.id !== id)) : [];
+  if (hits.length && str(formData, "allowOverlap") !== "1") {
+    fail(back, `担当者の予定が重複しています: ${describeConflicts(db0, hits)}。担当者を見直すか、「重複を承知で保存する」にチェックしてください。`);
+  }
+  let changed = false;
+  let orderWorkers = false;
+  await mutate((db) => {
+    const ev = db.schedule.find((x) => x.id === id);
+    if (!ev) return;
+    const before = { ...ev, assigneeIds: [...ev.assigneeIds] };
+    if (before.assigneeIds.join() === next.join()) return;
+    changed = true;
+    const now = nowIso();
+    ev.assigneeIds = [...next];
+    ev.updatedBy = user.id;
+    ev.updatedAt = now;
+    const changes = [{ field: "assigneeIds", before: before.assigneeIds, after: [...next] }];
+    const o = ev.orderId ? db.orders.find((x) => x.id === ev.orderId) : undefined;
+    const open = o ? orderEditable(o) : false;
+    if (o && open && ev.source === "order" && !parseHandoverRef(ev.sourceRef)) {
+      const workers = o.workerIds.join();
+      applyToOrder(db, ev, user);
+      orderWorkers = workers !== o.workerIds.join();
+    } else if (o && open && ev.source !== "order") {
+      o.progressNotes.push({ id: newId("pn"), at: now, userId: user.id, kind: "change", body: `予定を変更: ${periodLabel(ev)} ${SCHEDULE_KIND[ev.kind].label} (担当: ${names(db, ev.assigneeIds)})` });
+      o.updatedAt = now;
+    }
+    addAudit(db, {
+      userId: user.id,
+      action: "update",
+      entity: "schedule",
+      entityId: id,
+      entityLabel: ev.title,
+      summary: `予定を変更 (担当者${o && !open ? " / 売上確定のあと" : ""}${hits.length ? " / 重複を承知で保存" : ""})`,
+      storeId: ev.storeId,
+      changes,
+    });
+    addChangeNotice(db, user.id, eventTarget(db, ev), "予定の変更", eventNoticeLines(db, before, ev, changes));
+  });
+  revalidateSchedule(e);
+  const now = getDb();
+  const msg = changed
+    ? `担当者を変更しました (担当: ${names(now, next)})。${orderWorkers ? "受注の施工担当にも反映しました。" : ""}${hits.length ? "担当者の予定と重複しているため、予定表で調整してください。" : ""}`
+    : "変更はありませんでした。";
+  redirect(withMsg(returnTo, msg, changed ? scheduleCheckLink([{ date: e.date, pickup: e.kind === "pickup" }], e.companyWide ? undefined : e.storeId, id) : undefined));
 }
 
 /**

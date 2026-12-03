@@ -217,7 +217,8 @@ export function syncOrderEvent(db: Database, o: Order, actorId: string, times?: 
     location: o.siteAddress || customer?.address || undefined,
   };
   if (main) {
-    Object.assign(main, fields);
+    // 終わった受注 (施工完了・請求済・入金済) の予定は、予定表で直した担当者を残す (受注の施工担当で上書きしない。お客様のご要望 2026-12-03)
+    Object.assign(main, fields, orderEditable(o) ? {} : { assigneeIds: main.assigneeIds });
     if (times) {
       main.startTime = times.startTime;
       main.endTime = times.startTime ? times.endTime : undefined;

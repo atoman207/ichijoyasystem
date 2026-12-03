@@ -1,5 +1,6 @@
 import type { Approval, ApprovalType, Attachment, AuditLog, CashEntry, DocDraft, Expense, FaxMessage, KnowledgeEntry, KnowledgeVisibility, MapDocument, PurchaseInvoice, PurchaseOrder, Role, ScheduleEvent, StoreId, Thread, User } from "@/lib/db/types";
 import type { CasePost, TidyCheck } from "@/lib/db/types";
+import { SCHEDULE_KIND } from "@/lib/constants";
 
 /**
  * 権限ルール
@@ -432,6 +433,19 @@ export function canManageCompanyEvents(user: User): boolean {
 export function canEditEvent(user: User, e: Pick<ScheduleEvent, "storeId" | "assigneeIds" | "createdBy" | "companyWide">): boolean {
   if (e.companyWide && !canManageCompanyEvents(user)) return false;
   return canAccessStore(user, e.storeId) || e.assigneeIds.includes(user.id) || e.createdBy === user.id;
+}
+
+/**
+ * 予定の担当者を変更・追加・削除できるか (お客様のご要望 2026-12-03「予定表から担当者を変更できない案件がある」): 予定を変更できる人に加えて、
+ * 案件の予定 (問い合わせ・見積・受注・お客様にひも付く予定と、種類が案件の予定) は、有効な社員なら店舗を問わず全員
+ * (2026-12-01 の決定「操作は制限せず履歴で管理」と同じ。だれがいつ変えたかは変更履歴に残る)。
+ * 会議・休暇・社内行事などの案件でない予定と、全社共通の予定は、予定を変更できる人 (canEditEvent) だけ。
+ * 売上確定 (施工完了) のあとの受注の予定も担当者は変えられる (受注の状態では止めない)。日時・種類などの変更は canEditEvent と orderEditable のまま
+ */
+export function canEditEventStaff(user: User, e: Pick<ScheduleEvent, "storeId" | "assigneeIds" | "createdBy" | "companyWide" | "kind" | "orderId" | "quoteId" | "inquiryId" | "customerId">): boolean {
+  if (canEditEvent(user, e)) return true;
+  if (!user.active || e.companyWide || e.kind === "leave") return false;
+  return Boolean(e.orderId || e.quoteId || e.inquiryId || e.customerId) || SCHEDULE_KIND[e.kind]?.group === "case";
 }
 
 /**

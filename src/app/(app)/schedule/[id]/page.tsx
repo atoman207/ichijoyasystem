@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { CalendarDays, ExternalLink, Globe, History, Link2, MapPin, Pencil, Repeat, TriangleAlert, Users, ClipboardList } from "lucide-react";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canAccessStore, canEditCaseStore, canEditEvent } from "@/lib/auth/permissions";
+import { canAccessStore, canEditCaseStore, canEditEvent, canEditEventStaff } from "@/lib/auth/permissions";
 import { caseEvents, createCaseResolver, orderEditable } from "@/lib/db/schedule";
 import { deleteScheduleEvent } from "@/lib/actions/schedule";
 import { parseHandoverRef } from "@/lib/handover";
@@ -91,6 +91,12 @@ export default async function EventDetailPage({ params, searchParams }: { params
               <LinkButton href={`/schedule/spec?type=event&id=${e.id}`} variant="secondary" size="sm">
                 <ClipboardList />
                 作業の内容
+              </LinkButton>
+            )}
+            {!canEdit && canEditEventStaff(user, e) && (
+              <LinkButton href={`${eventWeekHref(e)}&qe=${encodeURIComponent(e.id)}`} size="sm">
+                <Users />
+                担当者を変更
               </LinkButton>
             )}
             {canEdit && (

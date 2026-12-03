@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
 import { syncDb } from "@/lib/db/store";
-import { canAccessStore, canEditCaseStore, canEditEvent, canReadStoreRecords, canViewCompanySchedule } from "@/lib/auth/permissions";
+import { canAccessStore, canEditCaseStore, canEditEvent, canEditEventStaff, canReadStoreRecords, canViewCompanySchedule } from "@/lib/auth/permissions";
 import { policyReader } from "@/lib/access-policy";
 import { caseValue, createCaseResolver, orderEditable } from "@/lib/db/schedule";
 import { parseHandoverRef } from "@/lib/handover";
@@ -124,6 +124,8 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     scheduleApproval: approvalSettings(db).scheduleChange && !skipsApproval(user, "handover_change"),
     lockKind: synced,
     canEdit,
+    canEditStaff: canEditEventStaff(user, e),
+    orderDone: order && !orderEditable(order) ? { status: ORDER_STATUS[order.status].label, cancelled: order.status === "cancelled", staffFixed: Boolean(order.workStaff), staffHref: `/orders/${order.id}#work-staff` } : undefined,
     hold: false,
     places: eventPlacesView(db, user, e),
     staff: quickStaff(db, e.storeId),

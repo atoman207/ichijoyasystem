@@ -61,6 +61,10 @@ export interface EventQuickData {
   scheduleApproval: boolean;
   lockKind: boolean;
   canEdit: boolean;
+  /** 担当者を変更・追加・削除できる (案件の予定は全社員。売上確定のあとの案件・ほかの店舗の案件も。お客様のご要望 2026-12-03) */
+  canEditStaff: boolean;
+  /** 終わった受注 (施工完了・請求済・入金済・キャンセル) の予定。staffFixed = 作業の担当 (実績) を確定済み */
+  orderDone?: { status: string; cancelled: boolean; staffFixed: boolean; staffHref: string };
   hold: boolean;
   /** 現場住所・顧客住所と、それぞれの地図 (Google マップ・住宅地図。お客様のご要望 2026-11-24「②」・2026-12-01「■1」。src/lib/maps/place-view.ts) */
   places?: PlacesView;

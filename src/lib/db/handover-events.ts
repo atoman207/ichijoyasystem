@@ -143,7 +143,12 @@ export function syncHandoverEvents(db: Database, o: Order, actorId: string, opts
       used.add(cand.id);
       const before = JSON.stringify(cand);
       const beforeTime = timeKey(cand);
-      if (!cand.assigneeIds.length || (opts.prevWorkers && sameSet(cand.assigneeIds, opts.prevWorkers))) cand.assigneeIds = [...o.workerIds];
+      // 担当者: はじめて受注の予定にする予定 (移行した予定・訪問・以前の形) は、担当がいなければ受注の担当。もう受注の予定になっているものは、
+      // 受注の担当を変えたときだけ、担当がいない・前の担当のままの予定を新しい担当にする
+      // (予定表で外した担当者が、日程を保存し直すたびに戻っていた。お客様のご要望 2026-12-03「担当者の削除」)
+      const workersMoved = Boolean(opts.prevWorkers) && !sameSet(opts.prevWorkers!, o.workerIds);
+      const unassigned = !cand.assigneeIds.length && (workersMoved || !existing.includes(cand));
+      if (unassigned || (workersMoved && sameSet(cand.assigneeIds, opts.prevWorkers!))) cand.assigneeIds = [...o.workerIds];
       Object.assign(cand, fields);
       if (!cand.memo || cand.memo.startsWith(HANDOVER_MARK)) cand.memo = memo;
       if (JSON.stringify(cand) !== before) {
