@@ -166,7 +166,17 @@ export interface CustomerBillingTerms {
   payMonthOffset: number;
   payDay: number;
   note?: string;
+  /** 5 日ごとの締め (5・10・15・20・25・末日)。true のとき closingDay は使わない */
+  every5?: boolean;
+  /** 請求の方法: 郵送・メール・取引先の専用の請求書・Web の受付・手渡し (経理の第 1 段階) */
+  sendBy?: BillingSendBy;
+  /** 送り先 (メールアドレス・宛先の部署など) */
+  sendTo?: string;
+  /** 専用の請求書・Web の受付の手順のメモ */
+  sendMemo?: string;
 }
+
+export type BillingSendBy = "mail" | "email" | "form" | "web" | "visit";
 
 export type ServiceCategory =
   | "tatami"
@@ -773,6 +783,10 @@ export interface Invoice {
   periodFrom?: string;
   periodTo?: string;
   orderLines?: InvoiceOrderLine[];
+  /** 送付の状況 (src/lib/invoice-send.ts): お客様に送った日時・送った人 (方法は sentVia)。unsentAt = 人が「未送付」に戻した日時 */
+  sentAt?: string;
+  sentBy?: string;
+  unsentAt?: string;
 }
 
 /** まとめ請求の案件ごとの行 (発行時の内容。金額は税込 = 受注の金額) */
@@ -910,6 +924,40 @@ export interface Supplier {
   updatedAt?: string;
   /** いつもの支払方法 (総合振込・都度振込・口座振替など)。支払完了の既定と買掛一覧の絞り込み・会計データの出力に使う */
   payMethod?: PurchasePayMethod;
+  /** 支払の管理の設定 (請求書の届き方・いつもの時期・手数料の負担・計上の区分。src/lib/payables/profile.ts) */
+  payProfile?: SupplierPayProfile;
+}
+
+/** 計上の区分: payable = 買掛金 (買掛一覧に載せる) / accrued = 未払金 / expense = 支払済みの経費 (その場で払う) */
+export type BookAs = "payable" | "accrued" | "expense";
+
+/** 請求書の受け取り方 */
+export type BillVia = "mail" | "email" | "fax" | "zac" | "billone" | "web" | "hand";
+
+export interface SupplierPayProfile {
+  /** いつもの請求の時期: monthly = 毎月 / bimonthly = 2 か月ごと / irregular = 取引があったとき */
+  cycle?: "monthly" | "bimonthly" | "irregular";
+  /** 請求書がいつも届く日 (翌月の何日ごろ。1〜31) */
+  arriveDay?: number;
+  /** 2 か月ごとのときの基準の月 (1〜12) */
+  baseMonth?: number;
+  via?: BillVia;
+  /** 受け取り方のメモ (Web のログインの場所・担当者など。パスワードは書かない) */
+  viaNote?: string;
+  /** 振込手数料の負担: ours = 当方 / theirs = 先方 (振込額から差し引く) */
+  feeBearer?: "ours" | "theirs";
+  /** 振込手数料 (円) */
+  fee?: number;
+  /** 適格請求書発行事業者ではない (非インボイス) */
+  nonInvoice?: boolean;
+  bookAs?: BookAs;
+}
+
+/** 仕入請求書の店舗 × 科目の内訳 (合計 = 請求書の金額。1 枚の請求書を複数の店舗・科目に分けるとき) */
+export interface PurchaseAccountSplit {
+  storeId: StoreId;
+  account: string;
+  amount: number;
 }
 
 /** rejected = 支払の却下 / disputed = 照会中 (差戻し。内容を確認して再申請できる) */
@@ -969,6 +1017,10 @@ export interface PurchaseInvoice {
   payMethod?: PurchasePayMethod;
   payReference?: string;
   paidBy?: string;
+  /** 計上の区分 (空 = 仕入先の設定 → 支払方法から自動。src/lib/payables/book.ts) */
+  bookAs?: BookAs;
+  /** 店舗 × 科目の内訳 (空 = 全額を storeId・account) */
+  splits?: PurchaseAccountSplit[];
 }
 
 /** 見積・受注の削除 (案件の削除。src/lib/case-delete.ts) */

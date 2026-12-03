@@ -7,7 +7,8 @@ import { toDateKey } from "@/lib/format";
 import { CHANNEL_LABEL, PAYMENT_METHOD_LABEL } from "@/lib/constants";
 import { canManageFinance, isManagerOrAbove } from "@/lib/auth/permissions";
 import { invoiceOrderIds } from "@/lib/billing";
-import { assertStore, choice, fail, numField, requireActionUser, str, withMsg } from "./guards";
+import { markSent, markUnsent } from "@/lib/invoice-send";
+import { assertStore, choice, fail, numField, requireActionUser, safeReturn, str, withMsg } from "./guards";
 import { applyPayment } from "@/lib/payments";
 import { paymentExtrasOf } from "@/lib/payment-form";
 import type { PaymentMethod } from "@/lib/db/types";
@@ -42,7 +43,7 @@ export async function recordPayment(invoiceId: string, formData: FormData) {
 /** 送付・督促の記録 */
 export async function logInvoiceContact(invoiceId: string, formData: FormData) {
   const user = await requireActionUser();
-  const back = `/invoices/${invoiceId}`;
+  const back = safeReturn(str(formData, "returnTo"), `/invoices/${invoiceId}`);
   const channel = choice(formData, "channel", CHANNEL_LABEL, "phone");
   const kind = str(formData, "kind") === "reminder" ? "督促" : "送付";
   await mutate((db) => {
@@ -50,7 +51,7 @@ export async function logInvoiceContact(invoiceId: string, formData: FormData) {
     if (!inv) fail("/invoices", "請求書が見つかりません。");
     assertStore(user, inv.storeId, back);
     const now = nowIso();
-    if (kind === "送付") inv.sentVia = channel;
+    if (kind === "送付") markSent(inv, channel, user.id, now);
     inv.updatedAt = now;
     db.commLogs.push({ id: newId("cl"), customerId: inv.customerId, storeId: inv.storeId, channel, direction: "outbound", subject: `ご請求書 ${inv.number} ${kind}`, body: str(formData, "body") || (kind === "督促" ? `お支払期限 (${inv.dueDate}) を過ぎているため、${CHANNEL_LABEL[channel]}でご連絡しました。` : `ご請求書を${CHANNEL_LABEL[channel]}でお送りしました。`), at: now, userId: user.id, relatedType: "invoice", relatedId: inv.id });
     addAudit(db, { userId: user.id, action: "send", entity: "invoice", entityId: inv.id, entityLabel: inv.number, summary: `請求書の${kind}を記録 (${CHANNEL_LABEL[channel]})`, storeId: inv.storeId });
@@ -151,4 +152,51 @@ export async function updateExpectedPayment(invoiceId: string, formData: FormDat
   revalidatePath("/invoices");
   revalidatePath("/finance");
   redirect(withMsg(back, clear ? "入金予定を取り消しました。" : "入金予定を登録しました。入出金の予定・未入金の一覧に表示されます。"));
+}
+
+/** 送付の状況を変える: まとめて「送付済み」(郵送・専用の請求書・Web の受付・手渡し) / 1 枚を「未送付」に戻す (経理の第 1 段階 2026-12-03) */
+export async function markInvoicesSent(formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), "/invoices/today");
+  const ids = [...new Set(formData.getAll("ids").map(String).filter(Boolean))].slice(0, 200);
+  if (!ids.length) fail(back, "請求書を選んでください。");
+  const channel = choice(formData, "channel", CHANNEL_LABEL, "mail");
+  const how = str(formData, "how").slice(0, 60);
+  const date = str(formData, "sentOn") || toDateKey(new Date());
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date > toDateKey(new Date())) fail(back, "送付した日を今日までの日付で入力してください。");
+  let n = 0;
+  await mutate((db) => {
+    const now = nowIso();
+    const at = date === toDateKey(new Date()) ? now : new Date(`${date}T12:00:00+09:00`).toISOString();
+    for (const id of ids) {
+      const inv = db.invoices.find((x) => x.id === id);
+      if (!inv) fail(back, "請求書が見つかりません。画面を開き直してください。");
+      assertStore(user, inv.storeId, back);
+      if (inv.status === "void" || inv.status === "draft") fail(back, `${inv.number} は無効・下書きの請求書です。`);
+      markSent(inv, channel, user.id, at);
+      inv.updatedAt = now;
+      const label = how || CHANNEL_LABEL[channel];
+      db.commLogs.push({ id: newId("cl"), customerId: inv.customerId, storeId: inv.storeId, channel, direction: "outbound", subject: `ご請求書 ${inv.number} 送付`, body: `ご請求書を${label}でお送りしました。`, at, userId: user.id, relatedType: "invoice", relatedId: inv.id });
+      addAudit(db, { userId: user.id, action: "send", entity: "invoice", entityId: inv.id, entityLabel: inv.number, summary: `請求書を送付済みにした (${label} / ${date})`, storeId: inv.storeId });
+      n += 1;
+    }
+  });
+  revalidatePath("/invoices");
+  revalidatePath("/invoices/today");
+  redirect(withMsg(back, `${n} 件の請求書を送付済みにしました。`));
+}
+
+export async function unmarkInvoiceSent(invoiceId: string, formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), `/invoices/${invoiceId}`);
+  await mutate((db) => {
+    const inv = db.invoices.find((x) => x.id === invoiceId);
+    if (!inv) fail("/invoices", "請求書が見つかりません。");
+    assertStore(user, inv.storeId, back);
+    markUnsent(inv, nowIso());
+    addAudit(db, { userId: user.id, action: "update", entity: "invoice", entityId: inv.id, entityLabel: inv.number, summary: "請求書の送付の状況を「未送付」に戻した", storeId: inv.storeId });
+  });
+  revalidatePath(back);
+  revalidatePath("/invoices");
+  redirect(withMsg(back, "送付の状況を「未送付」に戻しました。"));
 }

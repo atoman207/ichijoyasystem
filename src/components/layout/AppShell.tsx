@@ -25,7 +25,7 @@ import {
   tileIcon,
   tileLabel,
 } from "./header-parts";
-import { Award, BookOpen, Calculator, CircleHelp, ClipboardList, Coins, Printer, Landmark, ListTodo, PhoneCall, Truck, ListChecks, Bell, CalendarDays, CalendarOff, CalendarPlus, ChartColumn, ChevronDown, CircleUser, ClipboardCheck, ClockFading, ClipboardClock, FileSpreadsheet, FileText, Hammer, FolderOpen, House, Inbox, LayoutGrid, LogOut, Menu, MessageSquare, MessagesSquare, Package, Plus, Receipt, ScanLine, Search, Settings, Sparkles, UserCog, Users, Wallet, X, type LucideIcon, MapPinned, Scale, NotebookPen, Layers, ClipboardPen, Megaphone, Database, PackageCheck } from "lucide-react";
+import { Award, BookOpen, Calculator, CalendarCheck, CircleHelp, ClipboardList, Coins, Printer, Landmark, ListTodo, PhoneCall, Truck, ListChecks, Bell, CalendarDays, CalendarOff, CalendarPlus, ChartColumn, ChevronDown, CircleUser, ClipboardCheck, ClockFading, ClipboardClock, FileSpreadsheet, FileText, Hammer, FolderOpen, House, Inbox, LayoutGrid, LogOut, Menu, MessageSquare, MessagesSquare, Package, Plus, Receipt, ScanLine, Search, Settings, Sparkles, UserCog, Users, Wallet, X, type LucideIcon, MapPinned, Scale, NotebookPen, Layers, ClipboardPen, Megaphone, Database, PackageCheck } from "lucide-react";
 import { Avatar, Badge } from "@/components/ui";
 import { IchijoyaLogo } from "@/components/brand/Logo";
 import { ChatbotWidget } from "@/components/chatbot/ChatbotWidget";
@@ -74,6 +74,8 @@ export type NavIcon =
   | "attendance"
   | "office"
   | "heri"
+  | "payables"
+  | "monthDocs"
   | "workReport"
   | "materialOrders"
   | "promotions"
@@ -89,6 +91,8 @@ const ICONS: Record<NavIcon, LucideIcon> = {
   invoices: Receipt,
   expenses: Wallet,
   purchases: Package,
+  payables: CalendarCheck,
+  monthDocs: FileSpreadsheet,
   capture: ScanLine,
   approvals: ClipboardCheck,
   messages: MessageSquare,

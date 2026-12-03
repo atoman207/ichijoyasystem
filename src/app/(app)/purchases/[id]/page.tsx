@@ -5,12 +5,14 @@ import { getDb } from "@/lib/db/store";
 import { canPay, canRegisterPurchase, canViewPurchase, skipsApproval } from "@/lib/auth/permissions";
 import { canEditMgmt } from "@/lib/mgmt/access";
 import { userName } from "@/lib/db/queries";
-import { deletePurchase, markPurchasePaid, reschedulePurchase, submitPurchase } from "@/lib/actions/purchases";
+import { deletePurchase, markPurchasePaid, reschedulePurchase, submitPurchase, updatePurchaseAllocation } from "@/lib/actions/purchases";
 import { fmtDate, fmtDateTime, toDateKey, yen } from "@/lib/format";
-import { PURCHASE_PAY_METHOD_LABEL, PURCHASE_STATUS, SUPPLIER_KIND_LABEL } from "@/lib/constants";
+import { BOOK_AS_LABEL, PURCHASE_ACCOUNTS, PURCHASE_PAY_METHOD_LABEL, PURCHASE_STATUS, SUPPLIER_KIND_LABEL } from "@/lib/constants";
 import { payDateOf, supplierKindOf, termsLabel } from "@/lib/suppliers";
 import { Badge, Button, Card, CardHeader, Dl, Field, Flash, Input, LinkButton, Note, PageHeader, Select, StatusBadge, StoreTag } from "@/components/ui";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
+import { PurchaseSplitsEditor } from "@/components/features/PurchaseSplitsEditor";
+import { bookAsExplicit, bookAsOf } from "@/lib/payables/book";
 import { AttachmentsCard } from "@/components/attachments/AttachmentsCard";
 import { ApprovalDecision, ApprovalHistoryCard, HistoryCard, RecordStamp } from "@/components/features/History";
 
@@ -73,6 +75,7 @@ export default async function PurchaseDetailPage({ params, searchParams }: { par
                 ["金額 (税込)", <span key="a" className="text-lg font-semibold">{yen(p.amount)}</span>],
                 ["うち消費税", yen(p.taxAmount)],
                 ["勘定科目", p.account ?? "仕入高"],
+                ["計上の区分", `${BOOK_AS_LABEL[bookAsOf(p, supplier)]}${bookAsExplicit(p, supplier) ? "" : " (自動)"}`],
                 ["案件", order ? <Link key="o" href={`/orders/${order.id}`} className="text-accent hover:underline">{order.number} {order.title}</Link> : "-"],
                 ["支払期限", fmtDate(p.dueDate)],
                 ["支払予定日", <span key="pd" className={p.status !== "paid" && payDateOf(p) < today ? "font-medium text-critical" : ""}>{fmtDate(payDateOf(p))}</span>],
@@ -82,6 +85,12 @@ export default async function PurchaseDetailPage({ params, searchParams }: { par
                 ["現金出納帳", cash ? <Link key="c" href={`/cashbook?store=${cash.storeId}&month=${cash.date.slice(0, 7)}`} className="text-accent hover:underline">{cash.number} に記帳</Link> : "-"],
               ]}
             />
+            {p.splits && p.splits.length > 0 && (
+              <table className="mt-4 w-full text-sm" data-testid="purchase-split-table">
+                <thead><tr className="bg-subtle text-xs text-ink-2"><th className="px-3 py-1.5 text-left font-medium">店舗・科目の内訳</th><th className="px-3 py-1.5 text-left font-medium">科目</th><th className="px-3 py-1.5 text-right font-medium">金額 (税込)</th></tr></thead>
+                <tbody>{p.splits.map((x, i) => <tr key={i} className="border-t border-line"><td className="px-3 py-1.5">{db.stores.find((s) => s.id === x.storeId)?.name ?? x.storeId}</td><td className="px-3 py-1.5">{x.account}</td><td className="px-3 py-1.5 text-right tnum">{yen(x.amount)}</td></tr>)}</tbody>
+              </table>
+            )}
             {p.items && p.items.length > 0 && (
               <table className="mt-4 w-full text-sm">
                 <thead><tr className="bg-subtle text-xs text-ink-2"><th className="px-3 py-1.5 text-left font-medium">品名</th><th className="px-3 py-1.5 text-right font-medium">数量</th><th className="px-3 py-1.5 text-right font-medium">単価</th><th className="px-3 py-1.5 text-right font-medium">金額 (税込)</th></tr></thead>
@@ -135,6 +144,20 @@ export default async function PurchaseDetailPage({ params, searchParams }: { par
                 <Field label="支払予定日"><Input type="date" name="scheduledPayDate" defaultValue={payDateOf(p)} required /></Field>
                 <Button type="submit" variant="secondary">変更する</Button>
                 {payDateOf(p) > p.dueDate && <span className="text-xs text-warn-ink">支払期限 ({fmtDate(p.dueDate)}) より後になっています</span>}
+              </form>
+            </Card>
+          )}
+          {canPay(user) && p.status !== "rejected" && (
+            <Card>
+              <CardHeader title="計上の区分・店舗と科目の内訳" description="買掛一覧 (月) に使います。金額・仕入先・支払の状態は変わりません (支払のあとでも直せます)" />
+              <form action={updatePurchaseAllocation.bind(null, p.id)} className="space-y-3">
+                <NoEnterSubmit />
+                <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
+                  <Field label="勘定科目 (内訳を入れないとき)"><Select name="account" defaultValue={p.account ?? "仕入高"}>{PURCHASE_ACCOUNTS.map((a) => <option key={a} value={a}>{a}</option>)}</Select></Field>
+                  <Field label="計上の区分"><Select name="bookAs" defaultValue={p.bookAs ?? ""}><option value="">(自動)</option>{(Object.keys(BOOK_AS_LABEL) as (keyof typeof BOOK_AS_LABEL)[]).map((k) => <option key={k} value={k}>{BOOK_AS_LABEL[k]}</option>)}</Select></Field>
+                </div>
+                <PurchaseSplitsEditor stores={db.stores.map((s) => ({ id: s.id, name: s.name }))} accounts={[...PURCHASE_ACCOUNTS]} initial={p.splits} defaultStoreId={p.storeId} defaultAccount={p.account ?? "仕入高"} total={p.amount} />
+                <Button type="submit" size="sm" variant="secondary">保存する</Button>
               </form>
             </Card>
           )}

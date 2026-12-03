@@ -2,6 +2,9 @@ import type {
   ApprovalStatus,
   ApprovalType,
   AuditAction,
+  BillVia,
+  BillingSendBy,
+  BookAs,
   CashSource,
   Channel,
   DeliveryChannel,
@@ -27,6 +30,7 @@ import type {
   ScheduleKind,
   ServiceCategory,
   SupplierKind,
+  SupplierPayProfile,
   TaskStatus,
   ThreadKind,
 } from "@/lib/db/types";
@@ -430,7 +434,69 @@ export const ENTITY_LABEL: Record<string, string> = {
 };
 
 /** 勘定科目 (仕入) */
-export const PURCHASE_ACCOUNTS = ["仕入高", "材料費", "外注費", "消耗品費", "荷造運賃", "修繕費", "支払手数料", "雑費"] as const;
+export const PURCHASE_ACCOUNTS = [
+  "仕入高",
+  "材料費",
+  "外注費",
+  "消耗品費",
+  "荷造運賃",
+  "修繕費",
+  "支払手数料",
+  "雑費",
+  // 買掛一覧でお使いの科目 (2026-12-03。店舗 × 科目の振り分け)
+  "畳材料",
+  "畳小物",
+  "襖材料",
+  "カーテン材料",
+  "リフォーム材料",
+  "リフォーム外注",
+  "自社商品材料",
+  "販売促進費",
+  "広告宣伝費",
+  "事務用品費",
+  "廃棄物処分料",
+  "リース料",
+  "水道光熱費",
+  "通信費",
+  "福利厚生費",
+  "研修費",
+  "機械装置",
+  "器具・備品",
+  "建物付属設備費",
+] as const;
+
+/** 請求書の送り方 (請求の締め。経理の第 1 段階 2026-12-03) */
+export const BILLING_SEND_LABEL: Record<BillingSendBy, string> = {
+  mail: "郵送",
+  email: "メール",
+  form: "取引先の専用の請求書",
+  web: "Web の受付",
+  visit: "手渡し",
+};
+
+/** 計上の区分 (仕入・経費) */
+export const BOOK_AS_LABEL: Record<BookAs, string> = {
+  payable: "買掛金",
+  accrued: "未払金",
+  expense: "支払済みの経費",
+};
+
+/** 仕入先の請求書の受け取り方 */
+export const BILL_VIA_LABEL: Record<BillVia, string> = {
+  mail: "郵送",
+  email: "メール (PDF)",
+  fax: "FAX",
+  zac: "ZAC",
+  billone: "Bill One",
+  web: "Web 帳票 (ログイン)",
+  hand: "手渡し・納品時",
+};
+
+export const BILL_CYCLE_LABEL: Record<NonNullable<SupplierPayProfile["cycle"]>, string> = {
+  monthly: "毎月",
+  bimonthly: "2 か月ごと",
+  irregular: "取引があったとき",
+};
 
 /** 勘定科目 (経費)。備品は 10 万円未満なら消耗品費、10 万円以上は工具器具備品 (固定資産) */
 export const EXPENSE_ACCOUNTS = [

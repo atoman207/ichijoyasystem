@@ -277,7 +277,10 @@ create table if not exists invoices (
   order_ids text[],
   period_from date,
   period_to date,
-  order_lines jsonb
+  order_lines jsonb,
+  sent_at timestamptz,
+  sent_by text,
+  unsent_at timestamptz
 );
 comment on table invoices is '請求書';
 
@@ -373,7 +376,8 @@ create table if not exists suppliers (
   active boolean,
   created_at timestamptz,
   updated_at timestamptz,
-  pay_method text
+  pay_method text,
+  pay_profile jsonb
 );
 comment on table suppliers is '仕入先';
 
@@ -403,7 +407,9 @@ create table if not exists purchases (
   scheduled_pay_date date,
   pay_method text,
   pay_reference text,
-  paid_by text
+  paid_by text,
+  book_as text,
+  splits jsonb
 );
 comment on table purchases is '仕入請求書 (買掛)';
 
@@ -2069,6 +2075,9 @@ alter table invoices add column if not exists order_ids text[];
 alter table invoices add column if not exists period_from date;
 alter table invoices add column if not exists period_to date;
 alter table invoices add column if not exists order_lines jsonb;
+alter table invoices add column if not exists sent_at timestamptz;
+alter table invoices add column if not exists sent_by text;
+alter table invoices add column if not exists unsent_at timestamptz;
 alter table payments add column if not exists invoice_id text not null references invoices(id);
 alter table payments add column if not exists date date not null;
 alter table payments add column if not exists amount numeric not null;
@@ -2141,6 +2150,7 @@ alter table suppliers add column if not exists active boolean;
 alter table suppliers add column if not exists created_at timestamptz;
 alter table suppliers add column if not exists updated_at timestamptz;
 alter table suppliers add column if not exists pay_method text;
+alter table suppliers add column if not exists pay_profile jsonb;
 alter table purchases add column if not exists number text not null unique;
 alter table purchases add column if not exists supplier_id text not null references suppliers(id);
 alter table purchases add column if not exists store_id text not null references stores(id);
@@ -2165,6 +2175,8 @@ alter table purchases add column if not exists scheduled_pay_date date;
 alter table purchases add column if not exists pay_method text;
 alter table purchases add column if not exists pay_reference text;
 alter table purchases add column if not exists paid_by text;
+alter table purchases add column if not exists book_as text;
+alter table purchases add column if not exists splits jsonb;
 alter table expenses add column if not exists number text not null unique;
 alter table expenses add column if not exists store_id text not null references stores(id);
 alter table expenses add column if not exists submitted_by text not null;

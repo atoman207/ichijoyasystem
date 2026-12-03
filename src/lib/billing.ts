@@ -1,4 +1,4 @@
-import type { Customer, CustomerBillingTerms, Database, Invoice, InvoiceOrderLine, Order, StoreId } from "@/lib/db/types";
+import type { BillingSendBy, Customer, CustomerBillingTerms, Database, Invoice, InvoiceOrderLine, Order, StoreId } from "@/lib/db/types";
 import { dueDateFor } from "@/lib/suppliers";
 import { compareStoreIds } from "@/lib/store-order";
 
@@ -135,8 +135,17 @@ export function normalizeTerms(t: Partial<CustomerBillingTerms> | undefined): Cu
     payMonthOffset: [0, 1, 2, 3].includes(offset) ? offset : 1,
     payDay: clampDay(t?.payDay, 31),
     note: t?.note?.trim() ? t.note.trim().slice(0, 200) : undefined,
+    every5: t?.every5 ? true : undefined,
+    sendBy: SEND_BY.includes(t?.sendBy as BillingSendBy) ? t!.sendBy : undefined,
+    sendTo: t?.sendTo?.trim() ? t.sendTo.trim().slice(0, 200) : undefined,
+    sendMemo: t?.sendMemo?.trim() ? t.sendMemo.trim().slice(0, 500) : undefined,
   };
 }
+
+const SEND_BY: BillingSendBy[] = ["mail", "email", "form", "web", "visit"];
+
+/** 5 日ごとの締めの締め日 (31 = 末日) */
+export const EVERY5_DAYS = [5, 10, 15, 20, 25, 31] as const;
 
 /** まとめ請求の条件 (まとめ請求にしていないお客様は undefined) */
 export function batchTerms(c: Pick<Customer, "billingTerms"> | undefined): CustomerBillingTerms | undefined {
@@ -151,7 +160,7 @@ const dayText = (d: number) => (d >= 31 ? "末日" : `${d}日`);
 
 /** 例: 20日締め 翌月末日払い */
 export function termsText(t: CustomerBillingTerms): string {
-  return `${t.closingDay >= 31 ? "末日" : `${t.closingDay}日`}締め ${PAY_MONTH_LABEL[t.payMonthOffset] ?? `${t.payMonthOffset} か月後`}${dayText(t.payDay)}払い`;
+  return `${t.every5 ? "5 日ごとの" : t.closingDay >= 31 ? "末日" : `${t.closingDay}日`}締め ${PAY_MONTH_LABEL[t.payMonthOffset] ?? `${t.payMonthOffset} か月後`}${dayText(t.payDay)}払い`;
 }
 
 const lastDayOf = (y: number, m0: number) => new Date(Date.UTC(y, m0 + 1, 0)).getUTCDate();
@@ -180,6 +189,24 @@ export function closingPeriod(month: string, closingDay: number): { from: string
   return { from: nextDay(prev), to };
 }
 
+/** その月の締めの期間 (5 日ごとの締めは 6 回、ほかは 1 回) */
+export function closingPeriods(month: string, t: Pick<CustomerBillingTerms, "closingDay" | "every5">): { from: string; to: string }[] {
+  if (!t.every5) return [closingPeriod(month, t.closingDay)];
+  let from = `${month}-01`;
+  return EVERY5_DAYS.map((d) => {
+    const to = closingDateInMonth(month, d);
+    const p = { from, to };
+    from = nextDay(to);
+    return p;
+  });
+}
+
+/** その日を含む締め (お客様の条件で) の締め日 */
+export function closingDateFor(date: string, t: Pick<CustomerBillingTerms, "closingDay" | "every5">): string {
+  if (!t.every5) return closingDateCovering(date, t.closingDay);
+  return closingPeriods(date.slice(0, 7), t).find((p) => date <= p.to)!.to;
+}
+
 /** その日を含む締めの締め日 (例: 20日締め・11/25 → 12/20) */
 export function closingDateCovering(date: string, closingDay: number): string {
   const month = date.slice(0, 7);
@@ -191,7 +218,7 @@ export function closingDateCovering(date: string, closingDay: number): string {
 
 /** まとめ請求の支払期限 (締め日から payMonthOffset か月後の payDay 日) */
 export function batchDueDate(closingDate: string, t: CustomerBillingTerms): string {
-  return dueDateFor(closingDate, { closingDay: t.closingDay, payMonthOffset: t.payMonthOffset, payDay: t.payDay });
+  return dueDateFor(closingDate, { closingDay: t.every5 ? 31 : t.closingDay, payMonthOffset: t.payMonthOffset, payDay: t.payDay });
 }
 
 /** 受注に有効な請求書があるか */
@@ -223,32 +250,34 @@ export interface BatchGroup {
 export function batchGroups(db: Pick<Database, "customers" | "orders" | "invoices">, month: string, inScope: (storeId: StoreId) => boolean): BatchGroup[] {
   const groups = new Map<string, BatchGroup>();
   const customers = new Map(db.customers.map((c) => [c.id, c]));
+  const groupOf = (c: Customer, storeId: StoreId, terms: CustomerBillingTerms, p: { from: string; to: string }): BatchGroup => {
+    const key = terms.every5 ? `${c.id}|${storeId}|${p.to}` : `${c.id}|${storeId}`;
+    let g = groups.get(key);
+    if (!g) groups.set(key, (g = { key, customer: c, storeId, terms, closingDate: p.to, from: p.from, to: p.to, dueDate: batchDueDate(p.to, terms), orders: [], total: 0, issued: [] }));
+    return g;
+  };
+  const invoicesOf = new Map<string, Invoice[]>();
+  for (const i of db.invoices) if (i.status !== "void" && i.periodTo) invoicesOf.set(i.customerId, [...(invoicesOf.get(i.customerId) ?? []), i]);
   for (const c of db.customers) {
     const terms = batchTerms(c);
     if (!terms) continue;
-    const { from, to } = closingPeriod(month, terms.closingDay);
-    for (const inv of db.invoices) {
-      if (inv.customerId !== c.id || inv.status === "void" || inv.periodTo !== to || !inScope(inv.storeId)) continue;
-      const key = `${c.id}|${inv.storeId}`;
-      const g = groups.get(key) ?? { key, customer: c, storeId: inv.storeId, terms, closingDate: to, from, to, dueDate: batchDueDate(to, terms), orders: [], total: 0, issued: [] };
-      g.issued.push(inv);
-      groups.set(key, g);
+    for (const p of closingPeriods(month, terms)) {
+      for (const inv of invoicesOf.get(c.id) ?? []) if (inv.periodTo === p.to && inScope(inv.storeId)) groupOf(c, inv.storeId, terms, p).issued.push(inv);
     }
   }
   for (const o of db.orders) {
     const c = customers.get(o.customerId);
     const terms = batchTerms(c);
     if (!c || !terms || o.status !== "completed" || !isRecognizedSale(o) || !inScope(o.storeId)) continue;
-    const { from, to } = closingPeriod(month, terms.closingDay);
-    if (o.salesDate! > to || hasLiveInvoice(db.invoices, o)) continue;
-    const key = `${c.id}|${o.storeId}`;
-    const g = groups.get(key) ?? { key, customer: c, storeId: o.storeId, terms, closingDate: to, from, to, dueDate: batchDueDate(to, terms), orders: [], total: 0, issued: [] };
-    g.orders.push({ order: o, earlier: o.salesDate! < from });
+    // その月の締めのうち、売上計上日を含む最初の締め (前の締めの未請求は最初の締めに)
+    const p = closingPeriods(month, terms).find((x) => o.salesDate! <= x.to);
+    if (!p || hasLiveInvoice(db.invoices, o)) continue;
+    const g = groupOf(c, o.storeId, terms, p);
+    g.orders.push({ order: o, earlier: o.salesDate! < p.from });
     g.total += o.total;
-    groups.set(key, g);
   }
   for (const g of groups.values()) g.orders.sort((a, b) => a.order.salesDate!.localeCompare(b.order.salesDate!) || a.order.number.localeCompare(b.order.number));
-  return [...groups.values()].sort((a, b) => a.customer.name.localeCompare(b.customer.name, "ja") || compareStoreIds(a.storeId, b.storeId));
+  return [...groups.values()].sort((a, b) => a.customer.name.localeCompare(b.customer.name, "ja") || compareStoreIds(a.storeId, b.storeId) || a.closingDate.localeCompare(b.closingDate));
 }
 
 /** 締めの設定がない法人のお客様のうち、請求書のない完了した案件があるお客様 (まとめ請求の画面で案内する) */

@@ -53,7 +53,7 @@ export function buildOrderInvoice(db: Database, user: User, o: Order, opts: { is
   o.invoiceId = invoiceId;
   if (!pre) o.status = "invoiced";
   o.updatedAt = now;
-  db.commLogs.push({ id: newId("cl"), customerId: o.customerId, storeId: o.storeId, channel: opts.sentVia, direction: "outbound", subject: `ご請求書 ${number}`, body: `${pre ? "納品・施工の日にお渡しするご請求書" : "施工完了に伴い、ご請求書"} (¥${o.total.toLocaleString("ja-JP")}) を${pre ? "発行しました" : `${CHANNEL_LABEL[opts.sentVia]}でお送りしました`}。お支払期限: ${addDays(opts.issueDate, opts.dueDays)}`, at: now, userId: user.id, relatedType: "invoice", relatedId: invoiceId });
+  db.commLogs.push({ id: newId("cl"), customerId: o.customerId, storeId: o.storeId, channel: opts.sentVia, direction: "outbound", subject: `ご請求書 ${number}`, body: `${pre ? "納品・施工の日にお渡しするご請求書" : "施工完了に伴い、ご請求書"} (¥${o.total.toLocaleString("ja-JP")}) を発行しました${pre ? "" : ` (送付方法: ${CHANNEL_LABEL[opts.sentVia]})`}。お支払期限: ${addDays(opts.issueDate, opts.dueDays)}`, at: now, userId: user.id, relatedType: "invoice", relatedId: invoiceId });
   addAudit(db, { userId: user.id, action: "create", entity: "invoice", entityId: invoiceId, entityLabel: number, summary: `請求書を発行 (¥${o.total.toLocaleString("ja-JP")} / ${pre ? "施工完了の前に発行 (納品・施工の日にお渡し)" : CHANNEL_LABEL[opts.sentVia]})${opts.note ? ` · ${opts.note}` : ""}`, storeId: o.storeId });
   return invoiceId;
 }

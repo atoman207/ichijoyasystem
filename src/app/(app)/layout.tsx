@@ -9,6 +9,10 @@ import { avatarUrl } from "@/lib/account-rules";
 import { ROLE_LABEL, APPROVAL_TYPE_LABEL } from "@/lib/constants";
 import { AppShell, type NavItem, type NotificationItem } from "@/components/layout/AppShell";
 import { logout } from "@/lib/actions/auth";
+import { canManageFinance, canViewPurchase, canViewReceivables } from "@/lib/auth/permissions";
+import { missingBills } from "@/lib/payables/arrival";
+import { overduePurchases } from "@/lib/payables/match";
+import { payDateOf } from "@/lib/suppliers";
 import { canViewMgmt } from "@/lib/mgmt/access";
 import { canViewPromoAnalysis } from "@/lib/auth/permissions";
 import { toDateKey, yen } from "@/lib/format";
@@ -74,6 +78,12 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   })();
   const attKeys = [...attPending.map((r) => seenKey("atr", r.id)), ...attMissing.map((d) => seenKey("atm", d.date, d.warnings.length))];
   const signupKeys = signups.map((u) => seenKey("su", u.id));
+  // 支払 (経理の第 1 段階): 支払予定日を過ぎた未払い (見られる人) と、毎月届く請求書の未着 (本部・管理者)
+  const payLate = canRegisterPurchase(user) ? overduePurchases(getDb(), toDateKey(new Date())).filter((p) => canViewPurchase(user, p)) : [];
+  const billMissing = canManageFinance(user) ? missingBills(getDb(), toDateKey(new Date())) : [];
+  const payLateKeys = payLate.map((p) => seenKey("pyl", p.id, payDateOf(p)));
+  const billKeys = billMissing.map((x) => seenKey("bil", x.row.supplier.id, x.month));
+  const payKeys = [...payLateKeys, ...billKeys];
   // チャットのアイコン (要対応 = 業務依頼・未確認の重要メッセージ・未読のメンション / 未読)。チャットのデータ (SQLite) が読めなくても画面は出す
   let chat: ChatSummary | undefined;
   try {
@@ -100,8 +110,13 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     { href: "/expenses", label: "経費精算", icon: "expenses", group: "経理" },
     { href: "/cashbook", label: "現金出納帳", short: "現金出納", icon: "cashbook", group: "経理" },
   ];
+  if (canViewReceivables(user)) {
+    nav.push({ href: "/finance/month", label: "月末の確認と月次の資料 (売掛一覧・売上集計表・税理士への一括出力)", short: "月次資料", icon: "monthDocs", group: "経理" });
+  }
   if (canRegisterPurchase(user)) {
     nav.push({ href: "/purchases", label: "仕入・買掛 (支払依頼)", short: "仕入・買掛", icon: "purchases", group: "経理" });
+    // 支払の管理 (経理の第 1 段階): 数字 = 支払予定日を過ぎた未払い + 毎月届く請求書の未着 (本部・管理者)
+    nav.push({ href: "/payables", label: "支払の管理 (支払の台帳・請求書の到着・定期の支払・買掛一覧・支払予定表)", short: "支払管理", icon: "payables", group: "経理", badge: payKeys.length || undefined, seenKeys: payKeys });
   }
   nav.push({ href: "/purchase-orders", label: "発注書 (仕入先への発注・FAX 送信)", short: "発注書", icon: "purchaseOrders", group: "経理" });
   if (canViewSuppliers(user)) {
@@ -200,6 +215,12 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   }
   if (n.overdueInvoices > 0) {
     notifications.push({ kind: "overdue", title: `支払期日超過の請求 ${n.overdueInvoices} 件`, detail: "入金確認・督促が必要です", href: "/invoices?status=overdue", keys: invoiceKeys });
+  }
+  if (payLate.length > 0) {
+    notifications.push({ kind: "overdue", title: `支払予定日を過ぎた未払い ${payLate.length} 件`, detail: `${yen(payLate.reduce((a, p) => a + p.amount, 0))}。支払ったものは支払完了に、まだのものは支払予定日を確かめてください`, href: "/payables?tab=ledger&state=late", keys: payLateKeys });
+  }
+  if (billMissing.length > 0) {
+    notifications.push({ kind: "overdue", title: `届いていない請求書 ${billMissing.length} 社`, detail: `${billMissing.slice(0, 3).map((x) => `${x.row.supplier.name} (${Number(x.month.slice(5))}月分)`).join("・")}${billMissing.length > 3 ? " ほか" : ""}。登録するか「取引なし」「確認済み」にしてください`, href: `/payables?tab=arrival&month=${billMissing[0].month}`, keys: billKeys });
   }
   if (faxReview > 0) {
     notifications.push({ kind: "fax", title: `要確認の受信 FAX ${faxReview} 件`, detail: "未登録の番号からの FAX です。「取り込む」か「不要」を選んでください", href: "/fax?tab=review", keys: faxReviewKeys });

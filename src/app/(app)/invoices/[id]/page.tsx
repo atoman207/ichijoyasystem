@@ -9,13 +9,13 @@ import { getDb } from "@/lib/db/store";
 import { canCorrectPayment, canManageFinance, canSettlePayments, isManagerOrAbove } from "@/lib/auth/permissions";
 import { customerName, userName } from "@/lib/db/queries";
 import { ReceiptsCard } from "@/components/finance/ReceiptsCard";
-import { logInvoiceContact, recordPayment, updateExpectedPayment, updateInvoiceInfo, voidInvoice } from "@/lib/actions/invoices";
+import { logInvoiceContact, recordPayment, unmarkInvoiceSent, updateExpectedPayment, updateInvoiceInfo, voidInvoice } from "@/lib/actions/invoices";
 import { cancelPayment } from "@/lib/actions/payments";
 import { PAYMENT_STATE, awaitsSettlement, paymentState, receiptWait } from "@/lib/payment-status";
 import { PaymentMethodFields } from "@/components/invoices/PaymentFields";
 import { settlePayment } from "@/lib/actions/cases";
 import { fmtDate, toDateKey, yen } from "@/lib/format";
-import { CHANNEL_LABEL, INVOICE_STATUS, PAYMENT_METHOD_LABEL } from "@/lib/constants";
+import { BILLING_SEND_LABEL, CHANNEL_LABEL, INVOICE_STATUS, PAYMENT_METHOD_LABEL } from "@/lib/constants";
 import { Badge, Button, Card, CardHeader, Dl, Field, Flash, Input, LinkButton, Note, PageHeader, Select, StatusBadge, StoreTag, Textarea, buttonClass } from "@/components/ui";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { HistoryCard, RecordStamp } from "@/components/features/History";
@@ -23,6 +23,7 @@ import { ContactList } from "@/components/features/Contacts";
 import { SendDocumentCard } from "@/components/features/SendDocument";
 import { RecordDocDrafts } from "@/components/features/DocDrafts";
 import { allocatePaid, isBatchInvoice } from "@/lib/billing";
+import { SEND_STATE, sendByOf, sendIndex } from "@/lib/invoice-send";
 import { DocTitleInput } from "@/components/features/DocTitleInput";
 
 /** PDF を作ってメールで送る (送信の応答を待つ) ため */
@@ -197,8 +198,25 @@ export default async function InvoiceDetailPage({ params, searchParams }: { para
             {customer && <Dl columns={1} items={[["氏名", <Link key="n" href={`/customers/${customer.id}`} className="text-accent hover:underline">{customer.name}</Link>], ["電話", customer.phone], ["メール", customer.email ?? "-"], ["住所", customer.address], ["希望連絡手段", CHANNEL_LABEL[customer.preferredChannel]]]} />}
           </Card>
           {inv.status !== "void" && (
-            <Card>
+            <Card id="send">
               <CardHeader title={status === "overdue" ? "督促・送付の記録" : "送付の記録"} description="郵送・手渡し・電話での督促など、システムの外で行った送付も記録します" />
+              {(() => {
+                const st = sendIndex(db)(inv);
+                const by = sendByOf(customer);
+                return (
+                  <div className="mb-3 space-y-1 text-sm" data-testid="invoice-send-state">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge tone={SEND_STATE[st].tone}>{SEND_STATE[st].label}</Badge>
+                      {inv.sentAt && <span className="text-xs text-ink-2">{fmtDate(toDateKey(new Date(inv.sentAt)))} · {inv.sentVia ? CHANNEL_LABEL[inv.sentVia] : ""} · {userName(inv.sentBy)}</span>}
+                      {(st === "sent" || st === "handed") && (
+                        <form action={unmarkInvoiceSent.bind(null, inv.id)}><input type="hidden" name="returnTo" value={returnTo} /><button type="submit" className="text-[11px] text-ink-3 hover:underline">未送付に戻す</button></form>
+                      )}
+                    </div>
+                    {by.set && <div className="text-xs text-ink-2">このお客様の請求の方法: {BILLING_SEND_LABEL[by.by]}{by.to ? ` (${by.to})` : ""}</div>}
+                    {by.memo && <div className="text-xs text-warn-ink">手順: {by.memo}</div>}
+                  </div>
+                );
+              })()}
               <form action={logInvoiceContact.bind(null, inv.id)} className="space-y-2">
                 <Field label="種別">
                   <Select name="kind" defaultValue={status === "overdue" ? "reminder" : "send"}>

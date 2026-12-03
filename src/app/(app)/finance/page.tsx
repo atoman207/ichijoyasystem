@@ -13,7 +13,7 @@ import { customerName, supplierName, userName } from "@/lib/db/queries";
 import { addDays, fmtDate, toDateKey, yen } from "@/lib/format";
 import { EXPENSE_METHOD_LABEL, PAYMENT_METHOD_LABEL, PURCHASE_STATUS } from "@/lib/constants";
 import { isOpenPurchase, payDateOf } from "@/lib/suppliers";
-import { Badge, EmptyRow, Flash, LinkTabs, PageHeader, Stat, StatusBadge, StoreTag, Table, Td, Th, Tr } from "@/components/ui";
+import { Badge, EmptyRow, Flash, LinkButton, LinkTabs, PageHeader, Stat, StatusBadge, StoreTag, Table, Td, Th, Tr } from "@/components/ui";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 
 /** 入出金の予定: 未入金 (お客様からの入金待ち) と支払待ち (仕入の支払・経費の精算) の一覧 */
@@ -56,7 +56,7 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
   return (
     <div>
       <Flash msg={sp.msg} err={sp.err} />
-      <PageHeader title="入出金の予定" description="お客様からの未入金 (入金予定日・支払期限の順) と、仕入の支払・経費の精算の支払待ちをまとめて確認します。売掛一覧・買掛一覧は基準日の残高 (税理士事務所へ渡す一覧と CSV) です" />
+      <PageHeader title="入出金の予定" description="お客様からの未入金 (入金予定日・支払期限の順) と、仕入の支払・経費の精算の支払待ちをまとめて確認します。売掛一覧・買掛一覧は基準日の残高 (税理士事務所へ渡す一覧と CSV) です" actions={<>{showAr && <LinkButton href="/finance/month">月末の確認と月次の資料</LinkButton>}{showAp && <LinkButton href="/payables" variant="secondary">支払の管理</LinkButton>}</>} />
       <div className="mb-6 grid grid-cols-2 gap-3 @3xl:grid-cols-4">
         <Stat label="未入金 (売掛金残高)" value={yen(unpaid.reduce((a, r) => a + r.remaining, 0))} sub={`${unpaid.length} 件`} href={`${base}?tab=receivables`} />
         <Stat label="支払期限を過ぎた未入金" value={yen(unpaid.filter((r) => r.overdue).reduce((a, r) => a + r.remaining, 0))} sub={`${unpaid.filter((r) => r.overdue).length} 件 · 督促が必要`} tone={unpaid.some((r) => r.overdue) ? "critical" : undefined} />

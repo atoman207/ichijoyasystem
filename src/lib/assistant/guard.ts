@@ -219,6 +219,8 @@ export const NAV_ITEMS: { href: string; label: string; short?: string }[] = [
   { href: "/expenses", label: "経費精算" },
   { href: "/cashbook", label: "現金出納帳", short: "現金出納" },
   { href: "/purchases", label: "仕入・買掛 (支払依頼)", short: "仕入・買掛" },
+  { href: "/payables", label: "支払の管理 (支払の台帳・請求書の到着・定期の支払・買掛一覧・支払予定表)", short: "支払管理" },
+  { href: "/finance/month", label: "月末の確認と月次の資料 (売掛一覧・売上集計表・税理士への一括出力)", short: "月次資料" },
   { href: "/purchase-orders", label: "発注書 (仕入先への発注・FAX 送信)", short: "発注書" },
   { href: "/suppliers", label: "仕入先・協力業者", short: "取引先" },
   { href: "/accounting", label: "会計データの出力 (仕訳・明細)", short: "会計データ" },

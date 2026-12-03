@@ -5,6 +5,8 @@ import { CASH_IN_ACCOUNTS, CASH_OUT_ACCOUNTS, EXPENSE_ACCOUNTS, EXPENSE_METHOD_L
 import { encodeShiftJis } from "@/lib/sjis";
 import { awaitsCompletion, invoiceOrderIds, isRecognizedSale, liveInvoicesOfOrder, orderTaxIndex } from "@/lib/billing";
 import { purchaseMethodOf } from "@/lib/ar-ap";
+import { bookAsExplicit, splitsOf } from "@/lib/payables/book";
+import { apportion } from "@/lib/mgmt/decimal";
 import { cashAccountsOf, isCustomAccount, type CashAccountMaster } from "@/lib/cash-accounts";
 
 /**
@@ -358,16 +360,22 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
   for (const p of db.purchases) {
     if (!storeOk(p.storeId) || p.status === "rejected") continue;
     const name = supplier(p.supplierId);
+    // 計上の区分 (買掛金 / 未払金・支払済みの経費) を人が選んだ仕入だけ、貸方を未払金にする (選んでいなければこれまでどおり買掛金。経理の第 1 段階)
+    const booked = bookAsExplicit(p, supplierById.get(p.supplierId));
+    const credit = booked && booked !== "payable" ? s.accrued : s.payable;
     // 支払の仕訳を出さない方法 (通帳から仕訳) で払う仕入の計上も出さない設定のとき。支払方法が分からない仕入は出す
     const method = purchaseMethodOf(p, supplierById.get(p.supplierId));
     const skipPurchase = scope.nonBulkPurchases === "exclude" && method !== undefined && !scope.paymentMethods.includes(method);
     if (want("purchase") && inRange(p.invoiceDate, q) && !skipPurchase) {
-      rows.push({ date: p.invoiceDate, kind: "purchase", ref: p.number, partner: name, memo: `${p.number} ${name} ${p.description}`.trim(), debit: side(p.account || s.purchaseDefault, s.taxPurchase, p.amount, p.storeId, p.taxAmount), credit: side(s.payable, s.taxNone, p.amount, p.storeId) });
+      // 店舗・科目の内訳があれば 1 行ずつ (借方の科目・部門。消費税は金額で按分し、合計は請求書と一致)。貸方は請求書の店舗のまま
+      const parts = splitsOf(p);
+      const taxes = parts.length > 1 && p.taxAmount > 0 && parts.every((x) => x.amount > 0) ? apportion(p.taxAmount, parts.map((x) => x.amount)) : parts.map((_, i) => (i === 0 ? p.taxAmount : 0));
+      parts.forEach((x, i) => rows.push({ date: p.invoiceDate, kind: "purchase", ref: p.number, partner: name, memo: `${p.number} ${name} ${p.description}`.trim(), debit: side((p.splits?.length ? x.account : p.account) || s.purchaseDefault, s.taxPurchase, x.amount, x.storeId, taxes[i]), credit: side(credit, s.taxNone, x.amount, p.storeId) }));
     }
     if (want("payment") && p.status === "paid" && inRange(p.paidAt, q) && scope.paymentMethods.includes(p.payMethod ?? "transfer")) {
       const method = p.payMethod ?? "transfer";
       const cr = method === "cash" ? s.cash : method === "card" ? s.accrued : method === "other" ? s.suspenseOut : s.bank;
-      rows.push({ date: p.paidAt!, kind: "payment", ref: p.number, partner: name, memo: `${p.number} ${name} 支払 (${PURCHASE_PAY_METHOD_LABEL[method]})${p.payReference ? ` ${p.payReference}` : ""}`, debit: side(s.payable, s.taxNone, p.amount, p.storeId), credit: side(cr, s.taxNone, p.amount, p.storeId) });
+      rows.push({ date: p.paidAt!, kind: "payment", ref: p.number, partner: name, memo: `${p.number} ${name} 支払 (${PURCHASE_PAY_METHOD_LABEL[method]})${p.payReference ? ` ${p.payReference}` : ""}`, debit: side(credit, s.taxNone, p.amount, p.storeId), credit: side(cr, s.taxNone, p.amount, p.storeId) });
     }
   }
   if (want("cash")) {

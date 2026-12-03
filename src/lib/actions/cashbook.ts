@@ -10,6 +10,7 @@ import { fieldLabel } from "@/lib/field-labels";
 import { fail, numField, requireActionUser, resolveStoreId, safeReturn, str, withMsg } from "./guards";
 import { cashBalance } from "@/lib/cashbook";
 import { applyPayment, linkCashEntry, voidPayment } from "@/lib/payments";
+import { payPurchaseCash, unpayPurchase } from "@/lib/payables/pay-cash";
 import { AR_ACCOUNT, CASH_AR_CHECKED_ID, arCandidates, arCheckedIds } from "@/lib/cash-ar-match";
 import type { Database } from "@/lib/db/types";
 import { CASH_COUNT_ID, cashCountsOf, countTotal, parseCounts, withCount } from "@/lib/cash-count";
@@ -61,6 +62,20 @@ export async function createCashEntry(formData: FormData) {
     revalidatePath("/cashbook");
     revalidatePath("/invoices");
     redirect(withMsg(back, `記帳しました。${number} の入金として売掛金を消し込みました${paid ? " (入金済み)" : " (一部入金。残りは未入金のままです)"}。`));
+  }
+  // 店舗の現金での支払 (経理の第 1 段階 2026-12-03): 未払いの仕入請求書を選んだ出金は、請求書の支払完了 + 現金出納帳の行を同時に作る
+  const payPurchaseId = f.direction === "out" && !f.opening ? str(formData, "payPurchaseId") : "";
+  if (payPurchaseId) {
+    let done = "";
+    await mutate((db) => {
+      const r = payPurchaseCash(db, user.id, payPurchaseId, { storeId: storeId as StoreId, date: f.date, amount: f.amount, description: f.description });
+      if (r.error) fail(back, r.error);
+      done = `${r.number} (${r.supplier ?? ""})`;
+    });
+    revalidatePath("/cashbook");
+    revalidatePath("/purchases");
+    revalidatePath("/payables");
+    redirect(withMsg(back, `記帳しました。仕入請求書 ${done} を現金で支払済みにしました。`));
   }
   if (f.direction === "in" && !f.opening && f.account === AR_ACCOUNT && !arNone) {
     const found = arCandidates(getDb(), storeId as StoreId, { name: f.counterparty, amount: f.amount });
@@ -159,6 +174,7 @@ export async function deleteCashEntry(id: string, formData: FormData) {
   const user = await requireActionUser();
   const back = safeReturn(str(formData, "returnTo"), "/cashbook");
   let unconfirmed = false;
+  let unpaid: string | undefined;
   await mutate((db) => {
     const idx = db.cashEntries.findIndex((x) => x.id === id);
     if (idx < 0) fail(back, "記帳が見つかりません。");
@@ -181,11 +197,14 @@ export async function deleteCashEntry(id: string, formData: FormData) {
       if (v.error) fail(back, v.error);
       unconfirmed = true;
     }
-    addAudit(db, { userId: user.id, action: "delete", entity: "cash", entityId: e.id, entityLabel: e.number, summary: `現金出納の記帳を削除 (${e.direction === "in" ? "入金" : "出金"} ¥${e.amount.toLocaleString("ja-JP")} / ${e.account} / ${e.date})${held ? " · 現場で受け取った現金を「店舗での確認待ち」に戻しました" : ""}${booked ? " · 入金の確定を取り消し、入金予定に戻しました" : ""}`, storeId: e.storeId });
+    // 仕入の支払の行を消したら、その請求書を支払待ちに戻す (帳簿に行がないのに支払済みのまま、を残さない)
+    if (e.source === "purchase" && e.sourceId) unpaid = unpayPurchase(db, user.id, e.sourceId, `現金出納帳の記帳 ${e.number} を削除`);
+    addAudit(db, { userId: user.id, action: "delete", entity: "cash", entityId: e.id, entityLabel: e.number, summary: `現金出納の記帳を削除 (${e.direction === "in" ? "入金" : "出金"} ¥${e.amount.toLocaleString("ja-JP")} / ${e.account} / ${e.date})${held ? " · 現場で受け取った現金を「店舗での確認待ち」に戻しました" : ""}${booked ? " · 入金の確定を取り消し、入金予定に戻しました" : ""}${unpaid ? ` · 仕入請求書 ${unpaid} を支払待ちに戻しました` : ""}`, storeId: e.storeId });
   });
   revalidatePath("/cashbook");
   revalidatePath("/invoices");
-  redirect(withMsg(back, unconfirmed ? "記帳を削除しました。この現金の入金の確定も取り消し、請求書を未入金 (入金予定) に戻しました。" : "記帳を削除しました。"));
+  revalidatePath("/purchases");
+  redirect(withMsg(back, unconfirmed ? "記帳を削除しました。この現金の入金の確定も取り消し、請求書を未入金 (入金予定) に戻しました。" : unpaid ? `記帳を削除しました。仕入請求書 ${unpaid} を支払待ちに戻しました。` : "記帳を削除しました。"));
 }
 
 /**

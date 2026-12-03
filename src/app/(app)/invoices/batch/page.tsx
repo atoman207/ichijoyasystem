@@ -5,6 +5,7 @@ import { canAccessStore, canIssueInvoices } from "@/lib/auth/permissions";
 import { fmtDate, fmtMonth, toDateKey, yen } from "@/lib/format";
 import { CHANNEL_LABEL, INVOICE_STATUS } from "@/lib/constants";
 import { batchGroups, batchTitle, corporateWithoutTerms, termsText } from "@/lib/billing";
+import { sendByOf } from "@/lib/invoice-send";
 import { issueBatchInvoice } from "@/lib/actions/billing";
 import { Badge, Button, Card, CardHeader, Field, Flash, Input, LinkButton, Note, PageHeader, Select, StatusBadge, StoreTag } from "@/components/ui";
 
@@ -98,8 +99,8 @@ export default async function BatchInvoicePage({ searchParams }: { searchParams:
                     <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @4xl:grid-cols-4">
                       <Field label="請求書の発行日" hint={lateClose ? "締め日がまだ来ていません。締め日より前に発行するときは日付を確かめてください" : "既定は締め日"}><Input type="date" name="issueDate" defaultValue={lateClose ? today : g.to} required /></Field>
                       <Field label="支払期限" hint={termsText(g.terms)}><Input type="date" name="dueDate" defaultValue={g.dueDate} required /></Field>
-                      <Field label="送付方法">
-                        <Select name="sentVia" defaultValue={g.customer.preferredChannel === "email" ? "email" : "mail"}>
+                      <Field label="送付方法" hint="送ったら「今日の請求・送付」で送付済みにします">
+                        <Select name="sentVia" defaultValue={sendByOf(g.customer).by === "email" ? "email" : sendByOf(g.customer).by === "visit" ? "visit" : "mail"}>
                           {(["mail", "email", "line", "chatwork", "visit"] as const).map((c) => <option key={c} value={c}>{CHANNEL_LABEL[c]}</option>)}
                         </Select>
                       </Field>

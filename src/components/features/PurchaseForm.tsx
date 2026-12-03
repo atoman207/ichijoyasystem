@@ -1,9 +1,11 @@
 import type { Database, PurchaseInvoice, User } from "@/lib/db/types";
 import { canEditSuppliers, canSeeAllStores, skipsApproval } from "@/lib/auth/permissions";
-import { PURCHASE_ACCOUNTS, SUPPLIER_KIND_LABEL } from "@/lib/constants";
+import { BOOK_AS_LABEL, PURCHASE_ACCOUNTS, SUPPLIER_KIND_LABEL } from "@/lib/constants";
 import { isActiveSupplier, supplierKindOf, termsLabel } from "@/lib/suppliers";
 import { Button, Field, FormActions, Input, LinkButton, Select, Textarea } from "@/components/ui";
 import { PurchaseItemsEditor } from "./PurchaseItemsEditor";
+import { PurchaseSplitsEditor } from "./PurchaseSplitsEditor";
+import { PurchaseDupNote } from "./PurchaseDupNote";
 
 export interface PurchaseFormInitial {
   supplierId?: string;
@@ -20,6 +22,10 @@ export interface PurchaseFormInitial {
   description?: string;
   items?: { name: string; spec?: string; qty?: number; unit?: string; unitPrice?: number }[];
   documentId?: string;
+  bookAs?: string;
+  splits?: { storeId: string; account: string; amount: number }[];
+  /** 修正している仕入 (二重登録の確かめで自分を除く) */
+  id?: string;
 }
 
 /** 仕入請求書の登録・修正のフォーム */
@@ -78,6 +84,17 @@ export function PurchaseForm({ db, user, initial, action, cancelHref, mode, back
         <Field label="金額 (税込)" hint="空欄なら明細の合計"><Input type="number" name="amount" defaultValue={initial.amount} min={0} /></Field>
         <Field label="うち消費税" hint="空欄なら 10% として自動計算"><Input type="number" name="taxAmount" defaultValue={initial.taxAmount} min={0} /></Field>
       </div>
+      <div>
+        <div className="label">店舗・科目の内訳 (任意)</div>
+        <PurchaseSplitsEditor stores={db.stores.map((s) => ({ id: s.id, name: s.name }))} accounts={[...PURCHASE_ACCOUNTS]} initial={initial.splits} defaultStoreId={initial.storeId ?? (finance ? "hq" : user.storeId)} defaultAccount={initial.account ?? "仕入高"} />
+      </div>
+      <Field label="計上の区分" hint="未設定は仕入先の設定・支払方法から (総合振込 = 買掛金、都度振込・口座振替・カード = 未払金、現金 = 支払済みの経費)。月の買掛一覧に載るのは買掛金だけです">
+        <Select name="bookAs" defaultValue={initial.bookAs ?? ""}>
+          <option value="">(自動)</option>
+          {(Object.keys(BOOK_AS_LABEL) as (keyof typeof BOOK_AS_LABEL)[]).map((k) => <option key={k} value={k}>{BOOK_AS_LABEL[k]}</option>)}
+        </Select>
+      </Field>
+      <PurchaseDupNote exceptId={initial.id} />
       <Field label="摘要 (内容)"><Textarea name="description" defaultValue={initial.description} placeholder="例: 10月分 い草・畳表 / 協力業者 クロス張替え工事" /></Field>
       <FormActions>
         <LinkButton href={cancelHref} variant="secondary">キャンセル</LinkButton>
@@ -102,5 +119,8 @@ export function purchaseInitial(db: Database, p: PurchaseInvoice): PurchaseFormI
     supplierInvoiceNo: p.supplierInvoiceNo,
     description: p.description,
     items: p.items,
+    bookAs: p.bookAs,
+    splits: p.splits,
+    id: p.id,
   };
 }

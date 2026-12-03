@@ -11,6 +11,7 @@ import { invoicePdfData, quotePdfData } from "@/lib/pdf/data";
 import { renderInvoicePdf, renderQuotePdf } from "@/lib/pdf/render";
 import { isEmail } from "@/lib/notify/channels";
 import { lineConfig, mailConfig } from "@/lib/notify/config";
+import { markSent } from "@/lib/invoice-send";
 import { docLink } from "@/lib/notify/doc-link";
 import { sendAndRecord, type Outgoing } from "@/lib/notify/send";
 import { buildProposalPdf, PROPOSAL_ATTACH_MAX, proposalKey, proposalOptions } from "@/lib/proposal";
@@ -94,10 +95,7 @@ export async function sendDocument(kind: "quote" | "invoice", id: string, formDa
       }
     } else {
       const inv = d2.invoices.find((x) => x.id === id);
-      if (inv) {
-        inv.sentVia = channel;
-        inv.updatedAt = now;
-      }
+      if (inv) markSent(inv, channel, user.id, now);
     }
     addAudit(d2, { userId: user.id, action: "send", entity: kind, entityId: id, entityLabel: number, summary: `${label}を${CHANNEL_LABEL[channel]}で送信 (宛先: ${to}${channel === "email" ? " / PDF 添付" : " / PDF のリンク"})`, storeId });
   });

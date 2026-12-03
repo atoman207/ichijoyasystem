@@ -348,6 +348,10 @@ export const TABLES: TableDef[] = [
       ["periodFrom", "date"],
       ["periodTo", "date"],
       ["orderLines", "jsonb"],
+      // 2026-12-03: 送付の状況 (送った日時・送った人・未送付に戻した日時。src/lib/invoice-send.ts)
+      ["sentAt", ts],
+      ["sentBy", "text"],
+      ["unsentAt", ts],
     ],
     orderBy: ["created_at"],
     indexes: [["store_id"], ["status"]],
@@ -464,6 +468,8 @@ export const TABLES: TableDef[] = [
       ["updatedAt", ts],
       // 2026-11-23: いつもの支払方法 (総合振込・都度振込・口座振替など)
       ["payMethod", "text"],
+      // 2026-12-03: 支払の管理の設定 (請求書の届き方・いつもの時期・手数料の負担・計上の区分。src/lib/payables/profile.ts)
+      ["payProfile", "jsonb"],
     ],
     orderBy: ["id"],
   },
@@ -498,6 +504,9 @@ export const TABLES: TableDef[] = [
       ["payMethod", "text"],
       ["payReference", "text"],
       ["paidBy", "text"],
+      // 2026-12-03: 計上の区分 (買掛金・未払金・支払済みの経費) と店舗 × 科目の内訳 (src/lib/payables)
+      ["bookAs", "text"],
+      ["splits", "jsonb"],
     ],
     orderBy: ["created_at"],
     indexes: [["status"], ["supplier_id"]],

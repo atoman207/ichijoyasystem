@@ -1,4 +1,4 @@
-import { CATEGORY_LABEL, CHANNEL_LABEL, EXPENSE_METHOD_LABEL, PURCHASE_PAY_METHOD_LABEL, ROLE_LABEL, SUPPLIER_KIND_LABEL } from "@/lib/constants";
+import { CATEGORY_LABEL, CHANNEL_LABEL, EXPENSE_METHOD_LABEL, BILLING_SEND_LABEL, BILL_CYCLE_LABEL, BILL_VIA_LABEL, BOOK_AS_LABEL, PURCHASE_PAY_METHOD_LABEL, ROLE_LABEL, SUPPLIER_KIND_LABEL } from "@/lib/constants";
 import { MEDIA_LABEL } from "@/lib/media";
 import { handoverText } from "@/lib/handover";
 import { roomsText } from "@/lib/tatami-spec";
@@ -36,19 +36,19 @@ const COMMON: Record<string, string> = {
 };
 
 const BY_ENTITY: Record<string, Record<string, string>> = {
-  customer: { representative: "代表者", name: "氏名", kana: "フリガナ", type: "顧客区分", lineId: "LINE ID", area: "地区", assignedUserId: "担当者", preferredChannel: "希望連絡手段", tags: "タグ", notes: "メモ", contacts: "ほかの連絡先", tradeStopped: "取引停止", tradeStopNote: "取引停止の理由", "billingTerms.batch": "まとめ請求", "billingTerms.closingDay": "請求の締め日", "billingTerms.payMonthOffset": "支払期限の月", "billingTerms.payDay": "支払期限の日", "billingTerms.note": "請求のメモ", mergeInto: "統合先のお客様", mergedFrom: "統合したお客様", deletedRecord: "削除の前の登録内容" },
+  customer: { representative: "代表者", name: "氏名", kana: "フリガナ", type: "顧客区分", lineId: "LINE ID", area: "地区", assignedUserId: "担当者", preferredChannel: "希望連絡手段", tags: "タグ", notes: "メモ", contacts: "ほかの連絡先", tradeStopped: "取引停止", tradeStopNote: "取引停止の理由", "billingTerms.batch": "まとめ請求", "billingTerms.closingDay": "請求の締め日", "billingTerms.payMonthOffset": "支払期限の月", "billingTerms.payDay": "支払期限の日", "billingTerms.note": "請求のメモ", "billingTerms.every5": "5 日ごとの締め", "billingTerms.sendBy": "請求の方法", "billingTerms.sendTo": "請求書の送り先", "billingTerms.sendMemo": "専用の請求書の手順", mergeInto: "統合先のお客様", mergedFrom: "統合したお客様", deletedRecord: "削除の前の登録内容" },
   inquiry: { siteAddress: "施工現場の住所", contactName: "お客様名", contactPhone: "電話", channel: "受付経路", summary: "要件", detail: "詳細", assignedUserId: "担当者", nextAction: "次の対応", nextActionDue: "次の対応の期限", receivedAt: "受付日時", customerId: "顧客", media: "媒体 (当社を知ったきっかけ)", promotionId: "きっかけの販促", addKind: "追加の内容 (note = 連絡・注意事項 / change = 施工内容の変更 / schedule = 日程の変更 / extra = 別の日の追加工事)", inquiryOnly: "問い合わせのみ (未対応に含めない)", scheduleHold: "日程未定 (お客様都合)" },
   quote: { total: "見積金額 (税込)", title: "件名", items: "明細", validUntil: "有効期限", workDetails: "施工内容", siteAddress: "施工場所", receiptName: "領収書の宛名", tatamiRooms: "畳の仕様 (部屋ごと)" },
   order: { "workStaff.survey": "作業の担当 (見積)", "workStaff.pickup": "作業の担当 (引取)", "workStaff.delivery": "作業の担当 (納品)", "workStaff.install": "作業の担当 (施工)", posting: "ポスティング", total: "契約金額 (税込)", contractDate: "契約日", siteAddress: "施工場所 (現場住所)", receiptName: "領収書の宛名", workDetails: "施工内容", scheduledStart: "施工開始日", scheduledEnd: "施工終了日", workerIds: "施工担当", billing: "請求書の発行", plannedPayment: "入金の予定方法", receiptWanted: "領収書の発行", specStatus: "仕様", scheduleStatus: "工事日程", completedAt: "施工完了日", salesDate: "売上日 (売上計上日)", handovers: "引取・納品の日程", tatamiRooms: "畳の仕様 (部屋ごと)" },
   invoice: { dueDate: "支払期限", expectedDate: "入金予定日", expectedAmount: "入金予定額", expectedNote: "入金予定のメモ", title: "件名", notes: "備考", orderIds: "対象の案件", periodFrom: "締めの期間 (から)", periodTo: "締め日" },
   expense: { vendor: "支払先", date: "日付", amount: "金額 (税込)", taxAmount: "うち消費税", account: "勘定科目", paymentMethod: "支払方法", description: "内容・用途" },
-  purchase: { supplierId: "仕入先", invoiceDate: "請求日", dueDate: "支払期限", scheduledPayDate: "支払予定日", amount: "金額 (税込)", taxAmount: "うち消費税", account: "勘定科目", items: "仕入内容", orderId: "案件", supplierInvoiceNo: "請求書番号", payMethod: "支払方法", payReference: "支払の記録" },
+  purchase: { supplierId: "仕入先", invoiceDate: "請求日", dueDate: "支払期限", scheduledPayDate: "支払予定日", amount: "金額 (税込)", taxAmount: "うち消費税", account: "勘定科目", items: "仕入内容", orderId: "案件", supplierInvoiceNo: "請求書番号", payMethod: "支払方法", payReference: "支払の記録", bookAs: "計上の区分", splits: "店舗・科目の内訳", paidAt: "支払日" },
   ai: { question: "質問", answer: "回答", disabled: "無効" },
   knowledge: { body: "内容", category: "分類", tags: "タグ", active: "AI に使う", visibility: "見られる人", recordDate: "日付", ownerId: "担当者", reviewDue: "次に確かめる日", reviewIntervalDays: "確かめる間隔 (日)", reviewedAt: "最後に確かめた日時", reviewedBy: "最後に確かめた人", url: "シートの URL", label: "名前", reviewIntervals: "分類ごとの確かめる間隔", defaultOwnerId: "既定の担当者", soonDays: "期限が近いとみなす日数", defaultDays: "既定の間隔 (日)" },
   registry: { action: "扱い", visibility: "見られる人", category: "分類", note: "メモ" },
   quality: { kind: "区分", points: "点数", occurredOn: "発生日", description: "内容", cause: "原因", countermeasure: "対策", status: "状態", responsible: "担当者", attribution: "ポイントの単位", category: "カテゴリー", counted: "集計の対象", order: "案件", siteName: "現場名", origin: "発生のきっかけ", sheet: "スプレッドシートの内容" },
   settings: { reviewerIds: "施工事例の投稿を確認する人", tidyItems: "整理整頓チェックの項目", linePhotos: "LINE の写真", lineGroup: "LINE グループのひも付け (受注 / 協力業者 / 呼び名)", linePurpose: "LINE グループの用途 (用途 / 店舗 / 問い合わせを知らせる / 呼び名)", sheetUrl: "スプレッドシートの URL", tabUrls: "タブごとの共有リンクの数", autoSync: "定期の同期", startYear: "口コミの最初の行の年", aliases: "担当者の名前の対応", mode: "AI アシスタントの閲覧範囲 (permission = 権限どおり / all_stores = 全店舗)", until: "全店舗にする最終日", hiredOn: "雇い入れ日", baseDate: "有給の基準日", weeklyDays: "週の所定労働日数", compLimit: "振休のため込みの上限", consumeOrder: "有給の消化の順番", fiscalStartMonth: "年度の始まりの月", closingDay: "勤怠の締め日", amStart: "午前休の開始", amEnd: "午前休の終了", pmStart: "午後休の開始", pmEnd: "午後休の終了", condolenceViewers: "慶弔リストを見られる人 (all = 全社員 / office = 事務担当・本部・管理者)", "accessPolicy.figures": "閲覧の範囲: 経営の数字 (all = 全社員 / store = 自店舗・店長以上)", "accessPolicy.customers": "閲覧の範囲: 顧客情報 (all = 全社員 / approval = 承認制 / open = 進行中の案件だけ)", "accessPolicy.grantDays": "閲覧の申請の承認のあと見られる日数", paymentMethods: "会計データに出す仕入の支払の方法", nonBulkPurchases: "ほかの方法で払う仕入の計上を会計データに出す", accounts: "現金出納帳の勘定科目の数" },
-  supplier: { kind: "区分", category: "取扱品目", contactName: "担当者", fax: "FAX", paymentTerms: "支払条件 (文章)", closingDay: "締め日", payMonthOffset: "支払月", payDay: "支払日", bankInfo: "振込先", registrationNumber: "登録番号", lineId: "LINE ユーザー ID", chatworkRoomId: "Chatwork ルーム ID", active: "取引中", payMethod: "いつもの支払方法" },
+  supplier: { kind: "区分", category: "取扱品目", contactName: "担当者", fax: "FAX", paymentTerms: "支払条件 (文章)", closingDay: "締め日", payMonthOffset: "支払月", payDay: "支払日", bankInfo: "振込先", registrationNumber: "登録番号", lineId: "LINE ユーザー ID", chatworkRoomId: "Chatwork ルーム ID", active: "取引中", payMethod: "いつもの支払方法", "payProfile.cycle": "いつもの請求の時期", "payProfile.arriveDay": "請求書が届く日", "payProfile.baseMonth": "請求の基準の月", "payProfile.via": "請求書の受け取り方", "payProfile.viaNote": "受け取り方のメモ", "payProfile.feeBearer": "振込手数料の負担", "payProfile.fee": "振込手数料", "payProfile.nonInvoice": "非インボイス", "payProfile.bookAs": "計上の区分" },
   cash: { direction: "入出金", account: "科目", counterparty: "相手", description: "摘要" },
   /** 施工店舗の変更の申請 (承認の画面の変更内容) */
   store_change: { storeId: "施工店舗" },
@@ -110,6 +110,12 @@ const VALUE_LABEL: Record<string, Record<string, string>> = {
   category: { ...CATEGORY_LABEL, condolence: "弔事", celebration: "慶事" },
   paymentMethod: EXPENSE_METHOD_LABEL,
   payMethod: PURCHASE_PAY_METHOD_LABEL,
+  bookAs: BOOK_AS_LABEL,
+  "payProfile.bookAs": BOOK_AS_LABEL,
+  "payProfile.via": BILL_VIA_LABEL,
+  "payProfile.cycle": BILL_CYCLE_LABEL,
+  "payProfile.feeBearer": { ours: "当方負担", theirs: "先方負担" },
+  "billingTerms.sendBy": BILLING_SEND_LABEL,
   role: ROLE_LABEL,
   kind: SUPPLIER_KIND_LABEL,
   type: { individual: "個人", corporate: "法人" },

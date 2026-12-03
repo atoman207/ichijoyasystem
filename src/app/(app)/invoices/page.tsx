@@ -2,11 +2,12 @@ import Link from "@/components/ui/Link";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canSeeAllStores, scopeByStore } from "@/lib/auth/permissions";
-import { customerName } from "@/lib/db/queries";
+import { customerName, userName } from "@/lib/db/queries";
 import { fmtDate, toDateKey, yen } from "@/lib/format";
 import { CHANNEL_LABEL, INVOICE_STATUS } from "@/lib/constants";
 import type { Invoice } from "@/lib/db/types";
 import { receiptWaitIndex } from "@/lib/receipt-wait";
+import { SEND_STATE, sendIndex, type SendStateKey } from "@/lib/invoice-send";
 import { Badge, Button, EmptyRow, Flash, Input, LinkButton, LinkTabs, Note, PageHeader, Select, Stat, StatusBadge, StoreTag, Table, Td, Th, Tr, Pager, paginate } from "@/components/ui";
 
 function effectiveStatus(i: Invoice, today: string) {
@@ -24,6 +25,9 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
   // お客様の支払いは済んだが、決済会社からの入金・商品券の換金・現場の現金の店舗での確認がまだの請求書 (src/lib/receipt-wait.ts)
   const waits = receiptWaitIndex(db);
   const waitOf = new Map(scoped.map((i) => [i.id, waits.invoice(i)]));
+  // 送付の状況 (未送付・送付済み。src/lib/invoice-send.ts)
+  const sendStateOf = sendIndex(db);
+  const send = sp.send && Object.prototype.hasOwnProperty.call(SEND_STATE, sp.send) ? (sp.send as SendStateKey) : undefined;
   const view = sp.view === "customers" ? "customers" : "list";
   const status = sp.status ?? "unpaid";
   let rows = scoped;
@@ -33,6 +37,7 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
   else if (status === "paid") rows = rows.filter((i) => i.status === "paid" && !waitOf.get(i.id));
   else if (status !== "all") rows = rows.filter((i) => i.status === status);
   if (allStores && sp.store) rows = rows.filter((i) => i.storeId === sp.store);
+  if (send) rows = rows.filter((i) => (send === "sent" ? ["sent", "handed"].includes(sendStateOf(i)) : sendStateOf(i) === send));
   const q = (sp.q ?? "").trim().toLowerCase();
   if (q) rows = rows.filter((i) => [i.number, customerName(i.customerId)].join(" ").toLowerCase().includes(q));
   rows = [...rows].sort((a, b) => (status === "expected" ? (a.expectedDate ?? "").localeCompare(b.expectedDate ?? "") : a.dueDate.localeCompare(b.dueDate)));
@@ -75,7 +80,7 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
   return (
     <div>
       <Flash msg={sp.msg} err={sp.err} />
-      <PageHeader title="請求・入金" actions={<><LinkButton href="/invoices/batch" variant="secondary">締め日のまとめ請求</LinkButton><LinkButton href="/finance" variant="secondary">入出金の予定</LinkButton></>} />
+      <PageHeader title="請求・入金" actions={<><LinkButton href="/invoices/today">今日の請求・送付</LinkButton><LinkButton href="/invoices/batch" variant="secondary">締め日のまとめ請求</LinkButton><LinkButton href="/finance" variant="secondary">入出金の予定</LinkButton></>} />
       <div className="mb-6 grid grid-cols-2 gap-3 @3xl:grid-cols-4">
         <Stat label="売掛残高 (未入金)" value={yen(receivable)} sub={`${unpaid.length} 件`} />
         <Stat label="期日超過" value={yen(overdue)} tone={overdue > 0 ? "critical" : undefined} sub={`${scoped.filter((i) => i.status === "overdue").length} 件 · 督促が必要`} href={`${base}?status=overdue`} />
@@ -116,6 +121,12 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
                 {db.stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
               </Select>
             )}
+            <Select name="send" defaultValue={send ?? ""} className="w-auto" aria-label="送付の状況">
+              <option value="">送付の状況 (すべて)</option>
+              <option value="unsent">未送付</option>
+              <option value="sent">送付済み (お渡し済みを含む)</option>
+              <option value="legacy">送付の記録なし (以前の請求書)</option>
+            </Select>
             <Button type="submit" variant="secondary">絞り込む</Button>
           </form>
           <Table>
@@ -146,7 +157,13 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
                   <Td align="right">{yen(i.total)}</Td>
                   <Td align="right" className="font-medium">{yen(i.total - i.paidAmount)}</Td>
                   <Td>{waitOf.get(i.id) ? <Badge tone="warn">{waitOf.get(i.id)!.label}</Badge> : <StatusBadge value={i.status} map={INVOICE_STATUS} />}</Td>
-                  <Td className="text-xs text-ink-2">{i.sentVia ? CHANNEL_LABEL[i.sentVia] : "-"}</Td>
+                  <Td className="text-xs text-ink-2">
+                    {(() => {
+                      const st = sendStateOf(i);
+                      return st === "unsent" ? <Badge tone="warn">未送付</Badge> : <span title={i.sentAt ? `${fmtDate(i.sentAt.slice(0, 10))} ${userName(i.sentBy)}` : undefined}>{st === "sent" ? "送付済み" : st === "handed" ? "お渡し済み" : ""}</span>;
+                    })()}
+                    <div className="text-[10px] text-ink-3">{i.sentVia ? CHANNEL_LABEL[i.sentVia] : "-"}</div>
+                  </Td>
                 </Tr>
               ))}
             </tbody>

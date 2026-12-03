@@ -2,6 +2,7 @@ import Link from "@/components/ui/Link";
 import { CashExtras } from "@/components/finance/CashExtras";
 import { AutoApplyForm } from "@/components/schedule/AutoApplyForm";
 import { ArMatchPicker } from "@/components/finance/ArMatchPicker";
+import { PayMatchPicker } from "@/components/finance/PayMatchPicker";
 import { arCandidates, unlinkedCashReceipts } from "@/lib/cash-ar-match";
 import { cancelPayment } from "@/lib/actions/payments";
 import { CashEntryFields, type CashAccountChoice } from "@/components/finance/CashEntryFields";
@@ -241,6 +242,8 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
               <input type="hidden" name="direction" value="out" />
               <input type="hidden" name="returnTo" value={returnTo} />
               <CashEntryFields direction="out" accounts={choicesOf("out")} today={today} placeholder="例: 売上金を銀行へ預け入れ" />
+              {/* 相手先・金額から未払いの仕入請求書の候補 (店舗の現金での支払。経理の第 1 段階) */}
+              <PayMatchPicker storeId={storeId} />
               <Button type="submit" size="sm" variant="secondary">出金を記帳</Button>
             </form>
           </Card>

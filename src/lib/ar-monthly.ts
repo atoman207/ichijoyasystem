@@ -39,6 +39,16 @@ export interface ArMonthly {
   looseSettled: number;
   /** 一致しないお客様 (計算した残高と一覧の残高の差) */
   mismatches: { customerId: string; name: string; expected: number; actual: number; diff: number }[];
+  /** お客様ごとの 前残・当月売上・当月入金・当残 (コンパスの売掛一覧と同じ形。src/lib/ar-ledger.ts) */
+  customers: ArMonthlyCustomer[];
+}
+
+/** 売掛金 + 未収入金 (銀行に入金された日に減る = コンパスと同じ) と、売掛金だけ (決済の日に減る) の 2 通り */
+export interface ArMonthlyCustomer {
+  customerId: string;
+  sales: number;
+  combined: { opening: number; receipts: number; closing: number };
+  receivable: { opening: number; receipts: number; closing: number };
 }
 
 const monthEnd = (month: string) => {
@@ -64,10 +74,10 @@ export function arMonthly(db: Pick<Database, "orders" | "invoices" | "payments" 
     return dates.every(Boolean) ? (dates as string[]).sort().at(-1) : undefined;
   };
   const invById = new Map(db.invoices.map((i) => [i.id, i]));
-  const byCustomer = new Map<string, { expected: number }>();
+  const byCustomer = new Map<string, { expected: number; sales: number; arIn: number; moved: number; settled: number }>();
   const cust = (id: string) => {
     let r = byCustomer.get(id);
-    if (!r) byCustomer.set(id, (r = { expected: 0 }));
+    if (!r) byCustomer.set(id, (r = { expected: 0, sales: 0, arIn: 0, moved: 0, settled: 0 }));
     return r;
   };
 
@@ -85,11 +95,13 @@ export function arMonthly(db: Pick<Database, "orders" | "invoices" | "payments" 
     if (!recognized.has(o.id) || !inMonth(o.salesDate) || !inScope(o.storeId)) continue;
     sales += o.total;
     cust(o.customerId).expected += o.total;
+    cust(o.customerId).sales += o.total;
   }
   for (const i of db.invoices) {
     if (i.status === "void" || !(i.total > 0) || !inMonth(i.issueDate) || !inScope(i.storeId) || invoiceOrderIds(i).some((id) => recognized.has(id)) || awaitsCompletion(i, orderOf)) continue;
     sales += i.total;
     cust(i.customerId).expected += i.total;
+    cust(i.customerId).sales += i.total;
   }
 
   const receipts = { cash: 0, transfer: 0, other: 0, voucherCash: 0, settled: 0, total: 0 };
@@ -107,7 +119,10 @@ export function arMonthly(db: Pick<Database, "orders" | "invoices" | "payments" 
     const eff = sale ? (p.date > sale ? p.date : sale) : undefined;
     const c = cust(inv.customerId);
     // 売掛金の減 (入金の日と売上計上日の遅いほう)
-    if (inMonth(eff)) c.expected -= p.amount;
+    if (inMonth(eff)) {
+      c.expected -= p.amount;
+      c.arIn += p.amount;
+    }
     const kind = uncollectedKind(p);
     const wait = uncollectedAmount(p);
     if (inMonth(p.date)) {
@@ -124,12 +139,14 @@ export function arMonthly(db: Pick<Database, "orders" | "invoices" | "payments" 
       if (kind) {
         added[kind] += wait;
         c.expected += wait;
+        c.moved += wait;
       }
     } else if (p.date < from && inMonth(eff)) advance.applied += p.amount;
     // 売上計上前の入金 (前受金) は売掛金を減らさないので、お客様ごとの計算でも当月の入金として引かない (上の eff の判定で引いていない)
     if (kind && inMonth(p.settledOn)) {
       settledGross[kind] += wait;
       c.expected -= wait;
+      c.settled += wait;
       if (!p.settleId || !batchIds.has(p.settleId)) looseSettled += wait;
     }
   }
@@ -159,10 +176,29 @@ export function arMonthly(db: Pick<Database, "orders" | "invoices" | "payments" 
     if (e !== a) mismatches.push({ customerId: id, name: names.get(id) ?? "(顧客不明)", expected: e, actual: a, diff: a - e });
   }
   mismatches.sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff));
+  // お客様ごとの 前残・当月売上・当月入金・当残 (入金 = 前残 + 売上 − 当残 ではなく、入金の記録から積み上げる。合わないお客様は mismatches に出る)
+  const sum = (rows: { customerId: string; balance: number }[]) => rows.reduce((m, r) => m.set(r.customerId, (m.get(r.customerId) ?? 0) + r.balance), new Map<string, number>());
+  const arP = sum(arPrev.customers);
+  const arE = sum(arEnd.customers);
+  const ucP = sum(ucPrev.items.map((x) => ({ customerId: x.customerId, balance: x.amount })));
+  const ucE = sum(ucEnd.items.map((x) => ({ customerId: x.customerId, balance: x.amount })));
+  const customers: ArMonthlyCustomer[] = [];
+  for (const id of new Set([...byCustomer.keys(), ...actual.keys()])) {
+    const r = byCustomer.get(id) ?? { sales: 0, arIn: 0, moved: 0, settled: 0 };
+    const ro = arP.get(id) ?? 0;
+    const rc = arE.get(id) ?? 0;
+    const row: ArMonthlyCustomer = {
+      customerId: id,
+      sales: r.sales,
+      combined: { opening: ro + (ucP.get(id) ?? 0), receipts: r.arIn - r.moved + r.settled, closing: rc + (ucE.get(id) ?? 0) },
+      receivable: { opening: ro, receipts: r.arIn, closing: rc },
+    };
+    if (row.sales || row.combined.opening || row.combined.receipts || row.combined.closing || row.receivable.receipts) customers.push(row);
+  }
   const closingKinds = zero();
   for (const k of Object.keys(closingKinds) as UncollectedKind[]) closingKinds[k] = ucEnd.byKind[k].amount;
 
-  return { month, from, to, opening, sales, receipts, adjust, advance, uncollected: { added, settledGross, closing: closingKinds, closingItems: ucEnd.items }, closing, expected, diff: closing.total - expected, batches: monthBatches, looseSettled, mismatches };
+  return { month, from, to, opening, sales, receipts, adjust, advance, uncollected: { added, settledGross, closing: closingKinds, closingItems: ucEnd.items }, closing, expected, diff: closing.total - expected, batches: monthBatches, looseSettled, mismatches, customers };
 }
 
 /** 月次の表の CSV (税理士に渡す。上から 残高の表 → 未収入金の種類別 → 銀行への入金 → 月末の未収入金の明細) */

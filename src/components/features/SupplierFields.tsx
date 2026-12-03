@@ -1,5 +1,5 @@
 import type { Supplier } from "@/lib/db/types";
-import { PURCHASE_PAY_METHOD_LABEL, SUPPLIER_KIND_LABEL } from "@/lib/constants";
+import { BILL_CYCLE_LABEL, BILL_VIA_LABEL, BOOK_AS_LABEL, PURCHASE_PAY_METHOD_LABEL, SUPPLIER_KIND_LABEL } from "@/lib/constants";
 import { Field, Input, Select, Textarea } from "@/components/ui";
 
 /** 仕入先・協力業者の入力欄 (登録・変更で共通) */
@@ -43,6 +43,41 @@ export function SupplierFields({ s }: { s?: Partial<Supplier> }) {
               {(Object.keys(PURCHASE_PAY_METHOD_LABEL) as (keyof typeof PURCHASE_PAY_METHOD_LABEL)[]).map((m) => <option key={m} value={m}>{PURCHASE_PAY_METHOD_LABEL[m]}</option>)}
             </Select>
           </Field>
+        </div>
+      </fieldset>
+      <fieldset className="rounded-lg border border-line p-3">
+        <legend className="px-1 text-xs font-medium text-ink">請求書の届き方・振込手数料 (請求書の到着チェックと支払予定表に使います)</legend>
+        <div className="grid grid-cols-2 gap-3 @xl:grid-cols-4">
+          <Field label="いつもの請求の時期" hint="毎月・2 か月ごとの仕入先は「請求書の到着チェック」に並びます">
+            <Select name="cycle" defaultValue={s?.payProfile?.cycle ?? ""}>
+              <option value="">(未設定)</option>
+              {(Object.keys(BILL_CYCLE_LABEL) as (keyof typeof BILL_CYCLE_LABEL)[]).map((k) => <option key={k} value={k}>{BILL_CYCLE_LABEL[k]}</option>)}
+            </Select>
+          </Field>
+          <Field label="届く日 (翌月の)" hint="空欄は 10 日"><Input name="arriveDay" type="number" min={1} max={31} defaultValue={s?.payProfile?.arriveDay} /></Field>
+          <Field label="2 か月ごとの基準の月" hint="例: 偶数の月 = 2"><Input name="baseMonth" type="number" min={1} max={12} defaultValue={s?.payProfile?.baseMonth} /></Field>
+          <Field label="受け取り方">
+            <Select name="via" defaultValue={s?.payProfile?.via ?? ""}>
+              <option value="">(未設定)</option>
+              {(Object.keys(BILL_VIA_LABEL) as (keyof typeof BILL_VIA_LABEL)[]).map((k) => <option key={k} value={k}>{BILL_VIA_LABEL[k]}</option>)}
+            </Select>
+          </Field>
+          <Field label="受け取り方のメモ" hint="ログインする画面の場所など。パスワードは書かないでください" className="col-span-2"><Input name="viaNote" defaultValue={s?.payProfile?.viaNote} maxLength={200} /></Field>
+          <Field label="振込手数料の負担">
+            <Select name="feeBearer" defaultValue={s?.payProfile?.feeBearer ?? ""}>
+              <option value="">(未設定 = 当方)</option>
+              <option value="ours">当方負担</option>
+              <option value="theirs">先方負担 (振込額から引く)</option>
+            </Select>
+          </Field>
+          <Field label="振込手数料 (円)"><Input name="fee" type="number" min={0} max={10000} defaultValue={s?.payProfile?.fee} placeholder="例: 165" /></Field>
+          <Field label="計上の区分" hint="未設定は支払方法から (総合振込 = 買掛金、都度振込・口座振替・カード = 未払金、現金 = 支払済みの経費)" className="col-span-2">
+            <Select name="bookAs" defaultValue={s?.payProfile?.bookAs ?? ""}>
+              <option value="">(支払方法から自動)</option>
+              {(Object.keys(BOOK_AS_LABEL) as (keyof typeof BOOK_AS_LABEL)[]).map((k) => <option key={k} value={k}>{BOOK_AS_LABEL[k]}</option>)}
+            </Select>
+          </Field>
+          <label className="col-span-2 flex items-center gap-2 self-end pb-2 text-sm text-ink"><input type="checkbox" name="nonInvoice" defaultChecked={s?.payProfile?.nonInvoice} className="h-4 w-4" /> 非インボイス (適格請求書発行事業者ではない)</label>
         </div>
       </fieldset>
       <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2">

@@ -1,0 +1,67 @@
+import { redirect } from "next/navigation";
+import { requireUser } from "@/lib/auth/session";
+import { getDb } from "@/lib/db/store";
+import { canAccessStore, canManageFinance, canRegisterPurchase, canSeeAllStores, canViewPurchase } from "@/lib/auth/permissions";
+import { toDateKey, yen } from "@/lib/format";
+import type { StoreId } from "@/lib/db/types";
+import { missingBills } from "@/lib/payables/arrival";
+import { overduePurchases } from "@/lib/payables/match";
+import { recurringRows } from "@/lib/payables/recurring";
+import { Flash, LinkButton, LinkTabs, PageHeader, Stat } from "@/components/ui";
+import { LedgerTab } from "./tab-ledger";
+import { ArrivalTab } from "./tab-arrival";
+import { RecurringTab } from "./tab-recurring";
+import { ApTab } from "./tab-ap";
+import { ScheduleTab } from "./tab-schedule";
+
+/** 支払の管理 (経理の第 1 段階): 支払の台帳・請求書の到着チェック・定期の支払・月の買掛一覧・支払予定表 */
+export default async function PayablesPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
+  const sp = await searchParams;
+  const user = await requireUser();
+  if (!canRegisterPurchase(user)) redirect("/?err=" + encodeURIComponent("支払の管理は店長・本部スタッフ・管理者が閲覧できます。"));
+  const db = getDb();
+  const today = toDateKey(new Date());
+  const all = canSeeAllStores(user);
+  const manage = canManageFinance(user);
+  const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(sp.month ?? "") ? sp.month! : today.slice(0, 7);
+  const store = all && db.stores.some((s) => s.id === sp.store) ? (sp.store as StoreId) : undefined;
+  const TABS = ["ledger", "arrival", "recurring", "ap", "schedule"];
+  const tab = TABS.includes(sp.tab ?? "") ? sp.tab! : "ledger";
+  const late = overduePurchases(db, today).filter((p) => canViewPurchase(user, p));
+  const missing = manage ? missingBills(db, today) : [];
+  const recLate = recurringRows(db, today.slice(0, 7), today.slice(0, 7), (id) => canAccessStore(user, id)).filter((r) => r.status === "planned" && !r.purchase && r.date < today);
+  const open = db.purchases.filter((p) => canViewPurchase(user, p) && p.status !== "paid" && p.status !== "rejected");
+  const q = store ? `&store=${store}` : "";
+  return (
+    <div>
+      <Flash msg={sp.msg} err={sp.err} />
+      <PageHeader
+        title="支払の管理"
+        description="仕入・経費・口座振替・カード・店舗の現金の支払を 1 つにまとめ、請求書の未着・支払の漏れ・二重払いを防ぎます"
+        back={{ href: "/purchases", label: "仕入・買掛" }}
+        actions={<><LinkButton href="/finance/month" variant="secondary">月末の確認と月次の資料</LinkButton><LinkButton href="/purchases/new">+ 仕入請求書を登録</LinkButton></>}
+      />
+      <div className="mb-6 grid grid-cols-2 gap-3 @3xl:grid-cols-4">
+        <Stat label="未払いの仕入請求書" value={yen(open.reduce((a, p) => a + p.amount, 0))} sub={`${open.length} 件`} href="/payables?tab=ledger&kind=purchase" />
+        <Stat label="支払予定日を過ぎた未払い" value={yen(late.reduce((a, p) => a + p.amount, 0))} sub={`${late.length} 件`} tone={late.length ? "critical" : undefined} href="/payables?tab=ledger&state=late" />
+        {manage && <Stat label="請求書の未着 (先々月・先月)" value={`${missing.length} 社`} tone={missing.length ? "warn" : undefined} href={`/payables?tab=arrival&month=${missing[0]?.month ?? month}`} />}
+        <Stat label="定期の支払の記録もれ (今月)" value={`${recLate.length} 件`} tone={recLate.length ? "warn" : undefined} href="/payables?tab=recurring" />
+      </div>
+      <LinkTabs
+        current={`/payables?tab=${tab}${q}`}
+        items={[
+          { href: `/payables?tab=ledger${q}`, label: "支払の台帳" },
+          ...(manage ? [{ href: `/payables?tab=arrival${q}`, label: "請求書の到着チェック", count: missing.length }] : []),
+          { href: `/payables?tab=recurring${q}`, label: "定期の支払" },
+          { href: `/payables?tab=ap${q}`, label: "買掛一覧 (月)" },
+          { href: `/payables?tab=schedule${q}`, label: "支払予定表" },
+        ]}
+      />
+      {tab === "ledger" && <LedgerTab db={db} user={user} sp={sp} today={today} store={store} />}
+      {tab === "arrival" && manage && <ArrivalTab db={db} month={/^\d{4}-(0[1-9]|1[0-2])$/.test(sp.month ?? "") ? month : undefined} today={today} />}
+      {tab === "recurring" && <RecurringTab db={db} user={user} month={month} today={today} store={store} edit={sp.edit} />}
+      {tab === "ap" && <ApTab db={db} user={user} month={month} store={store} scope={sp.scope} />}
+      {tab === "schedule" && <ScheduleTab db={db} user={user} month={month} store={store} />}
+    </div>
+  );
+}

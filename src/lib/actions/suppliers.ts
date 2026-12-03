@@ -3,14 +3,16 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { addAudit, diffChanges, mutate, newId, nowIso } from "@/lib/db/store";
-import type { Supplier } from "@/lib/db/types";
+import type { BookAs, Supplier, SupplierPayProfile } from "@/lib/db/types";
 import { canEditSuppliers } from "@/lib/auth/permissions";
-import { PURCHASE_PAY_METHOD_LABEL, SUPPLIER_KIND_LABEL } from "@/lib/constants";
+import { BILL_CYCLE_LABEL, BILL_VIA_LABEL, BOOK_AS_LABEL, PURCHASE_PAY_METHOD_LABEL, SUPPLIER_KIND_LABEL } from "@/lib/constants";
 import { fieldLabel } from "@/lib/field-labels";
 import { choice, fail, numField, requireActionUser, str, withMsg } from "./guards";
 import { kanaForSave } from "@/lib/kana";
 
 const FIELDS: (keyof Supplier)[] = ["name", "kana", "kind", "category", "contactName", "phone", "fax", "email", "postalCode", "address", "paymentTerms", "closingDay", "payMonthOffset", "payDay", "bankInfo", "registrationNumber", "lineId", "chatworkRoomId", "notes", "active", "payMethod"];
+
+const PROFILE_KEYS: (keyof SupplierPayProfile)[] = ["cycle", "arriveDay", "baseMonth", "via", "viaNote", "feeBearer", "fee", "nonInvoice", "bookAs"];
 
 /** フォームの取引先の項目 */
 function readSupplier(formData: FormData, back: string): Omit<Supplier, "id" | "createdAt" | "updatedAt"> {
@@ -34,6 +36,27 @@ function readSupplier(formData: FormData, back: string): Omit<Supplier, "id" | "
   if (lineId && !/^U[0-9a-f]{32}$/.test(lineId)) fail(back, "LINE のユーザー ID は U で始まる 33 文字です (Messaging API の Webhook で分かる ID)。");
   const room = str(formData, "chatworkRoomId");
   if (room && !/^\d+$/.test(room)) fail(back, "Chatwork のルーム ID は数字です (ルームの URL の rid の後ろの数字)。");
+  // 支払の管理の設定 (請求書の届き方・いつもの時期・手数料の負担・計上の区分。経理の第 1 段階 2026-12-03)
+  const pick = <T extends string>(key: string, table: Record<string, unknown>): T | undefined => (Object.prototype.hasOwnProperty.call(table, str(formData, key)) ? (str(formData, key) as T) : undefined);
+  const int = (key: string, min: number, max: number, label: string): number | undefined => {
+    const raw = str(formData, key);
+    if (!raw) return undefined;
+    const n = Math.round(numField(formData, key));
+    if (n < min || n > max) fail(back, `${label}は ${min}〜${max} で入力してください。`);
+    return n;
+  };
+  const profile: SupplierPayProfile = {
+    cycle: pick<NonNullable<SupplierPayProfile["cycle"]>>("cycle", BILL_CYCLE_LABEL),
+    arriveDay: int("arriveDay", 1, 31, "請求書が届く日"),
+    baseMonth: int("baseMonth", 1, 12, "基準の月"),
+    via: pick<NonNullable<SupplierPayProfile["via"]>>("via", BILL_VIA_LABEL),
+    viaNote: str(formData, "viaNote").slice(0, 200) || undefined,
+    feeBearer: pick<"ours" | "theirs">("feeBearer", { ours: 1, theirs: 1 }),
+    fee: int("fee", 0, 10000, "振込手数料"),
+    nonInvoice: formData.get("nonInvoice") === "on" || undefined,
+    bookAs: pick<BookAs>("bookAs", BOOK_AS_LABEL),
+  };
+  const payProfile = Object.values(profile).some((v) => v !== undefined) ? (JSON.parse(JSON.stringify(profile)) as SupplierPayProfile) : undefined;
   return {
     name: name.slice(0, 100),
     kana: kanaForSave(str(formData, "kana")) || undefined,
@@ -56,6 +79,7 @@ function readSupplier(formData: FormData, back: string): Omit<Supplier, "id" | "
     notes: str(formData, "notes") || undefined,
     // いつもの支払方法 (総合振込・都度振込・口座振替など。空 = 未設定)。買掛一覧の絞り込みと会計データの出力に使う
     payMethod: (str(formData, "payMethod") && Object.prototype.hasOwnProperty.call(PURCHASE_PAY_METHOD_LABEL, str(formData, "payMethod")) ? str(formData, "payMethod") : undefined) as Supplier["payMethod"],
+    payProfile,
     // チェックボックス (on) と、外したときの hidden (off) の両方が届く。on があれば取引中
     active: formData.has("active") ? formData.getAll("active").map(String).includes("on") : true,
   };
@@ -89,6 +113,7 @@ export async function updateSupplier(id: string, formData: FormData) {
     const before = { ...s };
     Object.assign(s, next);
     const changes = diffChanges(before, s, FIELDS);
+    for (const k of PROFILE_KEYS) if ((before.payProfile?.[k] ?? "") !== (s.payProfile?.[k] ?? "")) changes.push({ field: `payProfile.${k}`, before: before.payProfile?.[k], after: s.payProfile?.[k] });
     if (!changes.length) fail(back, "変更はありませんでした。");
     s.updatedAt = nowIso();
     addAudit(db, { userId: user.id, action: "update", entity: "supplier", entityId: id, entityLabel: s.name, summary: `取引先の情報を変更 (${changes.map((c) => fieldLabel("supplier", c.field)).join("・")})`, storeId: "hq", changes });

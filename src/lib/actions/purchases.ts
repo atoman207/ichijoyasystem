@@ -4,10 +4,12 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { addAudit, diffChanges, mutate, newId, nextNumber, nowIso } from "@/lib/db/store";
 import { duplicatePurchase } from "@/lib/mgmt/purchase-lines";
-import type { Approval, Database, PurchaseInvoice, PurchaseItem, StoreId, User } from "@/lib/db/types";
+import type { Approval, BookAs, Database, PurchaseInvoice, PurchaseItem, PurchaseAccountSplit, StoreId, User } from "@/lib/db/types";
 import { AUTO_APPROVAL_NOTE, settleOwnApproval } from "@/lib/approval-decide";
 import { toDateKey } from "@/lib/format";
-import { PURCHASE_ACCOUNTS, PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
+import { cleanSplits } from "@/lib/payables/book";
+import { similarPurchases } from "@/lib/payables/match";
+import { BOOK_AS_LABEL, PURCHASE_ACCOUNTS, PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
 import { canEditSuppliers, canPay, canRegisterPurchase, canSeeAllStores, canViewPurchase } from "@/lib/auth/permissions";
 import { relinkDocumentAttachments } from "@/lib/attachments";
 import { dueDateFor, supplierTerms } from "@/lib/suppliers";
@@ -81,6 +83,30 @@ interface Fields {
   orderId?: string;
   supplierInvoiceNo?: string;
   description: string;
+  bookAs?: BookAs;
+  splits?: PurchaseAccountSplit[];
+}
+
+/** 店舗 × 科目の内訳 (JSON の配列 [{storeId, account, amount}]) */
+function parseSplits(db: Database, raw: string, total: number, back: string): PurchaseAccountSplit[] | undefined {
+  if (!raw.trim()) return undefined;
+  let rows: unknown;
+  try {
+    rows = JSON.parse(raw);
+  } catch {
+    fail(back, "店舗・科目の内訳の形式が正しくありません。");
+  }
+  if (!Array.isArray(rows)) fail(back, "店舗・科目の内訳の形式が正しくありません。");
+  const r = cleanSplits((rows as Record<string, unknown>[]).slice(0, 40).map((x) => ({ storeId: String(x?.storeId ?? ""), account: String(x?.account ?? ""), amount: Number(x?.amount) })), total, db.stores.map((s) => s.id), PURCHASE_ACCOUNTS);
+  if (r.error) fail(back, r.error);
+  return r.splits;
+}
+
+/** 二重登録の疑い (同じ仕入先・同じ金額・同じ請求日) は、確かめるまで登録しない (請求書番号がなくても。経理の第 1 段階) */
+function assertNotDuplicate(db: Database, f: Fields, formData: FormData, back: string, exceptId?: string) {
+  if (!f.supplierId || str(formData, "confirmSame") === "1") return;
+  const same = similarPurchases(db, { supplierId: f.supplierId, amount: f.amount, invoiceDate: f.invoiceDate, invoiceNo: f.supplierInvoiceNo, exceptId }).find((x) => x.level === "same");
+  if (same) fail(back, `同じ仕入先・同じ金額・同じ請求日の仕入が登録済みです (${same.purchase.number})。二重の登録でなければ「別の請求書です」にチェックを入れて登録してください。`);
 }
 
 /** 登録・修正のフォームを読む (仕入先は db で確かめる) */
@@ -135,6 +161,8 @@ function readFields(db: Database, user: User, formData: FormData, back: string, 
     orderId,
     supplierInvoiceNo: str(formData, "supplierInvoiceNo").slice(0, 40) || undefined,
     description: str(formData, "description"),
+    bookAs: (Object.prototype.hasOwnProperty.call(BOOK_AS_LABEL, str(formData, "bookAs")) ? str(formData, "bookAs") : undefined) as BookAs | undefined,
+    splits: parseSplits(db, str(formData, "splits"), amount, back),
   };
 }
 
@@ -161,6 +189,7 @@ export async function createPurchase(formData: FormData) {
     // 二重登録の防止: 同じ仕入先・同じ請求書番号の仕入 (却下を除く) があれば断る (同じ請求書の再取込で仕入・原価が重複しない)
     const dup = supplierId ? duplicatePurchase(db, supplierId, f.supplierInvoiceNo) : undefined;
     if (dup) fail(back, `同じ仕入先・同じ請求書番号 (${f.supplierInvoiceNo}) の仕入が登録済みです (${dup.number})。二重に登録しないよう確かめてください。`);
+    assertNotDuplicate(db, f, formData, back);
     const p: PurchaseInvoice = {
       id,
       number: nextNumber(db, "AP", db.purchases, f.invoiceDate),
@@ -176,6 +205,8 @@ export async function createPurchase(formData: FormData) {
       orderId: f.orderId,
       supplierInvoiceNo: f.supplierInvoiceNo,
       description: f.description,
+      bookAs: f.bookAs,
+      splits: f.splits,
       status: "received",
       source: doc ? "ocr" : "manual",
       documentId: doc?.id,
@@ -222,6 +253,7 @@ export async function updatePurchase(id: string, formData: FormData) {
     if (!f.supplierId) fail(back, "仕入先は一覧から選んでください。");
     const dup = duplicatePurchase(db, f.supplierId, f.supplierInvoiceNo, p.id);
     if (dup) fail(back, `同じ仕入先・同じ請求書番号 (${f.supplierInvoiceNo}) の仕入が登録済みです (${dup.number})。`);
+    assertNotDuplicate(db, f, formData, back, p.id);
     const before = { ...p };
     Object.assign(p, {
       supplierId: f.supplierId,
@@ -236,8 +268,12 @@ export async function updatePurchase(id: string, formData: FormData) {
       orderId: f.orderId,
       supplierInvoiceNo: f.supplierInvoiceNo,
       description: f.description,
+      bookAs: f.bookAs,
+      splits: f.splits,
     });
-    const changes = diffChanges(before, p, ["supplierId", "storeId", "invoiceDate", "dueDate", "scheduledPayDate", "amount", "taxAmount", "account", "orderId", "supplierInvoiceNo", "description"]);
+    const changes = diffChanges(before, p, ["supplierId", "storeId", "invoiceDate", "dueDate", "scheduledPayDate", "amount", "taxAmount", "account", "orderId", "supplierInvoiceNo", "description", "bookAs"]);
+    const splitText = (x: PurchaseInvoice) => (x.splits ?? []).map((y) => `${db.stores.find((z) => z.id === y.storeId)?.name ?? y.storeId} ${y.account} ¥${y.amount.toLocaleString("ja-JP")}`).join(" / ");
+    if (splitText(before) !== splitText(p)) changes.push({ field: "splits", before: splitText(before) || "(なし)", after: splitText(p) || "(なし)" });
     if (JSON.stringify((before.items ?? []).map((i) => [i.name, i.qty, i.unitPrice])) !== JSON.stringify((p.items ?? []).map((i) => [i.name, i.qty, i.unitPrice]))) changes.push({ field: "items", before: `${before.items?.length ?? 0} 行`, after: `${p.items?.length ?? 0} 行` });
     if (changes.length) {
       p.updatedAt = nowIso();
@@ -348,4 +384,32 @@ export async function deletePurchase(id: string) {
   });
   revalidatePath("/purchases");
   redirect(withMsg("/purchases", "仕入請求書を削除しました。"));
+}
+
+/** 計上の区分・店舗 × 科目の内訳の変更 (支払のあとでも直せる。金額・仕入先は変えない。本部スタッフ・管理者。経理の第 1 段階 2026-12-03) */
+export async function updatePurchaseAllocation(id: string, formData: FormData) {
+  const user = await requireActionUser();
+  const back = `/purchases/${id}`;
+  if (!canPay(user)) fail(back, "店舗・科目の内訳の変更は本部スタッフ・管理者が行います。");
+  await mutate((db) => {
+    const p = db.purchases.find((x) => x.id === id);
+    if (!p) fail("/purchases", "仕入請求書が見つかりません。");
+    const account = str(formData, "account");
+    const before = { account: p.account, bookAs: p.bookAs, splits: JSON.stringify(p.splits ?? []) };
+    const splits = parseSplits(db, str(formData, "splits"), p.amount, back);
+    p.bookAs = (Object.prototype.hasOwnProperty.call(BOOK_AS_LABEL, str(formData, "bookAs")) ? str(formData, "bookAs") : undefined) as BookAs | undefined;
+    if ((PURCHASE_ACCOUNTS as readonly string[]).includes(account)) p.account = account;
+    p.splits = splits;
+    const text = (json: string) => (JSON.parse(json) as PurchaseAccountSplit[]).map((y) => `${db.stores.find((z) => z.id === y.storeId)?.name ?? y.storeId} ${y.account} ¥${y.amount.toLocaleString("ja-JP")}`).join(" / ") || "(なし)";
+    const changes = [];
+    if (before.account !== p.account) changes.push({ field: "account", before: before.account, after: p.account });
+    if (before.bookAs !== p.bookAs) changes.push({ field: "bookAs", before: before.bookAs, after: p.bookAs });
+    if (before.splits !== JSON.stringify(p.splits ?? [])) changes.push({ field: "splits", before: text(before.splits), after: text(JSON.stringify(p.splits ?? [])) });
+    if (!changes.length) fail(back, "変更はありませんでした。");
+    p.updatedAt = nowIso();
+    addAudit(db, { userId: user.id, action: "update", entity: "purchase", entityId: id, entityLabel: p.number, summary: `計上の区分・店舗と科目の内訳を変更 (${changes.map((c) => fieldLabel("purchase", c.field)).join("・")})`, storeId: p.storeId, changes });
+  });
+  revalidatePath(back);
+  revalidatePath("/payables");
+  redirect(withMsg(back, "計上の区分・店舗と科目の内訳を変更しました。"));
 }

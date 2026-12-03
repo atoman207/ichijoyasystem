@@ -27,6 +27,9 @@ const VIEW_PATHS: Record<string, (id: string) => string[]> = {
   heri: () => ["/heri"],
   // 材料発注: 未発注の材料 (一覧を開くと確認したことになる)
   mo: () => ["/material-orders"],
+  // 支払 (経理の第 1 段階): 支払予定日を過ぎた未払い・毎月届く請求書の未着
+  pyl: (id) => [`/purchases/${id}`, "/payables?tab=ledger&state=late"],
+  bil: () => ["/payables?tab=arrival"],
   su: () => ["/staff"],
   dr: (id) => [`/ai/drafts/${id}`],
   cp: (id) => [`/materials/cases/${id}`],
