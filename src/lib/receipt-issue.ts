@@ -1,5 +1,5 @@
 import "server-only";
-import type { Database, PaymentVoucher, Receipt, User } from "@/lib/db/types";
+import type { Database, Receipt, User } from "@/lib/db/types";
 import { addAudit, newId, nextNumber, nowIso } from "@/lib/db/store";
 import { canCorrectPayment, canIssueReceipt, canVoidReceipt } from "@/lib/auth/permissions";
 import { invoiceAccessInfo } from "@/lib/case-access";
@@ -78,7 +78,7 @@ export interface ReviseResult {
  * - fixPayments: 領収書の内訳で記録した入金を取り消して、新しい内訳で記録し直す (canFixReceiptPayments)。現金出納帳に記帳した現金は
  *   逆の行で打ち消し (voidPayment)、記録し直す現金は今日の日付で記帳する (締めた日の残高を変えない)。ほかの入金は元の入金日
  */
-export function reviseReceipt(db: Database, user: User, id: string, next: ReceiptRevision, opts: { fixPayments: boolean; today: string; extra?: { voucher?: PaymentVoucher } }): ReviseResult {
+export function reviseReceipt(db: Database, user: User, id: string, next: ReceiptRevision, opts: { fixPayments: boolean; today: string }): ReviseResult {
   const r = (db.receipts ?? []).find((x) => x.id === id);
   if (!r || r.status !== "issued") return { error: "有効な領収書が見つかりません (取り消し済みの可能性があります)。" };
   if (!canVoidReceipt(user, r)) return { error: "この領収書を直せるのは、請求書の店舗の社員・本部・管理者と発行した本人です。" };
@@ -102,8 +102,7 @@ export function reviseReceipt(db: Database, user: User, id: string, next: Receip
   }
   const printed = outputsOf(db, "receipt", r.id).length > 0;
   const oldAmount = r.amount;
-  const cashOf = (parts: Receipt["parts"]) => parts.filter((p) => p.method === "cash").reduce((a, p) => a + p.amount, 0);
-  const oldCash = cashOf(r.parts);
+  const oldParts = r.parts;
   const summaryOf = changes.map((c) => c.field).join("・");
   const now = nowIso();
   let target: Receipt;
@@ -149,16 +148,17 @@ export function reviseReceipt(db: Database, user: User, id: string, next: Receip
     }
     // 現金は現金出納帳に記帳したときに入金が確定する (お客様のご要望 2026-12-02「■2」)。まだ記帳していない現金 (入金予定) は記録し直さず、
     // 入金予定のまま新しい内訳の額になる。記帳済みの現金 (links に現金の入金がある) は、打ち消して新しい額で記帳し直す
+    // 商品券も同じ (2026-12-03): 記録済みの商品券があるときだけ記録し直す。まだなら入金予定のまま (現金出納帳で記帳する)
     const cashBooked = links.some((p) => p.method === "cash");
-    // 記録し直す額 = 新しい領収金額 − 前の領収書のうち入金に記録していなかった分 (請求の残りまで)
-    let left = cashBooked
-      ? Math.max(0, Math.min(rev.amount - Math.max(0, oldAmount - voided), inv.total - inv.paidAmount))
-      : Math.max(0, Math.min(rev.amount - cashOf(rev.parts) - Math.max(0, oldAmount - oldCash - voided), inv.total - inv.paidAmount));
+    const voucherBooked = links.some((p) => p.method === "voucher");
+    const later = (parts: Receipt["parts"]) => parts.filter((p) => (p.method === "cash" && !cashBooked) || (p.method === "voucher" && !voucherBooked)).reduce((a, p) => a + p.amount, 0);
+    // 記録し直す額 = 新しい領収金額 − 現金出納帳で記帳する分 − 前の領収書のうち入金に記録していなかった分 (請求の残りまで)
+    let left = Math.max(0, Math.min(rev.amount - later(rev.parts) - Math.max(0, oldAmount - later(oldParts) - voided), inv.total - inv.paidAmount));
     let recorded = 0;
     let count = 0;
     for (const part of rev.parts) {
       const method = RECEIPT_TO_PAYMENT[part.method];
-      if (method === "cash" && !cashBooked) continue;
+      if ((method === "cash" && !cashBooked) || (method === "voucher" && !voucherBooked)) continue;
       const amount = Math.min(part.amount, left);
       if (amount <= 0) continue;
       const e = applyPayment(db, user.id, inv, {
@@ -166,7 +166,7 @@ export function reviseReceipt(db: Database, user: User, id: string, next: Receip
         amount,
         method,
         memo: `領収書 ${target.number} (${partLabel(part)})`,
-        voucher: method === "voucher" ? (voucher ?? opts.extra?.voucher) : undefined,
+        voucher: method === "voucher" ? voucher : undefined,
         heldBy: method === "cash" ? held : undefined,
       });
       if (e) return { error: e };

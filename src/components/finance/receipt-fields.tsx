@@ -1,6 +1,5 @@
 "use client";
 
-import { VoucherOwnOptions } from "./VoucherOwnOptions";
 import { useState } from "react";
 import clsx from "clsx";
 import { Plus, TriangleAlert, X } from "lucide-react";
@@ -156,38 +155,16 @@ export function HeadingFields({ addressee, honorific, purpose, nameHint, custome
   );
 }
 
-/** 入金も記録するときの 現金の案内 (現金は現金出納帳への記帳で確定)・商品券の種類 (src/lib/payment-form.ts の paymentExtrasOf が読む) */
-export function RecordExtras({ parts, cash = true, voucher = true }: { parts: ReceiptPart[]; cash?: boolean; voucher?: boolean }) {
-  const [voucherKind, setVoucherKind] = useState<"own" | "external">("own");
+/** 現金・商品券は領収書の画面では入金にしない (現金出納帳の「現金の入金予定」で 1 回だけ記帳する。2026-12-02・12-03) */
+export function BookNote({ parts, cash = true, voucher = true }: { parts: ReceiptPart[]; cash?: boolean; voucher?: boolean }) {
+  const hasCash = cash && parts.some((x) => x.method === "cash" && x.amount > 0);
+  const hasVoucher = voucher && parts.some((x) => x.method === "voucher" && x.amount > 0);
+  if (!hasCash && !hasVoucher) return null;
+  const what = hasCash && hasVoucher ? "現金と商品券" : hasCash ? "現金" : "商品券";
   return (
-    <>
-    {cash && parts.some((x) => x.method === "cash") && (
-      <p className="mt-1.5 pl-6 text-[11px] leading-relaxed text-ink-3" data-testid="receipt-cash-note">
-        現金はここでは入金にしません (入金予定)。お預かりした現金を現金出納帳に記帳すると、入金が確定して売掛金が消し込まれます。
-      </p>
-    )}
-    {voucher && parts.some((x) => x.method === "voucher") && (
-      <div className="mt-1.5 space-y-1 pl-6 text-[13px]">
-        <div className="flex flex-wrap gap-x-4 gap-y-1">
-          <label className="flex items-center gap-1.5">
-            <input type="radio" name="voucherKind" value="own" checked={voucherKind === "own"} onChange={() => setVoucherKind("own")} />
-            自社で販売した商品券
-          </label>
-          <label className="flex items-center gap-1.5">
-            <input type="radio" name="voucherKind" value="external" checked={voucherKind === "external"} onChange={() => setVoucherKind("external")} />
-            自治体などの商品券 (換金する)
-          </label>
-        </div>
-        {voucherKind === "own" ? (
-          <>
-            <input name="voucherBook" inputMode="numeric" placeholder="会計上の金額 (販売した額。例: 100000。空欄 = 額面)" className="field" aria-label="商品券の会計上の金額" />
-            <VoucherOwnOptions compact />
-          </>
-        ) : (
-          <input name="voucherIssuer" maxLength={60} placeholder="商品券の名前・発行元 (例: 〇〇市プレミアム商品券)" className="field" aria-label="商品券の発行元" />
-        )}
-      </div>
-    )}
-    </>
+    <p className="rounded-lg border border-warn/40 bg-warn-soft px-3 py-1.5 text-[11px] leading-relaxed text-warn-ink" data-testid="receipt-cash-plan">
+      {what}は、領収書を発行しても入金予定のままです。お預かりした{what}を現金出納帳の「現金の入金予定」で記帳したときに、入金が確定して売掛金が消し込まれます。
+      {hasVoucher ? "商品券を販売した額・プレミアム分も、そこで入れます (領収書の画面では入れません)。" : ""}
+    </p>
   );
 }

@@ -9,7 +9,7 @@ export function VoucherOwnOptions({ names = { sold: "voucherSold", premium: "vou
         <input type="checkbox" name={names.sold} value="1" className="mt-0.5" />
         <span>
           その場で販売して、販売した額を現金で受け取った
-          <span className="block text-[11px] text-ink-3">販売した額 (上の「会計上の金額」) を、現金出納帳に「商品券」の入金として記帳します。</span>
+          <span className="block text-[11px] text-ink-3">上の「販売した額」を、現金出納帳に「商品券」の入金として記帳します。</span>
         </span>
       </label>
       <label className="flex items-start gap-1.5">

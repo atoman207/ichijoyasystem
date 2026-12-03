@@ -7,7 +7,7 @@ import type { ReceiptPart } from "@/lib/db/types";
 import { issueReceipt } from "@/lib/actions/receipts";
 import { Button } from "@/components/ui";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
-import { HeadingFields, PartsAlerts, PartsFieldset, RecordExtras, receiptYen as yen, usePartRows } from "./receipt-fields";
+import { BookNote, HeadingFields, PartsAlerts, PartsFieldset, receiptYen as yen, usePartRows } from "./receipt-fields";
 
 /**
  * 領収書の発行 (支払方法ごとの内訳。お客様のご要望 2026-11-25「⑧」): 現金・商品券・カード・電子決済・振込・その他 (自由記載) の金額を入れ、
@@ -31,7 +31,7 @@ export interface ReceiptFormProps {
   purpose: string;
   today: string;
   compact?: boolean;
-  /** 「現金以外の入金も記録する」を出す (請求書の店舗の社員・本部・管理者)。現金は現金出納帳への記帳で確定 (2026-12-02) */
+  /** 「カード・電子決済・振込などの入金も記録する」を出す (請求書の店舗の社員・本部・管理者)。現金・商品券は現金出納帳への記帳で確定 (2026-12-02・12-03) */
   canRecord?: boolean;
   /** 宛名が名字だけのよう (src/lib/receipts.ts の addresseeLooksPartial) */
   nameHint?: boolean;
@@ -42,10 +42,9 @@ export interface ReceiptFormProps {
 export function ReceiptForm(p: ReceiptFormProps) {
   const st = usePartRows(p.amount, p.parts, p.remaining);
   const { amount, changeAmount, parts } = st;
-  // 現金以外の入金も記録する (まだ入金の記録が請求額に届いていないときの初期値はオン)。現金は現金出納帳に記帳したときに入金が確定する
+  // カード・電子決済・振込などの入金も記録する (まだ入金の記録が請求額に届いていないときの初期値はオン)。現金・商品券は現金出納帳に記帳したときに入金が確定する
   const [record, setRecord] = useState(Boolean(p.canRecord) && p.paidAmount < p.total);
-  const hasCash = parts.some((x) => x.method === "cash" && x.amount > 0);
-  const hasOther = parts.some((x) => x.method !== "cash" && x.amount > 0);
+  const hasOther = parts.some((x) => x.method !== "cash" && x.method !== "voucher" && x.amount > 0);
 
   if (p.remaining <= 0) return <p className="text-xs text-ink-3">この請求書 ({yen(p.total)}) の領収書はすべて発行済みです。作り直すときは、発行した領収書を取り消してから発行してください。</p>;
 
@@ -55,7 +54,7 @@ export function ReceiptForm(p: ReceiptFormProps) {
       <input type="hidden" name="invoiceId" value={p.invoiceId} />
       <input type="hidden" name="returnTo" value={p.returnTo} />
       <input type="hidden" name="parts" value={JSON.stringify(parts)} />
-      {p.beforePayment && <p className="rounded-lg bg-info-soft px-3 py-1.5 text-[11px] text-info-ink">入金の確定の前に発行します (納品・施工の日にお渡しする領収書)。現金は、お預かりしたあと現金出納帳に記帳すると入金が確定します。</p>}
+      {p.beforePayment && <p className="rounded-lg bg-info-soft px-3 py-1.5 text-[11px] text-info-ink">入金の確定の前に発行します (納品・施工の日にお渡しする領収書)。現金・商品券は、お預かりしたあと現金出納帳に記帳すると入金が確定します。</p>}
       <HeadingFields addressee={p.addressee} honorific={p.honorific} purpose={p.purpose} nameHint={p.nameHint} customerHref={p.customerHref} />
       <div className="flex flex-wrap items-end gap-2">
         <label className="block">
@@ -74,21 +73,16 @@ export function ReceiptForm(p: ReceiptFormProps) {
       <PartsFieldset st={st} />
       <PartsAlerts st={st} max={p.remaining} />
 
-      {hasCash && (
-        <p className="rounded-lg border border-warn/40 bg-warn-soft px-3 py-1.5 text-[11px] leading-relaxed text-warn-ink" data-testid="receipt-cash-plan">
-          現金は領収書を発行しても入金予定のままです (後日集金・支払方法の変更があるため)。お預かりした現金を現金出納帳に記帳したときに、入金が確定して売掛金が消し込まれます。
-        </p>
-      )}
+      <BookNote parts={parts} />
       {p.canRecord && p.paidAmount < p.total && hasOther && (
         <div className="rounded-lg border border-line bg-subtle/40 p-2 text-sm" data-testid="receipt-record">
           <label className="flex items-start gap-2">
             <input type="checkbox" name="alsoRecord" value="1" checked={record} onChange={(e) => setRecord(e.target.checked)} className="mt-1" />
             <span>
-              現金以外 (カード・電子決済・商品券・振込など) の入金も記録する
+              カード・電子決済・振込などの入金も記録する
               <span className="block text-[11px] text-ink-3">あとで領収書を取り消し・修正しても入金は記録し直さないので、二重に計上しません (内訳を直すときは入金の記録も一緒に直せます)。</span>
             </span>
           </label>
-          {record && <RecordExtras parts={parts} cash={false} />}
         </div>
       )}
 

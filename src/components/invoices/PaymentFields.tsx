@@ -46,12 +46,15 @@ export function VoucherFields({ kind, setKind }: { kind: "own" | "external"; set
           自治体などの商品券 (発行元に換金する)
         </label>
       </div>
-      {kind === "own" && <VoucherOwnOptions />}
       {kind === "own" ? (
-        <label className="mt-2 block">
-          <span className="text-[11px] text-ink-3">会計上の金額 (お客様に販売した額。例: 額面 12 万円を 10 万円で販売 → 100000。空欄 = 額面と同じ)</span>
-          <input name="voucherBook" inputMode="numeric" placeholder="例: 100000" className="field" />
-        </label>
+        <>
+          <label className="mt-2 block">
+            <span className="text-[11px] text-ink-3">販売した額 (お客様から受け取った額。例: 額面 12 万円を 10 万円で販売 → 100000)</span>
+            <input name="voucherBook" inputMode="numeric" placeholder="例: 100000" className="field" />
+          </label>
+          <VoucherOwnOptions />
+          <p className="mt-2 text-[11px] leading-relaxed text-ink-3">現金と併用したときは、ここではなく現金出納帳の「現金の入金予定」で、現金と商品券をまとめて記帳できます (1 回で済みます)。</p>
+        </>
       ) : (
         <label className="mt-2 block">
           <span className="text-[11px] text-ink-3">商品券の名前・発行元 (換金のとき、まとめて消し込むのに使います)</span>

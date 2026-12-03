@@ -27,6 +27,8 @@ export async function recordPayment(invoiceId: string, formData: FormData) {
     method = choice(formData, "method", PAYMENT_METHOD_LABEL, "transfer");
     // 商品券 (自社・自治体など)。src/lib/payment-form.ts。現金はここで現金出納帳に記帳する = 入金の確定 (お客様のご要望 2026-12-02「■2」)
     const extra = paymentExtrasOf(formData);
+    // 自社の商品券は販売した額が要る (空欄だと額面で売れたことになり、現金・プレミアム分が合わない。2026-12-03)
+    if (method === "voucher" && extra.voucher.kind === "own" && extra.voucher.bookAmount === undefined) fail(back, "商品券を販売した額 (お客様から受け取った額。例: 額面 6 万円を 5 万円で販売 → 50000) を入れてください。");
     const err = applyPayment(db, user.id, inv, { date, amount, method, memo: str(formData, "memo") || undefined, voucher: method === "voucher" ? extra.voucher : undefined });
     if (err) fail(back, err);
   });

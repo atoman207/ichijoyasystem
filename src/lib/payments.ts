@@ -32,6 +32,11 @@ export function applyPayment(
   const remaining = inv.total - inv.paidAmount;
   if (amount > remaining) return `入金額が残高 (${yen(remaining)}) を超えています。`;
   if (method === "voucher" && p.voucher?.kind === "own" && p.voucher.bookAmount !== undefined && (!(p.voucher.bookAmount >= 0) || p.voucher.bookAmount > amount)) return "自社の商品券の会計上の金額 (販売した額) は、0 円から額面までで入れてください。";
+  // その場で販売した・プレミアム分は後日入金 のときは、販売した額がないと正しく記帳できない (空欄のままだと額面の現金が入ったことになっていた)
+  if (method === "voucher" && p.voucher?.kind === "own" && (p.voucher.soldCash || p.voucher.premiumWait)) {
+    if (p.voucher.bookAmount === undefined || !(p.voucher.bookAmount > 0)) return "商品券を販売した額 (お客様から受け取った額。例: 額面 6 万円を 5 万円で販売 → 50000) を入れてください。";
+    if (p.voucher.premiumWait && p.voucher.bookAmount >= amount) return "販売した額が額面と同じため、プレミアム分はありません。「プレミアム分は後日、銀行口座に入金される」を外すか、販売した額を直してください。";
+  }
   const now = nowIso();
   const paymentId = newId("pay");
   const held = method === "cash" && p.heldBy ? p.heldBy : undefined;
@@ -160,10 +165,12 @@ export function postExpectedCash(db: Database, userId: string, items: { invoiceI
     if (!Number.isInteger(it.amount) || it.amount < 0 || others.some((x) => !Number.isInteger(x.amount) || x.amount < 0)) return out(`${inv.number} の金額を正しく入れてください。`);
     if (it.amount === 0 && !others.length) return out(`${inv.number} の受け取った金額を 1 円以上で入れてください。`);
     if (others.some((x) => x.method === "cash")) return out(`${inv.number}: 現金は「現金」の欄に入れてください。`);
+    if (others.filter((x) => x.method === "voucher").length > 1) return out(`${inv.number}: 商品券は 1 つの欄にまとめて入れてください (販売した額を 2 回記帳しないように)。`);
+    if (others.some((x) => x.method === "voucher" && x.voucher?.kind === "own" && x.voucher.bookAmount === undefined)) return out(`${inv.number}: 自社の商品券は、販売した額 (お客様から受け取った額。例: 額面 6 万円を 5 万円で販売 → 50000) を入れてください。`);
     const sum = it.amount + others.reduce((a, x) => a + x.amount, 0);
     if (sum > inv.total - inv.paidAmount) return out(`${inv.number}: 内訳の合計 (${yen(sum)}) が請求の残り (${yen(inv.total - inv.paidAmount)}) を超えています。`);
     const exp = expectedCashOf(db, inv);
-    const receipt = exp?.basis === "receipt" ? exp.receipts[exp.receipts.length - 1] : undefined;
+    const receipt = exp?.basis === "receipt" ? exp.receipts.filter((r) => r.cash > 0).at(-1) : undefined;
     if (it.amount > 0) {
       const err = applyPayment(db, userId, inv, { date, amount: it.amount, method: "cash", memo: receipt ? `領収書 ${receipt.number} (現金)` : "現金出納帳で記帳" });
       if (err) return out(`${inv.number}: ${err}`);

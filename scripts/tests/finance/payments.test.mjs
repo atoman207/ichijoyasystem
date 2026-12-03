@@ -492,6 +492,126 @@ section("12. 「全額を現金」の入金を 現金 + その場で販売した
   ok(!VF.planVoucherFix(db, input).ok, "2 回目は何もしない (すでに直した)");
 }
 
+section("13. 現金 + 畳プレミアム商品券 (領収書 → 現金出納帳で 1 回だけ記帳 → 消込・訂正。お客様のご質問 2026-12-03)");
+{
+  const store = await imp("lib/db/store.ts");
+  const CE = await imp("lib/cash-expected.ts");
+  const PA = await imp("lib/actions/payments.ts");
+  const RA = await imp("lib/actions/receipts.ts");
+  const IA = await imp("lib/actions/invoices.ts");
+  const R = await imp("lib/receipts.ts");
+  const ST = await imp("lib/settlements.ts");
+  const MO = await imp("lib/ar-monthly.ts");
+  const CB = await imp("lib/cashbook.ts");
+  const now = new Date().toISOString();
+  const today = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
+  const month = today.slice(0, 7);
+  let sid = "";
+  await store.mutate((x) => {
+    sid = x.stores.find((s) => s.kind === "store")?.id ?? x.stores[0].id;
+    x.customers.push({ id: "c_pv", code: "C-9931", name: "架空 商品券", kana: "", phone: "", address: "", storeId: sid, type: "individual", preferredChannel: "phone", tags: [], createdAt: now, updatedAt: now });
+    const add = (n, total, extra = {}) => {
+      x.orders.push({ id: `o_pv${n}`, number: `O-PV-${n}`, customerId: "c_pv", storeId: sid, title: "畳表替え", status: "invoiced", total, salesDate: today, completedAt: today, siteInfo: { paymentMethods: ["現金", "商品券"] }, source: "system", createdBy: "u_cb_admin", createdAt: now, updatedAt: now, ...extra });
+      x.invoices.push({ id: `i_pv${n}`, number: `I-PV-${n}`, customerId: "c_pv", storeId: sid, orderId: `o_pv${n}`, total, subtotal: total, tax: Math.floor(total / 11), paidAmount: 0, status: "issued", issueDate: today, dueDate: today, items: [], createdBy: "u_cb_admin", createdAt: now, updatedAt: now });
+    };
+    add(1, 158400);
+    add(2, 60000); // 商品券だけ
+    add(3, 100000); // 以前に販売した商品券
+    add(4, 80000, { siteInfo: { paymentMethods: ["カード", "商品券"] } });
+    add(5, 70000); // 請求書の画面から
+  });
+  const db = () => store.getDb();
+  const admin = db().users.find((x) => x.id === "u_cb_admin");
+  const inv = (n) => db().invoices.find((i) => i.id === `i_pv${n}`);
+  const pays = (n) => db().payments.filter((p) => p.invoiceId === `i_pv${n}`);
+  const rcOf = (n) => db().receipts.filter((r) => r.invoiceId === `i_pv${n}` && r.status === "issued");
+  const lines = (n) => db().cashEntries.filter((c) => c.source === "payment" && pays(n).some((p) => p.id === c.sourceId));
+  const exp = (n) => CE.expectedCash(db(), sid).find((e) => e.invoiceId === `i_pv${n}`);
+  const bal = () => CB.cashBalance(db().cashEntries, sid, today);
+  const issue = (n, amount, parts, extra = {}) => act(admin, () => RA.issueReceipt(form({ invoiceId: `i_pv${n}`, amount: String(amount), parts: JSON.stringify(parts), issueDate: today, addressee: "架空 商品券", honorific: "様", purpose: "畳工事代", alsoRecord: "1", returnTo: `/invoices/i_pv${n}`, ...extra })));
+  const post = (n, o) => act(admin, () => PA.postCashReceipts(form(Object.fromEntries([["invoiceId", `i_pv${n}`], ["date", today], ...Object.entries(o).map(([k, v]) => [`${k}:i_pv${n}`, v])]))));
+  const good = { amount: "98400", om1: "voucher", oa1: "60000", vk: "own", vb: "50000", vs: "1", vp: "1" };
+
+  // 領収書: 現金 98,400 + 商品券 60,000。開いたままの以前の画面 (商品券の欄つき) から送られても入金にしない
+  let r = await issue(1, 158400, [{ method: "cash", amount: 98400 }, { method: "voucher", amount: 60000 }], { voucherKind: "own", voucherBook: "50000", voucherSold: "1" });
+  eq([Boolean(r.err), pays(1).length, lines(1).length, inv(1).paidAmount], [false, 0, 0, 0], `領収書の発行では 現金も商品券も入金にしない (現金出納帳にも入らない) ${r.err ?? ""}`);
+  ok(/現金 ¥98,400・商品券 ¥60,000 は入金予定/.test(r.msg ?? "") && /現金出納帳/.test(r.msg ?? ""), `現金と商品券をまとめて現金出納帳で記帳すると案内する (${r.msg})`);
+  eq([exp(1)?.amount, exp(1)?.others, exp(1)?.voucher, exp(1)?.remaining], [98400, [{ method: "voucher", amount: 60000 }], true, 158400], "現金の入金予定: 現金 98,400 と商品券 60,000 (額面) が初めから入る");
+  ok(R.receiptChecks(db(), inv(1)).some((c) => /現金 ¥98,400・商品券 ¥60,000 は入金予定/.test(c.text)), "請求書の画面にも 現金・商品券は入金予定と出る");
+  r = await act(admin, () => RA.recordReceiptPayments(rcOf(1)[0].id, form({ date: today })));
+  eq([pays(1).length, Boolean(r.msg)], [0, true], "「カード・電子決済・振込などの入金を記録」を押しても商品券は入金にしない (以前は自治体の商品券 = 換金待ちになっていた)");
+
+  // 入れ忘れ・入れ間違いは断る (何も書かない)
+  const b0 = bal();
+  for (const [label, o, re] of [
+    ["販売した額が空欄", { ...good, vb: "" }, /販売した額/],
+    ["販売した額が 0", { ...good, vb: "0" }, /販売した額/],
+    ["販売した額が額面を超える", { ...good, vb: "70000" }, /額面まで/],
+    ["プレミアム分がないのに後日入金", { ...good, vb: "60000" }, /プレミアム分はありません/],
+    ["商品券の代金まで現金に足した", { ...good, amount: "148400" }, /請求の残り/],
+    ["商品券を 2 つの欄に分けた", { ...good, oa1: "30000", om2: "voucher", oa2: "30000" }, /1 つの欄/],
+  ]) {
+    r = await post(1, o);
+    ok(re.test(r.err ?? "") && pays(1).length === 0 && lines(1).length === 0 && bal() === b0, `${label}: 断って何も書かない (${r.err})`);
+  }
+
+  // 正しい記帳
+  r = await post(1, good);
+  const v1 = pays(1).find((p) => p.method === "voucher");
+  eq([Boolean(r.err), inv(1).status, inv(1).paidAmount, db().orders.find((o) => o.id === "o_pv1").status], [false, "paid", 158400, "paid"], `記帳すると売掛金 158,400 が消え、請求書・案件が入金済みに ${r.err ?? ""}`);
+  eq(lines(1).map((c) => `${c.account}:${c.amount}:${c.date === today}`).sort(), ["商品券:50000:true", "売掛金回収 (現金入金):98400:true"], "現金出納帳に 売掛金回収 98,400 + 商品券 50,000 の 2 行");
+  eq([bal() - b0, v1?.voucher, S.uncollectedAmount(v1), exp(1)], [148400, { kind: "own", bookAmount: 50000, soldCash: true, premiumWait: true }, 10000, undefined], "手元の現金 +148,400・プレミアム分 10,000 は未収入金・入金予定からは消える");
+  const set = A.accountingSettings(db());
+  eq(A.buildJournal(db(), { from: today, to: today }).filter((x) => x.ref === "I-PV-1" && x.kind !== "sales").map((x) => `${x.debit.account}/${x.credit.account}:${x.debit.amount}`).sort(), [`${set.cash}/${set.receivable}:98400`, `${set.cash}/${set.voucherOwn}:50000`, `${set.voucherOwn}/${set.receivable}:50000`, `${set.voucherReceivable}/${set.receivable}:10000`].sort(), "仕訳: 現金/売掛金 98,400・現金/商品券 50,000・商品券/売掛金 50,000・未収入金/売掛金 10,000");
+  eq(R.receiptChecks(db(), inv(1)).filter((c) => c.tone === "warn"), [], "領収書の内訳と入金の記録が一致 (注意が出ない)");
+  eq(MO.arMonthly(db(), month).diff, 0, "月次の表: 計算した月末残高 = 一覧の月末残高");
+  r = await post(1, good);
+  ok(Boolean(r.err) && pays(1).length === 2 && lines(1).length === 2, `もう一度押しても二重に記帳しない (${r.err})`);
+
+  // 商品券の行だけを訂正 → 現金の入金予定に戻り、商品券だけ記帳し直せる
+  r = await act(admin, () => PA.cancelPayment(v1.id, form({ reason: "プレミアム分の選び間違い", returnTo: `/cashbook?store=${sid}` })));
+  eq([Boolean(r.err), bal() - b0, inv(1).paidAmount, exp(1)?.amount, exp(1)?.others], [false, 98400, 98400, 0, [{ method: "voucher", amount: 60000 }]], "商品券の行だけ取り消す: 現金は 98,400 に戻り、商品券が「現金の入金予定」に戻る (現金 0)");
+  r = await post(1, { ...good, amount: "0" });
+  eq([Boolean(r.err), bal() - b0, inv(1).status, lines(1).length], [false, 148400, "paid", 2], `商品券だけを記帳し直せる ${r.err ?? ""}`);
+  // 現金の行だけを訂正
+  const c1 = pays(1).find((p) => p.method === "cash");
+  await act(admin, () => PA.cancelPayment(c1.id, form({ reason: "金額の誤り", returnTo: `/cashbook?store=${sid}` })));
+  eq([exp(1)?.amount, exp(1)?.others, bal() - b0], [98400, [], 50000], "現金の行だけ取り消す: 現金 98,400 だけが入金予定に戻る (商品券は記帳済みのまま)");
+  r = await post(1, { amount: "98400" });
+  eq([Boolean(r.err), bal() - b0, inv(1).status], [false, 148400, "paid"], "現金だけを記帳し直せる");
+
+  // プレミアム分の消込
+  const v1b = pays(1).find((p) => p.method === "voucher");
+  ok(ST.uncollectedAsOf(db(), today, (id) => id === sid).items.some((x) => x.payment.id === v1b.id && x.amount === 10000), "プレミアム分 10,000 が入金待ち (未収入金) の一覧に出る");
+  r = await act(admin, () => PA.settlePaymentsBulk(form({ paymentId: v1b.id, settledOn: today, deposit: "10000", returnTo: "/finance?tab=settlement" })));
+  eq([Boolean(r.err), S.paymentState(pays(1).find((p) => p.method === "voucher")), bal() - b0, MO.arMonthly(db(), month).diff], [false, "premium_in", 148400, 0], "通帳に入ったら消し込む: 入金完了・現金出納帳は動かない");
+
+  // 商品券だけで支払い (現金の内訳なし)
+  await issue(2, 60000, [{ method: "voucher", amount: 60000 }]);
+  eq([pays(2).length, exp(2)?.amount, exp(2)?.others], [0, 0, [{ method: "voucher", amount: 60000 }]], "商品券だけの領収書も「現金の入金予定」に出る (現金 0)");
+  const b2 = bal();
+  await post(2, { ...good, amount: "0" });
+  eq([inv(2).status, bal() - b2, lines(2).map((c) => `${c.account}:${c.amount}`)], ["paid", 50000, ["商品券:50000"]], "現金出納帳には商品券の代金 50,000 だけ");
+
+  // 以前に販売した商品券 (代金は受け取っていない)・プレミアム分は自社の負担
+  await issue(3, 100000, [{ method: "cash", amount: 40000 }, { method: "voucher", amount: 60000 }]);
+  const b3 = bal();
+  await post(3, { ...good, amount: "40000", vs: "0", vp: "0" });
+  eq([inv(3).status, bal() - b3, pays(3).find((p) => p.method === "voucher")?.voucher], ["paid", 40000, { kind: "own", bookAmount: 50000 }], "以前に販売した商品券: 商品券の代金は現金出納帳に記帳しない");
+
+  // カード + 商品券の予定 (領収書の前)
+  eq([exp(4)?.basis, exp(4)?.amount, exp(4)?.voucher], ["plan", 0, true], "支払予定がカード + 商品券の案件も「現金の入金予定」に出る (現金 0・商品券の欄を開く)");
+  await issue(4, 80000, [{ method: "card", amount: 20000 }, { method: "voucher", amount: 60000 }]);
+  eq([pays(4).map((p) => `${p.method}:${p.amount}`), exp(4)?.others], [["card:20000"], [{ method: "voucher", amount: 60000 }]], "領収書の発行でカードだけ入金を記録し、商品券は現金出納帳で記帳する");
+
+  // 請求書の画面の「入金を登録」で自社の商品券: 販売した額が必須
+  r = await act(admin, () => IA.recordPayment("i_pv5", form({ date: today, amount: "60000", method: "voucher", voucherKind: "own", voucherSold: "1" })));
+  ok(/販売した額/.test(r.err ?? "") && pays(5).length === 0, `請求書の画面でも販売した額の空欄は断る (${r.err})`);
+  r = await act(admin, () => IA.recordPayment("i_pv5", form({ date: today, amount: "60000", method: "voucher", voucherKind: "own", voucherBook: "50000", voucherSold: "1", voucherPremiumWait: "1" })));
+  eq([Boolean(r.err), lines(5).map((c) => `${c.account}:${c.amount}`)], [false, ["商品券:50000"]], "販売した額を入れれば登録できる");
+  eq(MO.arMonthly(db(), month).diff, 0, "月次の表: 最後まで一致");
+}
+
 console.log(`\n${pass} passed, ${fails.length} failed`);
 if (fails.length) {
   console.log("FAILED:\n - " + fails.join("\n - "));

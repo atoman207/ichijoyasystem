@@ -8,7 +8,7 @@ import { sameParts } from "@/lib/receipts";
 import { reviseReceipt } from "@/lib/actions/receipts";
 import { Button } from "@/components/ui";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
-import { HeadingFields, PartsAlerts, PartsFieldset, RecordExtras, receiptYen as yen, usePartRows } from "./receipt-fields";
+import { BookNote, HeadingFields, PartsAlerts, PartsFieldset, receiptYen as yen, usePartRows } from "./receipt-fields";
 
 /**
  * 発行した領収書の修正 (お客様のご要望 2026-11-30「宛名が名字のみ・支払いの内訳の誤り → 発行後も宛名・支払い内訳等を編集」)。
@@ -100,7 +100,7 @@ function EditBody(p: ReceiptEditProps) {
                   <span className="block text-[11px] text-ink-3">前の入金を取り消して、新しい内訳で記録し直します (現金出納帳に記帳した現金は打ち消しの行を入れ、記録し直す現金は今日の日付で記帳します)。</span>
                 </span>
               </label>
-              {fixOn && <RecordExtras parts={st.parts} cash={!p.links.methods.includes("cash")} voucher={!p.links.methods.includes("voucher")} />}
+              {fixOn && <BookNote parts={st.parts} cash={!p.links.methods.includes("cash")} voucher={!p.links.methods.includes("voucher")} />}
             </>
           ) : (
             <p className="mt-1 text-[11px] text-warn-ink">入金の記録はそのままになります。{p.fix?.reason ?? ""} 請求書の画面の入金履歴で取り消して登録し直してください (店長・本部・管理者)。</p>

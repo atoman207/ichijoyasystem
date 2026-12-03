@@ -4,7 +4,7 @@ import { ReissuePrintLink } from "@/components/finance/ReissuePrintLink";
 import { Card, CardHeader, Note, buttonClass } from "@/components/ui";
 import { canAccessStore, canCorrectPayment, canIssueReceipt, canVoidReceipt } from "@/lib/auth/permissions";
 import { invoiceAccessInfo } from "@/lib/case-access";
-import { activeReceipts, addresseeLooksPartial, canFixReceiptPayments, partLabel, receiptChecks, receiptDraft, receiptHeading, receiptLinkedPayments, receiptWanted, RECEIPT_TO_PAYMENT, pendingReceiptCash, unrecordedByMethod } from "@/lib/receipts";
+import { activeReceipts, addresseeLooksPartial, canFixReceiptPayments, partLabel, receiptChecks, receiptDraft, receiptHeading, receiptLinkedPayments, receiptWanted, RECEIPT_TO_PAYMENT, pendingReceiptCash, pendingReceiptVoucher, unrecordedByMethod } from "@/lib/receipts";
 import Link from "@/components/ui/Link";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { DOC_OUTPUT_VIA_LABEL, outputLabel, outputSummary, outputsOf } from "@/lib/doc-outputs";
@@ -62,6 +62,7 @@ export function ReceiptsCard({ db, user, inv, returnTo, editId }: { db: Database
   const canIssue = canIssueReceipt(user, access) && inv.status !== "void";
   const pendingByMethod = unrecordedByMethod(db, inv.id);
   const pendingCash = pendingReceiptCash(db, inv);
+  const pendingVoucher = pendingReceiptVoucher(db, inv);
   return (
     <Card id="receipts">
       <CardHeader title="領収書" icon={<Receipt />} description={`支払方法ごとの内訳つきで発行します。印刷のし直し・修正では「再発行」と印字しません (お渡し済みの領収書を再発行するときだけ選べます)。発行・修正・出力の記録を残します · ${wanted.reason}`} />
@@ -74,10 +75,21 @@ export function ReceiptsCard({ db, user, inv, returnTo, editId }: { db: Database
           ))}
         </div>
       )}
-      {pendingCash > 0 && (
+      {(pendingCash > 0 || pendingVoucher > 0) && (
         <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-xs text-warn-ink" data-testid="receipt-cash-pending">
           <span>
-            現金 <span className="font-semibold tnum">{yen(pendingCash)}</span> は入金予定 (現金出納帳への記帳待ち)
+            {pendingCash > 0 && (
+              <>
+                現金 <span className="font-semibold tnum">{yen(pendingCash)}</span>
+              </>
+            )}
+            {pendingCash > 0 && pendingVoucher > 0 ? "・" : ""}
+            {pendingVoucher > 0 && (
+              <>
+                商品券 <span className="font-semibold tnum">{yen(pendingVoucher)}</span>
+              </>
+            )}{" "}
+            は入金予定 (現金出納帳への記帳待ち)
           </span>
           <Link href={`/cashbook?store=${inv.storeId}#cash-expected`} className={buttonClass("secondary", "sm", "ml-auto")}>
             現金出納帳で記帳する
@@ -88,8 +100,8 @@ export function ReceiptsCard({ db, user, inv, returnTo, editId }: { db: Database
         <ul className="mb-3 divide-y divide-line rounded-xl border border-line text-xs" data-testid="receipt-list">
           {list.map((r) => {
             const out = outputSummary(db, "receipt", r.id);
-            // 現金以外でまだ入金に記録していない内訳がある (現金は現金出納帳への記帳で確定するので、ここでは記録しない)
-            const unrecorded = r.status === "issued" && inv.paidAmount < inv.total && r.parts.some((p) => p.method !== "cash" && (pendingByMethod.get(RECEIPT_TO_PAYMENT[p.method]) ?? 0) > 0);
+            // カード・電子決済・振込などで、まだ入金に記録していない内訳がある (現金・商品券は現金出納帳への記帳で確定するので、ここでは記録しない)
+            const unrecorded = r.status === "issued" && inv.paidAmount < inv.total && r.parts.some((p) => p.method !== "cash" && p.method !== "voucher" && (pendingByMethod.get(RECEIPT_TO_PAYMENT[p.method]) ?? 0) > 0);
             return (
               <li key={r.id} id={`rc-${r.id}`} className="space-y-1 px-3 py-2">
                 <div className="flex flex-wrap items-center gap-2">
@@ -120,7 +132,7 @@ export function ReceiptsCard({ db, user, inv, returnTo, editId }: { db: Database
                         <input type="hidden" name="returnTo" value={returnTo} />
                         <input type="date" name="date" defaultValue={toDateKey(new Date())} className="field w-auto" aria-label="入金日" />
                         <button type="submit" className="rounded-lg border border-accent/40 px-2 py-1 text-[11px] font-medium text-accent hover:bg-accent-soft">
-                          現金以外の内訳で入金を記録
+                          カード・電子決済・振込などの入金を記録
                         </button>
                       </form>
                     )}

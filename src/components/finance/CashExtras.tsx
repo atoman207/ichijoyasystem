@@ -43,7 +43,7 @@ export function CashExtras({ db, user, storeId, today, returnTo }: { db: Databas
       <Card id="cash-expected" className="@4xl:col-span-2">
         <CardHeader
           title={`現金の入金予定${expected.length ? ` (${expected.length} 件 ${yen(expectedTotal)})` : ""}`}
-          description="現金払いの予定・領収書を発行した現金は、まだ入金予定です。お預かりした現金を確かめて「記帳して入金を確定」を押すと、現金出納帳に記帳し、入金が確定して売掛金が消し込まれます (1 件 1 行)"
+          description="現金払いの予定・領収書を発行した現金と商品券は、まだ入金予定です。お預かりした現金・商品券を確かめて記帳すると、入金が確定して売掛金が消し込まれます (商品券もここで一緒に記帳します)"
         />
         <ol className="mb-3 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-ink-3" aria-label="現金の入金の流れ">
           <li className="rounded bg-subtle px-1.5 py-0.5">① 売上確定・請求書発行</li>
@@ -99,10 +99,11 @@ export function CashExtras({ db, user, storeId, today, returnTo }: { db: Databas
               number: e.number,
               customer: db.customers.find((c) => c.id === e.customerId)?.name ?? "",
               basis: e.basis,
-              basisText: e.basis === "receipt" ? `領収書を発行済み (${e.receipts.map((r) => `${r.number} ${fmtDate(r.issueDate)}・${name(r.createdBy)}`).join(" / ")})` : "現金払いの予定 (領収書はまだ)",
+              basisText: e.basis === "receipt" ? `領収書を発行済み (${e.receipts.map((r) => `${r.number} ${fmtDate(r.issueDate)}・${name(r.createdBy)}`).join(" / ")})` : e.amount > 0 ? "現金払いの予定 (領収書はまだ)" : "商品券払いの予定 (領収書はまだ)",
               amount: e.amount,
               remaining: e.remaining,
               others: e.others,
+              voucher: e.voucher,
             }))}
           />
         )}

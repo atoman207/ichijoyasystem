@@ -48,6 +48,15 @@ export function pendingReceiptCash(db: Pick<Database, "receipts" | "payments">, 
   return Math.max(0, Math.min(unrecordedByMethod(db, inv.id).get("cash") ?? 0, inv.total - inv.paidAmount));
 }
 
+/**
+ * 領収書を発行した商品券のうち、まだ入金に記録していない額 (請求の残りまで)。商品券も現金と同じく、領収書の発行では入金にせず、
+ * 現金出納帳の「現金の入金予定」で販売した額・プレミアム分と一緒に 1 回だけ記帳する (お客様のご質問 2026-12-03)
+ */
+export function pendingReceiptVoucher(db: Pick<Database, "receipts" | "payments">, inv: Pick<Invoice, "id" | "total" | "paidAmount" | "status">): number {
+  if (inv.status === "void") return 0;
+  return Math.max(0, Math.min(unrecordedByMethod(db, inv.id).get("voucher") ?? 0, inv.total - inv.paidAmount - pendingReceiptCash(db, inv)));
+}
+
 export const receiptedTotal = (db: Pick<Database, "receipts">, invoiceId: string): number => activeReceipts(db, invoiceId).reduce((a, r) => a + r.amount, 0);
 
 export interface ReceiptWanted {
@@ -149,9 +158,11 @@ export function receiptChecks(db: Pick<Database, "receipts" | "payments">, inv: 
   const out: ReceiptCheck[] = [];
   if (receipted > inv.paidAmount) {
     const cash = pendingReceiptCash(db, inv);
-    const rest = receipted - inv.paidAmount - cash;
-    if (cash > 0) out.push({ tone: "warn", text: `領収書の現金 ${yen(cash)} は入金予定です (まだ入金は確定していません)。お預かりした現金を現金出納帳に記帳すると、入金が確定して売掛金が消し込まれます。` });
-    if (rest > 0) out.push({ tone: "warn", text: `領収書 ${yen(receipted)} を発行済みですが、入金の記録は ${yen(inv.paidAmount)} です (${cash > 0 ? `現金のほかに未記録 ${yen(rest)}` : `未記録 ${yen(rest)}`})。お預かりしたら入金を記録してください。` });
+    const voucher = pendingReceiptVoucher(db, inv);
+    const rest = receipted - inv.paidAmount - cash - voucher;
+    const book = [cash > 0 ? `現金 ${yen(cash)}` : "", voucher > 0 ? `商品券 ${yen(voucher)}` : ""].filter(Boolean).join("・");
+    if (book) out.push({ tone: "warn", text: `領収書の${book} は入金予定です (まだ入金は確定していません)。お預かりした${voucher > 0 ? (cash > 0 ? "現金・商品券" : "商品券") : "現金"}を現金出納帳に記帳すると、入金が確定して売掛金が消し込まれます。` });
+    if (rest > 0) out.push({ tone: "warn", text: `領収書 ${yen(receipted)} を発行済みですが、入金の記録は ${yen(inv.paidAmount)} です (${book ? `${voucher > 0 ? (cash > 0 ? "現金・商品券" : "商品券") : "現金"}のほかに未記録 ${yen(rest)}` : `未記録 ${yen(rest)}`})。お預かりしたら入金を記録してください。` });
   }
   if (receipted > 0 && inv.paidAmount >= receipted) {
     const byMethod = (pairs: [ReceiptMethod, number][]) => {
