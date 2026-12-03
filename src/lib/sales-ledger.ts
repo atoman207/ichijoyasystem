@@ -44,6 +44,8 @@ export interface SalesSlip {
   /** 名前のない列 (担当者コードと氏名の組) を位置ごとに */
   staff: (SalesStaff | null)[];
   fingerprint: string;
+  /** 伝票の消費税の合計 (2026-12 からの並びの「消費税」。以前の CSV にはないので指紋には入れない) */
+  tax?: number;
 }
 
 export interface ParsedSalesCsv {
@@ -67,6 +69,8 @@ export interface SalesImportReport {
   staffUnmatched: string[];
   /** 新規・更新した受注のうち、売上明細の金額が税抜だったもの (税込に換算した) */
   taxExcluded: number;
+  /** 取り込まない伝票 (SLIP_START より前。販売管理ソフトの使い始めより前のデータは一部しかない) */
+  beforeStart?: number;
   /** 売上台帳の受注と二重になっていたため、まとめた伝票の受注 (src/lib/sales-reconcile.ts。画面の取込で数える) */
   duplicatesMerged?: number;
   /** 売上台帳の受注を、ひも付いた伝票の得意先のお客様に付け替えた件数 (src/lib/sales-relink.ts。画面の取込で数える) */
@@ -74,7 +78,10 @@ export interface SalesImportReport {
 }
 
 const KUBUN = new Set(["個人", "建設", "不動産", "その他", "", "個人オーナー", "賃貸", "LINE@会員", "団地退去", "旅館・ホテル", "医療施設", "営業店", "その他施設", "寺・神社", "官公庁", "保育施設", "外注", "マンション", "業者紹介", "官公庁(子)"]);
-const CORPORATE_KUBUN = new Set(["建設", "不動産", "旅館・ホテル", "医療施設", "営業店", "その他施設", "寺・神社", "官公庁", "官公庁(子)", "保育施設", "外注", "マンション", "業者紹介"]);
+/** 以前の区分名「旅館」も法人 */
+const CORPORATE_KUBUN = new Set(["建設", "不動産", "旅館", "旅館・ホテル", "医療施設", "営業店", "その他施設", "寺・神社", "官公庁", "官公庁(子)", "保育施設", "外注", "マンション", "業者紹介"]);
+/** 販売管理ソフト (コンパス) を使い始めた日。これより前の伝票は以前のシステムから一部だけ移したもの (お客様のご連絡 2026-12-03「■2」) なので、新しく取り込まない */
+export const SLIP_START = "2006-04-01";
 export const ITEM_KEY: Record<string, keyof OrderAmounts> = {
   畳: "tatami",
   襖: "fusuma",
@@ -136,6 +143,8 @@ function fnv(s: string): string {
  * 「得意先区分・品目・商品コード」の並びを目印に列を組み直す (目印の前の余分な列は施工場所、商品名の余分な列は商品名に戻す)
  */
 export function parseSalesCsv(text: string): ParsedSalesCsv {
+  const named = readNamedRows(text);
+  if (named) return buildNamed(named);
   const physical = text.replace(/^\uFEFF/, "").split(/\r?\n/);
   const skipped: ParsedSalesCsv["skipped"] = [];
   const head = physical.findIndex((l) => l.split(",")[0]?.trim() === "伝票№");
@@ -219,9 +228,133 @@ export function parseSalesCsv(text: string): ParsedSalesCsv {
   return { slips: out, rows, repaired, skipped };
 }
 
-/** 伝票の内容の指紋 (fingerprint 以外の項目から計算する) */
+/* ---------- 2026-12 からの並び (お客様からの最終のデータ 2026-11-30 時点) ---------- */
+
+/** 引用符つきの CSV を行 (項目の配列) にする。引用符の中のカンマ・改行は項目の文字のまま */
+function csvRecords(text: string): { line: number; f: string[] }[] {
+  const out: { line: number; f: string[] }[] = [];
+  let f: string[] = [];
+  let cur = "";
+  let quoted = false;
+  let line = 1;
+  let start = 1;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "\n") line++;
+    if (quoted) {
+      if (ch !== '"') cur += ch;
+      else if (text[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else quoted = false;
+    } else if (ch === '"' && cur === "") quoted = true;
+    else if (ch === ",") {
+      f.push(cur);
+      cur = "";
+    } else if (ch === "\n") {
+      f.push(cur.replace(/\r$/, ""));
+      out.push({ line: start, f });
+      f = [];
+      cur = "";
+      start = line;
+    } else cur += ch;
+  }
+  if (cur || f.length) {
+    f.push(cur.replace(/\r$/, ""));
+    out.push({ line: start, f });
+  }
+  return out;
+}
+
+const NAMED_COLUMNS = ["伝票№", "売上日", "引上日", "得意先コード", "得意先名", "得意先媒体名", "TELNO", "FAXNO", "携帯電話", "住所", "施工場所", "得意先区分", "品目", "商品コード", "商品名", "数量", "単価", "金額"] as const;
+type NamedColumn = (typeof NAMED_COLUMNS)[number];
+/** 担当者コードと氏名の組 (以前の CSV の名前のない列と同じ順) */
+const STAFF_COLUMNS = [
+  ["見積担当コード", "見積担当名"],
+  ["寸法担当コード", "寸法担当名"],
+  ["引上担当コード", "引上担当名"],
+  ["納入担当コード", "納入担当名"],
+] as const;
+
+/**
+ * 「売上媒体名」「取引停止」「消費税」と担当者の見出しが入った並びか (TELNO が 9 列目)。列の位置ではなく見出しの名前で読む。
+ * 以前の並び (TELNO が 7 列目・引用符なし) のときは null。以前の読み方で新しい並びを読むと、電話・FAX・住所が 2 列ずれる
+ */
+function readNamedRows(text: string): { head: string[]; rows: { line: number; f: string[] }[] } | null {
+  const body = text.replace(/^\uFEFF/, "");
+  const top = body.split(/\r?\n/, 10).find((l) => l.split(",")[0]?.trim() === "伝票№");
+  if (!top) return null;
+  const head = top.split(",").map((x) => x.trim());
+  if (head.indexOf("TELNO") === 6 || !NAMED_COLUMNS.every((n) => head.includes(n))) return null;
+  const all = csvRecords(body);
+  const at = all.findIndex((r) => r.f[0]?.trim() === "伝票№");
+  return { head, rows: all.slice(at + 1) };
+}
+
+function buildNamed({ head, rows: records }: { head: string[]; rows: { line: number; f: string[] }[] }): ParsedSalesCsv {
+  const col = new Map(head.map((n, i) => [n, i]));
+  const skipped: ParsedSalesCsv["skipped"] = [];
+  const slips = new Map<string, SalesSlip>();
+  let rows = 0;
+  for (const { line, f } of records) {
+    if (!f.some((x) => x.trim())) continue;
+    rows++;
+    const raw = (n: NamedColumn | string) => f[col.get(n) ?? -1] ?? "";
+    const no = nk(raw("伝票№"));
+    const date = toDate(raw("売上日"));
+    if (f.length !== head.length) {
+      skipped.push({ line, reason: "列の数が見出しと違います" });
+      continue;
+    }
+    if (!/^\d+$/.test(no) || !date) {
+      skipped.push({ line, reason: "伝票№または売上日がありません" });
+      continue;
+    }
+    if (!isNum(raw("金額"))) {
+      skipped.push({ line, reason: "数量・単価・金額を読み取れません" });
+      continue;
+    }
+    let s = slips.get(no);
+    if (!s) {
+      s = {
+        no,
+        date,
+        pickupDate: toDate(raw("引上日")),
+        customerCode: nk(raw("得意先コード")),
+        customerName: nk(raw("得意先名")),
+        media: nk(raw("得意先媒体名")),
+        tel: nk(raw("TELNO")),
+        fax: nk(raw("FAXNO")),
+        mobile: nk(raw("携帯電話")),
+        address: nk(raw("住所")),
+        site: raw("施工場所").split(/[,\n]/).map(nk).filter(Boolean).join(","),
+        kubun: nk(raw("得意先区分")),
+        lines: [],
+        staff: [],
+        fingerprint: "",
+      };
+      if (s.pickupDate === undefined) delete s.pickupDate;
+      slips.set(no, s);
+    }
+    if (col.has("消費税")) s.tax = (s.tax ?? 0) + (num(raw("消費税")) || 0);
+    s.lines.push({ item: nk(raw("品目")), productCode: nk(raw("商品コード")), productName: raw("商品名").split(",").map(nk).join(","), qty: num(raw("数量")), unitPrice: num(raw("単価")), amount: num(raw("金額")) });
+    STAFF_COLUMNS.forEach(([c, n], p) => {
+      const code = nk(raw(c));
+      const name = nk(raw(n));
+      if (code && name && isNum(code) && !isNum(name) && !s!.staff[p]) s!.staff[p] = { code, name };
+    });
+  }
+  const out = [...slips.values()].map((s) => {
+    s.staff = Array.from(s.staff, (st) => st ?? null);
+    s.fingerprint = slipFingerprint(s);
+    return s;
+  });
+  return { slips: out, rows, repaired: 0, skipped };
+}
+
+/** 伝票の内容の指紋 (fingerprint・tax 以外の項目から計算する。以前の CSV で取り込んだ伝票と同じ指紋になる) */
 export function slipFingerprint(s: SalesSlip): string {
-  return fnv(JSON.stringify({ ...s, fingerprint: undefined }));
+  return fnv(JSON.stringify({ ...s, fingerprint: undefined, tax: undefined }));
 }
 
 /** 画面から届いた伝票の形を確かめ、指紋を計算し直す。形が違うときは null */
@@ -250,6 +383,7 @@ export function normalizeSlip(v: unknown): SalesSlip | null {
   };
   if (s.pickupDate === undefined) delete s.pickupDate;
   s.fingerprint = slipFingerprint(s);
+  if (typeof o.tax === "number" && Number.isFinite(o.tax)) s.tax = o.tax;
   return s;
 }
 
@@ -266,10 +400,33 @@ export function taxRate(date: string): number {
   return 0.1;
 }
 
+/** 伝票の金額の合計 (明細の合計) */
+export const slipGross = (s: Pick<SalesSlip, "lines">): number => s.lines.reduce((a, l) => a + (Number.isFinite(l.amount) ? l.amount : 0), 0);
+
+/**
+ * 伝票の消費税の額から、金額が税込か税抜かを決める (明細ごとの端数の切り捨ての分の差は許す)。
+ * 消費税のない CSV・0 円の伝票・どちらにも合わない伝票は undefined
+ */
+export function slipTaxIncluded(s: Pick<SalesSlip, "lines" | "date" | "tax">): boolean | undefined {
+  const g = slipGross(s);
+  const r = taxRate(s.date);
+  if (s.tax === undefined || !g || !r) return undefined;
+  const [i, e] = [(g * r) / (1 + r), g * r];
+  const tol = Math.max(3, s.lines.length * 1.5, Math.abs(e - i) * 0.05);
+  const inc = Math.abs(s.tax - i) <= tol;
+  const exc = Math.abs(s.tax - e) <= tol;
+  return inc === exc ? undefined : inc;
+}
+
+/** 携帯電話の番号か (FAX の欄に書かれた携帯電話を見分ける。お客様のご連絡 2026-12-03「■3」) */
+export const isMobileNumber = (v: string): boolean => /^0[6-9]0\d{8}$/.test(nk(v).replace(/\D/g, ""));
+
+/** 伝票の電話番号 (携帯電話の先頭の 0 が抜けているものは補う: 9012345678 → 09012345678) */
+export const slipPhone = (v: string): string => (/^[6-9]0\d{8}$/.test(nk(v).replace(/\D/g, "")) ? `0${nk(v)}` : nk(v));
+
 const isoAt = (date: string, h: number) => new Date(`${date}T${String(h).padStart(2, "0")}:00:00+09:00`).toISOString();
 const yen = (n: number) => `¥${Math.round(n).toLocaleString("ja-JP")}`;
 const NOTE_PREFIX = "pn_s";
-const MANAGED_TAG = /^(媒体|区分):/;
 const NOTE_BEGIN = "【販売管理ソフト】";
 const INCLUSIVE_FROM = "2021-03-01";
 
@@ -299,7 +456,7 @@ function areaOf(address: string): string {
 }
 
 /** 担当者コード → 社員。氏名の一致 > 名前 (姓なし) の一致 > 姓だけの一致 (CSV でその姓が 1 人のときだけ) */
-function matchStaff(users: User[], slips: SalesSlip[]): Map<string, User> {
+export function matchSlipStaff(users: User[], slips: SalesSlip[]): Map<string, User> {
   const dir = new Map<string, string>();
   for (const s of slips) for (const st of s.staff) if (st && !dir.has(st.code)) dir.set(st.code, compact(st.name));
   const names = [...dir.values()];
@@ -319,20 +476,20 @@ function matchStaff(users: User[], slips: SalesSlip[]): Map<string, User> {
   return out;
 }
 
-function amountsOf(slips: SalesSlip[], factor: number): OrderAmounts {
+export function slipAmounts(slips: SalesSlip[], factor: number): OrderAmounts {
   const a: OrderAmounts = { tatami: 0, fusuma: 0, shoji: 0, amido: 0, curtain: 0, cloth: 0, own: 0, misc: 0, discount: 0 };
   for (const s of slips) for (const l of s.lines) if (Number.isFinite(l.amount)) a[ITEM_KEY[l.item] ?? "misc"] += l.amount;
   for (const k of Object.keys(a) as (keyof OrderAmounts)[]) a[k] = Math.round(a[k] * factor);
   return a;
 }
 
-function titleOf(a: OrderAmounts): { title: string; category: ServiceCategory } {
+export function slipTitle(a: OrderAmounts): { title: string; category: ServiceCategory } {
   const cats = CATEGORY_KEYS.filter(([k]) => a[k] > 0);
   const main = [...CATEGORY_KEYS].sort((x, y) => a[y[0]] - a[x[0]])[0];
   return { title: cats.length ? cats.map(([, , l]) => l).join("・") : a.own > 0 ? "自社商品" : "諸経費・その他", category: a[main[0]] > 0 ? main[1] : "other" };
 }
 
-function noteBody(s: SalesSlip, inclusive: boolean): string {
+export function slipNoteBody(s: SalesSlip, inclusive: boolean): string {
   const lines = s.lines.map((l) => `${l.item || "-"} ${l.productName || ""} ${l.qty}×${yen(l.unitPrice)}=${yen(l.amount)}`.replace(/\s+/g, " "));
   const staff = s.staff.filter((x): x is SalesStaff => Boolean(x)).map((x) => `${x.code} ${x.name}`);
   return [
@@ -359,13 +516,27 @@ function similarName(ledgerName: string, csvName: string): boolean {
 
 const LEDGER_CUSTOMER = /^c_[0-9a-f]{12}$/;
 
+export interface ApplySlipOptions {
+  now: string;
+  userId: string;
+  /** 伝票のお客様 (得意先のお客様 c_s<得意先コード> が、統合などでほかの登録になっているとき)。undefined = c_s<得意先コード> */
+  customerIdOf?: (s: SalesSlip) => string | undefined;
+  /** 新しく作る受注の店舗 (決められないときは undefined = これまでの決め方) */
+  storeOf?: (s: SalesSlip) => StoreId | undefined;
+  /** 新しく登録するお客様の仕上げ (住所の書き方・郵便番号など) */
+  onNewCustomer?: (c: Customer) => void;
+}
+
 /**
  * 伝票をデータベースに反映する (db を直接書き換える。画面では mutate の中で呼ぶ)。
- * 取り込む伝票が全件のときは、照合できた受注から担当者・お客様ごとの店舗を学習し、照合できない伝票の店舗に使う
+ * 取り込む伝票が全件のときは、照合できた受注から担当者・お客様ごとの店舗を学習し、照合できない伝票の店舗に使う。
+ * 登録済みのお客様の項目は、空の項目だけ入れる (2026-12-01 から正本は新システム。直した名前・電話・住所・区分を伝票で戻さない)。
+ * 登録済みの受注のお客様も変えない (統合・付け替えで直したお客様のまま)
  */
-export function applySalesSlips(db: Database, slips: SalesSlip[], opts: { now: string; userId: string }): SalesImportReport {
+export function applySalesSlips(db: Database, all: SalesSlip[], opts: ApplySlipOptions): SalesImportReport {
+  let slips = all;
   const report: SalesImportReport = { slips: slips.length, unchanged: 0, customersCreated: 0, customersUpdated: 0, customersMerged: 0, ordersCreated: 0, ordersUpdated: 0, ordersLinked: 0, storeByDefault: 0, staffMatched: [], staffUnmatched: [], taxExcluded: 0 };
-  const staffMap = matchStaff(db.users, slips);
+  const staffMap = matchSlipStaff(db.users, slips);
   const staffDir = new Map<string, string>();
   for (const s of slips) for (const st of s.staff) if (st) staffDir.set(st.code, st.name);
   for (const [code, name] of staffDir) (staffMap.has(code) ? report.staffMatched : report.staffUnmatched).push(`${code} ${name}${staffMap.has(code) ? ` → ${staffMap.get(code)!.name}` : ""}`);
@@ -383,6 +554,10 @@ export function applySalesSlips(db: Database, slips: SalesSlip[], opts: { now: s
         linked.set(no, { order: o, fingerprint: fp ?? "" });
       }
   const linkedOrders = new Set([...linked.values()].map((x) => x.order.id));
+  // 使い始めより前の伝票は新しく取り込まない
+  slips = all.filter((s) => s.date >= SLIP_START || linked.has(s.no));
+  report.beforeStart = all.length - slips.length;
+  const customerIdOf = (s: SalesSlip) => opts.customerIdOf?.(s) ?? `c_s${s.customerCode}`;
 
   // 照合の候補: 売上台帳から移行した受注 (まだ伝票とひも付いていないもの) を売上日ごとに
   const ledgerByDate = new Map<string, Order[]>();
@@ -399,7 +574,7 @@ export function applySalesSlips(db: Database, slips: SalesSlip[], opts: { now: s
   report.unchanged = slips.length - todo.length;
   const groups = new Map<string, SalesSlip[]>();
   for (const s of todo) {
-    const key = `${s.customerCode}|${s.date}`;
+    const key = `${customerIdOf(s)}|${s.date}`;
     const list = groups.get(key);
     if (list) list.push(s);
     else groups.set(key, [s]);
@@ -463,7 +638,7 @@ export function applySalesSlips(db: Database, slips: SalesSlip[], opts: { now: s
   }
   const majority = (x: [number, number] | undefined) => (x ? x[0] >= x[1] : undefined);
   const isInclusive = (s: SalesSlip): boolean =>
-    inclusiveOf.get(s.no) ?? (s.date < INCLUSIVE_FROM ? false : (majority(votes.code.get(s.customerCode)) ?? majority(votes.kubun.get(s.kubun)) ?? !CORPORATE_KUBUN.has(s.kubun)));
+    inclusiveOf.get(s.no) ?? slipTaxIncluded(s) ?? (s.date < INCLUSIVE_FROM ? false : (majority(votes.code.get(s.customerCode)) ?? majority(votes.kubun.get(s.kubun)) ?? !CORPORATE_KUBUN.has(s.kubun)));
 
   // 店舗の学習: 照合できた受注の店舗を、担当者コード・得意先コードごとに数える
   const staffStores = new Map<string, Map<StoreId, number>>();
@@ -497,28 +672,36 @@ export function applySalesSlips(db: Database, slips: SalesSlip[], opts: { now: s
     return top(staffStores.get(st.code));
   };
   const storeFor = (s: SalesSlip): StoreId | undefined => {
-    const existing = customerById.get(`c_s${s.customerCode}`);
+    const given = opts.storeOf?.(s);
+    if (given) return given;
+    const existing = customerById.get(customerIdOf(s));
     return top(customerStores.get(s.customerCode), 0.5) ?? (existing && existing.storeId !== "hq" ? existing.storeId : undefined) ?? staffStore(s.staff[1]) ?? staffStore(s.staff[0]) ?? mediaStore(s.media) ?? top(areaStores.get(areaOf(s.site || s.address)), 0.5);
   };
 
   // 顧客: 得意先コードごとに最新の伝票の内容で登録・更新
   const byCustomer = new Map<string, SalesSlip[]>();
   for (const s of todo) {
-    const list = byCustomer.get(s.customerCode);
+    if (!s.customerCode) continue;
+    const id = customerIdOf(s);
+    const list = byCustomer.get(id);
     if (list) list.push(s);
-    else byCustomer.set(s.customerCode, [s]);
+    else byCustomer.set(id, [s]);
   }
   const mergeInto = new Map<string, Map<string, number>>(); // 台帳の顧客 → (得意先の顧客 → 件数)
-  for (const [code, list] of byCustomer) {
-    if (!code) continue;
+  for (const [id, list] of byCustomer) {
     list.sort((a, b) => a.date.localeCompare(b.date));
     const latest = list[list.length - 1];
     const pick = (f: (s: SalesSlip) => string) => [...list].reverse().map(f).find(Boolean) ?? "";
-    const id = `c_s${code}`;
+    const code = latest.customerCode;
     let c = customerById.get(id);
     const store = list.map(storeFor).find(Boolean);
-    const phone = pick((s) => s.tel) || pick((s) => s.mobile);
-    const extra = [pick((s) => s.mobile) && pick((s) => s.mobile) !== phone ? `携帯: ${pick((s) => s.mobile)}` : "", pick((s) => s.fax) ? `FAX: ${pick((s) => s.fax)}` : "", `得意先コード: ${code}`].filter(Boolean).join(" / ");
+    // FAX の欄に書かれた携帯電話は、FAX ではなく携帯電話として登録する
+    const fax = slipPhone(pick((s) => s.fax));
+    const faxMobile = isMobileNumber(fax) ? fax : "";
+    const mobile = slipPhone(pick((s) => s.mobile));
+    const phone = slipPhone(pick((s) => s.tel)) || mobile || faxMobile;
+    const mobiles = [mobile, faxMobile].filter((x, i, a) => x && x !== phone && a.indexOf(x) === i);
+    const extra = [...mobiles.map((x) => `携帯: ${x}`), fax && !faxMobile ? `FAX: ${fax}` : "", `得意先コード: ${code}`].filter(Boolean).join(" / ");
     const kubun = pick((s) => s.kubun);
     const media = list.map((s) => s.media).find(Boolean) ?? "";
     const type: CustomerType = CORPORATE_KUBUN.has(kubun) ? "corporate" : "individual";
@@ -544,17 +727,18 @@ export function applySalesSlips(db: Database, slips: SalesSlip[], opts: { now: s
         updatedAt: isoAt(latest.date, 18),
         ...fields,
       } satisfies Customer;
+      opts.onNewCustomer?.(c);
       db.customers.push(c);
       customerById.set(id, c);
       report.customersCreated++;
     } else {
       const before = JSON.stringify(c);
-      Object.assign(c, fields);
+      if (!c.phone && phone) c.phone = phone;
+      if (!c.address && fields.address) c.address = fields.address;
       if (store && c.storeId === "hq") c.storeId = store;
-      c.tags = [...c.tags.filter((t) => !MANAGED_TAG.test(t)), ...([media && `媒体:${media}`, kubun && `区分:${kubun}`].filter(Boolean) as string[])];
-      const userNotes = c.notes.split("\n").filter((l) => !l.startsWith(NOTE_BEGIN));
-      c.notes = [managedNote, ...userNotes].filter(Boolean).join("\n");
-      if (isoAt(latest.date, 18) > c.updatedAt) c.updatedAt = isoAt(latest.date, 18);
+      // 得意先コードのお客様でない登録 (統合先・新システムで登録したお客様) には、得意先コードを「旧コード」として残す
+      const oldCode = `旧コード:T-${code}`;
+      if (id !== `c_s${code}` && !c.tags.includes(oldCode)) c.tags = [...c.tags, oldCode];
       if (JSON.stringify(c) !== before) report.customersUpdated++;
     }
     for (const s of list) {
@@ -570,13 +754,13 @@ export function applySalesSlips(db: Database, slips: SalesSlip[], opts: { now: s
   // 受注
   const ordersById = new Map(db.orders.map((o) => [o.id, o]));
   for (const s of todo) {
-    const customerId = `c_s${s.customerCode}`;
+    const customerId = customerIdOf(s);
     const inclusive = isInclusive(s);
-    const amounts = amountsOf([s], inclusive ? 1 : 1 + taxRate(s.date));
+    const amounts = slipAmounts([s], inclusive ? 1 : 1 + taxRate(s.date));
     const total = Object.values(amounts).reduce((a, v) => a + v, 0);
     const worker = s.staff[1] ? staffMap.get(s.staff[1].code) : undefined;
     const input = s.staff[2] ? staffMap.get(s.staff[2].code) : undefined;
-    const note = { id: `${NOTE_PREFIX}${s.no}_${s.fingerprint}`, at: isoAt(s.date, 18), userId: input?.id ?? fallbackUser, kind: "complete" as const, body: noteBody(s, inclusive) };
+    const note = { id: `${NOTE_PREFIX}${s.no}_${s.fingerprint}`, at: isoAt(s.date, 18), userId: input?.id ?? fallbackUser, kind: "complete" as const, body: slipNoteBody(s, inclusive) };
     const prev = linked.get(s.no)?.order;
     const ledger = matchOf.get(s.no);
     const target = prev ?? ledger;
@@ -585,8 +769,8 @@ export function applySalesSlips(db: Database, slips: SalesSlip[], opts: { now: s
       target.progressNotes = [...target.progressNotes.filter((n) => !n.id.startsWith(`${NOTE_PREFIX}${s.no}_`)), note];
       if (worker && !target.workerIds.includes(worker.id)) target.workerIds = [...target.workerIds, worker.id];
       if (target.id === `o_s${s.no}`) {
-        const { title, category } = titleOf(amounts);
-        Object.assign(target, { customerId, title, category, total, amounts, contractDate: s.date, salesDate: s.date, completedAt: s.date, siteAddress: s.site || s.address, updatedAt: opts.now });
+        const { title, category } = slipTitle(amounts);
+        Object.assign(target, { title, category, total, amounts, contractDate: s.date, salesDate: s.date, completedAt: s.date, siteAddress: s.site || s.address, updatedAt: opts.now });
         report.ordersUpdated++;
       } else if (prev) {
         report.ordersUpdated++;
@@ -598,7 +782,7 @@ export function applySalesSlips(db: Database, slips: SalesSlip[], opts: { now: s
     const store = storeFor(s);
     if (!store) report.storeByDefault++;
     const storeId = store ?? "hq";
-    const { title, category } = titleOf(amounts);
+    const { title, category } = slipTitle(amounts);
     const o: Order = {
       id: `o_s${s.no}`,
       number: `S-${s.no}`,

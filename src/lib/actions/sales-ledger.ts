@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
 import { addAudit, getDb, mutate } from "@/lib/db/store";
 import { canImportData } from "@/lib/auth/permissions";
+import { slipCustomerResolver } from "@/lib/sales-cutover";
 import { applySalesSlips, normalizeSlip, type SalesImportReport, type SalesSlip } from "@/lib/sales-ledger";
 import { applyReconcile, planReconcile } from "@/lib/sales-reconcile";
 import { applySlipRelink, planSlipRelink } from "@/lib/sales-relink";
@@ -58,7 +59,9 @@ export async function importSalesSlips(input: unknown[], meta: { fileName: strin
   try {
     const report = await mutate((db) => {
       const now = new Date().toISOString();
-      const r = applySalesSlips(db, slips as SalesSlip[], { now, userId: user.id });
+      // 統合などでほかの登録になった得意先は、今のお客様で登録する (統合で消したお客様を作り直さない)
+      const customerOf = slipCustomerResolver(db);
+      const r = applySalesSlips(db, slips as SalesSlip[], { now, userId: user.id, customerIdOf: (s) => customerOf(s.customerCode) });
       // 売上台帳の受注と二重になった伝票の受注をまとめる (src/lib/sales-reconcile.ts)
       const rec = applyReconcile(db, planReconcile(db), { now });
       r.duplicatesMerged = rec.ordersRemoved;

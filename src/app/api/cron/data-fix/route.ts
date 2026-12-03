@@ -32,7 +32,7 @@ import { attendanceTablesMissing } from "@/lib/hr/tables";
 import { ATTENDANCE_SETTINGS_ID, attendanceEmployees, attendanceSettings, staffCategory } from "@/lib/hr/timecard";
 import { monthIncentives } from "@/lib/hr/incentive-month";
 import { kpiSettings } from "@/lib/kpi-settings";
-import { parseSalesCsv } from "@/lib/sales-ledger";
+import { normalizeSlip, parseSalesCsv, type SalesSlip } from "@/lib/sales-ledger";
 import { applySlipRelink, planSlipRelink, relinkCsv } from "@/lib/sales-relink";
 import { needsKatakana, toKatakana } from "@/lib/kana";
 import { addressFixCsv, applyAddressFixTo, planAddressFix } from "@/lib/address-fix";
@@ -41,6 +41,9 @@ import { propagateCustomerAddress, setRef } from "@/lib/maps/store";
 import { SCHEDULE_DEFAULT_ID, scheduleDefaultChanges, scheduleDefaultSettings, validScheduleStore, writeScheduleDefault, type ScheduleDefaultSettings } from "@/lib/schedule-default";
 import { CUSTOMER_CREATOR_LABEL, OPS_SETTINGS_ID, opsSettings, type OpsSettings } from "@/lib/ops-settings";
 import { applyCorporateMerge, corporateMergeCsv, planCorporateMerge, type CorporateMergeSpec } from "@/lib/corporate-merge";
+import { applyCutover, cutoverCsv, planCutover, type CutoverInput } from "@/lib/sales-cutover";
+import { applyFaxMobile, planFaxMobile, type FaxMobileHint } from "@/lib/fax-mobile";
+import { applyCashLink, planCashLink, type CashLinkInput } from "@/lib/cash-link";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -100,6 +103,14 @@ export const maxDuration = 60;
  *   task = corporate-merge: 法人の顧客の重複の統合と登録項目の修正 (お客様のご要望 2026-12-03「■1」。src/lib/corporate-merge.ts)。会社・お客様の名前はコードに書かず、
  *     本文 (JSON) = { slips: [{ no, code, site }], merges: [{ from, to, reason, site?, pairs? }], fields, brands, skip } (顧客コード・受注番号・伝票№) で受け取る。
  *     既定は確認だけ (件数・実行できない理由)、csv=1 で全件の一覧、apply=1 で書き込み (1 回の mutate。受注・顧客ごとに変更履歴)。何度実行しても同じ
+ *   task = sales-cutover: コンパスの最終の売上明細 (2026-11-30 まで) の取込 (お客様のご連絡 2026-12-03。src/lib/sales-cutover.ts)。新システムに登録済みの売上は
+ *     伝票の番号だけを残し、コンパスだけの売上を登録し、以前の CSV で項目がずれていた伝票の金額・施工場所・建物名・電話を直す。本文 (JSON) = { slips, previous (以前の CSV の
+ *     同じ伝票), stores?: { 伝票№: 店舗 }, customers?: { 得意先コード: お客様の ID } } (scripts/ops/sales-cutover.mjs が 2 つの CSV から作る)。
+ *     既定は確認だけ (件数)、csv=1 で全件の一覧、apply=1 で書き込み (1 回の mutate。記録ごとに変更履歴)。何度実行しても同じ
+ *   task = fax-mobile: コンパスの FAX 番号の欄に入っていた携帯電話番号を携帯電話として登録し直す (「■3」。src/lib/fax-mobile.ts)。誰の携帯か (続柄・名前) はコードに書かず、
+ *     本文 (JSON) = { hints?: { 顧客コード: { relation?, name?, note? } } } で受け取る。既定は確認だけ、apply=1 で書き込み、お客様ごとに変更履歴
+ *   task = cash-link: 手で記帳した現金の入金の行を、入金の記録につなぐ (「■1」。src/lib/cash-link.ts)。invoice = 請求書の番号・cash = 現金出納帳の行の番号。
+ *     番号・日付・金額・残高は変えない。既定は確認だけ、apply=1 で書き込み、変更履歴
  *   task = avatars: 社員の顔写真を登録する (お客様のご要望 2026-11-26「顔写真は弊社ホームページのスタッフ紹介から」)。写真と社員はコードに書かず、
  *     本文 (JSON) = { photos: [{ userId, name (確かめ用。社員の名前と同じ), image (JPEG・PNG・WebP の base64。512 KB まで), note? }] } で受け取る。
  *     今の写真と同じ中身なら何もしない。前の写真は以前の写真に残し、ファイルは消さない (src/lib/avatar-photos.ts)。既定は確認だけ、apply=1 で書き込み、社員ごとに変更履歴
@@ -135,6 +146,9 @@ export async function POST(req: Request) {
   if (task === "voucher-case") return voucherCaseFix(url);
   if (task === "voucher-repair") return voucherRepairFix(url);
   if (task === "corporate-merge") return corporateMergeFix(url, req);
+  if (task === "sales-cutover") return salesCutoverFix(url, req);
+  if (task === "fax-mobile") return faxMobileFix(url, req);
+  if (task === "cash-link") return cashLinkFix(url);
   if (task !== "quote-line-units") return NextResponse.json({ error: "unknown task" }, { status: 400 });
   const from = url.searchParams.get("from") ?? "";
   const to = url.searchParams.get("to") ?? from;
@@ -1057,4 +1071,67 @@ async function corporateMergeFix(url: URL, req: Request) {
   if (url.searchParams.get("apply") !== "1" || plan.problems.length) return NextResponse.json({ ok: !plan.problems.length, applied: false, ...summary });
   const result = await mutate((db) => applyCorporateMerge(db, spec, { now: nowIso(), userId: SYSTEM_USER, newId, audit: (e) => addAudit(db, { userId: SYSTEM_USER, ...e }) }));
   return NextResponse.json({ ok: true, applied: true, ...summary, result, at: nowIso() });
+}
+
+/** コンパスの最終の売上明細の取込 (お客様のご連絡 2026-12-03) */
+async function salesCutoverFix(url: URL, req: Request) {
+  const body = (await req.json().catch(() => null)) as { slips?: unknown; previous?: unknown; stores?: unknown; customers?: unknown } | null;
+  const read = (v: unknown): SalesSlip[] | null => {
+    if (!Array.isArray(v) || v.length > 20000) return null;
+    const list = v.map(normalizeSlip);
+    return list.some((s) => !s) ? null : (list as SalesSlip[]);
+  };
+  const slips = read(body?.slips);
+  const previous = read(body?.previous);
+  const record = (v: unknown) => (v && typeof v === "object" ? Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([, x]) => typeof x === "string")) : {}) as Record<string, string>;
+  if (!slips || !previous) return NextResponse.json({ error: "本文 (JSON) の slips・previous を読み取れません" }, { status: 400 });
+  const input: CutoverInput = { slips, previous, stores: record(body?.stores), customers: record(body?.customers) };
+  const db0 = await syncDb();
+  const bad = [...Object.values(input.stores ?? {}).filter((x) => !db0.stores.some((s) => s.id === x)), ...Object.values(input.customers ?? {}).filter((x) => !db0.customers.some((c) => c.id === x))];
+  if (bad.length) return NextResponse.json({ error: `店舗・お客様が見つかりません: ${bad.join("、")}` }, { status: 400 });
+  const plan = planCutover(db0, input);
+  if (url.searchParams.get("csv") === "1") return new NextResponse(cutoverCsv(db0, plan), { headers: { "Content-Type": "text/csv; charset=utf-8" } });
+  const sum = (list: { gross: number }[]) => list.reduce((a, x) => a + x.gross, 0);
+  const summary = {
+    slips: slips.length,
+    same: plan.same,
+    before: plan.before.length,
+    links: plan.links.length,
+    linksAmount: sum(plan.links),
+    creates: plan.creates.length,
+    createsAmount: plan.creates.reduce((a, x) => a + x.total, 0),
+    newCustomers: new Set(plan.creates.filter((x) => !x.customerId).map((x) => x.code)).size,
+    promote: plan.creates.filter((x) => x.promote).length,
+    orderFixes: plan.orderFixes.length,
+    amountFixes: plan.orderFixes.filter((x) => x.amount).length,
+    notesOnly: plan.notesOnly,
+    customerFixes: plan.customerFixes.length,
+    left: plan.left,
+    customers: db0.customers.length,
+    orders: db0.orders.length,
+  };
+  const nothing = !plan.links.length && !plan.creates.length && !plan.orderFixes.length && !plan.notesOnly && !plan.customerFixes.length;
+  if (url.searchParams.get("apply") !== "1" || nothing) return NextResponse.json({ ok: true, applied: false, ...summary });
+  const result = await mutate((db) => applyCutover(db, input, { now: nowIso(), userId: SYSTEM_USER, newId, audit: (e) => addAudit(db, { userId: SYSTEM_USER, ...e }) }));
+  return NextResponse.json({ ok: true, applied: true, ...summary, result, at: nowIso() });
+}
+
+/** FAX 番号の欄に入っていた携帯電話番号を携帯電話として登録し直す (お客様のご連絡 2026-12-03「■3」) */
+async function faxMobileFix(url: URL, req: Request) {
+  const body = (await req.json().catch(() => null)) as { hints?: Record<string, FaxMobileHint> } | null;
+  const hints = body?.hints && typeof body.hints === "object" ? body.hints : {};
+  const plan = planFaxMobile(await syncDb(), hints);
+  const list = plan.map((f) => ({ code: f.code, name: f.name, number: f.number, how: f.how, relation: f.relation, contactName: f.contactName, note: f.note }));
+  if (url.searchParams.get("apply") !== "1" || !plan.length) return NextResponse.json({ ok: true, applied: false, count: plan.length, list });
+  const count = await mutate((db) => applyFaxMobile(db, planFaxMobile(db, hints), { now: nowIso(), newId, audit: (e) => addAudit(db, { userId: SYSTEM_USER, ...e }) }));
+  return NextResponse.json({ ok: true, applied: true, count, list, at: nowIso() });
+}
+
+/** 手で記帳した現金の入金の行を、入金の記録につなぐ (お客様のご連絡 2026-12-03「■1」) */
+async function cashLinkFix(url: URL) {
+  const input: CashLinkInput = { invoice: url.searchParams.get("invoice") ?? "", cashLine: url.searchParams.get("cash") ?? "" };
+  const plan = planCashLink(await syncDb(), input);
+  if (url.searchParams.get("apply") !== "1" || !plan.ok) return NextResponse.json({ ...plan, applied: false });
+  const done = await mutate((db) => applyCashLink(db, input, { now: nowIso(), audit: (e) => addAudit(db, { userId: SYSTEM_USER, ...e }) }));
+  return NextResponse.json({ ...done, applied: done.ok, at: nowIso() });
 }
