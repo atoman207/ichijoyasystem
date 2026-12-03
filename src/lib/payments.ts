@@ -152,12 +152,14 @@ export interface PostPart {
  * items の cash = 現金出納帳に記帳する現金 (0 でもよい)、others = 一緒に受け取ったほかの支払方法 (カード・電子決済・商品券・振込など。
  * お客様のご要望 2026-12-02「■4」: 売上 30 万円 = 現金 10 万円 + カード 20 万円 → 現金出納帳には 10 万円だけ、カードは未収入金へ)
  */
-export function postExpectedCash(db: Database, userId: string, items: { invoiceId: string; amount: number; others?: PostPart[] }[], date: string): { count: number; amount: number; other: number; paid: number; error?: string } {
+export function postExpectedCash(db: Database, userId: string, items: { invoiceId: string; amount: number; others?: PostPart[] }[], date: string): { count: number; amount: number; other: number; paid: number; sale: number; error?: string } {
   let count = 0;
   let amount = 0;
   let other = 0;
   let paid = 0;
-  const out = (error?: string) => ({ count, amount, other, paid, error });
+  // その場で販売した商品券の代金 (現金出納帳に「商品券」として記帳した額)
+  let sale = 0;
+  const out = (error?: string) => ({ count, amount, other, paid, sale, error });
   for (const it of items) {
     const inv = db.invoices.find((i) => i.id === it.invoiceId);
     if (!inv) return out("請求書が見つかりません (画面を開き直してください)。");
@@ -180,6 +182,7 @@ export function postExpectedCash(db: Database, userId: string, items: { invoiceI
       const err = applyPayment(db, userId, inv, { date, amount: x.amount, method: x.method, memo: "現金出納帳の入金予定で内訳を登録", voucher: x.method === "voucher" ? x.voucher : undefined });
       if (err) return out(`${inv.number}: ${err}`);
       other += x.amount;
+      if (x.method === "voucher" && x.voucher?.kind === "own" && x.voucher.soldCash) sale += x.voucher.bookAmount ?? 0;
     }
     count += 1;
     if (inv.status === "paid") paid += 1;

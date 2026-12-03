@@ -557,6 +557,7 @@ section("13. 現金 + 畳プレミアム商品券 (領収書 → 現金出納帳
 
   // 正しい記帳
   r = await post(1, good);
+  ok(/現金 ¥98,400 と 商品券の代金 ¥50,000 \(合計 ¥148,400\) を現金出納帳に記帳し、入金を確定しました/.test(r.msg ?? ""), `知らせの金額が帳簿と合う (${r.msg})`);
   const v1 = pays(1).find((p) => p.method === "voucher");
   eq([Boolean(r.err), inv(1).status, inv(1).paidAmount, db().orders.find((o) => o.id === "o_pv1").status], [false, "paid", 158400, "paid"], `記帳すると売掛金 158,400 が消え、請求書・案件が入金済みに ${r.err ?? ""}`);
   eq(lines(1).map((c) => `${c.account}:${c.amount}:${c.date === today}`).sort(), ["商品券:50000:true", "売掛金回収 (現金入金):98400:true"], "現金出納帳に 売掛金回収 98,400 + 商品券 50,000 の 2 行");

@@ -106,7 +106,7 @@ export async function postCashReceipts(formData: FormData) {
     return { invoiceId, amount: num(`amount:${invoiceId}`), others };
   });
   if (items.some((it) => !Number.isFinite(it.amount) || it.others.some((o) => !Number.isFinite(o.amount)))) fail(back, "金額は数字で入れてください。");
-  let done = { count: 0, amount: 0, other: 0, paid: 0 };
+  let done = { count: 0, amount: 0, other: 0, paid: 0, sale: 0 };
   await mutate((db) => {
     for (const it of items) {
       const inv = db.invoices.find((i) => i.id === it.invoiceId);
@@ -120,8 +120,10 @@ export async function postCashReceipts(formData: FormData) {
   revalidatePath("/invoices");
   revalidatePath("/finance");
   revalidatePath("/");
-  const cashPart = done.amount > 0 ? `現金 ${yen(done.amount)} を現金出納帳に記帳し、入金を確定しました (${date})。` : "";
-  const otherPart = done.other > 0 ? `現金以外 ${yen(done.other)} の入金も登録しました (カード・電子決済・商品券の換金は入金待ち = 未収入金)。` : "";
+  // その場で販売した商品券の代金も現金出納帳に記帳している (知らせの金額と帳簿が合うように)
+  const booked = [done.amount > 0 ? `現金 ${yen(done.amount)}` : "", done.sale > 0 ? `商品券の代金 ${yen(done.sale)}` : ""].filter(Boolean).join(" と ");
+  const cashPart = booked ? `${booked}${done.amount > 0 && done.sale > 0 ? ` (合計 ${yen(done.amount + done.sale)})` : ""} を現金出納帳に記帳し、入金を確定しました (${date})。` : "";
+  const otherPart = done.other > 0 ? `${done.sale > 0 && done.other > 0 ? "商品券などの" : "現金以外の"} ${yen(done.other)} も支払いとして登録しました (カード・電子決済・商品券の換金やプレミアム分は、銀行に入るまで入金待ち = 未収入金)。` : "";
   redirect(withMsg(back, `${done.count} 件: ${cashPart}${otherPart}売掛金を消し込みました${done.paid < done.count ? ` (一部入金 ${done.count - done.paid} 件は残りが未入金のままです)` : ""}。`));
 }
 
