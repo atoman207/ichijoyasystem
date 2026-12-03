@@ -4,6 +4,7 @@ import { addAudit, nowIso } from "@/lib/db/store";
 import { applyPayment, voidPayment } from "@/lib/payments";
 import { awaitsDeposit } from "@/lib/payment-status";
 import { activeReceipts, partLabel } from "@/lib/receipts";
+import { bookStartOf, cashBalance, inBook } from "@/lib/cashbook";
 
 /**
  * 「全額を現金」で記録した入金を、現金 + その場で販売した自社の商品券 に直す (お客様のご依頼 2026-12-02: 西店の商品券の案件)。
@@ -106,5 +107,99 @@ export function applyVoucherFix(db: Database, userId: string, input: VoucherFixI
     addAudit(db, { userId, action: "update", entity: "receipt", entityId: receipt.id, entityLabel: receipt.number, summary: `領収書の内訳を訂正 (${reason}。領収金額・宛名・番号はそのまま)`, storeId: receipt.storeId, changes: [{ field: "お支払の内訳", before, after }] });
   }
   if (inv.paidAmount !== inv.total) throw new Error("訂正のあとの入金額が請求の金額と合いません。");
+  return plan;
+}
+
+/* ------------------------------------------------------------------ */
+
+/**
+ * 商品券の入金の登録の形を、ほかの案件と同じ形 (現金 + その場で販売した自社の商品券) にそろえる (お客様のご回答 2026-12-03: 玉名店の 3 件は
+ * すべて畳プレミアム商品券・その場で販売して代金を現金で受け取り・プレミアム分は後日銀行口座に入金)。
+ * 起きていたこと: 「全額を現金」「自治体などの商品券 (換金待ち)」「販売した額・プレミアム分のない自社の商品券」の 3 通り。
+ * 直し方 (画面の操作と同じ処理だけ): 商品券と、額の違う現金の入金を取り消し (voidPayment) → 正しい内容で登録し直す (applyPayment。元の入金日)。
+ * 帳簿の起点 (繰越) より前の入金だけを扱う: 現金出納帳の行も取消しの行も繰越より前に置かれ、いまの残高は変わらない (そうでなければ断る)
+ */
+export interface VoucherRepairInput {
+  /** 請求書の番号 (INV-…) */
+  invoice: string;
+  /** 工事代金として受け取った現金 */
+  cash: number;
+  /** 商品券の額面 */
+  face: number;
+  /** 商品券を販売した額 (お客様から受け取った現金) */
+  sale: number;
+  /** プレミアム分は後日、銀行口座に入金される */
+  premiumWait: boolean;
+}
+
+function resolveRepair(db: Database, input: VoucherRepairInput) {
+  const problems: string[] = [];
+  const inv = db.invoices.find((i) => i.number === input.invoice);
+  if (!inv) return { problems: [`請求書 ${input.invoice} が見つかりません。`] };
+  const { cash, face, sale } = input;
+  if (![cash, face, sale].every((n) => Number.isInteger(n)) || cash < 0 || face <= 0 || sale <= 0) problems.push("金額を正しく入れてください。");
+  if (sale > face) problems.push("販売した額が額面より大きくなっています。");
+  if (input.premiumWait && sale >= face) problems.push("プレミアム分がありません。");
+  if (cash + face !== inv.total) problems.push(`現金 ${yen(cash)} + 商品券 ${yen(face)} が請求の金額 ${yen(inv.total)} と合いません。`);
+  const pays = db.payments.filter((p) => p.invoiceId === inv.id);
+  if (!pays.length || inv.paidAmount !== inv.total) problems.push("入金済みの請求書ではありません。");
+  if (pays.some((p) => p.method !== "cash" && p.method !== "voucher")) problems.push("現金・商品券のほかの入金があります。");
+  if (pays.some((p) => p.settledOn || p.settleId)) problems.push("消込済みの入金があります。");
+  if (pays.some((p) => awaitsDeposit(p))) problems.push("店舗で確認していない現金があります。");
+  if (new Set(pays.map((p) => p.date)).size > 1) problems.push("入金日の違う入金があります。");
+  const date = pays[0]?.date ?? "";
+  const start = bookStartOf(db.cashEntries, inv.storeId);
+  const lines = db.cashEntries.filter((c) => c.source === "payment" && pays.some((p) => p.id === c.sourceId));
+  if (!start || date >= start || lines.some((c) => inBook(c, start))) problems.push(`入金 (${date}) が現金出納帳の繰越 (${start ?? "なし"}) より前ではありません (いまの残高が変わるため、現金出納帳の「訂正」で直してください)。`);
+  const right = pays.find((p) => p.method === "voucher" && p.voucher?.kind === "own" && p.amount === face && p.voucher.bookAmount === sale && p.voucher.soldCash && Boolean(p.voucher.premiumWait) === input.premiumWait);
+  if (right && pays.length === (cash > 0 ? 2 : 1)) problems.push("すでにこの内容になっています。");
+  const keepCash = pays.find((p) => p.method === "cash" && p.amount === cash);
+  const receipts = activeReceipts(db, inv.id);
+  const receipt = receipts.length === 1 ? receipts[0] : undefined;
+  if (receipts.length > 1) problems.push("有効な領収書が 2 枚以上あります。");
+  const partsOk = !receipt || (receipt.amount === inv.total && receipt.parts.length === (cash > 0 ? 2 : 1) && receipt.parts.some((x) => x.method === "voucher" && x.amount === face) && (cash === 0 || receipt.parts.some((x) => x.method === "cash" && x.amount === cash)));
+  if (!partsOk) problems.push("領収書の内訳が、現金・商品券の金額と違います。");
+  return { problems, inv, pays, keepCash, receipt, date };
+}
+
+export function planVoucherRepair(db: Database, input: VoucherRepairInput): VoucherFixPlan {
+  const r = resolveRepair(db, input);
+  if (r.problems.length || !r.inv || !r.pays) return { ok: false, problems: r.problems, steps: [] };
+  const premium = input.face - input.sale;
+  const drop = r.pays.filter((p) => p !== r.keepCash);
+  return {
+    ok: true,
+    problems: [],
+    steps: [
+      ...drop.map((p) => `${r.inv!.number}: 入金「${p.method === "cash" ? "現金" : `商品券 (${p.voucher?.kind === "own" ? "自社" : "換金待ち"})`} ${yen(p.amount)}」(${p.date}) を取り消す`),
+      ...(r.keepCash ? [`現金 ${yen(input.cash)} (${r.date}) の入金はそのまま`] : input.cash > 0 ? [`現金 ${yen(input.cash)} (${r.date}) を登録する`] : []),
+      `商品券 ${yen(input.face)} (${r.date}・自社・販売した額 ${yen(input.sale)}・その場で販売して現金で受け取り${premium > 0 ? `・プレミアム分 ${yen(premium)} は${input.premiumWait ? "後日の入金待ち" : "入金待ちにしない"}` : ""}) を登録する`,
+      "現金出納帳の行は繰越より前の日付のため、いまの残高は変わらない",
+    ],
+  };
+}
+
+/** mutate の中で呼ぶ。合わなければ例外 (mutate が全体を元に戻す) */
+export function applyVoucherRepair(db: Database, userId: string, input: VoucherRepairInput, today: string): VoucherFixPlan {
+  const plan = planVoucherRepair(db, input);
+  const r = resolveRepair(db, input);
+  if (!plan.ok || !r.inv || !r.pays || !r.date) return plan;
+  const { inv, pays, keepCash, receipt, date } = r;
+  const before = cashBalance(db.cashEntries, inv.storeId, "9999-12-31");
+  const reason = "商品券の入金の登録の訂正 (畳プレミアム商品券・その場で販売)";
+  for (const p of pays) {
+    if (p === keepCash) continue;
+    const v = voidPayment(db, userId, p.id, reason, today);
+    if (v.error) throw new Error(v.error);
+  }
+  const memo = (label: string) => (receipt ? `領収書 ${receipt.number} (${label})` : reason);
+  if (!keepCash && input.cash > 0) {
+    const e = applyPayment(db, userId, inv, { date, amount: input.cash, method: "cash", memo: memo("現金") });
+    if (e) throw new Error(e);
+  }
+  const e2 = applyPayment(db, userId, inv, { date, amount: input.face, method: "voucher", memo: memo("商品券"), voucher: { kind: "own", bookAmount: input.sale, soldCash: true, premiumWait: input.premiumWait } });
+  if (e2) throw new Error(e2);
+  if (inv.paidAmount !== inv.total) throw new Error("訂正のあとの入金額が請求の金額と合いません。");
+  if (cashBalance(db.cashEntries, inv.storeId, "9999-12-31") !== before) throw new Error("訂正で現金出納帳の残高が変わるため取りやめました。");
   return plan;
 }

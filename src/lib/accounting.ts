@@ -15,6 +15,9 @@ import { cashAccountsOf, isCustomAccount, type CashAccountMaster } from "@/lib/c
  *          (2026-11-23 お客様のご指示「■4」: 経営ダッシュボードと同じ日付。請求書の発行日 (まとめ請求の締め日など) とは別)
  *          受注で計上できない請求書 (受注が見つからない・移行データの受注の請求書) だけは、従来どおり請求書の発行日
  *   入金   入金日                借方 現金・普通預金・未収入金 (カード・電子決済) / 貸方 売掛金 (まとめ請求の入金も 1 件ずつ)
+ *          商品券は 借方 商品券 (額面) / 貸方 売掛金、その場で販売した代金は 借方 現金 / 貸方 商品券、プレミアム分・換金の入金は 借方 普通預金 / 貸方 商品券
+ *          (社内総合マニュアル【事務】11 の振替伝票の決まり。お客様のご要望 2026-12-03)
+ *   前受   売上計上の月より前の月の入金は 貸方 前受金 で受け、売上計上日に 借方 前受金 / 貸方 売掛金 (同じ月のうちに売上になる入金は、はじめから売掛金)
  *   決済   決済会社からの入金日  借方 普通預金        / 貸方 未収入金
  *   経費   経費の日付 (承認済み・精算済み)   借方 経費の勘定科目 / 貸方 未払金 (立替・カード)
  *   精算   精算日 (現金・振込の経費)         借方 未払金 / 貸方 現金・普通預金
@@ -32,13 +35,13 @@ export interface AccountingSettings {
   bank: string;
   receivable: string;
   cardReceivable: string;
-  /** 前受金 (売上計上日 = 施工完了日より前の入金。売上計上日に売掛金へ充当) */
+  /** 前受金 (売上計上日より前の入金。売上計上日に売掛金へ充当) */
   advance: string;
-  /** 自社で販売した商品券 (販売したときに前受金などで受けた科目。使われたときに売掛金と相殺) */
+  /** 自社で販売した商品券 (販売の代金を受けた科目。使われたときに売掛金と相殺) */
   voucherOwn: string;
-  /** 自社の商品券のプレミアム分 (額面と販売した額の差) */
+  /** 自社の商品券のプレミアム分で、入金されないもの (自社の負担) */
   voucherPremium: string;
-  /** 自治体などの商品券 (換金するまでの未収) */
+  /** 自治体などの商品券 (換金するまで)・自社の商品券のプレミアム分 (銀行に入金されるまで) */
   voucherReceivable: string;
   /** 決済会社の支払手数料 (カード・電子決済の振込の 対象額 − 実際の銀行入金額) */
   settleFee: string;
@@ -54,7 +57,18 @@ export interface AccountingSettings {
   taxNone: string;
   /** 部門に店舗名を入れる */
   storeAsDepartment: boolean;
+  /**
+   * 前受金にするのは月をまたぐ入金だけ (既定)。同じ月のうちに売上になる入金は、はじめから売掛金の回収にして振替伝票を作らない
+   * (社内総合マニュアル【事務】11「前受金でも月内に処理が終わるものに関しては振替伝票を発行せずに売掛金として処理する」「月をまたぐ場合は必要」)
+   */
+  advanceAcrossMonths: boolean;
+  /** カード・電子決済の 売掛金 → 未収入金 の振替も振替伝票に入れる (既定。税理士事務所の確認 2026-12-02「問題ない」) */
+  slipCards: boolean;
 }
+
+/** 会計データの設定のうち、オン・オフで選ぶもの */
+export const ACCOUNTING_FLAGS = ["storeAsDepartment", "advanceAcrossMonths", "slipCards"] as const;
+export type AccountingFlag = (typeof ACCOUNTING_FLAGS)[number];
 
 export const ACCOUNTING_SETTINGS_ID = "accounting";
 
@@ -64,9 +78,11 @@ export const DEFAULT_ACCOUNTING: AccountingSettings = {
   receivable: "売掛金",
   cardReceivable: "未収入金",
   advance: "前受金",
-  voucherOwn: "前受金",
+  // 商品券の使用は 商品券 (額面) / 売掛金、販売の代金は 現金 / 商品券、プレミアム分の入金は 普通預金 / 商品券 (社内総合マニュアル【事務】11 の仕訳)。
+  // 商品券の科目の残高 = まだ銀行に入っていないプレミアム分・換金待ち
+  voucherOwn: "商品券",
   voucherPremium: "売上値引高",
-  voucherReceivable: "未収入金",
+  voucherReceivable: "商品券",
   settleFee: "支払手数料",
   sales: "売上高",
   payable: "買掛金",
@@ -79,17 +95,19 @@ export const DEFAULT_ACCOUNTING: AccountingSettings = {
   taxPurchase: "課対仕入10%",
   taxNone: "対象外",
   storeAsDepartment: true,
+  advanceAcrossMonths: true,
+  slipCards: true,
 };
 
-export const ACCOUNTING_LABEL: Record<Exclude<keyof AccountingSettings, "storeAsDepartment">, string> = {
+export const ACCOUNTING_LABEL: Record<Exclude<keyof AccountingSettings, AccountingFlag>, string> = {
   cash: "現金",
   bank: "預金 (振込の入出金)",
   receivable: "売掛金",
   cardReceivable: "カード・電子決済の未入金",
-  advance: "前受金 (施工完了 = 売上計上の前の入金)",
-  voucherOwn: "自社の商品券 (販売したときの科目)",
-  voucherPremium: "自社の商品券のプレミアム分 (額面と販売額の差)",
-  voucherReceivable: "自治体などの商品券の未換金・自社の商品券のプレミアム分の入金待ち",
+  advance: "前受金 (売上計上の前の入金)",
+  voucherOwn: "自社の商品券 (販売の代金・使用)",
+  voucherPremium: "自社の商品券のプレミアム分 (入金されないもの)",
+  voucherReceivable: "商品券の換金待ち・自社の商品券のプレミアム分の入金待ち",
   settleFee: "決済会社の支払手数料 (カード・電子決済の振込の差額)",
   sales: "売上",
   payable: "買掛金",
@@ -110,7 +128,7 @@ export function accountingSettings(db: Pick<Database, "settings">): AccountingSe
     const x = v[k];
     if (typeof x === "string" && x.trim()) out[k] = x.trim().slice(0, 40);
   }
-  if (typeof v.storeAsDepartment === "boolean") out.storeAsDepartment = v.storeAsDepartment;
+  for (const k of ACCOUNTING_FLAGS) if (typeof v[k] === "boolean") out[k] = v[k];
   return out;
 }
 
@@ -178,6 +196,12 @@ export interface JournalSide {
   taxAmount?: number;
 }
 
+/**
+ * 振替伝票の種類 (現金出納帳にも預金通帳にも出ない仕訳。src/lib/transfer-slips.ts)
+ * voucher = 商品券の使用 / advance = 前受金の売掛金への充当 / card = カード・電子決済の 売掛金 → 未収入金
+ */
+export type SlipKind = "voucher" | "advance" | "card";
+
 export interface JournalRow {
   date: string;
   kind: JournalKind;
@@ -187,6 +211,12 @@ export interface JournalRow {
   credit: JournalSide;
   memo: string;
   partner?: string;
+  /** 振替伝票にする仕訳 (現金出納帳にも通帳にも出ない) */
+  slip?: SlipKind;
+  /** 振替伝票の元の記録 (入金の ID。伝票を見分ける) */
+  key?: string;
+  /** 元の請求書 (画面のリンク用) */
+  invoiceId?: string;
 }
 
 export interface JournalQuery {
@@ -197,6 +227,30 @@ export interface JournalQuery {
 }
 
 const inRange = (d: string | undefined, q: JournalQuery) => Boolean(d && d >= q.from && d <= q.to);
+
+/**
+ * 請求書の売上計上日 (受注の売上計上日。まとめ請求は最後の案件の日。受注で計上できない請求書は発行日)。まだ売上になっていなければ undefined。
+ * 月次の表 (ar-monthly.ts) と同じ決め方
+ */
+export function invoiceSaleDates(db: Pick<Database, "orders">): (inv: Invoice) => string | undefined {
+  const orders = new Map(db.orders.map((o) => [o.id, o]));
+  const orderOf = (id: string) => orders.get(id);
+  return (inv) => {
+    const ids = invoiceOrderIds(inv);
+    const dates = ids.map((id) => {
+      const o = orderOf(id);
+      return o && isRecognizedSale(o) ? o.salesDate : undefined;
+    });
+    if (!dates.some(Boolean)) return awaitsCompletion(inv, orderOf) ? undefined : inv.issueDate;
+    return dates.every(Boolean) ? (dates as string[]).sort().at(-1) : undefined;
+  };
+}
+
+/** 前受金で受ける入金か: 売上計上日より前 (まだ売上になっていない入金も)。既定では売上計上の月より前の月の入金だけ (同じ月のうちに売上になれば売掛金) */
+export function isAdvancePayment(date: string, saleDate: string | undefined, s: Pick<AccountingSettings, "advanceAcrossMonths">): boolean {
+  if (!saleDate) return true;
+  return s.advanceAcrossMonths ? date.slice(0, 7) < saleDate.slice(0, 7) : date < saleDate;
+}
 
 /** 期間の仕訳 (日付順) */
 export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
@@ -230,12 +284,7 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
   }
   const invById = new Map(db.invoices.map((i) => [i.id, i]));
   // 請求書の売上計上日 (受注の売上計上日 = 施工完了日。まとめ請求は最後の案件の日。受注のない請求書は発行日)。まだ計上していなければ undefined
-  const saleDateOf = (inv: Invoice): string | undefined => {
-    const ids = invoiceOrderIds(inv);
-    if (!ids.length || ids.every((id) => !orderOf(id))) return inv.issueDate;
-    const dates = ids.map((id) => orderOf(id)).map((o) => (o && recognized.has(o.id) ? o.salesDate : undefined));
-    return dates.every(Boolean) ? (dates as string[]).sort().at(-1) : undefined;
-  };
+  const saleDateOf = invoiceSaleDates(db);
   for (const p of db.payments) {
     const inv = invById.get(p.invoiceId);
     if (!inv || !storeOk(inv.storeId)) continue;
@@ -243,24 +292,32 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
     const card = p.method === "card" || p.method === "paypay";
     const ownVoucher = p.method === "voucher" && p.voucher?.kind === "own";
     const extVoucher = p.method === "voucher" && !ownVoucher;
-    // 前受金: 売上計上日より前の入金は 売掛金 ではなく 前受金 で受け、売上計上日に 前受金 → 売掛金 へ振り替える (お客様のご要望 2026-11-29「■1」)
+    // 前受金: 売上計上日より前の入金は 売掛金 ではなく 前受金 で受け、売上計上日に 前受金 → 売掛金 へ振り替える (お客様のご要望 2026-11-29「■1」)。
+    // 同じ月のうちに売上になる入金は、はじめから売掛金 (振替伝票なし。既定の advanceAcrossMonths)
     const saleDate = saleDateOf(inv);
-    const advance = !saleDate || p.date < saleDate;
+    const advance = isAdvancePayment(p.date, saleDate, s);
     const cr = advance ? s.advance : s.receivable;
     if (want("receipt") && inRange(p.date, q)) {
       const how = p.method === "voucher" ? `商品券${ownVoucher ? " (自社)" : p.voucher?.issuer ? ` (${p.voucher.issuer})` : ""}` : PAYMENT_METHOD_LABEL[p.method];
       const memo = `${inv.number} ${name} 様 入金 (${how})${advance ? " 前受" : ""}${p.memo ? ` ${p.memo}` : ""}`;
       if (ownVoucher) {
-        // 自社の商品券: 販売した額 (会計上の金額) は販売したときの科目と相殺し、額面との差 (プレミアム分) は別の科目
+        // 自社の商品券: 額面の全額で売掛金を消す。販売した額は「商品券」、プレミアム分は 入金待ち (既定では同じ「商品券」) か 自社の負担の科目
         const book = bookAmountOf(p);
-        if (book > 0) rows.push({ date: p.date, kind: "receipt", ref: inv.number, partner: name, memo, debit: side(s.voucherOwn, s.taxNone, book, inv.storeId), credit: side(cr, s.taxNone, book, inv.storeId) });
-        // その場で販売した商品券: 受け取った現金 (販売した額) を 現金 / 商品券の科目 で受ける (現金出納帳の「商品券」の入金と同じ。お客様のご説明 2026-12-02「■5」)
+        const premium = p.amount - book;
+        const premiumAccount = premiumWaitOf(p) > 0 ? s.voucherReceivable : s.voucherPremium;
+        const use = `${inv.number} ${name} 様 商品券 ${p.amount.toLocaleString("ja-JP")}円を使用 (自社${premium > 0 ? `・うちプレミアム分 ${premium.toLocaleString("ja-JP")}円${premiumWaitOf(p) > 0 ? " 入金待ち" : ""}` : ""})${advance ? " 前受" : ""}`;
+        const one = premium <= 0 || premiumAccount === s.voucherOwn;
+        // 同じ科目なら 商品券 (額面) / 売掛金 の 1 行 (お客様の振替伝票と同じ形)
+        if (one) rows.push({ date: p.date, kind: "receipt", ref: inv.number, partner: name, memo: use, slip: "voucher", key: p.id, invoiceId: inv.id, debit: side(s.voucherOwn, s.taxNone, p.amount, inv.storeId), credit: side(cr, s.taxNone, p.amount, inv.storeId) });
+        else {
+          if (book > 0) rows.push({ date: p.date, kind: "receipt", ref: inv.number, partner: name, memo: use, slip: "voucher", key: p.id, invoiceId: inv.id, debit: side(s.voucherOwn, s.taxNone, book, inv.storeId), credit: side(cr, s.taxNone, book, inv.storeId) });
+          rows.push({ date: p.date, kind: "receipt", ref: inv.number, partner: name, memo: `${inv.number} ${name} 様 商品券のプレミアム分${premiumWaitOf(p) > 0 ? " (入金待ち)" : " (自社の負担)"}`, slip: "voucher", key: `${p.id}:premium`, invoiceId: inv.id, debit: side(premiumAccount, s.taxNone, premium, inv.storeId), credit: side(cr, s.taxNone, premium, inv.storeId) });
+        }
+        // その場で販売した商品券: 受け取った現金 (販売した額) を 現金 / 商品券 で受ける (現金出納帳の「商品券」の入金と同じ。お客様のご説明 2026-12-02「■5」)
         if (p.voucher?.soldCash && book > 0) rows.push({ date: p.date, kind: "receipt", ref: inv.number, partner: name, memo: `${inv.number} ${name} 様 商品券の販売 (現金)`, debit: side(s.cash, s.taxNone, book, inv.storeId), credit: side(s.voucherOwn, s.taxNone, book, inv.storeId) });
-        // プレミアム分: 後日、銀行口座に入金されるものは未収入金 (入金待ち)。ほかはプレミアム分の科目
-        if (p.amount - book > 0) rows.push({ date: p.date, kind: "receipt", ref: inv.number, partner: name, memo: `${memo} プレミアム分${premiumWaitOf(p) > 0 ? " (入金待ち)" : ""}`, debit: side(premiumWaitOf(p) > 0 ? s.voucherReceivable : s.voucherPremium, s.taxNone, p.amount - book, inv.storeId), credit: side(cr, s.taxNone, p.amount - book, inv.storeId) });
       } else {
         const dr = p.method === "cash" ? s.cash : card ? s.cardReceivable : extVoucher ? s.voucherReceivable : p.method === "transfer" ? s.bank : s.suspenseIn;
-        rows.push({ date: p.date, kind: "receipt", ref: inv.number, partner: name, memo, debit: side(dr, s.taxNone, p.amount, inv.storeId), credit: side(cr, s.taxNone, p.amount, inv.storeId) });
+        rows.push({ date: p.date, kind: "receipt", ref: inv.number, partner: name, memo, debit: side(dr, s.taxNone, p.amount, inv.storeId), credit: side(cr, s.taxNone, p.amount, inv.storeId), ...(extVoucher ? { slip: "voucher" as const, key: p.id, invoiceId: inv.id } : card ? { slip: "card" as const, key: p.id, invoiceId: inv.id } : {}) });
       }
     }
     if (want("settle") && (card || extVoucher) && inRange(p.settledOn, q)) {
@@ -272,7 +329,7 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
     }
     // 前受金の充当 (振替): 売上計上日に 前受金 → 売掛金
     if (want("transfer") && advance && saleDate && inRange(saleDate, q)) {
-      rows.push({ date: saleDate, kind: "transfer", ref: inv.number, partner: name, memo: `${inv.number} ${name} 様 前受金 (${p.date} 入金) を売上に充当`, debit: side(s.advance, s.taxNone, p.amount, inv.storeId), credit: side(s.receivable, s.taxNone, p.amount, inv.storeId) });
+      rows.push({ date: saleDate, kind: "transfer", ref: inv.number, partner: name, memo: `${inv.number} ${name} 様 前受金 (${p.date} ${PAYMENT_METHOD_LABEL[p.method]}) を売掛金に充当`, slip: "advance", key: `${p.id}:advance`, invoiceId: inv.id, debit: side(s.advance, s.taxNone, p.amount, inv.storeId), credit: side(s.receivable, s.taxNone, p.amount, inv.storeId) });
     }
   }
   // 決済会社の支払手数料など (まとめて消し込んだ振込の 対象額 − 実際の銀行入金額。お客様のご要望 2026-12-02「■6」):
@@ -321,6 +378,7 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
       rows.push({ date: c.date, kind: "cash", ref: c.number, partner: c.counterparty, memo: `${c.number} ${c.account}${c.description ? ` ${c.description}` : ""}`, debit: side(dr, c.direction === "out" ? tax : s.taxNone, c.amount, c.storeId), credit: side(cr, c.direction === "in" ? tax : s.taxNone, c.amount, c.storeId) });
     }
   }
+  // 同じ日は 売上 → 入金 → … の順
   const order: Record<JournalKind, number> = { sales: 0, receipt: 1, settle: 2, transfer: 3, expense: 4, reimburse: 5, purchase: 6, payment: 7, cash: 8 };
   return rows.sort((a, b) => a.date.localeCompare(b.date) || order[a.kind] - order[b.kind] || a.ref.localeCompare(b.ref));
 }
@@ -346,15 +404,49 @@ function cashAccounts(c: CashEntry, s: AccountingSettings, master?: CashAccountM
   return [s.suspenseOut, s.cash, s.taxNone];
 }
 
+/**
+ * 現金出納帳の行の、会計上の相手科目 (税理士に渡す現金出納帳の「勘定科目」)。
+ * 入金から自動で記帳した行は、帳簿の科目が「売掛金回収 (現金入金)」でも、月をまたぐ前受金なら 前受金 (仕訳と同じ)。
+ * 商品券の販売の代金は 商品券。手入力の行は会計データの仕訳と同じ科目、経費・仕入から記帳した行は帳簿の科目のまま
+ */
+export function cashJournalAccountOf(db: Database): (c: CashEntry) => string {
+  const s = accountingSettings(db);
+  const master = cashAccountsOf(db.settings);
+  const saleDateOf = invoiceSaleDates(db);
+  const pays = new Map(db.payments.map((p) => [p.id, p]));
+  const invs = new Map(db.invoices.map((i) => [i.id, i]));
+  return (c) => {
+    if (c.source === "opening") return "";
+    if (c.source === "manual") {
+      const [dr, cr] = cashAccounts(c, s, master);
+      return c.direction === "in" ? cr : dr;
+    }
+    if (c.source === "payment") {
+      const p = c.sourceId ? pays.get(c.sourceId) : undefined;
+      if (p ? p.method === "voucher" : c.account === "商品券") return s.voucherOwn;
+      const inv = p ? invs.get(p.invoiceId) : undefined;
+      return p && inv && isAdvancePayment(p.date, saleDateOf(inv), s) ? s.advance : s.receivable;
+    }
+    // 入金の取消し (打ち消しの行): 元の行と同じ科目 (商品券の販売の取消しは 商品券)
+    if (c.source === "payment_void") return db.cashEntries.some((x) => x.source === "payment" && x.sourceId === c.sourceId && x.account === "商品券") ? s.voucherOwn : s.receivable;
+    return c.account;
+  };
+}
+
 /* ---------------- 出力の形式 ---------------- */
 
-export const GENERIC_HEADER = ["日付", "伝票番号", "区分", "借方勘定科目", "借方補助科目", "借方部門", "借方税区分", "借方金額", "借方税額", "貸方勘定科目", "貸方補助科目", "貸方部門", "貸方税区分", "貸方金額", "貸方税額", "摘要", "取引先", "元の番号"];
+export const GENERIC_HEADER = ["日付", "伝票番号", "区分", "借方勘定科目", "借方補助科目", "借方部門", "借方税区分", "借方金額", "借方税額", "貸方勘定科目", "貸方補助科目", "貸方部門", "貸方税区分", "貸方金額", "貸方税額", "摘要", "取引先", "元の番号", "振替伝票"];
+
+export const SLIP_KIND_LABEL: Record<SlipKind, string> = { voucher: "商品券の使用", advance: "前受金の充当", card: "カード・電子決済" };
+
+/** 振替伝票にする仕訳か (カード・電子決済は設定で外せる) */
+export const isSlip = (r: Pick<JournalRow, "slip">, s: Pick<AccountingSettings, "slipCards">): boolean => Boolean(r.slip) && (r.slip !== "card" || s.slipCards);
 
 /** 汎用の仕訳 (1 行 1 仕訳。伝票番号は日付順の連番) */
 export function genericRows(rows: JournalRow[]): (string | number)[][] {
   return [
     GENERIC_HEADER,
-    ...rows.map((r, i) => [r.date, i + 1, JOURNAL_KIND_LABEL[r.kind], r.debit.account, r.debit.sub ?? "", r.debit.dept ?? "", r.debit.tax, r.debit.amount, r.debit.taxAmount ?? "", r.credit.account, r.credit.sub ?? "", r.credit.dept ?? "", r.credit.tax, r.credit.amount, r.credit.taxAmount ?? "", r.memo, r.partner ?? "", r.ref]),
+    ...rows.map((r, i) => [r.date, i + 1, JOURNAL_KIND_LABEL[r.kind], r.debit.account, r.debit.sub ?? "", r.debit.dept ?? "", r.debit.tax, r.debit.amount, r.debit.taxAmount ?? "", r.credit.account, r.credit.sub ?? "", r.credit.dept ?? "", r.credit.tax, r.credit.amount, r.credit.taxAmount ?? "", r.memo, r.partner ?? "", r.ref, r.slip ? SLIP_KIND_LABEL[r.slip] : ""]),
   ];
 }
 

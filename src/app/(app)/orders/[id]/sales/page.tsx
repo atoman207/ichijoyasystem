@@ -15,7 +15,8 @@ import { amendBlockedByInvoice } from "@/lib/invoice-sync";
 import { staffChoiceGroups } from "@/lib/staff-choices";
 import { WORK_ROLES, deliveryStaffOf, workStaffOf } from "@/lib/work-staff";
 import { taxModeOf } from "@/lib/quote-calc";
-import { CHANNEL_LABEL, ORDER_STATUS } from "@/lib/constants";
+import { CHANNEL_LABEL, ORDER_STATUS, PAYMENT_METHOD_LABEL } from "@/lib/constants";
+import { accountingSettings } from "@/lib/accounting";
 import { documentSettings } from "@/lib/doc-settings";
 import { fmtDate, fmtDateTime, toDateKey, yen } from "@/lib/format";
 import { changeOrderSalesDate, saveSales } from "@/lib/actions/sales";
@@ -89,6 +90,9 @@ export default async function SalesClosePage({ params, searchParams }: { params:
   // 売上日を直せる人 = この案件の売上確定ができる人 (入金済みなどでほかの内容を変えられない案件でも)
   const canDate = confirmed && o.status !== "cancelled" && canConfirmSales(user, o.storeId);
   const dateHint = closedMonth ?? (pendingChange ? "承認待ちの施工完了日の変更があるため、いまは直せません。" : "今日より先・前の日付も選べます。承認はいりません。「売上日を保存」を押すとその場で反映し、変更前後の日付・変更した人・日時を変更履歴に残します (通知はしません)。");
+  // 売上確定の前に受け取った入金 (お客様のご要望 2026-12-03: 売上確定のときの前受金の充当の振替伝票を手で作らない・前受金の見落としを防ぐ)
+  const acc = accountingSettings(db);
+  const paidBefore = open && invoice ? db.payments.filter((p) => p.invoiceId === invoice.id).sort((a, b) => a.date.localeCompare(b.date)) : [];
   // これから請求書を発行する案件 (発行日を選ぶ)
   const willIssue = !batch && !invoice;
 
@@ -145,6 +149,15 @@ export default async function SalesClosePage({ params, searchParams }: { params:
         </Note>
       )}
       {amountBlock && <Note tone="warn">{amountBlock}</Note>}
+      {paidBefore.length > 0 && (
+        <div className="mb-4" data-testid="sales-advance">
+          <Note tone="accent">
+            売上確定の前に受け取った入金 (前受金) があります: {paidBefore.map((p) => `${fmtDate(p.date)} ${PAYMENT_METHOD_LABEL[p.method]} ${yen(p.amount)}`).join("・")}。
+            売上確定すると、この入金は自動で売掛金に充当されます (残り {yen(Math.max(0, (invoice?.total ?? o.total) - paidBefore.reduce((a, p) => a + p.amount, 0)))})。
+            {acc.advanceAcrossMonths ? `売上日が受け取った月より後の月なら、売上日の振替伝票「${acc.advance} / ${acc.receivable}」も自動でできます (同じ月のうちの売上なら、はじめから${acc.receivable}の回収になるため振替伝票は要りません)。` : `売上日の振替伝票「${acc.advance} / ${acc.receivable}」も自動でできます。`}
+          </Note>
+        </div>
+      )}
       {pendingChange && (
         <Note tone="warn">
           施工完了日の変更が承認待ちです (申請 {db.users.find((u) => u.id === pendingChange.requestedBy)?.name ?? "-"} · {pendingChange.requiredRole === "admin" ? "管理者" : "店長"}の承認)。承認・差戻しのあとに売上日を直せます。

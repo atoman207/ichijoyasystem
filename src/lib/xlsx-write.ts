@@ -19,6 +19,8 @@ export interface XStyle {
   valign?: "top" | "center";
   /** 文字列の表示形式 (「@」= 文字。時刻の「0:21」を数にしない) */
   text?: boolean;
+  /** 数の表示形式 (#,##0。金額) */
+  num?: boolean;
   /** 塗りつぶしの色 (RRGGBB。工程表の棒・休業日) */
   fill?: string;
   /** 文字の色 (RRGGBB) */
@@ -173,7 +175,7 @@ class StyleTable {
   }
   of(st: XStyle): number {
     const valign = st.valign ?? (st.border || st.size || st.align ? "center" : st.wrap ? "top" : undefined);
-    const key = JSON.stringify([st.bold, st.underline, st.size, st.wrap, st.border, st.align, valign, st.text, ...(st.fill || st.color ? [st.fill, st.color] : [])]);
+    const key = JSON.stringify([st.bold, st.underline, st.size, st.wrap, st.border, st.align, valign, st.text, ...(st.fill || st.color ? [st.fill, st.color] : []), ...(st.num ? ["num"] : [])]);
     if (key === JSON.stringify([undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined])) return 0;
     const hit = this.xfs.get(key);
     if (hit !== undefined) return hit;
@@ -182,7 +184,7 @@ class StyleTable {
     const align = st.align || valign || st.wrap ? `<alignment${st.align ? ` horizontal="${st.align}"` : ""}${valign ? ` vertical="${valign}"` : ""}${st.wrap ? ` wrapText="1"` : ""}/>` : "";
     const id = this.xfXml.length;
     this.xfXml.push(
-      `<xf numFmtId="${st.text ? 49 : 0}" fontId="${fontId}" fillId="${fillId}" borderId="${st.border ? 1 : 0}" xfId="0"${st.text ? ` applyNumberFormat="1"` : ""}${fontId ? ` applyFont="1"` : ""}${fillId ? ` applyFill="1"` : ""}${st.border ? ` applyBorder="1"` : ""}${align ? ` applyAlignment="1">${align}</xf>` : "/>"}`,
+      `<xf numFmtId="${st.text ? 49 : st.num ? 3 : 0}" fontId="${fontId}" fillId="${fillId}" borderId="${st.border ? 1 : 0}" xfId="0"${st.text || st.num ? ` applyNumberFormat="1"` : ""}${fontId ? ` applyFont="1"` : ""}${fillId ? ` applyFill="1"` : ""}${st.border ? ` applyBorder="1"` : ""}${align ? ` applyAlignment="1">${align}</xf>` : "/>"}`,
     );
     this.xfs.set(key, id);
     return id;

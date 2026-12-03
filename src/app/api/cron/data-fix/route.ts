@@ -11,7 +11,7 @@ import { addDays, toDateKey } from "@/lib/format";
 import { awaitsDeposit } from "@/lib/payment-status";
 import { unrecordedByMethod } from "@/lib/receipts";
 import { voidPayment } from "@/lib/payments";
-import { applyVoucherFix, planVoucherFix, type VoucherFixInput } from "@/lib/voucher-fix";
+import { applyVoucherFix, applyVoucherRepair, planVoucherFix, planVoucherRepair, type VoucherFixInput, type VoucherRepairInput } from "@/lib/voucher-fix";
 import { isOnsiteQuoteText, isSiteSurveyText, placeholderKind } from "@/lib/schedule-sheet/parse";
 import { SHEET_REF_PREFIX, eventFingerprint, sheetSettings, writeSheetSettings } from "@/lib/schedule-sheet/plan";
 import { applyAreaImport, planAreaImport, storeIdOfName } from "@/lib/mgmt/areas";
@@ -129,6 +129,7 @@ export async function POST(req: Request) {
   if (task === "customer-creators") return customerCreatorsFix(url);
   if (task === "held-cash") return heldCashFix(url);
   if (task === "voucher-case") return voucherCaseFix(url);
+  if (task === "voucher-repair") return voucherRepairFix(url);
   if (task !== "quote-line-units") return NextResponse.json({ error: "unknown task" }, { status: 400 });
   const from = url.searchParams.get("from") ?? "";
   const to = url.searchParams.get("to") ?? from;
@@ -1008,5 +1009,20 @@ async function voucherCaseFix(url: URL) {
   if (q.get("apply") !== "1" || !plan.ok) return NextResponse.json({ ...plan, applied: false });
   const today = toDateKey(new Date());
   const done = await mutate((db) => applyVoucherFix(db, SYSTEM_USER, input, today));
+  return NextResponse.json({ ...done, applied: done.ok, at: nowIso() });
+}
+
+/**
+ * 商品券の入金の登録の形をそろえる (お客様のご回答 2026-12-03: 玉名店の 3 件)。繰越より前の入金だけ・現金出納帳の残高は変えない (src/lib/voucher-fix.ts の planVoucherRepair)。
+ * ?task=voucher-repair&invoice=INV-…&cash=&face=&sale=&premiumWait=1 = 確認だけ → &apply=1
+ */
+async function voucherRepairFix(url: URL) {
+  const q = url.searchParams;
+  const n = (k: string) => (q.get(k) ? Number(q.get(k)) : NaN);
+  const input: VoucherRepairInput = { invoice: q.get("invoice") ?? "", cash: n("cash"), face: n("face"), sale: n("sale"), premiumWait: q.get("premiumWait") === "1" };
+  const plan = planVoucherRepair(await syncDb(), input);
+  if (q.get("apply") !== "1" || !plan.ok) return NextResponse.json({ ...plan, applied: false });
+  const today = toDateKey(new Date());
+  const done = await mutate((db) => applyVoucherRepair(db, SYSTEM_USER, input, today));
   return NextResponse.json({ ...done, applied: done.ok, at: nowIso() });
 }

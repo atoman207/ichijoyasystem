@@ -7,6 +7,7 @@ import { canConfirmCashDeposit } from "@/lib/auth/permissions";
 import { awaitsDeposit } from "@/lib/payment-status";
 import { confirmCashDeposits } from "@/lib/actions/payments";
 import { CashExpectedForm } from "./CashExpectedForm";
+import { accountingSettings } from "@/lib/accounting";
 import { expectedCash } from "@/lib/cash-expected";
 import { bookStartOf, cashBalance, inBook, signed } from "@/lib/cashbook";
 import { cashCountsOf, countVerdict, latestCount } from "@/lib/cash-count";
@@ -29,6 +30,7 @@ export function CashExtras({ db, user, storeId, today, returnTo }: { db: Databas
   const canConfirm = canConfirmCashDeposit(user, storeId);
   // 現金の入金予定 (現金払いの予定・領収書を発行した現金。記帳すると入金確定 = src/lib/cash-expected.ts)
   const expected = expectedCash(db, storeId);
+  const acc = accountingSettings(db);
   const expectedTotal = expected.reduce((a, e) => a + e.amount, 0);
   const last = latestCount(cashCountsOf(db.settings), storeId, today);
   const book = cashBalance(db.cashEntries, storeId, today);
@@ -94,6 +96,7 @@ export function CashExtras({ db, user, storeId, today, returnTo }: { db: Databas
             today={today}
             returnTo={`${returnTo}#cash-expected`}
             canPost={canConfirm}
+            accounts={{ voucher: acc.voucherOwn, voucherWait: acc.voucherReceivable, premiumOwn: acc.voucherPremium, receivable: acc.receivable }}
             rows={expected.map((e) => ({
               invoiceId: e.invoiceId,
               number: e.number,

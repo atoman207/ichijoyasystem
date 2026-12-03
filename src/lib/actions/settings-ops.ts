@@ -7,7 +7,7 @@ import { missingTables, recheckMissingTables } from "@/lib/db/supabase";
 import type { Database } from "@/lib/db/types";
 import { canExportAccounting, canManageIntegrations, canManageSettings, canManageUser } from "@/lib/auth/permissions";
 import { APPROVAL_SETTINGS_ID, approvalSettings, manYen } from "@/lib/approval-rules";
-import { ACCOUNTING_LABEL, ACCOUNTING_SETTINGS_ID, accountingSettings } from "@/lib/accounting";
+import { ACCOUNTING_FLAGS, ACCOUNTING_LABEL, ACCOUNTING_SETTINGS_ID, accountingSettings } from "@/lib/accounting";
 import { NOTIFY_EVENT_LABEL, NOTIFY_SETTINGS_ID, notifySettings, type NotifyEvent } from "@/lib/notify/events";
 import { isEmail } from "@/lib/notify/channels";
 import { sendAndRecord, type Outgoing } from "@/lib/notify/send";
@@ -66,7 +66,7 @@ export async function updateAccountingSettings(formData: FormData) {
   await assertSettingsTable(back);
   await mutate((db) => {
     const before = accountingSettings(db);
-    const value: Record<string, unknown> = { storeAsDepartment: formData.get("storeAsDepartment") === "on" };
+    const value: Record<string, unknown> = Object.fromEntries(ACCOUNTING_FLAGS.map((k) => [k, formData.get(k) === "on"]));
     for (const k of Object.keys(ACCOUNTING_LABEL)) {
       const v = str(formData, k).slice(0, 40);
       if (!v) fail(back, `「${ACCOUNTING_LABEL[k as keyof typeof ACCOUNTING_LABEL]}」を入力してください。`);
@@ -74,7 +74,7 @@ export async function updateAccountingSettings(formData: FormData) {
     }
     saveSetting(db, ACCOUNTING_SETTINGS_ID, value, user.id);
     const after = accountingSettings(db);
-    const changes = diffChanges(before, after, [...(Object.keys(ACCOUNTING_LABEL) as (keyof typeof after)[]), "storeAsDepartment"]);
+    const changes = diffChanges(before, after, [...(Object.keys(ACCOUNTING_LABEL) as (keyof typeof after)[]), ...ACCOUNTING_FLAGS]);
     if (!changes.length) fail(back, "変更はありませんでした。");
     addAudit(db, { userId: user.id, action: "update", entity: "settings", entityId: ACCOUNTING_SETTINGS_ID, entityLabel: "会計データの設定", summary: `会計データの科目名・税区分を変更 (${changes.length} 項目)`, changes });
   });

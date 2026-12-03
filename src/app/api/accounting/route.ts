@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
-import { addAudit, mutate, syncDb } from "@/lib/db/store";
+import { addAudit, mutate, nowIso, syncDb } from "@/lib/db/store";
 import { canExportAccounting } from "@/lib/auth/permissions";
 import { toCsv } from "@/lib/csv";
-import { buildJournal, genericRows, plainCsv, yayoiRows, type JournalKind } from "@/lib/accounting";
+import { buildJournal, cashJournalAccountOf, genericRows, plainCsv, yayoiRows, type JournalKind } from "@/lib/accounting";
+import { recordSlipExport, slipBalanceSheet, slipMonth, transferSlipSheet } from "@/lib/transfer-slips";
+import { writeXlsx } from "@/lib/xlsx-write";
 import { bookStartOf, inBook, signed, sortCash } from "@/lib/cashbook";
 import { invoiceOfOrder, invoiceOrderIds } from "@/lib/billing";
 import { CASH_SOURCE_LABEL, EXPENSE_METHOD_LABEL, EXPENSE_STATUS, INVOICE_STATUS, PAYMENT_METHOD_LABEL, PURCHASE_PAY_METHOD_LABEL, PURCHASE_STATUS } from "@/lib/constants";
@@ -15,6 +17,7 @@ export const maxDuration = 60;
 
 const KIND_LABEL: Record<string, string> = {
   journal: "仕訳",
+  slips: "振替伝票",
   sales: "売上の明細 (売上計上日)",
   invoices: "請求書の明細",
   payments: "入金の明細",
@@ -27,9 +30,10 @@ const isDate = (v: string | null): v is string => Boolean(v && /^\d{4}-\d{2}-\d{
 
 /**
  * 会計処理用のデータの出力 (本部スタッフ・管理者)
- * /api/accounting?kind=journal|sales|invoices|payments|expenses|purchases|cashbook&from=YYYY-MM-DD&to=YYYY-MM-DD[&store=koshi]
+ * /api/accounting?kind=journal|slips|sales|invoices|payments|expenses|purchases|cashbook&from=YYYY-MM-DD&to=YYYY-MM-DD[&store=koshi]
  *   sales = 売上計上日 (施工完了日) の売上 (仕訳の売上と同じ範囲) / invoices = 請求書の発行日の一覧 (以前の sales)
  *   kind=journal: &format=generic (汎用・BOM 付き UTF-8 / &encoding=sjis で Shift_JIS) | yayoi (弥生会計のインポート形式・Shift_JIS) [&journal=sales,receipt,…]
+ *   kind=slips: 振替伝票の Excel (.xlsx。前受金・商品券の残高のシートつき。全店舗の 1 か月分は、出力した内容の控えを残す = src/lib/transfer-slips.ts)
  * 書き出しは変更履歴に残す
  */
 export async function GET(req: Request) {
@@ -66,6 +70,8 @@ export async function GET(req: Request) {
 
   await mutate((d) => {
     addAudit(d, { userId: user.id, action: "export", entity: "accounting", entityId: kind, entityLabel: label, summary: `会計データを書き出し: ${label}` });
+    const month = slipMonth(from!.slice(0, 7));
+    if (kind === "slips" && !store && month.from === from && month.to === to) recordSlipExport(d, from!.slice(0, 7), user.id, nowIso());
   });
 
   const file = (body: Uint8Array | string, name: string, charset: "utf-8" | "shift_jis") =>
@@ -73,6 +79,17 @@ export async function GET(req: Request) {
       headers: { "Content-Type": `text/csv; charset=${charset}`, "Content-Disposition": `attachment; filename="${name.replace(/[^\x20-\x7e]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name)}`, "Cache-Control": "no-store" },
     });
 
+  if (kind === "slips") {
+    const q = { from, to, storeId: store };
+    const name = `振替伝票_${stamp}.xlsx`;
+    return new NextResponse(new Uint8Array(writeXlsx([transferSlipSheet(db, q), slipBalanceSheet(db, q)], { font: "ＭＳ Ｐゴシック" })), {
+      headers: {
+        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "Content-Disposition": `attachment; filename="${name.replace(/[^\x20-\x7e]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+        "Cache-Control": "no-store",
+      },
+    });
+  }
   if (kind === "journal") {
     const kinds = (p.get("journal") ?? "").split(",").filter(Boolean) as JournalKind[];
     const rows = buildJournal(db, { from, to, storeId: store, kinds });
@@ -120,7 +137,9 @@ export async function GET(req: Request) {
     return file(toCsv(rows), `仕入明細_${stamp}.csv`, "utf-8");
   }
   // 現金出納帳 (店舗ごとに残高を積み上げる)
-  const rows: (string | number)[][] = [["日付", "番号", "店舗", "科目", "相手", "摘要", "入金", "出金", "残高", "記帳", "記帳した人"]];
+  const rows: (string | number)[][] = [["日付", "番号", "店舗", "科目", "相手", "摘要", "入金", "出金", "残高", "記帳", "記帳した人", "勘定科目 (会計データ)"]];
+  // 会計データの相手科目 (月をまたぐ前受金の入金は 前受金、商品券の販売の代金は 商品券。src/lib/accounting.ts)
+  const journalAccount = cashJournalAccountOf(db);
   for (const s of db.stores) {
     if (!storeOk(s.id)) continue;
     const entries = sortCash(db.cashEntries.filter((c) => c.storeId === s.id));
@@ -129,11 +148,11 @@ export async function GET(req: Request) {
     let balance = entries.filter((c) => c.date < from! && inBook(c, start)).reduce((a, c) => a + signed(c), 0);
     const inside = entries.filter((c) => inRange(c.date));
     if (!inside.length && !balance) continue;
-    rows.push([from, "", s.name, "前期からの繰越", "", "", "", "", balance, "", ""]);
+    rows.push([from, "", s.name, "前期からの繰越", "", "", "", "", balance, "", "", ""]);
     for (const c of inside) {
       const counted = inBook(c, start);
       if (counted) balance += signed(c);
-      rows.push([c.date, c.number, s.name, c.account, c.counterparty ?? "", c.description, c.direction === "in" ? c.amount : "", c.direction === "out" ? c.amount : "", counted ? balance : "", counted ? CASH_SOURCE_LABEL[c.source] : `${CASH_SOURCE_LABEL[c.source]} (繰越より前・残高に数えない)`, user_(c.recordedBy)]);
+      rows.push([c.date, c.number, s.name, c.account, c.counterparty ?? "", c.description, c.direction === "in" ? c.amount : "", c.direction === "out" ? c.amount : "", counted ? balance : "", counted ? CASH_SOURCE_LABEL[c.source] : `${CASH_SOURCE_LABEL[c.source]} (繰越より前・残高に数えない)`, user_(c.recordedBy), journalAccount(c)]);
     }
   }
   return file(toCsv(rows), `現金出納帳_${stamp}.csv`, "utf-8");

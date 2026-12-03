@@ -8,6 +8,7 @@ import { updateAccountingSettings } from "@/lib/actions/settings-ops";
 import { updateAccountingScope } from "@/lib/actions/billing";
 import { PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
 import type { StoreId } from "@/lib/db/types";
+import { SlipsTab } from "./tab-slips";
 import { Button, Card, CardHeader, Field, Flash, Input, LinkButton, LinkTabs, Note, PageHeader, Select, Table, Td, Th, Tr } from "@/components/ui";
 
 const DETAILS: [string, string][] = [
@@ -24,7 +25,7 @@ export default async function AccountingPage({ searchParams }: { searchParams: P
   const user = await requireUser();
   if (!canExportAccounting(user)) redirect("/?err=" + encodeURIComponent("会計データの出力は本部スタッフ・管理者が行います。"));
   const db = getDb();
-  const tab = sp.tab === "settings" ? "settings" : "export";
+  const tab = sp.tab === "settings" || sp.tab === "slips" ? sp.tab : "export";
   const now = new Date();
   const lastMonthStart = toDateKey(new Date(now.getFullYear(), now.getMonth() - 1, 1));
   const lastMonthEnd = toDateKey(new Date(now.getFullYear(), now.getMonth(), 0));
@@ -43,8 +44,10 @@ export default async function AccountingPage({ searchParams }: { searchParams: P
   return (
     <div>
       <Flash msg={sp.msg} err={sp.err} />
-      <PageHeader title="会計データの出力" description="期間を指定して、会計ソフト・税理士事務所へ渡す仕訳と明細を CSV で出力します。出力はすべて変更履歴に残ります" />
-      <LinkTabs current={`${base}?tab=${tab}`} items={[{ href: `${base}?tab=export`, label: "出力" }, { href: `${base}?tab=settings`, label: "科目名・税区分・出す支払の設定" }]} />
+      <PageHeader title="会計データの出力" description="期間を指定して、会計ソフト・税理士事務所へ渡す仕訳と明細を CSV で出力します。振替伝票も自動で作ります。出力はすべて変更履歴に残ります" />
+      <LinkTabs current={`${base}?tab=${tab}`} items={[{ href: `${base}?tab=export`, label: "出力" }, { href: `${base}?tab=slips`, label: "振替伝票" }, { href: `${base}?tab=settings`, label: "科目名・税区分・出す支払の設定" }]} />
+
+      {tab === "slips" && <SlipsTab db={db} month={sp.month} store={store} />}
 
       {tab === "export" && (
         <div className="space-y-4">
@@ -122,7 +125,7 @@ export default async function AccountingPage({ searchParams }: { searchParams: P
           )}
           <Note>
             仕訳の作り方: 売上は受注の売上計上日 (= 施工完了日。個人・法人とも。経営ダッシュボードと同じ日付) に計上します (売掛金 / 売上高)。請求書の発行日 (法人のまとめ請求の締め日など) とは別です。受注が見つからない請求書だけは発行日で計上します。
-            入金は入金日 (現金・普通預金・未収入金 / 売掛金)、経費は経費の日付で承認済み・精算済みのもの (勘定科目 / 未払金) と精算日 (未払金 / 現金・普通預金)、仕入は請求日 (勘定科目 / 買掛金)、仕入の支払は支払日 (買掛金 / 普通預金・現金。設定した支払方法だけ)、現金出納帳は手入力の入出金 (銀行預入など) です。
+            入金は入金日 (現金・普通預金・未収入金 / 売掛金)。商品券は使った日に 商品券 (額面) / 売掛金、その場で販売した代金は 現金 / 商品券、プレミアム分・換金の入金は 普通預金 / 商品券 です。売上計上の月より前の月に受け取った入金は 前受金 で受け、売上計上日に 前受金 / 売掛金 へ自動で振り替えます (「振替伝票」のタブ)。経費は経費の日付で承認済み・精算済みのもの (勘定科目 / 未払金) と精算日 (未払金 / 現金・普通預金)、仕入は請求日 (勘定科目 / 買掛金)、仕入の支払は支払日 (買掛金 / 普通預金・現金。設定した支払方法だけ)、現金出納帳は手入力の入出金 (銀行預入など) です。
             販売管理ソフトから移行した過去の売上 (移行データの受注。入金済み・請求書なし) は、移行前の会計で処理済みのため含めません (過去の期間の仕訳は変わりません)。
           </Note>
         </div>
@@ -163,6 +166,8 @@ export default async function AccountingPage({ searchParams }: { searchParams: P
               ))}
             </div>
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="storeAsDepartment" defaultChecked={settings.storeAsDepartment} className="h-4 w-4" /> 部門に店舗名を入れる (店舗別に集計する場合)</label>
+            <label className="flex items-start gap-2 text-sm"><input type="checkbox" name="advanceAcrossMonths" defaultChecked={settings.advanceAcrossMonths} className="mt-0.5 h-4 w-4" /> <span>前受金にするのは、月をまたぐ入金だけ<span className="block text-[11px] text-ink-3">受け取った月のうちに売上になった入金は、はじめから売掛金の回収として扱い、振替伝票を作りません (社内総合マニュアルの決まり)。外すと、売上日より前の入金はすべて前受金になります</span></span></label>
+            <label className="flex items-start gap-2 text-sm"><input type="checkbox" name="slipCards" defaultChecked={settings.slipCards} className="mt-0.5 h-4 w-4" /> <span>カード・電子決済の {settings.cardReceivable} / {settings.receivable} も振替伝票に入れる<span className="block text-[11px] text-ink-3">決済したときに売掛金から未収入金へ振り替え、銀行への入金は 普通預金 / {settings.cardReceivable} です。外しても仕訳 (CSV) には出ます</span></span></label>
             <Button type="submit" size="sm">保存</Button>
           </form>
         </Card>

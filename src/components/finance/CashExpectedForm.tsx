@@ -52,7 +52,15 @@ function initialParts(r: ExpectedRow): { method: PaymentMethod; amount: string }
   return out;
 }
 
-function Row({ r, canPost }: { r: ExpectedRow; canPost: boolean }) {
+/** 振替伝票の勘定科目の名前 (会計データの設定。src/lib/accounting.ts) */
+export interface SlipAccounts {
+  voucher: string;
+  voucherWait: string;
+  premiumOwn: string;
+  receivable: string;
+}
+
+function Row({ r, canPost, accounts }: { r: ExpectedRow; canPost: boolean; accounts: SlipAccounts }) {
   const [on, setOn] = useState(false);
   const [cash, setCash] = useState(String(r.amount));
   const [parts, setParts] = useState(() => initialParts(r));
@@ -99,6 +107,15 @@ function Row({ r, canPost }: { r: ExpectedRow; canPost: boolean }) {
     ...(hasVoucher && kind === "external" ? [`商品券の換金 ${yen(face)}`] : []),
     ...(premiumAmount > 0 && premium === "1" ? [`商品券のプレミアム分 ${yen(premiumAmount)}`] : []),
   ];
+  // 商品券の使用の振替伝票 (自動。手で書かない。お客様のご要望 2026-12-03)
+  const premiumAccount = premium === "1" ? accounts.voucherWait : accounts.premiumOwn;
+  const slip = !hasVoucher
+    ? ""
+    : kind === "external"
+      ? `${accounts.voucherWait} ${yen(face)} / ${accounts.receivable} ${yen(face)}`
+      : premiumAmount > 0 && premiumAccount !== accounts.voucher
+        ? `${accounts.voucher} ${yen(bookN)}・${premiumAccount} ${yen(premiumAmount)} / ${accounts.receivable} ${yen(face)}`
+        : `${accounts.voucher} ${yen(face)} / ${accounts.receivable} ${yen(face)}`;
   return (
     <li className={`px-3 py-2 ${on ? "bg-accent-soft/30" : ""}`} data-testid="cash-expected-row">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -211,6 +228,7 @@ function Row({ r, canPost }: { r: ExpectedRow; canPost: boolean }) {
                 </li>
                 <li>売掛金: {yen(sum)} を消し込み{sum < r.remaining ? ` (残り ${yen(r.remaining - sum)})` : " (入金済み)"}</li>
                 {waits.length > 0 && <li>あとで銀行に入るのを待つ額 (未収入金): {waits.join("・")}</li>}
+                {slip && <li>振替伝票 (自動で作成されます): {slip}</li>}
               </ul>
             </div>
           )}
@@ -220,14 +238,14 @@ function Row({ r, canPost }: { r: ExpectedRow; canPost: boolean }) {
   );
 }
 
-export function CashExpectedForm({ rows, today, returnTo, canPost }: { rows: ExpectedRow[]; today: string; returnTo: string; canPost: boolean }) {
+export function CashExpectedForm({ rows, today, returnTo, canPost, accounts }: { rows: ExpectedRow[]; today: string; returnTo: string; canPost: boolean; accounts: SlipAccounts }) {
   return (
     <form action={postCashReceipts} className="space-y-2" data-testid="cash-expected-form">
       <NoEnterSubmit />
       <input type="hidden" name="returnTo" value={returnTo} />
       <ul className="divide-y divide-line rounded-lg border border-line text-sm">
         {rows.map((r) => (
-          <Row key={`${r.invoiceId}:${r.remaining}:${r.amount}`} r={r} canPost={canPost} />
+          <Row key={`${r.invoiceId}:${r.remaining}:${r.amount}`} r={r} canPost={canPost} accounts={accounts} />
         ))}
       </ul>
       {canPost && (

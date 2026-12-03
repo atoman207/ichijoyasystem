@@ -137,7 +137,7 @@ section("2. 永田様の例: 商品券 12 万 (自社・10 万で販売) + 現�
   eq(S.casePayments(db.orders[0], db.invoices, db.payments, []).overall.label, "入金完了", "確認のあとは入金完了");
   const rows = A.buildJournal(db, { from: "2031-03-01", to: "2031-03-31" });
   const voucher = rows.filter((r) => r.kind === "receipt" && /商品券/.test(r.memo));
-  eq(voucher.map((r) => [r.debit.account, r.credit.account, r.debit.amount]), [["前受金", "売掛金", 100000], ["売上値引高", "売掛金", 20000]], "会計: 商品券は 前受金 10 万 (販売した額) + プレミアム分 2 万 / 売掛金 12 万");
+  eq(voucher.map((r) => [r.debit.account, r.credit.account, r.debit.amount]), [["商品券", "売掛金", 100000], ["売上値引高", "売掛金", 20000]], "会計: 商品券は 商品券 10 万 (販売した額) + 入金されないプレミアム分 2 万 / 売掛金 12 万");
   const cash = rows.find((r) => r.kind === "receipt" && /現金/.test(r.memo));
   eq([cash?.debit.account, cash?.credit.account, cash?.debit.amount], ["現金", "売掛金", 180000], "会計: 現金 18 万 / 売掛金");
 }
@@ -409,7 +409,7 @@ section("11. 複数の支払方法・商品券のその場の販売・手で記�
   eq([S.paymentState(v), S.uncollectedKind(v), S.uncollectedAmount(v)], ["premium_wait", "premium", 10000], "プレミアム分 1 万は入金待ち (未収入金)");
   const j = A.buildJournal(db(), { from: today, to: today }).filter((r) => r.ref === "I-MX-2");
   const set = A.accountingSettings(db());
-  eq(j.map((r) => `${r.debit.account}/${r.credit.account}:${r.debit.amount}`).sort(), [`${set.cash}/${set.receivable}:100000`, `${set.cash}/${set.voucherOwn}:50000`, `${set.voucherOwn}/${set.receivable}:50000`, `${set.voucherReceivable}/${set.receivable}:10000`].sort(), "仕訳: 現金 15 万・商品券の充当 5 万・プレミアム分 1 万は未収入金");
+  eq(j.map((r) => `${r.debit.account}/${r.credit.account}:${r.debit.amount}`).sort(), [`${set.cash}/${set.receivable}:100000`, `${set.cash}/${set.voucherOwn}:50000`, `${set.voucherOwn}/${set.receivable}:60000`].sort(), "仕訳: 現金 15 万・商品券 (額面) 6 万 / 売掛金");
 
   // ■3 現金出納帳から直接入金 → 候補 → 消込
   eq(AM.arCandidates(db(), sid, { name: "山田", amount: 44000 }).slice(0, 1).map((c) => [c.number, c.nameMatch, c.amountMatch]), [["I-MX-3", true, true]], "相手先・金額から売掛金の候補 (名前も金額も合うものが先)");
@@ -488,7 +488,7 @@ section("12. 「全額を現金」の入金を 現金 + その場で販売した
   eq([db.receipts[0].number, db.receipts[0].amount, db.receipts[0].status], ["R-1", 158400, "issued"], "領収書の番号・領収金額は変えない");
   const set = A.accountingSettings(db);
   const j = A.buildJournal(db, { from: "2031-03-01", to: "2031-03-31" }).filter((r) => r.kind !== "sales" && r.ref === "I-1");
-  eq(j.map((r) => `${r.debit.account}/${r.credit.account}:${r.debit.amount}`).sort(), [`${set.cash}/${set.receivable}:98400`, `${set.cash}/${set.voucherOwn}:50000`, `${set.voucherOwn}/${set.receivable}:50000`, `${set.voucherReceivable}/${set.receivable}:10000`].sort(), "仕訳: 現金 98,400 / 売掛金・現金 5 万 / 商品券・商品券 5 万 / 売掛金・未収入金 1 万 / 売掛金");
+  eq(j.map((r) => `${r.debit.account}/${r.credit.account}:${r.debit.amount}`).sort(), [`${set.cash}/${set.receivable}:98400`, `${set.cash}/${set.voucherOwn}:50000`, `${set.voucherOwn}/${set.receivable}:60000`].sort(), "仕訳: 現金 98,400 / 売掛金・現金 5 万 / 商品券・商品券 6 万 (額面) / 売掛金");
   ok(!VF.planVoucherFix(db, input).ok, "2 回目は何もしない (すでに直した)");
 }
 
@@ -563,7 +563,7 @@ section("13. 現金 + 畳プレミアム商品券 (領収書 → 現金出納帳
   eq(lines(1).map((c) => `${c.account}:${c.amount}:${c.date === today}`).sort(), ["商品券:50000:true", "売掛金回収 (現金入金):98400:true"], "現金出納帳に 売掛金回収 98,400 + 商品券 50,000 の 2 行");
   eq([bal() - b0, v1?.voucher, S.uncollectedAmount(v1), exp(1)], [148400, { kind: "own", bookAmount: 50000, soldCash: true, premiumWait: true }, 10000, undefined], "手元の現金 +148,400・プレミアム分 10,000 は未収入金・入金予定からは消える");
   const set = A.accountingSettings(db());
-  eq(A.buildJournal(db(), { from: today, to: today }).filter((x) => x.ref === "I-PV-1" && x.kind !== "sales").map((x) => `${x.debit.account}/${x.credit.account}:${x.debit.amount}`).sort(), [`${set.cash}/${set.receivable}:98400`, `${set.cash}/${set.voucherOwn}:50000`, `${set.voucherOwn}/${set.receivable}:50000`, `${set.voucherReceivable}/${set.receivable}:10000`].sort(), "仕訳: 現金/売掛金 98,400・現金/商品券 50,000・商品券/売掛金 50,000・未収入金/売掛金 10,000");
+  eq(A.buildJournal(db(), { from: today, to: today }).filter((x) => x.ref === "I-PV-1" && x.kind !== "sales").map((x) => `${x.debit.account}/${x.credit.account}:${x.debit.amount}`).sort(), [`${set.cash}/${set.receivable}:98400`, `${set.cash}/${set.voucherOwn}:50000`, `${set.voucherOwn}/${set.receivable}:60000`].sort(), "仕訳: 現金/売掛金 98,400・現金/商品券 50,000・商品券/売掛金 60,000 (額面)");
   eq(R.receiptChecks(db(), inv(1)).filter((c) => c.tone === "warn"), [], "領収書の内訳と入金の記録が一致 (注意が出ない)");
   eq(MO.arMonthly(db(), month).diff, 0, "月次の表: 計算した月末残高 = 一覧の月末残高");
   r = await post(1, good);
