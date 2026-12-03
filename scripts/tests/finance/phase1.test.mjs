@@ -455,8 +455,20 @@ section("10. 月末の確認・税理士への一括出力");
   fd2.set("file", csv);
   r = await act(admin, () => A_ACC.importArOpening(fd2));
   eq(OPEN.arOpeningOf(store.getDb().settings).rows[0].receipts.length, 1, "取り込み直しても回収の記録は残る");
-  const up = form({ month: "2026-11", kind: "給与台帳" });
-  up.append("files", new File([Buffer.from("%PDF-1.4 x")], "給与 11月.pdf"));
+  // 給与台帳は登録も一括出力もしない (お客様のご指示 2026-12-03)。種類で送っても、名前でも断る
+  const FILES = await imp("lib/accountant/files.ts");
+  ok(!FILES.ACCOUNTANT_FILE_KINDS.includes("給与台帳") && FILES.ACCOUNTANT_FILE_KINDS[0] === "銀行の明細", "資料の種類に給与台帳はなく、銀行の明細はある");
+  for (const [kind, name] of [["給与台帳", "11月.pdf"], ["その他", "給与台帳 11月.pdf"], ["銀行の明細", "令和8年11月分賃金台帳.xlsx"], ["その他", "台帳（給与）.pdf"]]) {
+    const pay = form({ month: "2026-11", kind });
+    pay.append("files", new File([Buffer.from("%PDF-1.4 x")], "銀行 11月.pdf"));
+    pay.append("files", new File([Buffer.from("%PDF-1.4 x")], name));
+    r = await act(admin, () => A_ACC.addAccountantFile(pay));
+    ok(/給与台帳はシステムに登録しません/.test(r.err ?? ""), `給与台帳は登録しない (${kind} ${name})`);
+  }
+  eq(FILES.accountantFiles(store.getDb().settings, "2026-11").length, 0, "断ったときは、一緒に選んだ資料も登録しない");
+  for (const name of ["普通預金 入出金明細 11月.pdf", "給与振込の入出金明細.csv", "固定資産台帳.xlsx"]) ok(!FILES.isPayrollLedger({ kind: "銀行の明細", name }), `給与台帳でない資料は断らない (${name})`);
+  const up = form({ month: "2026-11", kind: "銀行の明細" });
+  up.append("files", new File([Buffer.from("%PDF-1.4 x")], "普通預金 11月.pdf"));
   r = await act(admin, () => A_ACC.addAccountantFile(up));
   ok(/1 件/.test(r.msg ?? ""), `添付の資料 (${r.msg ?? r.err})`);
   const bad = form({ month: "2026-11" });
@@ -464,7 +476,14 @@ section("10. 月末の確認・税理士への一括出力");
   r = await act(admin, () => A_ACC.addAccountantFile(bad));
   ok(/登録できない種類/.test(r.err ?? ""), "使えない種類のファイルは断る");
   const b = await BUNDLE.buildBundle(store.getDb(), admin, "2026-11");
-  ok(b.files.length === 13 && b.files.some((f) => /給与台帳/.test(f)) && b.files.some((f) => /振替伝票/.test(f)) && b.zip.length > 5000, `一式の ZIP (${b.files.length} ファイル)`);
+  ok(b.files.length === 13 && b.files.some((f) => /銀行の明細/.test(f)) && b.files.some((f) => /振替伝票/.test(f)) && b.zip.length > 5000, `一式の ZIP (${b.files.length} ファイル)`);
+  // 以前に置かれた給与台帳が残っていても、一式には入れない (本体は銀行の明細と同じファイルを指す = 読めないためではない)
+  const acfRow = store.getDb().settings.find((s) => s.id === "accountant_files:2026-11");
+  const acf = acfRow.value;
+  acfRow.value = { files: [...acf.files, { ...acf.files[0], id: "acf_pay", kind: "給与台帳", name: "11月.pdf" }] };
+  const b2 = await BUNDLE.buildBundle(store.getDb(), admin, "2026-11");
+  ok(b2.files.length === 13 && !b2.files.some((f) => /給与/.test(f)) && !b2.missing.length, "残っている給与台帳は一式に入れない");
+  acfRow.value = acf;
   if (process.env.PHASE1_OUT) fs.writeFileSync(process.env.PHASE1_OUT, b.zip);
   for (const doc of Object.keys(BUNDLE.MONTH_DOCS)) {
     const sheets = BUNDLE.monthDocSheets(store.getDb(), BUNDLE.sheetCtx(admin, "2026-11"), doc);

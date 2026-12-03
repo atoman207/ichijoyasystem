@@ -7,7 +7,7 @@ import type { Database, PaymentMethod, StoreId } from "@/lib/db/types";
 import { canExportAccounting, canManageFinance, canViewReceivables } from "@/lib/auth/permissions";
 import { decodeCsv, parseCsv } from "@/lib/csv";
 import { toDateKey, yen } from "@/lib/format";
-import { ACCOUNTANT_FILES_PREFIX, ACCOUNTANT_FILE_EXT, ACCOUNTANT_FILE_KINDS, ACCOUNTANT_FILE_MAX, accountantFiles, type AccountantFile } from "@/lib/accountant/files";
+import { ACCOUNTANT_FILES_PREFIX, ACCOUNTANT_FILE_EXT, ACCOUNTANT_FILE_KINDS, ACCOUNTANT_FILE_MAX, PAYROLL_REFUSAL, accountantFiles, isPayrollLedger, type AccountantFile } from "@/lib/accountant/files";
 import { MONTH_CLOSE_PREFIX, closeMarks } from "@/lib/accountant/month-close";
 import { AR_OPENING_ID, arOpeningOf, openingBalance, openingLabel, parseCompassAr, type ArOpening, type ArOpeningRow } from "@/lib/ar-opening";
 import { SUMMARY_PRIOR_ID, priorMonths } from "@/lib/sales-summary";
@@ -47,7 +47,7 @@ export async function markClose(formData: FormData) {
   redirect(withMsg(back, off ? "確認前に戻しました。" : "確認済みにしました。"));
 }
 
-/** 税理士へ渡す添付の資料 (給与台帳・銀行の明細など) を置く */
+/** 税理士へ渡す添付の資料 (銀行の明細など) を置く */
 export async function addAccountantFile(formData: FormData) {
   const user = await requireActionUser();
   const month = str(formData, "month");
@@ -58,6 +58,7 @@ export async function addAccountantFile(formData: FormData) {
   const files = formData.getAll("files").filter((f): f is File => f instanceof File && f.size > 0);
   if (!files.length) fail(back, "ファイルを選んでください。");
   for (const f of files) {
+    if (isPayrollLedger({ kind: str(formData, "kind"), name: f.name })) fail(back, PAYROLL_REFUSAL);
     if (f.size > ACCOUNTANT_FILE_MAX) fail(back, `「${f.name}」は大きすぎます (1 回 4 MB まで)。`);
     if (!ACCOUNTANT_FILE_EXT.test(f.name)) fail(back, `「${f.name}」は登録できない種類です (PDF・Excel・CSV・写真・ZIP・Word)。`);
   }

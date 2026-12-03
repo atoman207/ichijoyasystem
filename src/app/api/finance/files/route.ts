@@ -5,7 +5,7 @@ import { canExportAccounting } from "@/lib/auth/permissions";
 import { accountantFiles } from "@/lib/accountant/files";
 import { readObject } from "@/lib/storage";
 
-/** 税理士へ渡す添付の資料 (給与台帳・銀行の明細など) を開く: /api/finance/files?month=YYYY-MM&id=<ID>。本部スタッフ・管理者だけ */
+/** 税理士へ渡す添付の資料 (銀行の明細など) を開く: /api/finance/files?month=YYYY-MM&id=<ID>。本部スタッフ・管理者だけ */
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 

@@ -1,7 +1,7 @@
 import "server-only";
 import type { Database, StoreId, User } from "@/lib/db/types";
 import { canAccessStore, canViewPurchase } from "@/lib/auth/permissions";
-import { accountantFiles } from "@/lib/accountant/files";
+import { accountantFiles, isPayrollLedger } from "@/lib/accountant/files";
 import { apMonthlySheet, arLedgerSheet, arMonthlySheet, cashbookSheets, payPlanSheet, receiptKindsSheet, salesSummarySheet, transferSheet, uncollectedSheet, type SheetCtx } from "@/lib/accountant/sheets";
 import { closeMarks, monthClose } from "@/lib/accountant/month-close";
 import { cashJournalAccountOf } from "@/lib/accounting";
@@ -85,6 +85,7 @@ export async function buildBundle(db: Database, user: User, month: string): Prom
   const missing: string[] = [];
   let n = 0;
   for (const f of accountantFiles(db.settings, month)) {
+    if (isPayrollLedger(f)) continue;
     const body = await readObject(f.key).catch(() => null);
     if (!body) {
       missing.push(f.name);

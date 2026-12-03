@@ -8,7 +8,7 @@ import { RECEIPT_KIND_LABEL, arLedger, receiptKinds, type ArBasis } from "@/lib/
 import { arOpeningOf, openingBalance, openingLabel } from "@/lib/ar-opening";
 import { salesSummary, summaryYear } from "@/lib/sales-summary";
 import { CLOSE_GROUP_LABEL, closeMarks, monthClose, type CloseGroup } from "@/lib/accountant/month-close";
-import { ACCOUNTANT_FILE_KINDS, accountantExports, accountantFiles } from "@/lib/accountant/files";
+import { ACCOUNTANT_FILE_KINDS, accountantExports, accountantFiles, isPayrollLedger } from "@/lib/accountant/files";
 import { addAccountantFile, importArOpening, markClose, recordArOpening, removeAccountantFile, savePriorSummary } from "@/lib/actions/accountant";
 import { PAYMENT_METHOD_LABEL } from "@/lib/constants";
 import { userName } from "@/lib/db/queries";
@@ -266,12 +266,13 @@ export default async function MonthPage({ searchParams }: { searchParams: Promis
               </ul>
             </Card>
             <Card>
-              <CardHeader title={`添付の資料 (${files.length} 件)`} description="給与台帳・金融機関の明細の PDF など、システムの外の資料を置くと、一式の ZIP に入ります。見られるのは本部スタッフ・管理者だけです" />
+              <CardHeader title={`添付の資料 (${files.length} 件)`} description="金融機関の明細の PDF など、システムの外の資料を置くと、一式の ZIP に入ります。見られるのは本部スタッフ・管理者だけです。給与台帳は登録せず、税理士事務所へ個別にメールで送ります" />
               <ul className="mb-3 divide-y divide-line rounded-lg border border-line text-sm">
                 {files.length === 0 && <li className="px-3 py-3 text-center text-xs text-ink-3">まだ資料はありません</li>}
                 {files.map((f) => (
                   <li key={f.id} className="flex flex-wrap items-center gap-2 px-3 py-2">
                     <Badge tone="neutral" dot={false}>{f.kind}</Badge>
+                    {isPayrollLedger(f) && <Badge tone="warn" dot={false}>一式に入りません</Badge>}
                     <a href={`/api/finance/files?month=${month}&id=${f.id}`} className="min-w-0 flex-1 truncate text-accent hover:underline">{f.name}</a>
                     <span className="text-xs text-ink-3">{Math.ceil(f.size / 1024).toLocaleString("ja-JP")} KB · {userName(f.by)} {fmtDateTime(f.at)}</span>
                     <form action={removeAccountantFile}><input type="hidden" name="month" value={month} /><input type="hidden" name="id" value={f.id} /><input type="hidden" name="returnTo" value={here} /><button type="submit" className="text-xs text-critical hover:underline">削除</button></form>
