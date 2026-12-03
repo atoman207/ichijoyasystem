@@ -270,6 +270,13 @@ section("5. 月の売掛一覧 (コンパスの形)・入金の種類ごと・�
   eq(settle.rows.map((r) => [r.code, r.closing]), [["C1", 50000], ["C2", 0]], "決済の日に減らす数え方");
   ok(bank.rows.concat(settle.rows).every((r) => r.opening + r.sales - r.receipts === r.closing), "どの行も 前残 + 売上 − 入金 = 当残");
   eq([bank.totals.sales, bank.totals.closing], [m.sales, m.closing.total], "合計は月次の表と一致");
+  // 税理士に渡す形 = 決済の日 (税理士事務所の回答 2026-12-03「■2」)
+  eq([settle.totals.closing, settle.totals.closing + m.closing.uncollected], [m.closing.receivable, bank.totals.closing], "決済の日: 当残 = 月末の売掛金。未収入金を足すと銀行の入金日の当残と同じ");
+  eq([ARL.AR_BASIS, ARL.arBasisOf(undefined), ARL.arBasisOf("x"), ARL.arBasisOf("bank")], ["settle", "settle", "settle", "bank"], "既定は決済の日・銀行の入金日は選んだときだけ");
+  const ctx = { month: "2031-03", inScope: ALL, canViewPurchase: () => true };
+  const vals = (sheet) => sheet.rows.at(-1).map((c) => (c && typeof c === "object" ? c.v : c));
+  eq([vals(BUNDLE.monthDocSheets(db, ctx, "ar_ledger")[0])[8], vals(BUNDLE.monthDocSheets(db, ctx, "ar_ledger_bank")[0])[8]], [50000, 110000], "一括出力の売掛一覧は決済の日の当残");
+  eq(vals(BUNDLE.monthDocSheets(db, ctx, "uncollected")[0])[5], 60000, "カードの 60,000 は未収入金の明細に出る");
   const x = ARL.arLedgerRows(bank.rows, "2031-03");
   eq([x[0], x.at(-1).slice(5, 9), x[1][9]], [["得意先区分", "ID", "得意先コード", "得意先名（漢字）", "得意先名（カナ）", "前残", "当月入金", "当月売上", "当残", "対象年月"], [55000, 77000, 132000, 110000], "2031 年 03 月"], "列はコンパスの CSV と同じ");
   const k = ARL.receiptKinds(db, "2031-03", ALL);
@@ -295,6 +302,42 @@ section("6. 以前の売掛残高 (コンパスの CSV)");
   const db = makeDb();
   const l = ARL.arLedger(db, ARM.arMonthly(db, "2031-03", ALL), "bank", o, ALL);
   eq(l.rows.map((r) => [r.name, r.opening, r.receipts, r.closing, r.carried]), [["福田 建設", 1000, 400, 600, 600]], "売掛一覧の前残に入る");
+  // コンパスの残高のうちカードの入金待ち = 未収入金。決済の日の売掛一覧には入れず、未収入金の明細に出す
+  const w = { ...o, rows: [...o.rows, { id: "r2", code: "662", name: "個人 花子", amount: 5000, waiting: "card", receipts: [{ id: "q2", date: "2031-03-15", amount: 2000, method: "transfer", by: "u", at }] }] };
+  const am = ARM.arMonthly(db, "2031-03", ALL);
+  eq([ARL.arLedger(db, am, "settle", w, ALL).totals.closing, ARL.arLedger(db, am, "bank", w, ALL).totals.closing], [600, 3600], "入金待ちの行は決済の日の売掛一覧に入れない (銀行の入金日の数え方では入る)");
+  eq(OPEN.openingWaiting(w, "2031-03", ALL).map((x) => [x.kind, x.amount]), [["card", 3000]], "月末の入金待ちの残り");
+  db.settings.push({ id: OPEN.AR_OPENING_ID, value: w, updatedAt: at });
+  const us = BUNDLE.monthDocSheets(db, { month: "2031-03", inScope: ALL, canViewPurchase: () => true }, "uncollected")[0].rows.map((r) => r.map((c) => (c && typeof c === "object" ? c.v : c)));
+  eq([us.at(-2), us.at(-1)[5]], [["(以前の残高)", "カード", "", "", "個人 花子", 3000], 3000], "未収入金の明細に以前の残高の行");
+  eq([OPEN.isWaitingKind("paypay"), OPEN.isWaitingKind(""), OPEN.isWaitingKind("toString")], [true, false, false], "種類の値");
+}
+
+section("6b. 銀行への振込 1 回ごとの仕訳 (税理士事務所の回答 2026-12-03「■3」)");
+{
+  const db = makeDb();
+  for (const [n, storeId, amount, method] of [[1, "koshi", 60000, "card"], [2, "koshi", 30000, "paypay"], [3, "tamana", 10001, "card"]]) {
+    order(db, { id: `b${n}`, customerId: "c1", storeId, salesDate: "2031-03-05", status: "paid", total: amount });
+    invoice(db, { id: `bv${n}`, orderId: `b${n}`, storeId, total: amount, tax: 0, issueDate: "2031-03-05" });
+    db.payments.push({ id: `bp${n}`, invoiceId: `bv${n}`, date: "2031-03-05", amount, method, recordedBy: "u", createdAt: at, settledOn: "2031-03-15", settleId: "stl1" });
+  }
+  // まとめての記録のない以前の確認 (1 件ずつ)
+  order(db, { id: "b4", customerId: "c1", salesDate: "2031-03-05", status: "paid", total: 5000 });
+  invoice(db, { id: "bv4", orderId: "b4", total: 5000, tax: 0, issueDate: "2031-03-05" });
+  db.payments.push({ id: "bp4", invoiceId: "bv4", date: "2031-03-05", amount: 5000, method: "card", recordedBy: "u", createdAt: at, settledOn: "2031-03-16" });
+  db.settings.push({ id: "payment_settlements", value: { list: [{ id: "stl1", date: "2031-03-15", kinds: ["card", "paypay"], gross: 100001, deposit: 97001, fee: 3000, paymentIds: ["bp1", "bp2", "bp3"], storeIds: ["koshi", "tamana"], by: "u", at }] }, updatedAt: at });
+  const st = (q = {}) => ACC.buildJournal(db, { from: "2031-03-01", to: "2031-03-31", kinds: ["settle"], ...q });
+  const line = (r) => `${r.date} ${r.debit.account}/${r.credit.account} ${r.debit.amount} ${r.debit.dept ?? ""}`.trim();
+  const all = st();
+  eq(all.filter((r) => r.ref === "stl1").map(line).sort(), ["2031-03-15 普通預金/未収入金 87300 合志店", "2031-03-15 支払手数料/未収入金 2700 合志店", "2031-03-15 普通預金/未収入金 9701 玉名店", "2031-03-15 支払手数料/未収入金 300 玉名店"].sort(), "振込 1 回 (2 店舗・3 件) = 店舗ごとに 普通預金・支払手数料 / 未収入金");
+  const total = (rows, account) => rows.filter((r) => r.ref === "stl1" && r.debit.account === account).reduce((a, r) => a + r.debit.amount, 0);
+  eq([total(all, "普通預金"), total(all, "支払手数料")], [97001, 3000], "合計 = 通帳の入金額・手数料");
+  eq([total(st({ storeId: "koshi" }), "普通預金") + total(st({ storeId: "tamana" }), "普通預金"), total(st({ storeId: "koshi" }), "支払手数料") + total(st({ storeId: "tamana" }), "支払手数料")], [97001, 3000], "店舗ごとに出しても合計は同じ (以前は複数の店舗の振込の手数料が抜けた)");
+  eq(all.filter((r) => r.ref !== "stl1").map(line), ["2031-03-16 普通預金/未収入金 5000 合志店"], "振込の記録のない以前の確認は 1 件ずつのまま");
+  ok(all.filter((r) => r.ref === "stl1").every((r) => /3 件 \(対象 100,001 円・手数料 3,000 円・入金 97,001 円\)/.test(r.memo)), "摘要に 件数・対象額・手数料・入金額");
+  db.settings.push({ id: "accounting", value: { storeAsDepartment: false }, updatedAt: at });
+  eq(st().filter((r) => r.ref === "stl1").map(line).sort(), ["2031-03-15 普通預金/未収入金 97001", "2031-03-15 支払手数料/未収入金 3000"].sort(), "部門を使わなければ 通帳の 1 行 = 仕訳 1 行 + 手数料 1 行");
+  eq(st({ from: "2031-03-16", to: "2031-03-31" }).map(line), ["2031-03-16 普通預金/未収入金 5000"], "期間の外の振込は出さない");
 }
 
 section("7. 計上の区分・店舗 × 科目の内訳・月の買掛一覧");
@@ -455,6 +498,14 @@ section("10. 月末の確認・税理士への一括出力");
   fd2.set("file", csv);
   r = await act(admin, () => A_ACC.importArOpening(fd2));
   eq(OPEN.arOpeningOf(store.getDb().settings).rows[0].receipts.length, 1, "取り込み直しても回収の記録は残る");
+  r = await act(admin, () => A_ACC.recordArOpening(form({ id: o.rows[0].id, intent: "waiting", waiting: "card" })));
+  eq([OPEN.arOpeningOf(store.getDb().settings).rows[0].waiting, /未収入金/.test(r.msg ?? "")], ["card", true], "カードの入金待ち (未収入金) にする");
+  const fd3 = form({});
+  fd3.set("file", csv);
+  r = await act(admin, () => A_ACC.importArOpening(fd3));
+  eq([OPEN.arOpeningOf(store.getDb().settings).rows[0].waiting, OPEN.arOpeningOf(store.getDb().settings).rows[0].receipts.length], ["card", 1], "取り込み直しても種類は残る");
+  r = await act(admin, () => A_ACC.recordArOpening(form({ id: o.rows[0].id, intent: "waiting", waiting: "" })));
+  eq(OPEN.arOpeningOf(store.getDb().settings).rows[0].waiting, undefined, "売掛金に戻す");
   // 給与台帳は登録も一括出力もしない (お客様のご指示 2026-12-03)。種類で送っても、名前でも断る
   const FILES = await imp("lib/accountant/files.ts");
   ok(!FILES.ACCOUNTANT_FILE_KINDS.includes("給与台帳") && FILES.ACCOUNTANT_FILE_KINDS[0] === "銀行の明細", "資料の種類に給与台帳はなく、銀行の明細はある");

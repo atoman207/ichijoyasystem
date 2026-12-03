@@ -223,7 +223,7 @@ section("5. 商品券で前受・カードの前受・カードの振替");
   eq(T.transferSlips(db, MAR).map(line), ["2031-03-10 前受金/売掛金 60000", "2031-03-10 前受金/売掛金 40000"], "売上日に 前受金 / 売掛金");
   eq([move(db, MAR, "前受金").closing, move(db, MAR, "前受金").diff, move(db, MAR, "商品券").diff, move(db, MAR, "未収入金").diff], [0, 0, 0, 0], "前受金・商品券・未収入金の残高が一致");
   P.settlePayments(db, "u_mgr", [db.payments.find((p) => p.method === "card").id], "2031-03-25", 38800);
-  eq(jl(db, { from: "2031-03-25", to: "2031-03-25" }).sort(), ["2031-03-25 支払手数料/普通預金 1200", "2031-03-25 普通預金/未収入金 40000"].sort(), "カードの振込は通帳 (振替伝票にしない)");
+  eq(jl(db, { from: "2031-03-25", to: "2031-03-25" }).sort(), ["2031-03-25 支払手数料/未収入金 1200", "2031-03-25 普通預金/未収入金 38800"].sort(), "カードの振込は通帳 (振替伝票にしない)");
   const keyset = new Set([...T.transferSlips(db, FEB), ...T.transferSlips(db, MAR)].map((x) => x.key));
   eq(keyset.size, 4, "伝票のキーは重ならない");
   db.settings.push({ id: "accounting", value: { slipCards: false }, updatedAt: at });

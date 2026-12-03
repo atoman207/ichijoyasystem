@@ -4,13 +4,14 @@ import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canAccessStore, canExportAccounting, canManageFinance, canSeeAllStores, canViewReceivables } from "@/lib/auth/permissions";
 import { arMonthly } from "@/lib/ar-monthly";
-import { RECEIPT_KIND_LABEL, arLedger, receiptKinds, type ArBasis } from "@/lib/ar-ledger";
-import { arOpeningOf, openingBalance, openingLabel } from "@/lib/ar-opening";
+import { RECEIPT_KIND_LABEL, arBasisOf, arLedger, receiptKinds } from "@/lib/ar-ledger";
+import { arOpeningOf, openingBalance, openingLabel, openingWaiting } from "@/lib/ar-opening";
 import { salesSummary, summaryYear } from "@/lib/sales-summary";
 import { CLOSE_GROUP_LABEL, closeMarks, monthClose, type CloseGroup } from "@/lib/accountant/month-close";
 import { ACCOUNTANT_FILE_KINDS, accountantExports, accountantFiles, isPayrollLedger } from "@/lib/accountant/files";
 import { addAccountantFile, importArOpening, markClose, recordArOpening, removeAccountantFile, savePriorSummary } from "@/lib/actions/accountant";
 import { PAYMENT_METHOD_LABEL } from "@/lib/constants";
+import { UNCOLLECTED_LABEL } from "@/lib/payment-status";
 import { userName } from "@/lib/db/queries";
 import { fmtDate, fmtDateTime, fmtMonth, toDateKey, yen } from "@/lib/format";
 import type { StoreId } from "@/lib/db/types";
@@ -119,20 +120,22 @@ export default async function MonthPage({ searchParams }: { searchParams: Promis
       })()}
 
       {view === "ar" && (() => {
-        const basis: ArBasis = sp.basis === "settle" ? "settle" : "bank";
+        const basis = arBasisOf(sp.basis);
         const m = arMonthly(db, month, inScope);
         const { rows, totals } = arLedger(db, m, basis, arOpeningOf(db.settings), inScope);
         const q = (sp.q ?? "").trim();
         const shown = q ? rows.filter((r) => `${r.code} ${r.name} ${r.kana}`.includes(q)) : rows;
         const paged = paginate(shown, sp.page);
-        const doc = basis === "bank" ? "ar_ledger" : "ar_ledger_settle";
+        const doc = basis === "settle" ? "ar_ledger" : "ar_ledger_bank";
+        const waiting = openingWaiting(arOpeningOf(db.settings), month, inScope).reduce((a, x) => a + x.amount, 0);
         return (
           <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-3 @3xl:grid-cols-4">
+            <div className={`grid grid-cols-2 gap-3 ${basis === "settle" ? "@3xl:grid-cols-5" : "@3xl:grid-cols-4"}`}>
               <Stat label="前残" value={yen(totals.opening)} />
               <Stat label="当月売上" value={yen(totals.sales)} />
               <Stat label="当月入金" value={yen(totals.receipts)} />
               <Stat label="当残" value={yen(totals.closing)} sub={totals.carried ? `うち以前の売掛残高 ${yen(totals.carried)}` : undefined} />
+              {basis === "settle" && <Stat label="未収入金 (別に管理)" value={yen(m.closing.uncollected + waiting)} sub="月末の銀行への入金待ち" href={`/finance?tab=monthly&month=${month}${store ? `&store=${store}` : ""}`} />}
             </div>
             {m.diff !== 0 || m.mismatches.length ? <Note tone="warn">計算した残高と一覧の残高が合わないお客様が {m.mismatches.length} 件あります。<Link href={`/finance?tab=monthly&month=${month}`} className="text-accent hover:underline">月次の売掛・未収入金</Link>で確かめてください。</Note> : null}
             <div className="flex flex-wrap items-end gap-2">
@@ -142,8 +145,8 @@ export default async function MonthPage({ searchParams }: { searchParams: Promis
                 {store && <input type="hidden" name="store" value={store} />}
                 <Field label="カード・PayPay などの数え方">
                   <Select name="basis" defaultValue={basis}>
-                    <option value="bank">銀行に入金された日に減らす (コンパスと同じ)</option>
-                    <option value="settle">決済した日に減らす (未収入金は別)</option>
+                    <option value="settle">決済した日に減らす (未収入金は別。税理士に渡す形)</option>
+                    <option value="bank">銀行に入金された日に減らす (以前のコンパスの数え方)</option>
                   </Select>
                 </Field>
                 <Field label="得意先"><Input name="q" defaultValue={q} placeholder="名前・コード" /></Field>
@@ -174,7 +177,7 @@ export default async function MonthPage({ searchParams }: { searchParams: Promis
               </tbody>
             </Table>
             <Pager paged={paged} path="/finance/month" sp={sp} />
-            <Note>列と並びはコンパスの売掛一覧と同じです。前残・当月入金・当月売上・当残は、月の動きから計算しています (前受金は売上計上日に入金として数えます)。</Note>
+            <Note>列と並びはコンパスの売掛一覧と同じです。カード・PayPay・商品券などは{basis === "settle" ? "、お客様が決済した日に売掛金から減らし、銀行に入金されるまでは「未収入金」として別に管理します" : "、銀行に入金された日に減らします (税理士に渡す一式は、決済した日に減らす形です)"}。前残・当月入金・当月売上・当残は、月の動きから計算しています (前受金は売上計上日に入金として数えます)。</Note>
           </div>
         );
       })()}
@@ -252,7 +255,7 @@ export default async function MonthPage({ searchParams }: { searchParams: Promis
         const files = accountantFiles(db.settings, month);
         const exportsList = accountantExports(db.settings).filter((e) => e.month === month).slice(0, 5);
         const open = monthClose(db, user, month, today).filter((c) => c.state === "todo" && !closeMarks(db.settings, month)[c.id]);
-        const docs: [string, string][] = [["ar_ledger", "売掛一覧 (コンパスと同じ形)"], ["ar_monthly", "売掛金・未収入金の月次の表"], ["uncollected", "未収入金の明細"], ["sales_summary", "月別売上集計表"], ["receipt_kinds", "入金の種類ごとの集計"], ["ap_monthly", "買掛一覧 (総合振込)"], ["ap_all", "買掛金・未払金の一覧"], ["pay_plan", "支払予定表"], ["cashbook", "現金出納帳 (店舗ごとのシート)"], ["transfer_slips", "振替伝票 (自動で作成)"], ["transfers", "材料移動"]];
+        const docs: [string, string][] = [["ar_ledger", "売掛一覧 (コンパスと同じ形。カードなどは決済した日に減らす)"], ["ar_monthly", "売掛金・未収入金の月次の表"], ["uncollected", "未収入金の明細"], ["sales_summary", "月別売上集計表"], ["receipt_kinds", "入金の種類ごとの集計"], ["ap_monthly", "買掛一覧 (総合振込)"], ["ap_all", "買掛金・未払金の一覧"], ["pay_plan", "支払予定表"], ["cashbook", "現金出納帳 (店舗ごとのシート)"], ["transfer_slips", "振替伝票 (自動で作成)"], ["transfers", "材料移動"]];
         return (
           <div className="space-y-4">
             {open.length > 0 && <Note tone="warn">月末の確認に要確認の項目が {open.length} 件残っています ({open.slice(0, 3).map((c) => c.label).join("・")}{open.length > 3 ? " ほか" : ""})。<Link href={`/finance/month?${qs({ view: "close" })}`} className="text-accent hover:underline">月末の確認</Link>を済ませてから出力してください。</Note>}
@@ -298,7 +301,7 @@ export default async function MonthPage({ searchParams }: { searchParams: Promis
         const paged = paginate(rows, sp.page);
         return (
           <div className="space-y-4">
-            <Note>コンパスに残っている売掛金 (このシステムの請求書がないもの) を、売掛一覧の前残に入れるための残高です。コンパスの「売掛一覧」の CSV を取り込み、そのあとの入金をここに記録します。このシステムの請求書・入金・会計データは変わりません。</Note>
+            <Note>コンパスに残っている売掛金 (このシステムの請求書がないもの) を、売掛一覧の前残に入れるための残高です。コンパスの「売掛一覧」の CSV を取り込み、そのあとの入金をここに記録します。このシステムの請求書・入金・会計データは変わりません。コンパスの残高には、お客様の支払いが済んだカード・PayPay・商品券の入金待ちも入っています。その行は「種類」で選ぶと未収入金になり、売掛一覧ではなく未収入金の明細に出ます。</Note>
             <Card>
               <CardHeader title="コンパスの売掛一覧 (CSV) の取込" description={o ? `取込済み: ${fmtMonth(o.month)}末 ${o.rows.length} 件 · ${userName(o.by)} ${fmtDateTime(o.at)}。取り込み直すと残高を置き換えます (回収の記録は残ります)` : "まだ取り込んでいません"} />
               <form action={importArOpening} className="flex flex-wrap items-end gap-2">
@@ -311,15 +314,18 @@ export default async function MonthPage({ searchParams }: { searchParams: Promis
             </Card>
             {o && (
               <>
-                <div className="grid grid-cols-2 gap-3 @3xl:grid-cols-3"><Stat label={`${fmtMonth(o.month)}末の残高`} value={yen(o.rows.reduce((a, r) => a + r.amount, 0))} /><Stat label="回収した額" value={yen(o.rows.reduce((a, r) => a + r.amount, 0) - left)} /><Stat label="残り" value={yen(left)} sub={`${o.rows.filter((r) => openingBalance(r) !== 0).length} 件`} /></div>
-                <Table minWidth="min-w-[900px]">
-                  <thead><tr><Th>コード</Th><Th>得意先</Th><Th>店舗</Th><Th align="right">残高</Th><Th align="right">残り</Th><Th>回収の記録</Th></tr></thead>
+                <div className="grid grid-cols-2 gap-3 @3xl:grid-cols-4"><Stat label={`${fmtMonth(o.month)}末の残高`} value={yen(o.rows.reduce((a, r) => a + r.amount, 0))} /><Stat label="回収した額" value={yen(o.rows.reduce((a, r) => a + r.amount, 0) - left)} /><Stat label="残り" value={yen(left)} sub={`${o.rows.filter((r) => openingBalance(r) !== 0).length} 件`} /><Stat label="うち未収入金 (銀行への入金待ち)" value={yen(o.rows.filter((r) => r.waiting).reduce((a, r) => a + openingBalance(r), 0))} sub={`${o.rows.filter((r) => r.waiting && openingBalance(r) !== 0).length} 件`} /></div>
+                <Table minWidth="min-w-[1000px]">
+                  <thead><tr><Th>コード</Th><Th>得意先</Th><Th>種類</Th><Th>店舗</Th><Th align="right">残高</Th><Th align="right">残り</Th><Th>回収の記録</Th></tr></thead>
                   <tbody>
-                    {rows.length === 0 && <EmptyRow colSpan={6}>残っている残高はありません</EmptyRow>}
+                    {rows.length === 0 && <EmptyRow colSpan={7}>残っている残高はありません</EmptyRow>}
                     {paged.items.map((r) => (
                       <Tr key={r.id}>
                         <Td className="text-xs tnum">{r.code}</Td>
                         <Td>{r.customerId ? <Link href={`/customers/${r.customerId}`} className="hover:text-accent">{openingLabel(r)}</Link> : <>{openingLabel(r)} <span className="text-[11px] text-ink-3">(お客様の登録とつながっていません)</span></>}</Td>
+                        <Td>
+                          <form action={recordArOpening} className="flex items-center gap-1"><NoEnterSubmit /><input type="hidden" name="id" value={r.id} /><input type="hidden" name="intent" value="waiting" /><input type="hidden" name="returnTo" value={here} /><select name="waiting" defaultValue={r.waiting ?? ""} className="field h-7 w-auto py-0.5 text-xs" aria-label="種類"><option value="">売掛金</option>{Object.entries(UNCOLLECTED_LABEL).map(([k, v]) => <option key={k} value={k}>未収入金: {v}</option>)}</select><button type="submit" className="text-[11px] text-accent hover:underline">変更</button></form>
+                        </Td>
                         <Td>
                           <form action={recordArOpening} className="flex items-center gap-1"><NoEnterSubmit /><input type="hidden" name="id" value={r.id} /><input type="hidden" name="intent" value="store" /><input type="hidden" name="returnTo" value={here} /><select name="storeId" defaultValue={r.storeId ?? ""} className="field h-7 w-auto py-0.5 text-xs" aria-label="店舗"><option value="">(未設定)</option>{db.stores.map((s) => <option key={s.id} value={s.id}>{s.shortName}</option>)}</select><button type="submit" className="text-[11px] text-accent hover:underline">変更</button></form>
                         </Td>

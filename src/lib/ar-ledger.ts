@@ -9,13 +9,18 @@ import { uncollectedAmount, uncollectedKind } from "@/lib/payment-status";
  * 月の売掛一覧 (コンパスの売掛一覧と同じ形) と、入金の種類ごとの集計 (経理の第 1 段階 2026-12-03)
  * ------------------------------------------------------------
  * 列はコンパスの CSV と同じ 得意先区分・ID・得意先コード・得意先名（漢字）・得意先名（カナ）・前残・当月入金・当月売上・当残・対象年月。
- * - basis = bank (既定): カード・PayPay などは銀行に入金された日に減る (売掛金 + 未収入金。コンパスと同じ数え方)
- * - basis = settle: 決済の日に減る (売掛金だけ。未収入金は別)
- * - 以前の売掛残高 (コンパスの残高から引き継いだ分。src/lib/ar-opening.ts) は、お客様ごとの行に足す
+ * - basis = settle (既定。税理士事務所の回答 2026-12-03「■2」): 決済の日に売掛金を消し込み、銀行に入金されるまでは未収入金として別に管理する
+ * - basis = bank: カード・PayPay などは銀行に入金された日に減る (売掛金 + 未収入金。コンパスと同じ数え方。画面で選んだときだけ)
+ * - 以前の売掛残高 (コンパスの残高から引き継いだ分。src/lib/ar-opening.ts) は、お客様ごとの行に足す。コンパスは銀行の入金日に減らす数え方だったので、
+ *   そのうちカード・PayPay などの入金待ち (row.waiting) は、決済の日の数え方では売掛金に入れない (未収入金の明細に出す)
  * 計算は src/lib/ar-monthly.ts (残高の一致もそこで確かめる)
  */
 
 export type ArBasis = "bank" | "settle";
+/** 税理士に渡す売掛一覧の数え方 (税理士事務所の回答 2026-12-03「■2」) */
+export const AR_BASIS: ArBasis = "settle";
+/** 売掛一覧の数え方 (URL などの値。空・分からない値は既定) */
+export const arBasisOf = (v: string | undefined): ArBasis => (v === "bank" || v === "settle" ? v : AR_BASIS);
 
 export interface ArLedgerRow {
   customerId?: string;
@@ -48,6 +53,7 @@ export function arLedger(db: Pick<Database, "customers">, m: ArMonthly, basis: A
     rows.set(r.customerId, { customerId: r.customerId, segment: segmentOf(c), code: c?.code ?? "", name: c?.name ?? "(顧客不明)", kana: c?.kana ?? "", opening: b.opening, receipts: b.receipts, sales: r.sales, closing: b.closing, carried: 0 });
   }
   for (const o of openingInMonth(opening, m.month, inScope)) {
+    if (basis === "settle" && o.row.waiting) continue;
     const c = o.row.customerId ? customers.get(o.row.customerId) : undefined;
     const key = c ? c.id : `opening:${o.row.id}`;
     const row = rows.get(key) ?? { customerId: c?.id, segment: o.row.segment || segmentOf(c), code: o.row.code || c?.code || "", name: c?.name ?? openingLabel(o.row), kana: c?.kana ?? o.row.kana ?? "", opening: 0, receipts: 0, sales: 0, closing: 0, carried: 0 };

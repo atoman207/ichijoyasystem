@@ -1,5 +1,5 @@
 import type { CashEntry, Database, Invoice, PurchasePayMethod, StoreId } from "@/lib/db/types";
-import { bookAmountOf, premiumWaitOf } from "@/lib/payment-status";
+import { bookAmountOf, premiumWaitOf, uncollectedAmount, uncollectedKind, UNCOLLECTED_LABEL } from "@/lib/payment-status";
 import { settlementsOf } from "@/lib/settlements";
 import { CASH_IN_ACCOUNTS, CASH_OUT_ACCOUNTS, EXPENSE_ACCOUNTS, EXPENSE_METHOD_LABEL, PAYMENT_METHOD_LABEL, PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
 import { encodeShiftJis } from "@/lib/sjis";
@@ -20,7 +20,8 @@ import { cashAccountsOf, isCustomAccount, type CashAccountMaster } from "@/lib/c
  *          商品券は 借方 商品券 (額面) / 貸方 売掛金、その場で販売した代金は 借方 現金 / 貸方 商品券、プレミアム分・換金の入金は 借方 普通預金 / 貸方 商品券
  *          (社内総合マニュアル【事務】11 の振替伝票の決まり。お客様のご要望 2026-12-03)
  *   前受   売上計上の月より前の月の入金は 貸方 前受金 で受け、売上計上日に 借方 前受金 / 貸方 売掛金 (同じ月のうちに売上になる入金は、はじめから売掛金)
- *   決済   決済会社からの入金日  借方 普通預金        / 貸方 未収入金
+ *   決済   決済会社からの入金日  借方 普通預金 (実際の入金額)・支払手数料 / 貸方 未収入金。入金 1 件ずつではなく、銀行への振込 1 回ごとにまとめる
+ *          (税理士事務所の回答 2026-12-03「■3」。通帳の 1 行 = 普通預金の金額)
  *   経費   経費の日付 (承認済み・精算済み)   借方 経費の勘定科目 / 貸方 未払金 (立替・カード)
  *   精算   精算日 (現金・振込の経費)         借方 未払金 / 貸方 現金・普通預金
  *   仕入   請求日 (却下を除く)   借方 仕入の勘定科目  / 貸方 買掛金
@@ -287,6 +288,8 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
   const invById = new Map(db.invoices.map((i) => [i.id, i]));
   // 請求書の売上計上日 (受注の売上計上日 = 施工完了日。まとめ請求は最後の案件の日。受注のない請求書は発行日)。まだ計上していなければ undefined
   const saleDateOf = invoiceSaleDates(db);
+  const batches = settlementsOf(db.settings);
+  const batchIds = new Set(batches.map((b) => b.id));
   for (const p of db.payments) {
     const inv = invById.get(p.invoiceId);
     if (!inv || !storeOk(inv.storeId)) continue;
@@ -322,27 +325,58 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
         rows.push({ date: p.date, kind: "receipt", ref: inv.number, partner: name, memo, debit: side(dr, s.taxNone, p.amount, inv.storeId), credit: side(cr, s.taxNone, p.amount, inv.storeId), ...(extVoucher ? { slip: "voucher" as const, key: p.id, invoiceId: inv.id } : card ? { slip: "card" as const, key: p.id, invoiceId: inv.id } : {}) });
       }
     }
-    if (want("settle") && (card || extVoucher) && inRange(p.settledOn, q)) {
-      rows.push({ date: p.settledOn!, kind: "settle", ref: inv.number, partner: name, memo: extVoucher ? `${inv.number} 商品券の換金${p.voucher?.issuer ? ` (${p.voucher.issuer})` : ""}` : `${inv.number} ${PAYMENT_METHOD_LABEL[p.method]} の入金 (決済会社から)`, debit: side(s.bank, s.taxNone, p.amount, inv.storeId), credit: side(extVoucher ? s.voucherReceivable : s.cardReceivable, s.taxNone, p.amount, inv.storeId) });
-    }
-    // 自社の商品券のプレミアム分の入金 (後日、銀行口座へ。お客様のご説明 2026-12-02「■5」)
-    if (want("settle") && ownVoucher && premiumWaitOf(p) > 0 && inRange(p.settledOn, q)) {
-      rows.push({ date: p.settledOn!, kind: "settle", ref: inv.number, partner: name, memo: `${inv.number} 商品券のプレミアム分の入金`, debit: side(s.bank, s.taxNone, premiumWaitOf(p), inv.storeId), credit: side(s.voucherReceivable, s.taxNone, premiumWaitOf(p), inv.storeId) });
+    // 銀行への入金 (決済会社・商品券の換金・プレミアム分)。1 回の振込の記録 (settleId) のあるものは下でまとめて 1 件にする
+    if (want("settle") && inRange(p.settledOn, q) && !(p.settleId && batchIds.has(p.settleId))) {
+      if (card || extVoucher) rows.push({ date: p.settledOn!, kind: "settle", ref: inv.number, partner: name, memo: extVoucher ? `${inv.number} 商品券の換金${p.voucher?.issuer ? ` (${p.voucher.issuer})` : ""}` : `${inv.number} ${PAYMENT_METHOD_LABEL[p.method]} の入金 (決済会社から)`, debit: side(s.bank, s.taxNone, p.amount, inv.storeId), credit: side(extVoucher ? s.voucherReceivable : s.cardReceivable, s.taxNone, p.amount, inv.storeId) });
+      // 自社の商品券のプレミアム分の入金 (後日、銀行口座へ。お客様のご説明 2026-12-02「■5」)
+      if (ownVoucher && premiumWaitOf(p) > 0) rows.push({ date: p.settledOn!, kind: "settle", ref: inv.number, partner: name, memo: `${inv.number} 商品券のプレミアム分の入金`, debit: side(s.bank, s.taxNone, premiumWaitOf(p), inv.storeId), credit: side(s.voucherReceivable, s.taxNone, premiumWaitOf(p), inv.storeId) });
     }
     // 前受金の充当 (振替): 売上計上日に 前受金 → 売掛金
     if (want("transfer") && advance && saleDate && inRange(saleDate, q)) {
       rows.push({ date: saleDate, kind: "transfer", ref: inv.number, partner: name, memo: `${inv.number} ${name} 様 前受金 (${p.date} ${PAYMENT_METHOD_LABEL[p.method]}) を売掛金に充当`, slip: "advance", key: `${p.id}:advance`, invoiceId: inv.id, debit: side(s.advance, s.taxNone, p.amount, inv.storeId), credit: side(s.receivable, s.taxNone, p.amount, inv.storeId) });
     }
   }
-  // 決済会社の支払手数料など (まとめて消し込んだ振込の 対象額 − 実際の銀行入金額。お客様のご要望 2026-12-02「■6」):
-  // 入金ごとの行は対象額で 普通預金 / 未収入金、ここで 支払手数料 / 普通預金 を 1 行 (通帳の入金額 = 対象額 − 手数料 になる)
+  // 銀行への振込 1 回ごとの仕訳 (税理士事務所の回答 2026-12-03「■3」: 決済手数料は個別の取引ごとではなく、銀行への振込単位でまとめて仕訳する)。
+  // 借方 普通預金 (実際の銀行入金額)・支払手数料 / 貸方 未収入金 (対象額)。部門に店舗名を入れるときは店舗ごとに分け、手数料は対象額の割合で分ける
+  // (1 円単位。合計は振込の記録と一致)。店舗で絞っても同じ分け方なので、全店舗の仕訳と食い違わない
   if (want("settle")) {
-    for (const b of settlementsOf(db.settings)) {
-      if (!(b.fee > 0) || !inRange(b.date, q)) continue;
-      const storeId = b.storeIds.length === 1 ? b.storeIds[0] : undefined;
-      if (q.storeId && storeId !== q.storeId) continue;
-      const d = storeId ?? b.storeIds[0] ?? "hq";
-      rows.push({ date: b.date, kind: "settle", ref: b.id, memo: `決済会社などからの入金の手数料 (対象 ${b.gross.toLocaleString("ja-JP")} 円・入金 ${(b.deposit ?? b.gross).toLocaleString("ja-JP")} 円)`, debit: { ...side(s.settleFee, s.taxNone, b.fee, d), ...(storeId ? {} : { dept: undefined }) }, credit: { ...side(s.bank, s.taxNone, b.fee, d), ...(storeId ? {} : { dept: undefined }) } });
+    const byBatch = new Map<string, { storeId: StoreId; account: string; amount: number; count: number }[]>();
+    for (const p of db.payments) {
+      const inv = invById.get(p.invoiceId);
+      const kind = uncollectedKind(p);
+      if (!inv || !kind || !p.settleId || !batchIds.has(p.settleId)) continue;
+      const account = kind === "card" || kind === "paypay" ? s.cardReceivable : s.voucherReceivable;
+      const list = byBatch.get(p.settleId) ?? [];
+      const hit = list.find((x) => x.storeId === inv.storeId && x.account === account);
+      if (hit) {
+        hit.amount += uncollectedAmount(p);
+        hit.count += 1;
+      } else list.push({ storeId: inv.storeId, account, amount: uncollectedAmount(p), count: 1 });
+      byBatch.set(p.settleId, list);
+    }
+    for (const b of batches) {
+      const parts = byBatch.get(b.id);
+      if (!parts || !inRange(b.date, q)) continue;
+      const gross = parts.reduce((a, x) => a + x.amount, 0);
+      const fee = Math.min(Math.max(0, b.fee), gross);
+      const fees = fee > 0 ? apportion(fee, parts.map((x) => x.amount)) : parts.map(() => 0);
+      const count = parts.reduce((a, x) => a + x.count, 0);
+      const what = `${b.kinds.map((k) => UNCOLLECTED_LABEL[k]).join("・")} の銀行への入金 ${count} 件 (対象 ${gross.toLocaleString("ja-JP")} 円・手数料 ${fee.toLocaleString("ja-JP")} 円・入金 ${(gross - fee).toLocaleString("ja-JP")} 円)${b.note ? ` ${b.note}` : ""}`;
+      // 部門を使わず全店舗を出すときは、科目ごとに 1 行
+      const merged = !s.storeAsDepartment && !q.storeId;
+      const lines = parts.map((x, i) => ({ ...x, fee: fees[i] })).reduce<{ storeId: StoreId; account: string; amount: number; fee: number }[]>((out, x) => {
+        const hit = merged ? out.find((y) => y.account === x.account) : undefined;
+        if (hit) {
+          hit.amount += x.amount;
+          hit.fee += x.fee;
+        } else out.push({ storeId: x.storeId, account: x.account, amount: x.amount, fee: x.fee });
+        return out;
+      }, []);
+      for (const x of lines) {
+        if (!storeOk(x.storeId)) continue;
+        if (x.amount - x.fee > 0) rows.push({ date: b.date, kind: "settle", ref: b.id, memo: what, debit: side(s.bank, s.taxNone, x.amount - x.fee, x.storeId), credit: side(x.account, s.taxNone, x.amount - x.fee, x.storeId) });
+        if (x.fee > 0) rows.push({ date: b.date, kind: "settle", ref: b.id, memo: `支払手数料 ${what}`, debit: side(s.settleFee, s.taxNone, x.fee, x.storeId), credit: side(x.account, s.taxNone, x.fee, x.storeId) });
+      }
     }
   }
   for (const e of db.expenses) {

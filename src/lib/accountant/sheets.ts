@@ -2,7 +2,7 @@ import type { Database, PurchaseInvoice, StoreId } from "@/lib/db/types";
 import type { XCell, XSheet, XStyle } from "@/lib/xlsx-write";
 import { arMonthly, arMonthlyCsv } from "@/lib/ar-monthly";
 import { AR_LEDGER_HEADER, RECEIPT_KIND_LABEL, arLedger, arLedgerRows, receiptKinds, type ArBasis } from "@/lib/ar-ledger";
-import { arOpeningOf } from "@/lib/ar-opening";
+import { arOpeningOf, openingLabel, openingWaiting } from "@/lib/ar-opening";
 import { cashMonth } from "@/lib/cashbook";
 import { CASH_SOURCE_LABEL, PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
 import { categoryName } from "@/lib/mgmt/categories";
@@ -51,15 +51,17 @@ export function uncollectedSheet(db: Database, c: SheetCtx): XSheet {
   const m = arMonthly(db, c.month, c.inScope);
   const names = new Map(db.customers.map((x) => [x.id, x.name]));
   const stores = new Map(db.stores.map((s) => [s.id, s.name]));
+  const prior = openingWaiting(arOpeningOf(db.settings), c.month, c.inScope);
   return {
     name: "未収入金の明細",
     rows: [
       title(`${ym(c.month)}末 未収入金の明細 (お客様の支払いは済み、銀行口座への入金待ち)`),
       head(["受領日", "種類", "店舗", "請求番号", "お客様", "金額"]),
       ...m.uncollected.closingItems.map((x) => row([x.payment.date, UNCOLLECTED_LABEL[x.kind], stores.get(x.storeId) ?? x.storeId, x.invoiceNumber, names.get(x.customerId) ?? "", x.amount])),
-      row(["合計", "", "", "", "", m.closing.uncollected], T),
+      ...prior.map((x) => row(["(以前の残高)", UNCOLLECTED_LABEL[x.kind], x.row.storeId ? (stores.get(x.row.storeId) ?? "") : "", "", openingLabel(x.row), x.amount])),
+      row(["合計", "", "", "", "", m.closing.uncollected + prior.reduce((a, x) => a + x.amount, 0)], T),
     ],
-    widths: [12, 24, 12, 16, 28, 14],
+    widths: [14, 24, 12, 16, 28, 14],
     page: A4,
   };
 }

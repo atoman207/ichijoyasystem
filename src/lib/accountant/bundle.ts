@@ -4,6 +4,7 @@ import { canAccessStore, canViewPurchase } from "@/lib/auth/permissions";
 import { accountantFiles, isPayrollLedger } from "@/lib/accountant/files";
 import { apMonthlySheet, arLedgerSheet, arMonthlySheet, cashbookSheets, payPlanSheet, receiptKindsSheet, salesSummarySheet, transferSheet, uncollectedSheet, type SheetCtx } from "@/lib/accountant/sheets";
 import { closeMarks, monthClose } from "@/lib/accountant/month-close";
+import { AR_BASIS } from "@/lib/ar-ledger";
 import { cashJournalAccountOf } from "@/lib/accounting";
 import { slipBalanceSheet, slipMonth, transferSlipSheet } from "@/lib/transfer-slips";
 import { readObject } from "@/lib/storage";
@@ -17,7 +18,7 @@ import { toDateKey } from "@/lib/format";
 
 export const MONTH_DOCS = {
   ar_ledger: "売掛一覧",
-  ar_ledger_settle: "売掛一覧 (決済の日に減らす数え方)",
+  ar_ledger_bank: "売掛一覧 (銀行に入金された日に減らす数え方)",
   ar_monthly: "売掛金・未収入金の月次の表",
   uncollected: "未収入金の明細",
   sales_summary: "月別売上集計表",
@@ -39,9 +40,9 @@ export function sheetCtx(user: User, month: string, storeId?: StoreId): SheetCtx
 export function monthDocSheets(db: Database, c: SheetCtx, doc: MonthDoc): XSheet[] {
   switch (doc) {
     case "ar_ledger":
+      return [arLedgerSheet(db, c, AR_BASIS)];
+    case "ar_ledger_bank":
       return [arLedgerSheet(db, c, "bank")];
-    case "ar_ledger_settle":
-      return [arLedgerSheet(db, c, "settle")];
     case "ar_monthly":
       return [arMonthlySheet(db, c)];
     case "uncollected":

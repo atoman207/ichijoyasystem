@@ -43,7 +43,7 @@ export interface ArMonthly {
   customers: ArMonthlyCustomer[];
 }
 
-/** 売掛金 + 未収入金 (銀行に入金された日に減る = コンパスと同じ) と、売掛金だけ (決済の日に減る) の 2 通り */
+/** 売掛金だけ (決済の日に減る = 税理士に渡す売掛一覧) と、売掛金 + 未収入金 (銀行に入金された日に減る = コンパスの数え方) の 2 通り */
 export interface ArMonthlyCustomer {
   customerId: string;
   sales: number;

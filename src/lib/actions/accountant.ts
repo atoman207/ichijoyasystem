@@ -9,7 +9,8 @@ import { decodeCsv, parseCsv } from "@/lib/csv";
 import { toDateKey, yen } from "@/lib/format";
 import { ACCOUNTANT_FILES_PREFIX, ACCOUNTANT_FILE_EXT, ACCOUNTANT_FILE_KINDS, ACCOUNTANT_FILE_MAX, PAYROLL_REFUSAL, accountantFiles, isPayrollLedger, type AccountantFile } from "@/lib/accountant/files";
 import { MONTH_CLOSE_PREFIX, closeMarks } from "@/lib/accountant/month-close";
-import { AR_OPENING_ID, arOpeningOf, openingBalance, openingLabel, parseCompassAr, type ArOpening, type ArOpeningRow } from "@/lib/ar-opening";
+import { AR_OPENING_ID, arOpeningOf, isWaitingKind, openingBalance, openingLabel, parseCompassAr, type ArOpening, type ArOpeningRow } from "@/lib/ar-opening";
+import { UNCOLLECTED_LABEL } from "@/lib/payment-status";
 import { SUMMARY_PRIOR_ID, priorMonths } from "@/lib/sales-summary";
 import { putObject, removeObjects } from "@/lib/storage";
 import { UNMATCHED, customerOfCompass } from "@/lib/ar-opening-match";
@@ -140,11 +141,12 @@ export async function importArOpening(formData: FormData) {
   await mutate((db) => {
     const prev = arOpeningOf(db.settings);
     const keep = new Map((prev?.rows ?? []).filter((r) => r.receipts.length).map((r) => [r.code || r.name, r]));
+    const waiting = new Map((prev?.rows ?? []).filter((r) => r.waiting).map((r) => [r.code || r.name, r.waiting]));
     const rows: ArOpeningRow[] = parsed.rows.map((r) => {
       const old = keep.get(r.code || r.name);
       const c = customerOfCompass(db, r);
       if (c !== UNMATCHED) linked += 1;
-      return { id: old?.id ?? newId("aro"), code: r.code, name: r.name, kana: r.kana || undefined, segment: r.segment || undefined, customerId: old?.customerId ?? (c === UNMATCHED ? undefined : c.id), storeId: old?.storeId, amount: r.amount, receipts: old?.receipts ?? [] };
+      return { id: old?.id ?? newId("aro"), code: r.code, name: r.name, kana: r.kana || undefined, segment: r.segment || undefined, customerId: old?.customerId ?? (c === UNMATCHED ? undefined : c.id), storeId: old?.storeId, amount: r.amount, waiting: waiting.get(r.code || r.name), receipts: old?.receipts ?? [] };
     });
     // 回収の記録があるのに新しいファイルにない得意先は残す (記録を消さない)
     for (const r of keep.values()) if (!rows.some((x) => x.id === r.id)) rows.push(r);
@@ -168,7 +170,7 @@ export async function recordArOpening(formData: FormData) {
   const amount = Math.round(numField(formData, "amount"));
   const method = (["cash", "transfer", "card", "paypay", "voucher", "other", "writeoff"].includes(str(formData, "method")) ? str(formData, "method") : "transfer") as PaymentMethod | "writeoff";
   const storeRaw = str(formData, "storeId");
-  if (!remove && str(formData, "intent") !== "store") {
+  if (!remove && !["store", "waiting"].includes(str(formData, "intent"))) {
     if (!isDate(date) || date > toDateKey(new Date())) fail(back, "入金日を今日までの日付で入力してください。");
     if (amount <= 0) fail(back, "金額を入力してください。");
   }
@@ -180,6 +182,10 @@ export async function recordArOpening(formData: FormData) {
     if (str(formData, "intent") === "store") {
       row.storeId = db.stores.some((s) => s.id === storeRaw) ? (storeRaw as StoreId) : undefined;
       msg = "店舗を変更しました。";
+    } else if (str(formData, "intent") === "waiting") {
+      const kind = str(formData, "waiting");
+      row.waiting = isWaitingKind(kind) ? kind : undefined;
+      msg = row.waiting ? `銀行への入金待ち (${UNCOLLECTED_LABEL[row.waiting]}) = 未収入金にしました。` : "売掛金にしました。";
     } else if (remove) {
       const x = row.receipts.find((r) => r.id === remove);
       if (!x) fail(back, "記録が見つかりません。");

@@ -1,11 +1,14 @@
 import type { Database, PaymentMethod, StoreId } from "@/lib/db/types";
+import { UNCOLLECTED_LABEL, type UncollectedKind } from "@/lib/payment-status";
 
 /**
  * 以前の売掛残高 (コンパスの売掛一覧の「当残」から引き継いだ分。経理の第 1 段階 2026-12-03)
  * ------------------------------------------------------------
  * 移行した過去の受注は入金済みとして取り込んでいるため、コンパスに残っている売掛金 (請求書のない売掛金) はこのシステムの売掛に入っていない。
  * コンパスの売掛一覧の CSV を取り込み、お客様ごとの残高と、そのあとの回収 (現金・振込など) を残す。月の売掛一覧の前残に足す。
- * settings の id = ar_opening (表は増やさない)。ほかの計算 (請求書・入金・会計データ) は変えない
+ * settings の id = ar_opening (表は増やさない)。ほかの計算 (請求書・入金・会計データ) は変えない。
+ * コンパスはカード・PayPay などを銀行の入金日に減らしていたので、残高にはお客様の支払いが済んだ入金待ちも入っている。
+ * その行は種類 (waiting) を選ぶと未収入金として扱い、売掛一覧 (決済の日の数え方) には入れず、未収入金の明細に出す (税理士事務所の回答 2026-12-03「■2」)
  */
 
 export const AR_OPENING_ID = "ar_opening";
@@ -30,6 +33,8 @@ export interface ArOpeningRow {
   customerId?: string;
   storeId?: StoreId;
   amount: number;
+  /** お客様の支払いは済み、銀行への入金待ち (= 売掛金ではなく未収入金)。空 = 売掛金 */
+  waiting?: UncollectedKind;
   receipts: ArOpeningReceipt[];
 }
 
@@ -62,6 +67,15 @@ export function openingInMonth(o: ArOpening | undefined, month: string, inScope:
       return { row, opening, receipts, closing: opening - receipts };
     })
     .filter((r) => r.opening || r.receipts);
+}
+
+export const isWaitingKind = (v: string): v is UncollectedKind => Object.prototype.hasOwnProperty.call(UNCOLLECTED_LABEL, v);
+
+/** 月末の以前の残高のうち、銀行への入金待ち (未収入金の明細に出す) */
+export function openingWaiting(o: ArOpening | undefined, month: string, inScope: (storeId: StoreId) => boolean): { row: ArOpeningRow; kind: UncollectedKind; amount: number }[] {
+  return openingInMonth(o, month, inScope)
+    .filter((x) => x.row.waiting && x.closing !== 0)
+    .map((x) => ({ row: x.row, kind: x.row.waiting!, amount: x.closing }));
 }
 
 const num = (v: string | undefined): number => {

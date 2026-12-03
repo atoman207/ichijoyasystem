@@ -207,7 +207,7 @@ section("5. 決済会社からの入金のまとめての消込");
   ok(/差額 ¥7,000/.test(r.note) && db.payments.every((p) => p.settleNote === r.note), `通帳の入金との差 (手数料) はメモだけ (${r.note})`);
   ok(P.settlePayments(db, "u_mgr", db.payments.map((p) => p.id), "2031-03-26").error, "消込済みは選べない");
   const st = A.buildJournal(db, { from: "2031-03-01", to: "2031-03-31" }).filter((x) => x.kind === "settle");
-  eq(st.map((x) => `${x.debit.account}:${x.debit.amount}`).sort(), ["支払手数料:7000", "普通預金:300000", "普通預金:50000"], "会計: 決済会社からの入金は案件ごとに対象額で、手数料は 1 回の振込ごとに 支払手数料 / 普通預金 (通帳の入金 = 343,000)");
+  eq(st.map((x) => `${x.debit.account}/${x.credit.account}:${x.debit.amount}`).sort(), ["支払手数料/未収入金:7000", "普通預金/未収入金:343000"], "会計: 決済会社からの入金は 1 回の振込ごとに 普通預金 (通帳の入金 = 343,000)・支払手数料 / 未収入金 (対象額 350,000)");
 }
 
 /* ================================================================== */
@@ -441,7 +441,7 @@ section("11. 複数の支払方法・商品券のその場の販売・手で記�
   const b = ST.settlementsOf(db().settings).at(-1);
   eq([b.gross, b.fee, b.deposit, b.kinds, pays(1).find((p) => p.method === "card").settleId === b.id], [200000, 6400, 193600, ["card"], true], "1 回の振込の記録: 入金の対象額・支払手数料・実際の銀行入金額");
   const sj = A.buildJournal(db(), { from: today, to: today, kinds: ["settle"] }).filter((r) => r.ref === "I-MX-1" || r.ref === b.id);
-  eq(sj.map((r) => `${r.debit.account}/${r.credit.account}:${r.debit.amount}`).sort(), [`${set.bank}/${set.cardReceivable}:200000`, `${set.settleFee}/${set.bank}:6400`].sort(), "仕訳: 普通預金 / 未収入金 20 万 + 支払手数料 / 普通預金 6,400 (通帳の入金 = 193,600)");
+  eq(sj.map((r) => `${r.debit.account}/${r.credit.account}:${r.debit.amount}`).sort(), [`${set.bank}/${set.cardReceivable}:193600`, `${set.settleFee}/${set.cardReceivable}:6400`].sort(), "仕訳: 普通預金 193,600 (通帳の入金)・支払手数料 6,400 / 未収入金 20 万");
   const uc = ST.uncollectedAsOf(db(), today, (id) => id === sid);
   eq([uc.byKind.card.amount >= 0, uc.items.some((x) => x.payment.id === card.id), uc.items.find((x) => x.invoiceId === "i_mx2")?.amount], [true, false, 10000], "未収入金の残高: 消し込んだカードは消え、プレミアム分 1 万が残る");
 
