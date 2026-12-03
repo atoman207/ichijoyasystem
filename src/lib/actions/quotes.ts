@@ -41,6 +41,8 @@ import { registeredSiteOf } from "@/lib/maps/case-site";
 import { titleFromItems } from "@/lib/doc-title";
 import { followTitle, quoteHasInquiryTitle } from "@/lib/doc-title-sync";
 import { linkCostingQuote } from "@/lib/costing/store";
+import { casePersonOf, personFromForm } from "@/lib/case-person";
+import { contactLine, personName } from "@/lib/customer-contacts";
 
 /**
  * 案件に見積を足すときのつながり (お客様のご要望 2026-11-26「■4」「■6」: 1 つの案件に見積を複数)。
@@ -311,6 +313,11 @@ export async function createQuote(formData: FormData) {
       createdAt: now,
       updatedAt: now,
     };
+    // 先方の担当者 (法人・施設。お客様のご要望 2026-12-03)
+    const person = personFromForm(customer, (n) => str(formData, n), () => newId("cc"));
+    if (person.error) fail(back, person.error);
+    if (person.personId) q.customerPersonId = person.personId;
+    if (person.added) addAudit(db, { userId: user.id, action: "update", entity: "customer", entityId: customer.id, entityLabel: `${customer.code} ${customer.name}`, summary: `先方の担当者を登録: ${personName(person.added)} (見積 ${q.number} から)`, storeId: customer.storeId, changes: [{ field: "persons", before: null, after: contactLine(person.added) }] });
     const siteEvents = caseSiteEvents(db, [inquiryId]);
     db.quotes.push(q);
     // 登録した人が「受注登録する / 見積のみ」を選ぶまで、見積の画面に選択の画面を出す (お客様のご要望 2026-12-02「■1」。src/lib/quote-next.ts)
@@ -633,6 +640,8 @@ export async function convertQuoteToOrder(id: string, formData: FormData) {
     db.orders.push({
       id: orderId,
       number: nextNumber(db, "O", db.orders, today),
+      // 先方の担当者 (見積・問い合わせで選んだ担当者を引き継ぐ。お客様のご要望 2026-12-03)
+      ...(casePersonOf(db, q.id).person ? { customerPersonId: casePersonOf(db, q.id).person!.id } : {}),
       quoteId: q.id,
       customerId: q.customerId,
       storeId: q.storeId,

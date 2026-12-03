@@ -53,6 +53,8 @@ import { toDateKey } from "@/lib/format";
 import { AiSummary } from "@/components/features/AiSummary";
 import { RecordDocDrafts } from "@/components/features/DocDrafts";
 import { CaseBrandCard } from "@/components/features/CaseBrandCard";
+import { CasePersonCard } from "@/components/features/CasePersonCard";
+import { casePersonOf } from "@/lib/case-person";
 
 /** 見積書の PDF を作ってメールで送る (送信の応答を待つ) ため */
 export const maxDuration = 60;
@@ -326,6 +328,7 @@ export default async function QuoteDetailPage({ params, searchParams }: { params
               id={q.id}
               number={q.number}
               customer={customer}
+              personEmail={casePersonOf(db, q.id).person?.email}
               defaultMessage={`${customer?.name ?? ""} 様\n\nいつもお世話になっております。株式会社一畳屋です。\nお見積書 (${q.number}${q.version > 1 ? ` 第${q.version}版` : ""} / ${q.title} / 合計 ${yen(q.total)}) をお送りいたします。\n有効期限: ${fmtDate(q.validUntil)}\n\nご不明な点がございましたら、お気軽にお問い合わせください。`}
             />
           )}
@@ -340,7 +343,7 @@ export default async function QuoteDetailPage({ params, searchParams }: { params
                 number={q.number}
                 mail={Boolean(mailConfig())}
                 line={Boolean(lineConfig())}
-                email={customer?.email}
+                email={casePersonOf(db, q.id).person?.email ?? customer?.email}
                 lineId={customer?.lineId}
                 preferLine={preferLine}
                 kouteis={po.kouteis.map((k) => ({ id: k.id, title: k.title, tasks: k.state.tasks.length }))}
@@ -425,6 +428,7 @@ export default async function QuoteDetailPage({ params, searchParams }: { params
           <RecordDocDrafts db={db} user={user} type="quote" id={q.id} number={q.number} />
           <RecordStamp db={db} targets={[{ entity: "quote", id: q.id }]} created={{ by: q.createdBy, at: q.createdAt }} approved={q.approvedBy ? [{ by: q.approvedBy, at: q.approvedAt }] : []} />
           <ApprovalHistoryCard approvals={chain.approvals.filter((a) => a.targetId === q.id)} />
+          <CasePersonCard db={db} recordId={q.id} canEdit={!viewOnly} returnTo={`/quotes/${q.id}#case-person`} />
           <CaseBrandCard db={db} recordId={q.id} canEdit={!viewOnly} returnTo={`/quotes/${q.id}`} />
           <CaseStoreCard db={db} user={user} recordId={q.id} canEdit={!viewOnly} returnTo={`/quotes/${q.id}`} />
           <CaseRequestsCard db={db} user={user} ids={[q.id, q.orderId ?? db.orders.find((x) => x.quoteId === q.id)?.id, q.inquiryId]} caseId={q.id} storeId={q.storeId} returnTo={`/quotes/${q.id}`} />

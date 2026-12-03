@@ -36,6 +36,8 @@ import { InquiryLinkSearch } from "@/components/features/LinkSearch";
 import { Camera, Link2 } from "lucide-react";
 import { CustomerCaseGroupsCard, customerCaseGroups } from "@/components/customers/CustomerCases";
 import { CustomerBrandsCard } from "@/components/customers/CustomerBrandsCard";
+import { CustomerPersonsCard } from "@/components/customers/CustomerPersonsCard";
+import { otherPhonesOf } from "@/lib/customer-contacts";
 
 export default async function CustomerDetailPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ msg?: string; err?: string; cases?: string }> }) {
   const { id } = await params;
@@ -157,12 +159,12 @@ export default async function CustomerDetailPage({ params, searchParams }: { par
               columns={1}
               items={[
                 ["電話", c.phone || "-"],
-                ...(c.contacts?.length
+                ...(otherPhonesOf(c).length
                   ? ([
                       [
                         "ほかの連絡先",
                         <ul key="cc" className="space-y-0.5">
-                          {c.contacts.map((x) => (
+                          {otherPhonesOf(c).map((x) => (
                             <li key={x.id}>
                               <span className="text-ink-2">{contactLabel(x)}</span> <a href={`tel:${phoneDigits(x.phone)}`} className="tnum text-accent hover:underline">{x.phone}</a>
                               {x.note && <span className="text-ink-3"> · {x.note}</span>}
@@ -201,6 +203,8 @@ export default async function CustomerDetailPage({ params, searchParams }: { par
               </ul>
             )}
           </Card>
+          {/* 先方の担当者 (法人・施設。お客様のご要望 2026-12-03) */}
+          <CustomerPersonsCard db={db} customer={c} canEdit={!viewOnly && canEditCaseStore(user, c.storeId)} returnTo={`/customers/${c.id}#persons`} />
           {!viewOnly && <BillingTermsCard customer={c} user={user} />}
           {!viewOnly && canEditCaseStore(user, c.storeId) && <CustomerBrandsCard customer={c} returnTo={returnTo} />}
           <MapInfoCard db={db} user={user} target={{ type: "customer", id: c.id }} returnTo={returnTo} />

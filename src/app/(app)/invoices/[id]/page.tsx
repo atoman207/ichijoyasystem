@@ -25,6 +25,7 @@ import { RecordDocDrafts } from "@/components/features/DocDrafts";
 import { allocatePaid, isBatchInvoice } from "@/lib/billing";
 import { SEND_STATE, sendByOf, sendIndex } from "@/lib/invoice-send";
 import { DocTitleInput } from "@/components/features/DocTitleInput";
+import { casePersonOf } from "@/lib/case-person";
 
 /** PDF を作ってメールで送る (送信の応答を待つ) ため */
 export const maxDuration = 60;
@@ -187,6 +188,7 @@ export default async function InvoiceDetailPage({ params, searchParams }: { para
               id={inv.id}
               number={inv.number}
               customer={customer}
+              personEmail={batch ? undefined : casePersonOf(db, inv.orderId).person?.email}
               defaultMessage={`${customer?.name ?? ""} 様\n\nいつもお世話になっております。株式会社一畳屋です。\nご請求書 (${inv.number} / ご請求額 ${yen(inv.total)}) をお送りいたします。\nお支払期限: ${fmtDate(inv.dueDate)}\n\nご不明な点がございましたら、お気軽にお問い合わせください。`}
             />
           )}

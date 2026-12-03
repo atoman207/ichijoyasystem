@@ -48,6 +48,7 @@ import { RecordDocDrafts } from "@/components/features/DocDrafts";
 import { MediaSelect, MediaTag, PromotionSelect, promotionOptions } from "@/components/ops-reports/MediaFields";
 import { inquiryMediaMap } from "@/lib/ops-reports/promo-analysis";
 import { MEDIA_SOURCE_LABEL, mediaLabel } from "@/lib/media";
+import { CasePersonCard } from "@/components/features/CasePersonCard";
 
 export default async function InquiryDetailPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ msg?: string; err?: string; cq?: string; tab?: string }> }) {
   const { id } = await params;
@@ -190,6 +191,8 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
 
       {customer && !deleted && <MissingBasicsNote customer={customer} editHref={viewOnly ? undefined : `/customers/${customer.id}/edit`} />}
       <CaseFlowBar flow={flow} />
+      {/* 先方の担当者 (法人・施設。お客様のご要望 2026-12-03) */}
+      {!deleted && <div className="mb-4 empty:hidden"><CasePersonCard db={db} recordId={inq.id} canEdit={!viewOnly && canEditCaseStore(user, inq.storeId)} returnTo={`/inquiries/${inq.id}#case-person`} /></div>}
       {only && (
         <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-subtle px-4 py-3 text-sm text-ink" data-testid="inquiry-only-banner">
           <Badge tone="neutral">問い合わせのみ</Badge>

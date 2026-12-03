@@ -71,6 +71,7 @@ import { batchTerms, closingDateCovering, isBatchInvoice, termsText } from "@/li
 import { DocTitleInput } from "@/components/features/DocTitleInput";
 import { invoiceTitleOf } from "@/lib/doc-title-sync";
 import { CaseBrandCard } from "@/components/features/CaseBrandCard";
+import { CasePersonCard } from "@/components/features/CasePersonCard";
 
 const STEPS = ["pending_approval", "confirmed", "scheduled", "in_progress", "completed", "invoiced", "paid"] as const;
 
@@ -792,6 +793,7 @@ export default async function OrderDetailPage({ params, searchParams }: { params
           <RecordDocDrafts db={db} user={user} type="order" id={o.id} number={o.number} />
           <RecordStamp db={db} targets={[{ entity: "order", id: o.id }]} created={{ by: o.createdBy, at: o.createdAt }} approved={o.approvedBy ? [{ by: o.approvedBy }] : []} />
           <CaseRequestsCard db={db} user={user} ids={[o.id, chain.quote?.id, chain.quote?.inquiryId]} caseId={o.id} storeId={o.storeId} returnTo={`/orders/${o.id}`} />
+          <CasePersonCard db={db} recordId={o.id} canEdit={!viewOnly} returnTo={`/orders/${o.id}#case-person`} />
           <CaseBrandCard db={db} recordId={o.id} canEdit={!viewOnly} returnTo={`/orders/${o.id}`} />
           <CaseStoreCard db={db} user={user} recordId={o.id} canEdit={!viewOnly} returnTo={`/orders/${o.id}`} />
           <CaseChangeHistory db={db} ids={[o.id, chain.quote?.id, chain.quote?.inquiryId]} />

@@ -7,7 +7,8 @@ import { Button, Card, CardHeader, Field, Input, Note, Select, Textarea } from "
  * 見積書・請求書をお客様へ送る (メール: PDF を添付 / LINE: 期限つきの PDF のリンク)
  * 送信の設定 (設定 → 外部連携・AI) がないサービスは選べない
  */
-export function SendDocumentCard({ kind, id, number, customer, defaultMessage }: { kind: "quote" | "invoice"; id: string; number: string; customer?: Customer; defaultMessage: string }) {
+/** personEmail = 案件の先方の担当者 (法人・施設) のメールアドレス。あれば宛先の初期値にする (お客様のご要望 2026-12-03) */
+export function SendDocumentCard({ kind, id, number, customer, personEmail, defaultMessage }: { kind: "quote" | "invoice"; id: string; number: string; customer?: Customer; personEmail?: string; defaultMessage: string }) {
   const mail = Boolean(mailConfig());
   const line = Boolean(lineConfig());
   const label = kind === "quote" ? "見積書" : "請求書";
@@ -27,7 +28,7 @@ export function SendDocumentCard({ kind, id, number, customer, defaultMessage }:
               </Select>
             </Field>
             <Field label="宛先" hint="メールアドレス、または LINE のユーザー ID" className="@xl:col-span-2">
-              <Input name="to" defaultValue={preferLine ? customer?.lineId : customer?.email ?? (line ? customer?.lineId : "")} placeholder="例: customer@example.com" required />
+              <Input name="to" defaultValue={preferLine ? customer?.lineId : personEmail ?? customer?.email ?? (line ? customer?.lineId : "")} placeholder="例: customer@example.com" required />
             </Field>
           </div>
           <Field label="件名 (メールのみ)"><Input name="subject" defaultValue={`${kind === "quote" ? "お見積書" : "ご請求書"} ${number} 株式会社一畳屋`} /></Field>

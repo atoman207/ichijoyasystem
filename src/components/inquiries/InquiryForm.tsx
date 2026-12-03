@@ -14,6 +14,7 @@ import { CaseChoice } from "./CaseChoice";
 import { Button, Field, FormActions, Input, LinkButton, Select, Textarea } from "@/components/ui";
 import { StaffOptions } from "@/components/features/StaffOptions";
 import type { StaffChoiceGroup } from "@/lib/staff-choices";
+import { PersonPicker } from "@/components/features/PersonPicker";
 
 export interface InquiryFormCustomer {
   id: string;
@@ -141,6 +142,8 @@ export function InquiryForm({
           {loaded === null && <p className="text-xs text-warn-ink">案件を読み込めませんでした。新しい案件として登録します。</p>}
           {loaded && <CaseChoice value={choice} onChange={setCaseChoice} open={loaded.open} past={loaded.past} pastTotal={loaded.pastTotal} customerName={customer.name} suggestedId={suggestedId} />}
           {!loaded && <input type="hidden" name="caseId" value="new" />}
+          {/* 先方の担当者 (法人・施設だけ。お客様のご要望 2026-12-03) */}
+          <PersonPicker key={customer.id} />
         </>
       )}
 

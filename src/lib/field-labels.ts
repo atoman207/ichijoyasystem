@@ -20,6 +20,8 @@ const COMMON: Record<string, string> = {
   title: "件名",
   brand: "請求書に明記する事業名",
   brands: "事業名",
+  persons: "先方の担当者",
+  customerPersonId: "先方の担当者",
   mergeInto: "まとめ先",
   deletedRecord: "削除の前の登録内容",
   notes: "備考",

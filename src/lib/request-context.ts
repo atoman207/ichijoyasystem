@@ -14,6 +14,8 @@ import type { PlacesView } from "@/lib/maps/place-view-types";
 import { parseHandoverRef } from "@/lib/handover";
 import { inquiryContentEdit, orderContentEdit, type ContentEdit } from "@/lib/case-content";
 import { quoteAccessInfo } from "@/lib/case-access";
+import { casePersonOf } from "@/lib/case-person";
+import { otherPhonesOf, personName } from "@/lib/customer-contacts";
 
 /**
  * 依頼 (メンション) の画面に出す案件の情報 (お客様のご要望 2026-11-25「メンションからの日程調整・予定登録」)
@@ -85,8 +87,11 @@ export function requestContext(db: Database, user: User, t: Thread, today: strin
       seen.add(d);
       ctx.phones.push({ label, number: n!.trim() });
     };
+    // 案件の先方の担当者 (法人・施設) を先に
+    const person = casePersonOf(db, chain.head.id).person;
+    if (person?.phone) add(`担当者 ${personName(person)}`, person.phone);
     add("電話", customer?.phone);
-    for (const c of customer?.contacts ?? []) add(c.relation || "ほかの電話", c.phone);
+    for (const c of otherPhonesOf(customer)) add(c.relation || "ほかの電話", c.phone);
     add("問い合わせで聞いた番号", inq?.contactPhone);
     add("問い合わせで聞いた番号", inq?.intake?.phone);
     add("折返し先", inq?.intake?.callbackPhone);

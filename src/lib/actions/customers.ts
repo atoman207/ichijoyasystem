@@ -18,7 +18,8 @@ import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { mentionNotices } from "@/lib/notify/events";
 import { sendAndRecord } from "@/lib/notify/send";
 import { addCustomerChangeNotice, noticeChanges } from "@/lib/customer-change-notice";
-import { contactLine, parseContacts } from "@/lib/customer-contacts";
+import { contactLine, otherPhonesOf, parseContacts, parsePersons, personsOf } from "@/lib/customer-contacts";
+import { keepUsedPersons } from "@/lib/case-person";
 import { assertCaseStore, assertStore, choice, fail, requireActionUser, resolveStoreId, safeReturn, str, withMsg } from "./guards";
 import { propagateCustomerAddress } from "@/lib/maps/store";
 import { postalForSave } from "@/lib/postal/lookup";
@@ -64,12 +65,20 @@ function toReport(db: Database, user: User, r: DuplicateResult): DuplicateReport
 }
 
 function duplicateInput(formData: FormData): DuplicateInput {
-  return { name: str(formData, "name"), kana: str(formData, "kana"), phone: str(formData, "phone"), email: str(formData, "email"), postalCode: str(formData, "postalCode"), address: str(formData, "address"), otherPhones: parseContacts(str(formData, "contacts"), () => "x").map((c) => c.phone) };
+  return { name: str(formData, "name"), kana: str(formData, "kana"), phone: str(formData, "phone"), email: str(formData, "email"), postalCode: str(formData, "postalCode"), address: str(formData, "address"), otherPhones: [...parseContacts(str(formData, "contacts"), () => "x"), ...parsePersons(str(formData, "persons"), () => "x").persons].map((c) => c.phone).filter(Boolean) };
 }
 
 const contactsOf = (formData: FormData) => parseContacts(str(formData, "contacts"), () => newId("cc"));
+/** 法人・施設の先方の担当者 (お客様のご要望 2026-12-03)。欄のないフォームは undefined = 今の値を残す */
+function personsFromForm(formData: FormData, back: string) {
+  if (!formData.has("persons")) return undefined;
+  const r = parsePersons(str(formData, "persons"), () => newId("cc"));
+  if (r.error) fail(back, r.error);
+  return r.persons;
+}
 /** 変更履歴用 (連絡先は 1 件 1 行の文字にする) */
-const contactLines = (c: Pick<Customer, "contacts">) => (c.contacts ?? []).map(contactLine);
+const contactLines = (c: Pick<Customer, "contacts">) => otherPhonesOf(c).map(contactLine);
+const personLines = (c: Pick<Customer, "contacts">) => personsOf(c).map(contactLine);
 
 /** 顧客登録・編集の画面から呼ぶ: 入力中の内容と既存顧客 (全店舗) の重複候補 */
 export async function checkCustomerDuplicates(input: DuplicateInput, excludeId?: string): Promise<DuplicateReport> {
@@ -89,6 +98,7 @@ export async function createCustomer(formData: FormData) {
   assertStore(user, storeId, "/customers/new");
   const id = newId("cust");
   const confirmed = str(formData, "confirmDuplicate") === "1";
+  const persons = personsFromForm(formData, "/customers/new") ?? [];
   await mutate((db) => {
     // 既存顧客との重複確認 (画面で確認済みでなければ登録しない)
     const dup = findDuplicateCustomers(db, duplicateInput(formData));
@@ -121,7 +131,7 @@ export async function createCustomer(formData: FormData) {
       notes: str(formData, "notes"),
       createdAt: now,
       updatedAt: now,
-      contacts: contactsOf(formData),
+      contacts: [...contactsOf(formData), ...persons],
       tradeStopped: str(formData, "tradeStopped") === "1" || undefined,
       tradeStopNote: str(formData, "tradeStopNote") || undefined,
       representative: str(formData, "representative").slice(0, 100) || undefined,
@@ -133,7 +143,8 @@ export async function createCustomer(formData: FormData) {
     const registered = diffChanges({} as Customer, c, ["name", "kana", "type", "phone", "email", "postalCode", "address", "representative"])
       .filter((x) => x.after !== undefined && x.after !== null && x.after !== "")
       .map((x) => ({ ...x, before: null }));
-    if (c.contacts?.length) registered.push({ field: "contacts", before: null, after: contactLines(c) });
+    if (otherPhonesOf(c).length) registered.push({ field: "contacts", before: null, after: contactLines(c) });
+    if (personsOf(c).length) registered.push({ field: "persons", before: null, after: personLines(c) });
     addAudit(db, { userId: user.id, action: "create", entity: "customer", entityId: id, entityLabel: `${c.code} ${c.name}`, summary: `顧客を登録 (${c.name})${dupNote}`, storeId, changes: registered });
   });
   revalidatePath("/customers");
@@ -152,6 +163,7 @@ export async function createCustomer(formData: FormData) {
 export async function updateCustomer(id: string, formData: FormData) {
   const user = await requireActionUser();
   const back = `/customers/${id}/edit`;
+  const persons = personsFromForm(formData, back);
   let message = "顧客情報を更新しました。関連する問い合わせ・見積・案件にも反映されます。";
   let approvalId = "";
   let propagated = { orders: 0, events: 0 };
@@ -183,7 +195,8 @@ export async function updateCustomer(id: string, formData: FormData) {
       preferredChannel: choice(formData, "preferredChannel", CHANNEL_LABEL, c.preferredChannel),
       tags: parseTags(str(formData, "tags")),
       notes: str(formData, "notes"),
-      contacts: formData.has("contacts") ? contactsOf(formData) : c.contacts,
+      // 担当者は、案件で使われている人を消したときは「使わない」にして残す (過去の案件の表示のため)
+      contacts: [...(formData.has("contacts") ? contactsOf(formData) : otherPhonesOf(c)), ...(persons ? keepUsedPersons(db, c.id, personsOf(c), persons) : personsOf(c))],
       tradeStopped: str(formData, "tradeStopped") === "1" || undefined,
       tradeStopNote: str(formData, "tradeStopNote") || undefined,
       // 画面に欄がないフォーム (受付・問い合わせからの登録など) では今の値を残す
@@ -205,6 +218,7 @@ export async function updateCustomer(id: string, formData: FormData) {
     const contactsBefore = contactLines(before);
     const contactsAfter = contactLines(c);
     if (JSON.stringify(contactsBefore) !== JSON.stringify(contactsAfter)) changes.push({ field: "contacts", before: contactsBefore, after: contactsAfter });
+    if (JSON.stringify(personLines(before)) !== JSON.stringify(personLines(c))) changes.push({ field: "persons", before: personLines(before), after: personLines(c) });
     if (changes.length) {
       c.updatedAt = nowIso();
       addAudit(db, { userId: user.id, action: "update", entity: "customer", entityId: id, entityLabel: `${c.code} ${c.name}`, summary: `顧客情報を更新 (${changes.map((x) => fieldLabel("customer", x.field)).join("・")})`, storeId: c.storeId, changes });

@@ -13,6 +13,7 @@ import { mapIndex } from "@/lib/maps/resolve";
 import { MapMarkIcon } from "@/components/maps/MapMarkIcon";
 import { Badge, Button, EmptyRow, Flash, Input, LinkButton, PageHeader, Select, StoreTag, Table, Td, Th, Tr, Pager, paginate } from "@/components/ui";
 import { companyKey, isCompany } from "@/lib/company-name";
+import { activePersons, otherPhonesOf, PERSON_NO_NAME } from "@/lib/customer-contacts";
 
 export default async function CustomersPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
@@ -121,10 +122,11 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
                 <Td>
                   <div className="text-sm tnum">{c.phone}</div>
                   {/* ほかの電話番号 (携帯・自宅・ご家族など。お客様のご要望 2026-11-24「②」) */}
-                  {(c.contacts ?? []).slice(0, 2).map((x) => (
+                  {otherPhonesOf(c).slice(0, 2).map((x) => (
                     <div key={x.id} className="text-xs text-ink-2 tnum">{x.phone} <span className="text-[10px] text-ink-3">{x.relation}</span></div>
                   ))}
-                  {(c.contacts?.length ?? 0) > 2 && <div className="text-[10px] text-ink-3">ほか {(c.contacts?.length ?? 0) - 2} 件</div>}
+                  {otherPhonesOf(c).length > 2 && <div className="text-[10px] text-ink-3">ほか {otherPhonesOf(c).length - 2} 件</div>}
+                  {activePersons(c).length > 0 && <div className="text-[11px] text-ink-2">担当者 {activePersons(c).slice(0, 2).map((p) => p.name ?? PERSON_NO_NAME).join("・")}{activePersons(c).length > 2 ? ` ほか ${activePersons(c).length - 2} 人` : ""}</div>}
                   <div className="text-[11px] text-ink-3">{CHANNEL_LABEL[c.preferredChannel]}希望{c.lineId ? " · LINE" : ""}</div>
                 </Td>
                 <Td><StoreTag store={storeMap.get(c.storeId)} />{!canEditCaseStore(user, c.storeId) && <span className="ml-1 text-[11px] text-ink-3">{openIds.has(c.id) ? "進行中 (閲覧のみ)" : "閲覧のみ"}</span>}</Td>

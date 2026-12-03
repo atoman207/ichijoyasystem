@@ -36,6 +36,8 @@ import { toDateKey } from "@/lib/format";
 import { isCommonStaff } from "@/lib/staff-choices";
 import { receptionNewCustomerChecks } from "@/lib/reception-dup";
 import { Badge, Card, CardHeader, Dl, Flash, Note, PageHeader } from "@/components/ui";
+import { activePersons, personOfPhone, personOption, phoneDigits } from "@/lib/customer-contacts";
+import { companyHit } from "@/lib/company-name";
 
 const KIND_LABEL: Record<CaseCandidate["type"], string> = { inquiry: "問い合わせ", quote: "見積", order: "受注" };
 
@@ -91,6 +93,11 @@ export default async function ReceptionDetailPage({ params, searchParams }: { pa
     const confirmRequired = checks.matches.length > 0 || checks.sheet.length > 0;
     // 紐付けたお客様・この画面で登録した新規顧客 (選んだあとは選び直さない。お客様のご要望 2026-11-25「問い合わせ登録時の顧客登録・紐付け」)
     chosen = preset ? { id: preset.id, ...view(preset), created: ex._customerCreated === preset.id, fromCustomer: !ex._customerCreated && ex._fromCustomer === true } : undefined;
+    // 先方の担当者 (法人・施設): 前に選んだ人 → メモの電話番号の人 → メモのお名前の人
+    const key = (t?: string) => (t ?? "").normalize("NFKC").replace(/[\s　]+|様$/g, "");
+    const byName = preset ? activePersons(preset).filter((p) => key(p.name) && key(f.customerName) && (key(p.name) === key(f.customerName) || key(p.name).startsWith(key(f.customerName)))) : [];
+    const hit = preset ? (activePersons(preset).find((p) => p.id === meta.reg.personId) ?? personOfPhone(preset, [f.phone, f.otherPhone]) ?? (byName.length === 1 ? byName[0] : undefined)) : undefined;
+    const person = preset?.type === "corporate" ? { choices: activePersons(preset).map((p) => ({ id: p.id, label: personOption(p) })), defaultId: hit?.id ?? "", newDefaults: { name: f.customerName && !companyHit(f.customerName, preset) ? f.customerName : "", phone: [f.phone, f.otherPhone].find((p) => /^0[789]0/.test(phoneDigits(p))) ?? "", email: f.email ?? "" } } : undefined;
     // 案件: 住所・電話で一致したお客様の案件 + お名前で一致したお客様の案件 (選んだときに出す)
     const list: CaseCandidate[] = [...m.cases];
     // 案件に問い合わせを追加できるのは、その案件を変更できる人 (canEditCaseStore = 全社員がすべての店舗の案件。お客様の決定 2026-12-01)
@@ -169,6 +176,7 @@ export default async function ReceptionDetailPage({ params, searchParams }: { pa
         chosen={chosen}
         caseOptions={caseOptions}
         caseChoice={choice}
+        person={person}
         suggestedCaseId={suggestedCaseId}
         handoffDefault={meta.reg.handoff ?? true}
       />

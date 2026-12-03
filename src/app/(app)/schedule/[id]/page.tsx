@@ -23,6 +23,8 @@ import { placeOfEvent } from "@/lib/maps/resolve";
 import { canViewRecordMap } from "@/lib/maps/access";
 import { eventLabeler } from "@/lib/schedule-label";
 import { eventWeekHref } from "@/lib/msg-link";
+import { casePersonOf } from "@/lib/case-person";
+import { otherPhonesOf, personName, phoneDigits } from "@/lib/customer-contacts";
 
 export const metadata: Metadata = { title: "予定の詳細" };
 
@@ -39,6 +41,8 @@ export default async function EventDetailPage({ params, searchParams }: { params
   // お客様は案件 (受注 → 見積 → 問い合わせ) から引く。問い合わせを既存の顧客にひも付けたあとは、その顧客 (お客様のご要望 2026-11-24「■3」)
   const labeler = eventLabeler(db);
   const customer = labeler.customerOf(e);
+  // 案件の先方の担当者 (法人・施設。お客様のご要望 2026-12-03)
+  const person = casePersonOf(db, e.orderId ?? e.quoteId ?? e.inquiryId).person;
   const label = labeler.label(e);
   const ref = createCaseResolver(db).ofEvent(e);
   const order = e.orderId ? db.orders.find((o) => o.id === e.orderId) : undefined;
@@ -179,11 +183,16 @@ export default async function EventDetailPage({ params, searchParams }: { params
                       ) : (
                         <span className="font-medium">{customer.name} 様</span>
                       )}
-                      {[customer.phone, ...(customer.contacts ?? []).map((x) => x.phone)].filter((p): p is string => Boolean(p?.trim())).slice(0, 2).map((p) => (
+                      {[customer.phone, ...otherPhonesOf(customer).map((x) => x.phone)].filter((p): p is string => Boolean(p?.trim())).slice(0, 2).map((p) => (
                         <a key={p} href={`tel:${p.replace(/[^0-9+]/g, "")}`} className="text-xs text-accent tnum hover:underline">
                           {p}
                         </a>
                       ))}
+                      {person && (
+                        <span className="text-xs text-ink-2">
+                          担当者 {personName(person)} {person.phone && <a href={`tel:${phoneDigits(person.phone)}`} className="text-accent tnum hover:underline">{person.phone}</a>}
+                        </span>
+                      )}
                       {customer.address && <span className="text-xs text-ink-2">{customer.address}</span>}
                     </span>
                   ) : (

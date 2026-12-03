@@ -8,6 +8,8 @@ import { parseLedgerItems } from "@/lib/assistant/facts";
 import { TAX_MODE_LABEL, taxModeOf } from "@/lib/quote-calc";
 import { buildCaseMap, summarizeCase } from "@/lib/case-group";
 import { caseIndex, type Stage } from "@/lib/case-status";
+import { casePersonOf } from "@/lib/case-person";
+import { personName } from "@/lib/customer-contacts";
 
 /**
  * 顧客の画面の「案件の一覧」のデータ (お客様のご要望 2026-11-25「① 顧客情報画面の表示優先順位」):
@@ -173,6 +175,8 @@ export interface CaseGroupRow {
   counts: { inquiries: number; quotes: number; orders: number };
   /** 現場 (施工場所)。会社の顧客の画面で、案件ごとの現場を一覧の行に出す */
   site?: string;
+  /** 先方の担当者 (法人・施設。お客様のご要望 2026-12-03) */
+  person?: string;
   /** 入金の状況 (新システムの受注のある案件。src/lib/payment-status.ts。お客様のご要望 2026-11-29「■1」) */
   payment?: { label: string; tone: "neutral" | "info" | "accent" | "warn" | "good" | "critical" };
   /** 案件の記録 (受注・見積 (受注にならなかった見積も履歴として)・見積のない問い合わせ)。新しい順 */
@@ -217,6 +221,7 @@ export function customerCaseGroups(db: Database, t: { inquiries: Inquiry[]; quot
       amountLabel: s.amountLabel,
       counts: s.counts,
       site: records.find((r) => r.site)?.site,
+      person: casePersonLabel(db, records[0]?.key),
       payment: groupPayment(db, m.orders),
       records,
     });
@@ -237,4 +242,9 @@ function groupPayment(db: Database, orders: Order[]): CaseGroupRow["payment"] {
     if (!best || rank[r.tone] < rank[best.tone]) best = r;
   }
   return best;
+}
+
+function casePersonLabel(db: Database, recordId: string | undefined): string | undefined {
+  const { person } = casePersonOf(db, recordId);
+  return person ? personName(person) : undefined;
 }

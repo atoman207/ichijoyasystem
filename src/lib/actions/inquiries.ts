@@ -36,6 +36,8 @@ import { kanaForSave } from "@/lib/kana";
 import { ADD_KIND, guessAddKind, parseAddKind } from "@/lib/case-additions";
 import { caseChangeRule } from "@/lib/case-delete";
 import { hasLegalForm } from "@/lib/company-name";
+import { personFromForm } from "@/lib/case-person";
+import { contactLine, personName } from "@/lib/customer-contacts";
 
 /** 媒体 (当社を知ったきっかけ) は必須。選択肢に「不明」がある */
 const MEDIA_REQUIRED = "媒体 (当社を知ったきっかけ) を選んでください。お客様に聞けなかったときは「不明」を選びます。";
@@ -195,6 +197,11 @@ export async function createInquiry(formData: FormData) {
       // 追加の内容 (連絡・注意事項 / 施工内容の変更 / 日程の変更 / 別の日の追加工事。src/lib/case-additions.ts。お客様のご要望 2026-11-28「■5」)
       ...(add ? { caseId: add.caseId, addKind: parseAddKind(str(formData, "addKind")) ?? guessAddKind(`${summary}\n${str(formData, "detail")}`) } : {}),
     };
+    // 先方の担当者 (法人・施設。お客様のご要望 2026-12-03)
+    const person = personFromForm(customer, (n) => str(formData, n), () => newId("cc"));
+    if (person.error) fail(back, person.error);
+    if (person.personId) inq.customerPersonId = person.personId;
+    if (person.added && customer) addAudit(db, { userId: user.id, action: "update", entity: "customer", entityId: customer.id, entityLabel: `${customer.code} ${customer.name}`, summary: `先方の担当者を登録: ${personName(person.added)} (問い合わせ ${inq.number} から)`, storeId: customer.storeId, changes: [{ field: "persons", before: null, after: contactLine(person.added) }] });
     if (promotionId) {
       const promo = (db.promotions ?? []).find((p) => p.id === promotionId);
       if (!promo || (promo.storeId !== "hq" && !canAccessStore(user, promo.storeId))) fail(back, "きっかけの販促が見つかりません。");

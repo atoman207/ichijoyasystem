@@ -1,6 +1,6 @@
 import type { Customer, Database, Order } from "@/lib/db/types";
 import { brandsOf, brandTag, BRAND_TAG, companyKey, hasLegalForm, isCompany } from "@/lib/company-name";
-import { carryCustomerInfo, customerSnapshot, moveCustomerRecords } from "@/lib/customer-delete";
+import { carryCustomerInfo, customerSnapshot, moveCustomerRecords, remapPersons } from "@/lib/customer-delete";
 import { applyReconcile, isLedgerOnly, isSlipOrder, planReconcile, type ReconcilePair } from "@/lib/sales-reconcile";
 import { applySlipRelink, LEDGER_CUSTOMER, planSlipRelink, slipNosOf, type RelinkPlan } from "@/lib/sales-relink";
 
@@ -286,7 +286,8 @@ export function applyCorporateMerge(db: Database, spec: CorporateMergeSpec, opts
   for (const [id, to] of map) {
     const from = customers.get(id)!;
     const importNote = /^売上台帳から取込[^\n]*$/.test((from.notes ?? "").trim());
-    carryCustomerInfo({ ...from, notes: importNote ? "" : from.notes, tags: [...from.tags.filter((t) => t !== "法人・業者" || to.type === "corporate"), ...(from.code ? [`旧コード:${from.code}`] : [])] }, to, opts.newId);
+    const carried = carryCustomerInfo({ ...from, notes: importNote ? "" : from.notes, tags: [...from.tags.filter((t) => t !== "法人・業者" || to.type === "corporate"), ...(from.code ? [`旧コード:${from.code}`] : [])] }, to, opts.newId);
+    remapPersons(db, to.id, carried.persons);
     if (!to.kana && from.kana && companyKey(from.name) === companyKey(to.name)) to.kana = from.kana;
     to.area ||= from.area;
     to.updatedAt = opts.now;

@@ -165,6 +165,7 @@ function CaseGroupItem({ g, showSite }: { g: CaseGroupRow; showSite?: boolean })
           <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink">
             {g.title || "(件名なし)"}
             {showSite && g.site ? <span className="ml-2 text-xs font-normal text-ink-2" data-testid="customer-case-site">現場: {g.site}</span> : null}
+            {showSite && g.person ? <span className="ml-2 text-xs font-normal text-ink-2">担当者: {g.person}</span> : null}
           </span>
           <Badge tone={g.open ? STAGE_TONE[g.stage] : "neutral"}>{g.stageLabel}</Badge>
           {g.payment && g.payment.tone !== "good" && (

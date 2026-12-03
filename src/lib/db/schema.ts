@@ -172,6 +172,8 @@ export const TABLES: TableDef[] = [
       ["siteInfo", "jsonb"],
       // 2026-12-02: 問い合わせのみ (履歴として残し、未対応に含めない。誰・いつ・メモ・前の状態。src/lib/inquiry-flow.ts の isInquiryOnly)
       ["inquiryOnly", "jsonb"],
+      // 2026-12-03: 先方の担当者 (法人・施設の担当者の ID)
+      ["customerPersonId", "text"],
     ],
     orderBy: ["received_at"],
     indexes: [["store_id"], ["status"], ["customer_id"]],
@@ -243,6 +245,8 @@ export const TABLES: TableDef[] = [
       ["receiptName", "text"],
       // 2026-11-23: 畳の仕様 (部屋ごと。畳表・畳縁・畳床・寸法。src/lib/tatami-spec.ts)。受注に引き継ぐ
       ["tatamiRooms", "jsonb"],
+      // 2026-12-03: 先方の担当者 (法人・施設の担当者の ID)
+      ["customerPersonId", "text"],
       // 2026-11-26: 案件 (ほかの案件に追加した見積。src/lib/case-group.ts)
       ["caseId", "text"],
     ],
@@ -304,6 +308,8 @@ export const TABLES: TableDef[] = [
       ["handovers", "jsonb"],
       // 2026-11-23: 畳の仕様 (部屋ごと。畳表・畳縁・畳床・寸法。src/lib/tatami-spec.ts)
       ["tatamiRooms", "jsonb"],
+      // 2026-12-03: 先方の担当者 (法人・施設の担当者の ID)
+      ["customerPersonId", "text"],
       // 2026-11-25: 作業の担当 (現地見積・引取・納品・施工の実績。施工完了で確かめる。src/lib/work-staff.ts)
       ["workStaff", "jsonb"],
       // 2026-11-27: ポスティングの実績 (誰が何枚・配れてない。売上登録の前に登録。src/lib/sales-ready.ts)

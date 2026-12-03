@@ -8,6 +8,7 @@ import { contactLabel, contactOfPhone, customerHasPhone } from "@/lib/customer-c
 import { mapMediaText, readMediaRules } from "@/lib/media";
 import { areaStoreOf } from "@/lib/store-area";
 import { kanaForSave } from "@/lib/kana";
+import { personOfPhone } from "@/lib/customer-contacts";
 
 /**
  * 既存の AI システム (AI テキスト相談・AI 音声相談・AI 電話受付) からの受付情報の取込
@@ -397,6 +398,9 @@ export function recordAiIntake(db: Database, input: IntakeInput, settings = aiIn
   inquiry.nextAction = `${input.urgency === "high" ? "至急: " : ""}${input.source === "ai_chat" ? "お客様へ返信・連絡" : "折返しの電話"}`;
   inquiry.nextActionDue = dateKey;
   if (assignee) inquiry.assignedUserId = assignee.id;
+  // 法人・施設のお客様: かけてきた番号が登録済みの担当者なら、この案件の先方の担当者にする (お客様のご要望 2026-12-03)
+  const person = customer ? personOfPhone(customer, [inquiry.contactPhone, inquiry.intake?.phone, inquiry.intake?.callbackPhone]) : undefined;
+  if (person) inquiry.customerPersonId = person.id;
   db.inquiries.push(inquiry);
   addAudit(db, { userId: SYSTEM_USER, action: "create", entity: "inquiry", entityId: inquiry.id, entityLabel: inquiry.number, summary: `${label}から受付を登録 (${summary}${customer ? ` / 既存のお客様 ${customer.code}` : ""})`, storeId });
   // 会話の記録 (やりとり履歴)。お客様が分かっていればお客様の履歴にも出る (あとでひも付けたときも移る)

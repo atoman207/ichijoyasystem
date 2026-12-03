@@ -44,6 +44,7 @@ import { applyCorporateMerge, corporateMergeCsv, planCorporateMerge, type Corpor
 import { applyCutover, cutoverCsv, planCutover, type CutoverInput } from "@/lib/sales-cutover";
 import { applyFaxMobile, planFaxMobile, type FaxMobileHint } from "@/lib/fax-mobile";
 import { applyCashLink, planCashLink, type CashLinkInput } from "@/lib/cash-link";
+import { applyPersonMigrate, personMigrateCsv, type PersonMigrateSpec } from "@/lib/person-migrate";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -111,6 +112,9 @@ export const maxDuration = 60;
  *     本文 (JSON) = { hints?: { 顧客コード: { relation?, name?, note? } } } で受け取る。既定は確認だけ、apply=1 で書き込み、お客様ごとに変更履歴
  *   task = cash-link: 手で記帳した現金の入金の行を、入金の記録につなぐ (「■1」。src/lib/cash-link.ts)。invoice = 請求書の番号・cash = 現金出納帳の行の番号。
  *     番号・日付・金額・残高は変えない。既定は確認だけ、apply=1 で書き込み、変更履歴
+ *   task = customer-persons: 過去の顧客情報・案件履歴の担当者名・携帯電話番号・メールアドレスを、法人の顧客の「先方の担当者」に移す
+ *     (お客様のご要望 2026-12-03。src/lib/person-migrate.ts)。本文 (JSON) = { persons: [{ code, name, phone, email, title, cases, evidence }], representatives, skipNotes }
+ *     (名前はコードに書かない)。既定は確認だけ、csv=1 で一覧、apply=1 で書き込み (顧客・案件ごとに変更履歴)。何度実行しても同じ
  *   task = avatars: 社員の顔写真を登録する (お客様のご要望 2026-11-26「顔写真は弊社ホームページのスタッフ紹介から」)。写真と社員はコードに書かず、
  *     本文 (JSON) = { photos: [{ userId, name (確かめ用。社員の名前と同じ), image (JPEG・PNG・WebP の base64。512 KB まで), note? }] } で受け取る。
  *     今の写真と同じ中身なら何もしない。前の写真は以前の写真に残し、ファイルは消さない (src/lib/avatar-photos.ts)。既定は確認だけ、apply=1 で書き込み、社員ごとに変更履歴
@@ -149,6 +153,7 @@ export async function POST(req: Request) {
   if (task === "sales-cutover") return salesCutoverFix(url, req);
   if (task === "fax-mobile") return faxMobileFix(url, req);
   if (task === "cash-link") return cashLinkFix(url);
+  if (task === "customer-persons") return customerPersonsFix(url, req);
   if (task !== "quote-line-units") return NextResponse.json({ error: "unknown task" }, { status: 400 });
   const from = url.searchParams.get("from") ?? "";
   const to = url.searchParams.get("to") ?? from;
@@ -1134,4 +1139,20 @@ async function cashLinkFix(url: URL) {
   if (url.searchParams.get("apply") !== "1" || !plan.ok) return NextResponse.json({ ...plan, applied: false });
   const done = await mutate((db) => applyCashLink(db, input, { now: nowIso(), audit: (e) => addAudit(db, { userId: SYSTEM_USER, ...e }) }));
   return NextResponse.json({ ...done, applied: done.ok, at: nowIso() });
+}
+
+/** 法人の顧客の先方の担当者への移行 (お客様のご要望 2026-12-03) */
+async function customerPersonsFix(url: URL, req: Request) {
+  const spec = (await req.json().catch(() => null)) as PersonMigrateSpec | null;
+  if (!spec || typeof spec !== "object") return NextResponse.json({ error: "本文 (JSON) を送ってください" }, { status: 400 });
+  const db0 = await syncDb();
+  // 確認は写しに対して (変える表だけ写す)
+  const copy = { ...db0, customers: structuredClone(db0.customers), inquiries: structuredClone(db0.inquiries), quotes: structuredClone(db0.quotes), orders: db0.orders.map((o) => ({ ...o })) } as Database;
+  const plan = applyPersonMigrate(copy, spec, { now: nowIso(), newId });
+  if (url.searchParams.get("csv") === "1") return new NextResponse(personMigrateCsv(plan), { headers: { "Content-Type": "text/csv; charset=utf-8" } });
+  const { rows, ...summary } = plan;
+  if (url.searchParams.get("apply") !== "1" || plan.problems.length) return NextResponse.json({ ok: !plan.problems.length, applied: false, total: rows.length, ...summary });
+  const done = await mutate((db) => applyPersonMigrate(db, spec, { now: nowIso(), newId, audit: (e) => addAudit(db, { userId: SYSTEM_USER, ...e }) }));
+  const { rows: doneRows, ...result } = done;
+  return NextResponse.json({ ok: true, applied: true, total: doneRows.length, ...result, at: nowIso() });
 }

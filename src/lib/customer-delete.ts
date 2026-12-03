@@ -1,5 +1,7 @@
 import type { Approval, Customer, Database } from "@/lib/db/types";
 import { TABLES } from "@/lib/db/schema";
+import { personsOf } from "@/lib/customer-contacts";
+import { addCustomerPerson } from "@/lib/case-person";
 
 /**
  * 顧客の削除 (二重登録・誤って登録したお客様。お客様のご要望 2026-11-27)
@@ -208,8 +210,14 @@ export function moveCustomerRecords(db: Database, map: Map<string, Customer>, at
 }
 
 /** 統合するお客様の電話番号 (統合先にない番号だけ)・タグ・メモを統合先に足す。お名前・住所・メールなどの重要情報は変えない */
-export function carryCustomerInfo(from: Customer, to: Customer, newId: (prefix: string) => string): { phones: string[]; tags: string[]; notes: boolean } {
+export function carryCustomerInfo(from: Customer, to: Customer, newId: (prefix: string) => string): { phones: string[]; tags: string[]; notes: boolean; persons: Map<string, string> } {
   const phones: string[] = [];
+  // 先方の担当者はそのまま移す (同じ人がいれば、その人にまとめる。案件の担当者の ID は remapPersons で書き換える)
+  const persons = new Map<string, string>();
+  for (const p of personsOf(from)) {
+    const r = addCustomerPerson(to, { ...p });
+    if (r.person.id !== p.id) persons.set(p.id, r.person.id);
+  }
   const tags: string[] = [];
   let notes = false;
   const has = (p: string) => {
@@ -223,7 +231,7 @@ export function carryCustomerInfo(from: Customer, to: Customer, newId: (prefix: 
     phones.push(p!.trim());
   };
   add(from.phone, "統合した顧客の電話");
-  for (const c of from.contacts ?? []) add(c.phone, c.relation || "統合した顧客の電話");
+  for (const c of from.contacts ?? []) if (!c.person) add(c.phone, c.relation || "統合した顧客の電話");
   for (const t of from.tags ?? []) if (t && t !== "予定表から登録" && !to.tags.includes(t)) tags.push(t);
   if (tags.length) to.tags = [...to.tags, ...tags];
   const memo = (from.notes ?? "").trim();
@@ -231,7 +239,15 @@ export function carryCustomerInfo(from: Customer, to: Customer, newId: (prefix: 
     to.notes = `${(to.notes ?? "").trim()}${to.notes?.trim() ? "\n" : ""}[${from.code} ${from.name} 様から統合] ${memo}`.slice(0, 4000);
     notes = true;
   }
-  return { phones, tags, notes };
+  return { phones, tags, notes, persons };
+}
+
+/** 案件の先方の担当者の ID を書き換える (統合で同じ人にまとめたとき) */
+export function remapPersons(db: Pick<Database, "inquiries" | "quotes" | "orders">, customerId: string, map: Map<string, string>) {
+  if (!map.size) return;
+  for (const list of [db.inquiries, db.quotes, db.orders] as { customerId?: string; customerPersonId?: string }[][]) {
+    for (const r of list) if (r.customerId === customerId && r.customerPersonId && map.has(r.customerPersonId)) r.customerPersonId = map.get(r.customerPersonId);
+  }
 }
 
 /**
@@ -262,7 +278,9 @@ export function applyCustomerDelete(db: Database, from: Customer, to: Customer |
   }
   let carried: { phones: string[]; tags: string[]; notes: boolean } = { phones: [], tags: [], notes: false };
   if (to) {
-    carried = carryCustomerInfo(from, to, opts.newId);
+    const { persons, ...rest } = carryCustomerInfo(from, to, opts.newId);
+    carried = rest;
+    remapPersons(db, to.id, persons);
     to.updatedAt = opts.at;
   }
   db.customers = db.customers.filter((c) => c.id !== id);

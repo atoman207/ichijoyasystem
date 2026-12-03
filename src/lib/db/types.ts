@@ -125,6 +125,17 @@ export interface CustomerContact {
   name?: string;
   phone: string;
   note?: string;
+  /**
+   * 法人・施設の先方の担当者 (お客様のご要望 2026-12-03: 1 社に複数の担当者。src/lib/customer-contacts.ts の personsOf)。
+   * 電話番号での照合・検索はほかの連絡先と同じ。携帯電話番号 = phone (空も可。メールだけの担当者)
+   */
+  person?: boolean;
+  kana?: string;
+  /** 部署・役職 (例: 工事部 主任) */
+  title?: string;
+  email?: string;
+  /** 退職・異動などで使わない (案件の選択に出さない。過去の案件の表示には残る) */
+  inactive?: boolean;
 }
 
 export interface Customer {
@@ -244,6 +255,8 @@ export interface InquiryDeleted {
 }
 
 export interface Inquiry {
+  /** 先方の担当者 (法人・施設の担当者の ID = お客様の contacts。お客様のご要望 2026-12-03。空なら案件のほかの記録の担当者。src/lib/case-person.ts) */
+  customerPersonId?: string;
   id: string;
   number: string;
   customerId?: string;
@@ -490,6 +503,8 @@ export interface SiteInfo {
 }
 
 export interface Quote {
+  /** 先方の担当者 (法人・施設の担当者の ID = お客様の contacts。お客様のご要望 2026-12-03。空なら案件のほかの記録の担当者。src/lib/case-person.ts) */
+  customerPersonId?: string;
   /** 案件の削除 (誤って登録した案件。記録は残し、一覧・集計・案件の画面に出さない。受注は取消にする。src/lib/case-delete.ts) */
   deleted?: CaseRecordDeleted;
   id: string;
@@ -590,6 +605,8 @@ export interface OrderAmounts {
 }
 
 export interface Order {
+  /** 先方の担当者 (法人・施設の担当者の ID = お客様の contacts。お客様のご要望 2026-12-03。空なら案件のほかの記録の担当者。src/lib/case-person.ts) */
+  customerPersonId?: string;
   /** 案件の削除 (誤って登録した案件。記録は残し、一覧・集計・案件の画面に出さない。受注は取消にする。src/lib/case-delete.ts) */
   deleted?: CaseRecordDeleted;
   id: string;

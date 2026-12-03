@@ -133,7 +133,8 @@ create table if not exists inquiries (
   case_id text,
   add_kind text,
   site_info jsonb,
-  inquiry_only jsonb
+  inquiry_only jsonb,
+  customer_person_id text
 );
 comment on table inquiries is '問い合わせ';
 
@@ -194,6 +195,7 @@ create table if not exists quotes (
   site_address text,
   receipt_name text,
   tatami_rooms jsonb,
+  customer_person_id text,
   case_id text
 );
 comment on table quotes is '見積';
@@ -243,6 +245,7 @@ create table if not exists orders (
   receipt_name text,
   handovers jsonb,
   tatami_rooms jsonb,
+  customer_person_id text,
   work_staff jsonb,
   posting jsonb
 );
@@ -1955,6 +1958,7 @@ alter table inquiries add column if not exists case_id text;
 alter table inquiries add column if not exists add_kind text;
 alter table inquiries add column if not exists site_info jsonb;
 alter table inquiries add column if not exists inquiry_only jsonb;
+alter table inquiries add column if not exists customer_person_id text;
 alter table products add column if not exists category text not null;
 alter table products add column if not exists name text not null;
 alter table products add column if not exists grade text;
@@ -2003,6 +2007,7 @@ alter table quotes add column if not exists estimator_id text;
 alter table quotes add column if not exists site_address text;
 alter table quotes add column if not exists receipt_name text;
 alter table quotes add column if not exists tatami_rooms jsonb;
+alter table quotes add column if not exists customer_person_id text;
 alter table quotes add column if not exists case_id text;
 alter table orders add column if not exists number text not null unique;
 alter table orders add column if not exists quote_id text references quotes(id) on delete set null;
@@ -2046,6 +2051,7 @@ alter table orders add column if not exists closed_by text;
 alter table orders add column if not exists receipt_name text;
 alter table orders add column if not exists handovers jsonb;
 alter table orders add column if not exists tatami_rooms jsonb;
+alter table orders add column if not exists customer_person_id text;
 alter table orders add column if not exists work_staff jsonb;
 alter table orders add column if not exists posting jsonb;
 alter table invoices add column if not exists number text not null unique;

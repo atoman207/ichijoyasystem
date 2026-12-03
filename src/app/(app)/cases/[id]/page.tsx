@@ -40,6 +40,8 @@ import { inquiryContentEdit } from "@/lib/case-content";
 import { CasePlaces } from "@/components/maps/CasePlaces";
 import { casePlacesView } from "@/lib/maps/place-view";
 import { CaseBrandCard } from "@/components/features/CaseBrandCard";
+import { CasePersonCard } from "@/components/features/CasePersonCard";
+import { otherPhonesOf } from "@/lib/customer-contacts";
 
 /**
  * 案件の画面 (お客様のご要望 2026-11-26「■4 顧客と案件の定義・管理イメージ」「■6 一つの案件に対する複数見積」)
@@ -179,6 +181,8 @@ export default async function CasePage({ params, searchParams }: { params: Promi
       {places && <CasePlaces view={places} returnTo={returnTo} className="mb-4 rounded-2xl border border-line/70 bg-panel p-3 shadow-card" />}
 
       {/* 会社の事業名 (請求書に明記。事業名を登録した会社の案件だけ。お客様のご要望 2026-12-03「■1」) */}
+      {/* 先方の担当者 (法人・施設。案件のすべての記録をそろえる。お客様のご要望 2026-12-03) */}
+      {anchor && <div className="mb-4 empty:hidden"><CasePersonCard db={db} recordId={anchor.rec.id} canEdit={canEdit} returnTo={`${returnTo}#case-person`} whole /></div>}
       {anchor && <div className="mb-4 empty:hidden"><CaseBrandCard db={db} recordId={anchor.rec.id} canEdit={canEdit} returnTo={returnTo} /></div>}
 
       {/* この案件でできること (それぞれの画面を開き直して、お客様・案件を探し直さなくてよい) */}
@@ -403,11 +407,11 @@ export default async function CasePage({ params, searchParams }: { params: Promi
                     <span>{customer.postalCode ? `〒${customer.postalCode} ` : ""}{customer.address}</span>
                   </div>
                 )}
-                {[customer.phone, ...(customer.contacts ?? []).map((x) => x.phone)].filter(Boolean).map((ph, i) => (
+                {[customer.phone, ...otherPhonesOf(customer).map((x) => x.phone)].filter(Boolean).map((ph, i) => (
                   <a key={`${ph}-${i}`} href={`tel:${ph}`} className="flex items-center gap-1.5 text-accent hover:underline">
                     <Phone className="h-3.5 w-3.5" aria-hidden />
                     <span className="tnum">{ph}</span>
-                    {i > 0 && <span className="text-[11px] text-ink-3">{customer.contacts?.[i - 1]?.relation}</span>}
+                    {i > 0 && <span className="text-[11px] text-ink-3">{otherPhonesOf(customer)[i - 1]?.relation}</span>}
                   </a>
                 ))}
               </div>

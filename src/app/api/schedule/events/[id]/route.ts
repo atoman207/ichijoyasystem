@@ -15,7 +15,7 @@ import { caseChainOf } from "@/lib/case-store";
 import { caseIdOf } from "@/lib/case-group";
 import { caseStoreChangeInfo } from "@/lib/case-store-view";
 import type { Order } from "@/lib/db/types";
-import type { Database, ScheduleEvent, User } from "@/lib/db/types";
+import type { Customer, Database, ScheduleEvent, User } from "@/lib/db/types";
 import { registeredSiteOf } from "@/lib/maps/case-site";
 import { eventPlacesView } from "@/lib/maps/place-view";
 import { quickStaff } from "@/lib/quick-staff";
@@ -43,6 +43,9 @@ import { toDateKey } from "@/lib/format";
 import { VISIT_KINDS } from "@/lib/visit-adopt";
 import { casePanel } from "@/lib/case-panel";
 import { caseChangeRule } from "@/lib/case-delete";
+import { casePersonOf } from "@/lib/case-person";
+import { otherPhonesOf, personName } from "@/lib/customer-contacts";
+import { buildCaseMap } from "@/lib/case-group";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -106,12 +109,13 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
       ? {
           name: customer.name,
           href: canSeeCustomer ? `/customers/${customer.id}` : undefined,
-          phones: canSeeCustomer ? [customer.phone, ...(customer.contacts ?? []).map((x) => x.phone)].filter((p): p is string => Boolean(p?.trim())).slice(0, 3) : [],
+          phones: canSeeCustomer ? [customer.phone, ...otherPhonesOf(customer).map((x) => x.phone)].filter((p): p is string => Boolean(p?.trim())).slice(0, 3) : [],
           address: canSeeCustomer ? customer.address || (customer.area ? `地区 ${customer.area}` : "") : "",
           corporate: customer.type === "corporate",
           placeholder: isPlaceholderCustomer(customer),
         }
       : undefined,
+    person: quickPerson(db, customer, ref?.id, canSeeCustomer),
     contactName: inq && customer && inq.contactName !== customer.name ? inq.contactName : !customer && inq ? inq.contactName : undefined,
     contactPhone: !customer && inq ? inq.contactPhone || inq.intake?.phone : undefined,
     inquiryHref: inq && !customer ? `/inquiries/${inq.id}#link-customer` : isPlaceholderCustomer(customer) && inq ? `/inquiries/${inq.id}#link-customer` : undefined,
@@ -136,6 +140,15 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     site: casePanel(db, user, e),
   };
   return NextResponse.json(data, { headers: NO_STORE });
+}
+
+/** 案件の先方の担当者 (法人・施設。お客様のご要望 2026-12-03)。案件のない予定・個人のお客様は出さない */
+function quickPerson(db: Database, customer: Customer | undefined, recordId: string | undefined, canSee: boolean): EventQuickData["person"] {
+  if (!customer || customer.type !== "corporate" || !canSee || !recordId) return undefined;
+  const { person } = casePersonOf(db, recordId);
+  const caseId = buildCaseMap(db).caseOf(recordId) ?? recordId;
+  const href = `/cases/${caseId}#case-person`;
+  return person ? { name: personName(person), phone: person.phone || undefined, email: person.email, note: person.note, href } : { name: "", href, none: true };
 }
 
 /** 施工店舗の変更 (案件の予定だけ。案件のない予定は「詳しく変更」で店舗を変える。判定は見積・受注の画面と共通: case-store-view.ts) */

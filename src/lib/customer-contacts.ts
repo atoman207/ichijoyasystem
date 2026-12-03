@@ -1,7 +1,7 @@
 import type { Customer, CustomerContact } from "@/lib/db/types";
 
 /**
- * 顧客の電話番号 (主の電話 + 本人以外の連絡先)
+ * 顧客の電話番号 (主の電話 + 本人以外の連絡先) と、法人・施設の先方の担当者
  * ------------------------------------------------------------
  * 1 人のお客様に、本人・夫・姉・祖母・勤務先などの電話番号を続柄つきで複数登録できる (Customer.contacts)。
  * 電話番号での照合 (AI 電話受付・Web フォーム・LINE・重複の確認・顧客の検索・書類取込) は、すべてここの関数を使う
@@ -60,18 +60,119 @@ export function contactOfPhone(c: Pick<Customer, "phone" | "contacts">, digits: 
 }
 
 export function contactLabel(x: CustomerContact): string {
+  if (x.person) return `担当者 (${[x.name ?? PERSON_NO_NAME, x.title].filter(Boolean).join(" ")})${x.inactive ? " [使わない]" : ""}`;
   return [x.relation, x.name ? `(${x.name})` : ""].filter(Boolean).join(" ");
 }
 
 /** 表示・検索・変更履歴用の 1 行 (例: 「夫 (山田 太郎) 090-1234-5678 平日は夕方以降」) */
 export function contactLine(x: CustomerContact): string {
-  return [contactLabel(x), x.phone, x.note].filter(Boolean).join(" ");
+  return [contactLabel(x), x.phone, x.email, x.note].filter(Boolean).join(" ");
 }
 
 /** 検索・AI に渡す文字 (主の電話 + 連絡先 + 備考の電話番号) */
 export function customerPhonesText(c: PhoneSource): string {
   const notes = notesPhones(c.notes).filter((p) => ![c.phone, ...(c.contacts ?? []).map((x) => x.phone)].some((x) => phoneDigits(x) === phoneDigits(p)));
   return [c.phone, ...(c.contacts ?? []).map(contactLine), ...notes.map((p) => `備考 ${p}`)].filter(Boolean).join(" / ");
+}
+
+/* ---------------- 法人・施設の先方の担当者 (お客様のご要望 2026-12-03) ---------------- */
+
+/** 名前の分からない担当者 (コンパスから移行した携帯電話など) の表示 */
+export const PERSON_NO_NAME = "お名前未登録";
+export const PERSON_RELATION = "担当者";
+export const MAX_PERSONS = 50;
+
+/** 先方の担当者 (使わない人を含む。使う人が先) */
+export function personsOf(c: Pick<Customer, "contacts"> | undefined): CustomerContact[] {
+  const list = (c?.contacts ?? []).filter((x) => x.person);
+  return [...list.filter((x) => !x.inactive), ...list.filter((x) => x.inactive)];
+}
+/** 案件で選べる担当者 */
+export const activePersons = (c: Pick<Customer, "contacts"> | undefined): CustomerContact[] => personsOf(c).filter((x) => !x.inactive);
+/** 担当者でない連絡先 (ほかの電話番号) */
+export const otherPhonesOf = (c: Pick<Customer, "contacts"> | undefined): CustomerContact[] => (c?.contacts ?? []).filter((x) => !x.person);
+
+/** 担当者の名前 (例: 「前田 様 (工事部)」)。名前がなければ「お名前未登録」 */
+export function personName(x: Pick<CustomerContact, "name" | "title">): string {
+  return `${x.name ? `${x.name.replace(/様$/, "")} 様` : PERSON_NO_NAME}${x.title ? ` (${x.title})` : ""}`;
+}
+/** 選ぶ欄の 1 行 (名前・部署役職・携帯・メール) */
+export function personOption(x: CustomerContact): string {
+  return [x.name ? `${x.name}${x.title ? ` (${x.title})` : ""}` : `${PERSON_NO_NAME}${x.title ? ` (${x.title})` : ""}`, x.phone || x.email].filter(Boolean).join(" · ");
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export interface PersonInput {
+  id?: string;
+  name?: unknown;
+  kana?: unknown;
+  title?: unknown;
+  phone?: unknown;
+  email?: unknown;
+  note?: unknown;
+  inactive?: unknown;
+}
+
+/** 入力から担当者を作る。名前・携帯・メールのどれもなければ undefined。形の違う電話・メールは理由を返す */
+export function personFrom(o: PersonInput, newId: () => string): { person?: CustomerContact; error?: string } {
+  const text = (v: unknown, max: number) => String(v ?? "").normalize("NFKC").trim().slice(0, max);
+  const name = text(o.name, 60).replace(/[\s　]*(様|さま|さん)$/, "");
+  const phone = text(o.phone, 40);
+  const email = text(o.email, 120).replace(/\s+/g, "");
+  if (!name && !phone && !email) return {};
+  if (phone && phoneDigits(phone).length < 9) return { error: `担当者${name ? ` ${name} 様` : ""}の携帯電話番号は、市外局番から (9 桁以上) 入力してください。` };
+  if (email && !EMAIL_RE.test(email)) return { error: `担当者${name ? ` ${name} 様` : ""}のメールアドレスの形が正しくありません。` };
+  const id = text(o.id, 40);
+  return {
+    person: {
+      id: /^c[ct]_[a-z0-9_]+$/i.test(id) ? id : newId(),
+      relation: PERSON_RELATION,
+      name: name || undefined,
+      phone,
+      note: text(o.note, 120) || undefined,
+      person: true,
+      kana: text(o.kana, 60) || undefined,
+      title: text(o.title, 60) || undefined,
+      email: email || undefined,
+      ...(o.inactive === true || o.inactive === "1" ? { inactive: true } : {}),
+    },
+  };
+}
+
+/** 画面の入力 (hidden の JSON) を担当者の一覧にする */
+export function parsePersons(raw: string, newId: () => string): { persons: CustomerContact[]; error?: string } {
+  let rows: unknown;
+  try {
+    rows = JSON.parse(raw || "[]");
+  } catch {
+    return { persons: [], error: "担当者の入力を読み取れませんでした。画面を開き直してください。" };
+  }
+  if (!Array.isArray(rows)) return { persons: [] };
+  const persons: CustomerContact[] = [];
+  for (const r of rows.slice(0, MAX_PERSONS)) {
+    if (!r || typeof r !== "object") continue;
+    const p = personFrom(r as PersonInput, newId);
+    if (p.error) return { persons, error: p.error };
+    if (p.person) persons.push(p.person);
+  }
+  return { persons };
+}
+
+/** 同じ人とみてよい担当者 (電話 → メール → 名前) */
+export function samePerson(list: CustomerContact[], x: Pick<CustomerContact, "name" | "phone" | "email">): CustomerContact | undefined {
+  const d = phoneDigits(x.phone);
+  const key = (n?: string) => (n ?? "").normalize("NFKC").replace(/[\s　]+/g, "");
+  return (
+    (d.length >= 9 ? list.find((p) => phoneDigits(p.phone) === d) : undefined) ??
+    (x.email ? list.find((p) => (p.email ?? "").toLowerCase() === x.email!.toLowerCase()) : undefined) ??
+    (key(x.name) ? list.find((p) => key(p.name) === key(x.name) && (!d || !phoneDigits(p.phone))) : undefined)
+  );
+}
+
+/** 電話番号の担当者 (着信・メモの番号から) */
+export function personOfPhone(c: Pick<Customer, "contacts"> | undefined, phones: (string | undefined)[]): CustomerContact | undefined {
+  const ds = new Set(phones.map(phoneDigits).filter((d) => d.length >= 9));
+  return ds.size ? activePersons(c).find((p) => ds.has(phoneDigits(p.phone))) : undefined;
 }
 
 /**

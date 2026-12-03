@@ -59,6 +59,8 @@ import { isPlaceText, placeTextOrEmpty } from "@/lib/maps/address";
 import { guessAddKind, parseAddKind } from "@/lib/case-additions";
 import { sampleAllowed } from "@/lib/ai/sample";
 import { hasLegalForm } from "@/lib/company-name";
+import { personFromForm } from "@/lib/case-person";
+import { contactLine, personName } from "@/lib/customer-contacts";
 
 /**
  * 受付 (すべての問い合わせの共通の入口。src/lib/reception.ts)
@@ -226,6 +228,10 @@ function regFromForm(formData: FormData, prev: ReceptionReg): ReceptionReg {
   if (formData.has("assigneePicked")) {
     if (str(formData, "assigneePicked") === "1" && assignee) next.assigneeId = assignee;
     else delete next.assigneeId;
+  }
+  if (formData.has("customerPersonId")) {
+    const v = str(formData, "customerPersonId");
+    next.personId = v && v !== "new" ? v : undefined;
   }
   if (formData.has("handoffSent")) next.handoff = formData.get("handoff") === "on";
   if (formData.has("caseId")) next.caseId = str(formData, "caseId") || "new";
@@ -677,6 +683,11 @@ export async function registerReception(formData: FormData) {
       };
       const cleanIntake = Object.fromEntries(Object.entries(intake).filter(([, v]) => v !== undefined && v !== "")) as InquiryIntake;
       if (Object.keys(cleanIntake).length) inq.intake = cleanIntake;
+      // 先方の担当者 (法人・施設。選んだ担当者・新しく登録した担当者。お客様のご要望 2026-12-03)
+      const person = personFromForm(customer, (n) => str(formData, n), () => newId("cc"));
+      if (person.error) fail(back, person.error);
+      if (person.personId) inq.customerPersonId = person.personId;
+      if (person.added) addAudit(d, { userId: user.id, action: "update", entity: "customer", entityId: customer.id, entityLabel: `${customer.code} ${customer.name}`, summary: `先方の担当者を登録: ${personName(person.added)} (問合せ登録 ${inq.number} から)`, storeId: customer.storeId, changes: [{ field: "persons", before: null, after: contactLine(person.added) }] });
       d.inquiries.push(inq);
       addAudit(d, { userId: user.id, action: "create", entity: "inquiry", entityId: inqId, entityLabel: inq.number, summary: `受付から問い合わせを登録 (${contactName} / ${summary} / ${CHANNEL_LABEL[channel]} / 媒体: ${MEDIA_LABEL[media]}${add ? ` / 既存の案件 ${add.number} に追加` : ""})`, storeId });
       // この受付で登録したお客様 (ほかの記録がまだない) は、問い合わせの担当店舗のお客様にそろえる。

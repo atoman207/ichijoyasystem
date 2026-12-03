@@ -197,7 +197,7 @@ export const VIEWS: ViewDef[] = [
         from invoices group by customer_id
       )
       select c.id customer_id, c.code, c.name, c.kana, c.type customer_type, ${L("customer_type", "c", "type")} customer_type_label, c.phone,
-             (select group_concat(coalesce(json_extract(j.value, '$.relation'), '') || ' ' || coalesce(json_extract(j.value, '$.name') || ' ', '') || coalesce(json_extract(j.value, '$.phone'), ''), ' / ') from json_each(c.contacts) j) other_phones,
+             (select group_concat(coalesce(json_extract(j.value, '$.relation'), '') || ' ' || coalesce(json_extract(j.value, '$.name') || ' ', '') || coalesce(json_extract(j.value, '$.phone'), '') || coalesce(' ' || json_extract(j.value, '$.email'), ''), ' / ') from json_each(c.contacts) j) other_phones,
              c.email, c.postal_code, c.address, c.area, c.store_id, s.name store_name, au.name assigned_staff,
              c.first_contact_channel, ${L("channel", "c", "first_contact_channel")} first_contact_channel_label, coalesce(c.trade_stopped, 0) trade_stopped, c.trade_stop_note, c.notes,
              substr(c.created_at, 1, 10) registered_on,

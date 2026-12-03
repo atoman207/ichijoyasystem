@@ -6,6 +6,7 @@ import { canLinkToCustomer, isPlaceholderCustomer } from "@/lib/customer-link";
 import { addressMatch } from "@/lib/customer-match";
 import { INQUIRY_STATUS } from "@/lib/constants";
 import { brandsOf, companyKey, companyMatcher, isCompany } from "@/lib/company-name";
+import { personsOf } from "@/lib/customer-contacts";
 
 /**
  * 問い合わせと既存の顧客をひも付けるときの検索 (お客様のご要望 2026-11-24「■5」「■6」: 少ない操作で検索・選択してひも付ける)
@@ -60,6 +61,7 @@ export function searchCustomers(db: Pick<Database, "customers" | "stores" | "inq
     else if (addrQuery && c.address && (addressMatch(q, c.address) === "partial" || addressMatch(q, c.address) === "building")) score = 70;
     else if (corpKey.length >= 2 && isCompany(c) && (companyKey(c.name).includes(corpKey) || brandsOf(c).some((b) => b.words.some((w) => companyKey(w).includes(corpKey) || corpKey.includes(companyKey(w)))))) score = 75;
     else if (corpKey.length >= 4 && corpHit(c)) score = 65;
+    else if (term.length >= 2 && personsOf(c).some((p) => compact(p.name).includes(term) || compact(p.kana).includes(term) || compact(p.email).includes(term))) score = 58;
     else if (compact(c.address).includes(term) || compact(c.area).includes(term)) score = 50;
     if (!score) continue;
     // 仮の顧客 (電話・住所なし) は後ろに

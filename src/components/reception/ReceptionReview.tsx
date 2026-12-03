@@ -11,6 +11,7 @@ import { AutoStoreSelect } from "@/components/features/AutoStoreSelect";
 import { CaseChoice } from "@/components/inquiries/CaseChoice";
 import { MemoPhoto } from "./MemoPhoto";
 import { PendingButton } from "@/components/ui/PendingButton";
+import { PersonSelect, type PersonNewDefaults } from "@/components/features/PersonPicker";
 import {
   APPOINTMENT_KINDS,
   type ReceptionAppointment,
@@ -123,6 +124,7 @@ export function ReceptionReview({
   caseOptions,
   caseChoice: initialChoice = "new",
   suggestedCaseId,
+  person,
   handoffDefault = true,
 }: {
   action: (formData: FormData) => Promise<void>;
@@ -156,6 +158,8 @@ export function ReceptionReview({
   /** 受付メモの写真 (狭い画面では欄の上に出し、見比べながら直す。お客様のご要望 2026-11-25「⑧」) */
   photo?: { src: string; fullSrc: string };
   /** 紐付けたお客様・この画面で登録した新規顧客 (選んだあとは選び直さない。お客様のご要望 2026-11-25「問い合わせ登録時の顧客登録・紐付け」) */
+  /** 紐付けた法人・施設のお客様の担当者 (お客様のご要望 2026-12-03) */
+  person?: { choices: { id: string; label: string }[]; defaultId: string; newDefaults: PersonNewDefaults };
   chosen?: ChosenCustomer;
   /** 紐付けたお客様の案件 (進行中・最近の完了。src/lib/case-choice.ts) */
   caseOptions?: { open: CaseOption[]; past: CaseOption[]; pastTotal: number };
@@ -306,6 +310,12 @@ export function ReceptionReview({
             </label>
           )}
         </div>
+        {chosen && act === "inquiry" && person && (
+          <div data-testid="reception-person">
+            <div className="label">先方の担当者 (法人・施設)</div>
+            <PersonSelect persons={person.choices} defaultValue={person.defaultId} newDefaults={person.newDefaults} />
+          </div>
+        )}
         {chosen && act === "inquiry" && (
           <>
             <p className="text-[11px] text-ink-3">下の内容 (お名前・住所・用件・日程) を確かめてから押してください。問い合わせは {chosen.name} 様の履歴として残ります (見積・受注に進まなくても残ります)。</p>

@@ -624,6 +624,8 @@ export interface ReceptionReg {
   handoff?: boolean;
   /** "new" = 新規案件 / 案件の ID = この案件に問い合わせを追加 */
   caseId?: string;
+  /** 先方の担当者 (法人・施設のお客様の担当者の ID。お客様のご要望 2026-12-03) */
+  personId?: string;
 }
 
 /** _reg の値を読む (知らない値は捨てる) */
@@ -638,6 +640,7 @@ export function receptionRegOf(raw: unknown): ReceptionReg {
     ...(s(r.assigneeId) ? { assigneeId: s(r.assigneeId) } : {}),
     ...(typeof r.handoff === "boolean" ? { handoff: r.handoff } : {}),
     ...(s(r.caseId) ? { caseId: s(r.caseId) } : {}),
+    ...(s(r.personId) ? { personId: s(r.personId) } : {}),
   };
 }
 

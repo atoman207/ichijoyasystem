@@ -531,6 +531,27 @@ function CustomerBlock({ data }: { data: EventQuickData }) {
           <span className="text-xs text-warn-ink">顧客未登録</span>
         </div>
       ) : null}
+      {/* 案件の先方の担当者 (法人・施設。押すとそのまま電話・メール。お客様のご要望 2026-12-03) */}
+      {data.person && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-line bg-panel px-2 py-1.5 text-xs" data-testid="event-quick-person">
+          <span className="text-[10px] text-ink-3">先方の担当者</span>
+          {data.person.none ? <span className="text-ink-3">未選択</span> : <span className="font-semibold text-ink">{data.person.name}</span>}
+          {data.person.phone && (
+            <a href={`tel:${data.person.phone.replace(/[^0-9+]/g, "")}`} className="inline-flex items-center gap-1 font-semibold text-accent tnum hover:underline" title="押すと電話をかけます">
+              <Phone className="h-3 w-3" aria-hidden />
+              {data.person.phone}
+            </a>
+          )}
+          {data.person.email && (
+            <a href={`mailto:${data.person.email}`} className="min-w-0 break-all text-accent hover:underline">
+              {data.person.email}
+            </a>
+          )}
+          <Link href={data.person.href} className="ml-auto text-accent hover:underline">
+            {data.person.none ? "担当者を選ぶ" : "変更"}
+          </Link>
+        </div>
+      )}
       {/* 住所 (左) と電話 (右。押すとそのまま電話をかける)。お客様のご要望 2026-11-25「⑩」 */}
       {(() => {
         const phones = c?.phones.length ? c.phones : data.contactPhone ? [data.contactPhone] : [];

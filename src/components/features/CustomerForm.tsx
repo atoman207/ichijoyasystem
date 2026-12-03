@@ -6,6 +6,8 @@ import { checkCustomerDuplicates } from "@/lib/actions/customers";
 import { DuplicateWatcher } from "./DuplicateWatcher";
 import { ContactsEditor } from "./ContactsEditor";
 import { PostalAddressFields } from "./PostalAddressFields";
+import { PersonsEditor } from "@/components/customers/PersonsEditor";
+import { otherPhonesOf, personsOf } from "@/lib/customer-contacts";
 
 export function CustomerForm({
   action,
@@ -63,8 +65,12 @@ export function CustomerForm({
         </Field>
         {/* 電話番号の複数登録 (お客様のご要望 2026-11-24「②」): 本人の携帯・自宅 (固定)・ご家族・勤務先など。どの番号からでも検索・紐付け・着信の照合ができる */}
         <Field label="ほかの電話番号 (携帯・自宅の固定電話・ご家族・勤務先など)" hint="何件でも登録できます。登録したどの番号からでも、顧客の検索・問い合わせの紐付け・着信の照合ができます" className="@xl:col-span-2">
-          <ContactsEditor initial={customer?.contacts} />
+          <ContactsEditor initial={otherPhonesOf(customer)} />
         </Field>
+        {/* 法人・施設の先方の担当者 (氏名・携帯・メールなど。何人でも。お客様のご要望 2026-12-03) */}
+        <div className="empty:hidden @xl:col-span-2">
+          <PersonsEditor initial={personsOf(customer)} corporate={customer?.type === "corporate"} />
+        </div>
         <Field label="メールアドレス">
           <Input name="email" type="email" defaultValue={customer?.email} />
         </Field>

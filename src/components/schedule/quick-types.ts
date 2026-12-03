@@ -44,6 +44,8 @@ export interface EventQuickData {
   case?: { label: string; title: string; href: string; canOpen: boolean };
   /** ひも付いているお客様 (問い合わせを既存の顧客にひも付けたあとは、その顧客) */
   customer?: { name: string; href?: string; phones: string[]; address: string; corporate: boolean; placeholder: boolean };
+  /** 案件の先方の担当者 (法人・施設。お客様のご要望 2026-12-03)。none = 法人の案件でまだ選んでいない */
+  person?: { name: string; phone?: string; email?: string; note?: string; href: string; none?: boolean };
   /** 受付のときのお名前 (お客様の登録と違うとき・未登録のとき) */
   contactName?: string;
   contactPhone?: string;
