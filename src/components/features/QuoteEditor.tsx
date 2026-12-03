@@ -269,10 +269,14 @@ export function QuoteEditor({
                 required
                 value=""
                 onChange={() => {}}
-                onInvalid={(e) => e.currentTarget.setCustomValidity("明細を 1 行以上追加してください")}
+                onInvalid={(e) => {
+                  e.currentTarget.setCustomValidity("明細を 1 行以上追加してください");
+                  // 上の固定のヘッダーに隠れないように、明細の欄を画面の中ほどに出す
+                  e.currentTarget.parentElement?.scrollIntoView({ block: "center" });
+                }}
                 tabIndex={-1}
                 aria-label="明細がありません"
-                className="pointer-events-none absolute bottom-2 left-1/2 h-px w-px opacity-0"
+                className="pointer-events-none absolute bottom-2 left-1/2 h-px w-px scroll-mt-60 opacity-0"
               />
             </div>
           )}
@@ -375,10 +379,14 @@ export function QuoteEditor({
       </div>
       <div className="mt-3 flex flex-wrap items-start justify-between gap-4">
         <div className="space-y-1">
-          <button type="button" onClick={add} className="inline-flex items-center gap-1 rounded-lg border border-line px-3 py-1.5 text-xs text-ink-2 hover:bg-subtle pointer-coarse:min-h-11">
-            <Plus className="h-3.5 w-3.5" /> 行を追加 (最後に)
-          </button>
-          <p className="max-w-xs text-[11px] leading-relaxed text-ink-3">行と行の間に入れるときは、各行の「上に挿入」「下に挿入」(表では「⋯」) を押します。「↑」「↓」で順番を変えられます (見積書はこの順番で印字します)。</p>
+          {rows.length > 0 && (
+            <>
+              <button type="button" onClick={add} className="inline-flex items-center gap-1 rounded-lg border border-line px-3 py-1.5 text-xs text-ink-2 hover:bg-subtle pointer-coarse:min-h-11">
+                <Plus className="h-3.5 w-3.5" /> 行を追加 (最後に)
+              </button>
+              <p className="max-w-xs text-[11px] leading-relaxed text-ink-3">行と行の間に入れるときは、各行の「上に挿入」「下に挿入」(表では「⋯」) を押します。「↑」「↓」で順番を変えられます (見積書はこの順番で印字します)。</p>
+            </>
+          )}
         </div>
         <div className="w-full max-w-xs space-y-1.5 text-sm">
           <div className="flex items-center justify-between"><span className="text-ink-2">小計{taxMode === "exempt" ? "" : taxIncluded ? " (税込)" : " (税抜)"}</span><span className="tnum">{yen(subtotal)}</span></div>

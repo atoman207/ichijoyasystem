@@ -12,7 +12,7 @@ export function CustomerBrandsCard({ customer, returnTo }: { customer: Customer;
   if (customer.type !== "corporate") return null;
   const brands = brandsOf(customer);
   return (
-    <Card id="brands" data-testid="customer-brands">
+    <Card id="brands">
       <CardHeader icon={<Building2 className="h-4 w-4" />} title="請求書に明記する事業名" description="同じ会社の中の事業・ブランドは別の顧客にせず、ここに登録します。その事業の案件は、見積書・請求書・納品書の「現場」に事業名を印字します" />
       {brands.length > 0 && (
         <ul className="mb-3 space-y-1.5">

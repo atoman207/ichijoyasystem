@@ -14,7 +14,7 @@ export function CaseBrandCard({ db, recordId, canEdit, returnTo }: { db: Databas
   if (!info.brands.length) return null;
   const value = info.source === "chosen" ? (info.brand ?? NO_BRAND) : "auto";
   return (
-    <Card id="case-brand" className={info.brand ? "border-accent/40" : undefined} data-testid="case-brand">
+    <Card id="case-brand" className={info.brand ? "border-accent/40" : undefined}>
       <CardHeader
         icon={<Building2 className="h-4 w-4" />}
         title="請求書に明記する事業名"
