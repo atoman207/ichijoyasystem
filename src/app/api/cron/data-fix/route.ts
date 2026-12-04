@@ -103,7 +103,8 @@ export const maxDuration = 60;
  *     (お客様のご要望 2026-12-02「■2」: 現金出納帳への記帳をもって入金確定・売掛金の消込)。入金の記録を取り消し (変更履歴に内容と理由。現金出納帳の行はないので
  *     打ち消しの行は作らない)、請求書・案件の状態を戻す。領収書はそのまま = 現金出納帳の「現金の入金予定」に出る。既定は確認だけ、apply=1 で書き込み
  *   task = corporate-merge: 法人の顧客の重複の統合と登録項目の修正 (お客様のご要望 2026-12-03「■1」。src/lib/corporate-merge.ts)。会社・お客様の名前はコードに書かず、
- *     本文 (JSON) = { slips: [{ no, code, site }], merges: [{ from, to, reason, site?, pairs? }], fields, brands, skip } (顧客コード・受注番号・伝票№) で受け取る。
+ *     本文 (JSON) = { slips: [{ no, code, site }], merges: [{ from, to, reason, site?, pairs? }], pairs: [{ ledger, slips, reason, total? }], fields, brands, skip,
+ *     duplicates: [{ remove, keep, reason }] (お客様が確かめた二重登録の取り消し), stores: [{ number, store, reason }] (売上の店舗の訂正) } (顧客コード・受注番号・伝票№) で受け取る。
  *     既定は確認だけ (件数・実行できない理由)、csv=1 で全件の一覧、apply=1 で書き込み (1 回の mutate。受注・顧客ごとに変更履歴)。何度実行しても同じ
  *   task = sales-cutover: コンパスの最終の売上明細 (2026-11-30 まで) の取込 (お客様のご連絡 2026-12-03。src/lib/sales-cutover.ts)。新システムに登録済みの売上は
  *     伝票の番号だけを残し、コンパスだけの売上を登録し、以前の CSV で項目がずれていた伝票の金額・施工場所・建物名・電話を直す。本文 (JSON) = { slips, previous (以前の CSV の
@@ -1073,6 +1074,9 @@ async function corporateMergeFix(url: URL, req: Request) {
     types: plan.types.length,
     fields: plan.fields.length,
     brands: plan.brands.length,
+    totals: plan.confirmed.filter((p) => p.total !== undefined).length,
+    duplicates: plan.duplicates.length,
+    stores: plan.stores.length,
     left: plan.left,
     problems: plan.problems,
     customers: db0.customers.length,

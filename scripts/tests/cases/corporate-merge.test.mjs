@@ -309,6 +309,68 @@ section("4b. 人が確かめた同じ売上の組 (個人・得意先どうし�
   eq([r2.duplicateOrders, r2.movedOrders, r2.mergedCustomers], [0, 0, 0], "もう一度実行しても何も変わらない");
 }
 
+section("4c. お客様が確かめた売上の訂正 (お客様のご連絡 2026-12-04: 正しい金額・二重登録の取り消し・売上の店舗)");
+{
+  const S2 = db().stores.filter((s) => s.kind === "store")[1].id;
+  await store.mutate((x) => {
+    x.customers.push(cust("c_s90041", "T-90041", "上野 試験"), cust("c_s90042", "T-90042", "中山 試験"), cust("c_s90043", "T-90043", "宮田 試験"));
+    x.orders.push(
+      { ...ledger("o_q1", "O-2030-0301", "c_s90041", "2030-11-06", 87000, "花園"), amounts: { fusuma: 85800, misc: 3300, discount: -2100 } },
+      { ...slip("80301", "c_s90041", "2030-11-06", 82000, "熊本市西区花園7-42", "u_cm"), amounts: { fusuma: 85800, misc: 3300, discount: -7100 } },
+      ledger("o_q2", "O-2030-0302", "c_s90042", "2030-11-05", 132000, "鶴羽田"),
+      ledger("o_q3", "O-2030-0303", "c_s90042", "2030-11-06", 132000, "鶴羽田"),
+      slip("80304", "c_s90043", "2030-11-13", 13950, "熊本市南区架空3-7"),
+      slip("80305", "c_s90043", "2030-11-13", 13950, "熊本市南区架空3-7"),
+      { ...ledger("o_q6", "O-2030-0306", "c_s90043", "2030-10-01", 5000, "架空"), source: undefined },
+    );
+    x.schedule.push(
+      { id: "ev_q2a", title: "(鶴羽田) 中山 引き取り", kind: "pickup", date: "2030-11-02", storeId: S, orderId: "o_q2", customerId: "c_s90042", assigneeIds: [], createdBy: "u_cm", createdAt: now, updatedAt: now, source: "import" },
+      { id: "ev_q4a", title: "(架空) 宮田 納品", kind: "delivery", date: "2030-11-13", storeId: S, orderId: "o_s80304", customerId: "c_s90043", assigneeIds: [], createdBy: "u_cm", createdAt: now, updatedAt: now, source: "import" },
+    );
+  });
+  const spec3 = {
+    pairs: [{ ledger: ["O-2030-0301"], slips: ["S-80301"], reason: "同じ売上 (お客様の確認)", total: 82000 }],
+    duplicates: [
+      { remove: "O-2030-0302", keep: "O-2030-0303", reason: "二重登録 (お客様の確認)" },
+      { remove: "S-80305", keep: "S-80304", reason: "コンパスで削除した伝票 (お客様の確認)" },
+    ],
+    stores: [{ number: "S-80304", store: S2, reason: "売上は 2 店舗目 (お客様の確認)" }],
+  };
+  const apply = (sp) => store.mutate((x) => CM.applyCorporateMerge(x, sp, { now, userId: "u_cm", newId: (p) => `${p}_t${Math.random().toString(36).slice(2, 8)}`, audit: (e) => store.addAudit(x, { userId: "u_cm", ...e }) }));
+  const p = CM.planCorporateMerge(db(), spec3);
+  eq([p.problems, p.confirmed.map((x) => x.total), p.duplicates.length, p.stores.length, p.pairs.length], [[], [82000], 2, 1, 0], "確かめた組・二重登録・店舗の訂正だけ");
+  const csv = CM.corporateMergeCsv(db(), p);
+  ok(/二重登録の取り消し/.test(csv) && /売上の店舗/.test(csv) && /正しい金額 82000/.test(csv), "一覧の CSV に出る");
+  const bad = CM.planCorporateMerge(db(), {
+    pairs: [{ ledger: ["O-2030-0301"], slips: ["S-80301"], reason: "x", total: 83000 }],
+    duplicates: [{ remove: "O-2030-0302", keep: "O-2030-0301", reason: "x" }, { remove: "O-2030-0306", keep: "O-2030-0303", reason: "x" }],
+    stores: [{ number: "S-80304", store: "nowhere", reason: "x" }, { number: "O-2030-0306", store: S2, reason: "x" }],
+  });
+  eq(bad.problems.length, 5, `台帳・伝票と違う金額・金額やお客様の違う二重登録・新システムの受注・ない店舗は断る (${bad.problems.join(" / ")})`);
+  ok(CM.planCorporateMerge(db(), { pairs: [{ ledger: ["O-2030-0301"], slips: ["S-80301"], reason: "x" }] }).problems.some((x) => /金額が合いません/.test(x)), "正しい金額がなければ、金額の違う組はまとめない (今までどおり)");
+  const sum = () => db().orders.filter((x) => x.status !== "cancelled").reduce((a, x) => a + x.total, 0);
+  const sum0 = sum();
+  const n0 = db().orders.length;
+  const r = await apply(spec3);
+  const o = (id) => db().orders.find((x) => x.id === id);
+  eq([r.totals, r.cancelled, r.stores, r.duplicateOrders], [1, 2, 1, 1], "金額 1・取り消し 2・店舗 1・まとめた伝票 1");
+  eq([o("o_q1").total, o("o_q1").amounts.discount, Boolean(o("o_s80301"))], [82000, -7100, false], "残す台帳の受注を確かめた金額に (品目ごとの金額も伝票のもの)");
+  eq(sum0 - sum(), 87000 - 82000 + 132000 + 82000 + 13950, "売上の合計は、二重の分と金額の差だけ減る");
+  eq(db().orders.length, n0 - 1, "取り消した受注は消さずに残す (まとめた伝票の受注だけ消える)");
+  ok(o("o_q2").deleted && o("o_q2").status === "cancelled" && o("o_q2").deleted.prevStatus === "paid" && o("o_s80305").status === "cancelled", "二重登録は削除済み (取消)");
+  eq(db().schedule.find((e) => e.id === "ev_q2a").orderId, "o_q3", "取り消した受注の予定は残す受注へ");
+  ok(o("o_q3").progressNotes.some((x) => x.kind === "change" && /O-2030-0302/.test(x.body)), "残す受注の経過メモに残す");
+  eq([o("o_s80304").storeId, db().schedule.find((e) => e.id === "ev_q4a").storeId], [S2, S2], "売上の店舗を訂正 (予定も)");
+  const logs = db().auditLogs.filter((l) => ["o_q1", "o_q2", "o_s80304"].includes(l.entityId));
+  ok(logs.some((l) => l.entityId === "o_q1" && l.changes?.some((c) => c.field === "total" && c.before === 87000 && c.after === 82000)), "金額の訂正の変更履歴 (前後)");
+  ok(logs.some((l) => l.entityId === "o_q2" && l.action === "delete" && l.changes?.some((c) => c.field === "mergeInto" && c.after === "o_q3")), "取り消しの変更履歴 (残す受注)");
+  ok(logs.some((l) => l.entityId === "o_s80304" && l.changes?.some((c) => c.field === "storeId" && c.after === S2)), "店舗の訂正の変更履歴");
+  const again = CM.planCorporateMerge(db(), spec3);
+  eq([again.problems, again.confirmed.length, again.duplicates.length, again.stores.length], [[], 0, 0, 0], "もう一度確かめると何も残らない");
+  const r2 = await apply(spec3);
+  eq([r2.totals, r2.cancelled, r2.stores, r2.duplicateOrders], [0, 0, 0, 0], "もう一度実行しても何も変わらない");
+}
+
 section("5. 事業名を請求書などに明記する");
 {
   const B = await imp("lib/customer-brands.ts");

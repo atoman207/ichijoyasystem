@@ -71,6 +71,11 @@ export interface ReconcilePair {
   reason: string;
   /** 人が確かめた組: お客様は伝票の得意先にする (台帳の受注のお客様が別の得意先でも) */
   toSlipCustomer?: boolean;
+  /**
+   * お客様が確かめた正しい金額 (台帳と伝票の金額が違う組。お客様のご連絡 2026-12-04「上釜様: 82,000円が正しい」)。
+   * 残す台帳の受注 (1 件) の金額をこの額にし、伝票の金額と同じなら品目ごとの金額 (amounts) も伝票のものにする
+   */
+  total?: number;
 }
 
 export interface ReconcileReport {
@@ -227,6 +232,11 @@ export function applyReconcile(db: Database, pairs: ReconcilePair[], opts: { now
     }
     // 現場の名前を残す (台帳は顧客の名前の欄に現場の名前を書いていたため、得意先の顧客にすると現場が分からなくなる)
     main.siteAddress = siteOfPair(main, ss, addressOf.get(ss[0].customerId));
+    // お客様が確かめた正しい金額
+    if (p.total !== undefined && ls.length === 1) {
+      if (ss.length === 1 && ss[0].total === p.total && ss[0].amounts) main.amounts = structuredClone(ss[0].amounts);
+      main.total = p.total;
+    }
     // お客様: 台帳の顧客なら、伝票の得意先の顧客 (得意先コード・電話・住所のある方) にする
     const slipCustomer = ss[0].customerId;
     for (const l of ls) {
@@ -301,19 +311,27 @@ export function applyReconcile(db: Database, pairs: ReconcilePair[], opts: { now
 }
 
 /** 全部の表の記録で、id の参照 (項目の値・配列の要素) を付け替える。変更履歴は当時の記録なので変えない */
-function repoint(db: Database, map: Map<string, string>, self: string) {
-  if (!map.size) return;
+/** 消す記録 (map のキー) を参照している記録を、まとめ先に付け替える。付け替えた項目の数を返す */
+export function repoint(db: Database, map: Map<string, string>, self: string): number {
+  let n = 0;
+  if (!map.size) return n;
   for (const [name, value] of Object.entries(db as unknown as Record<string, unknown>)) {
     if (name === self || name === "auditLogs" || !Array.isArray(value)) continue;
     for (const item of value as Record<string, unknown>[]) {
       if (!item || typeof item !== "object") continue;
       for (const [k, v] of Object.entries(item)) {
         if (k === "id") continue;
-        if (typeof v === "string" && map.has(v)) item[k] = map.get(v);
-        else if (Array.isArray(v) && v.some((x) => typeof x === "string" && map.has(x))) item[k] = [...new Set(v.map((x) => (typeof x === "string" && map.has(x) ? map.get(x) : x)))];
+        if (typeof v === "string" && map.has(v)) {
+          item[k] = map.get(v);
+          n++;
+        } else if (Array.isArray(v) && v.some((x) => typeof x === "string" && map.has(x))) {
+          item[k] = [...new Set(v.map((x) => (typeof x === "string" && map.has(x) ? map.get(x) : x)))];
+          n++;
+        }
       }
     }
   }
+  return n;
 }
 
 /** 月ごとの照合の表 (検証の報告用): 台帳の受注・伝票の受注の合計と、まとめたあとの売上 */
