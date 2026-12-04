@@ -74,6 +74,7 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
           <>
             <LinkButton href="/suppliers" variant="ghost">仕入先・協力業者</LinkButton>
             <LinkButton href="/payables" variant="secondary">支払の管理</LinkButton>
+            <LinkButton href="/payables/inbox" variant="secondary">請求書の受信箱</LinkButton>
             <LinkButton href="/capture?kind=supplier_invoice" variant="secondary">請求書を撮影・取込</LinkButton>
             <LinkButton href="/purchases/new">+ 仕入請求書を登録</LinkButton>
           </>

@@ -13,6 +13,8 @@ import { liveTransferOf } from "@/lib/payables/transfer";
 import { BOOK_AS_LABEL, PURCHASE_ACCOUNTS, PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
 import { canEditSuppliers, canPay, canRegisterPurchase, canSeeAllStores, canViewPurchase } from "@/lib/auth/permissions";
 import { relinkDocumentAttachments } from "@/lib/attachments";
+import { onBillRegistered } from "@/lib/bills/register";
+import { isBillInboxDoc } from "@/lib/bills/inbox";
 import { dueDateFor, supplierTerms } from "@/lib/suppliers";
 import { postCash } from "@/lib/cashbook";
 import { fieldLabel } from "@/lib/field-labels";
@@ -175,6 +177,7 @@ export async function createPurchase(formData: FormData) {
   const id = newId("ap_inv");
   let approvalId = "";
   let auto = false;
+  let fromInbox = false;
   await mutate((db) => {
     const f = readFields(db, user, formData, back);
     const now = nowIso();
@@ -223,6 +226,11 @@ export async function createPurchase(formData: FormData) {
       doc.linkedType = "purchase";
       doc.linkedId = id;
       relinkDocumentAttachments(db, doc.id, { type: "purchase", id, storeId: p.storeId });
+      // 請求書の受信箱から: 証憑を仕入請求書にもひも付け、差出人 → 仕入先を覚える (src/lib/bills/register.ts)
+      if (isBillInboxDoc(doc)) {
+        onBillRegistered(db, doc, p, user.id, now);
+        fromInbox = true;
+      }
     }
     if (f.orderId) {
       const o = db.orders.find((x) => x.id === f.orderId);
@@ -235,7 +243,7 @@ export async function createPurchase(formData: FormData) {
   });
   await notifyNewApprovals(approvalId ? [approvalId] : [], user.id);
   revalidatePath("/purchases");
-  redirect(withMsg(`/purchases/${id}`, intent === "submit" ? `仕入請求書を登録し、${requestedText(auto)}` : "仕入請求書を登録しました。内容を確認して支払依頼を申請してください。"));
+  redirect(withMsg(`/purchases/${id}`, intent === "submit" ? `仕入請求書を登録し、${requestedText(auto)}` : "仕入請求書を登録しました。内容を確認して支払依頼を申請してください。", fromInbox ? { href: "/payables/inbox", label: "請求書の受信箱に戻る" } : undefined));
 }
 
 /** 受領・照会中 (差戻し) の仕入請求書を修正する (修正してそのまま支払依頼もできる) */
