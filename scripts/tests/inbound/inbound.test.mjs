@@ -352,12 +352,14 @@ section("メールの受信 (mail.ts。偽物の IMAP サーバー)");
   eq(M.inboundMailConfig()?.source, "INBOUND_MAIL_*", "接続先は INBOUND_MAIL_* (なければ SMTP_*)");
   // 協力業者様の見積書の取り込み (inbound_settings.quoteMail) は既定でオン: 通知がオフでも読むが、メールは記録しない
   ok(F.quoteMailOn(F.inboundSettings(db())), "見積書のメールの取り込みは既定でオン");
+  // 経理のメール (PayPay の決済のお知らせ・仕入先の請求書。inbound_settings.financeMail) も既定でオン
+  ok(F.financeMailOn(F.inboundSettings(db())), "経理のメールの取り込みは既定でオン");
   await store.mutate((d) => {
     const row = d.settings.find((s) => s.id === F.INBOUND_SETTINGS_ID);
-    row.value = { ...row.value, quoteMail: false };
+    row.value = { ...row.value, quoteMail: false, financeMail: false };
   });
   let r = await M.pollInboundMail({ force: true });
-  eq(r.skipped, "disabled", "通知も見積書の取り込みもオフなら読まない");
+  eq(r.skipped, "disabled", "通知・見積書・経理のメールの取り込みがすべてオフなら読まない");
   await store.mutate((d) => {
     const row = d.settings.find((s) => s.id === F.INBOUND_SETTINGS_ID);
     row.value = { ...row.value, quoteMail: true };
