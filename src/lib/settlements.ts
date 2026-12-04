@@ -26,9 +26,24 @@ export interface SettlementBatch {
   fee: number;
   paymentIds: string[];
   storeIds: StoreId[];
+  /**
+   * この振込に入っている、このシステムを使い始める前 (CASHLESS_START より前) のカード・PayPay の売上 (入金の記録のない決済の明細の取引)。
+   * 以前のシステム (コンパス) で売上・売掛金に計上してあるので、この分は 未収入金 ではなく 売掛金 を減らす。gross には入れない (gross = 入金の記録の分)、
+   * fee は振込 1 回分の全体 (= gross + legacy.gross − deposit)
+   */
+  legacy?: SettlementLegacy;
   note?: string;
   by: string;
   at: string;
+}
+
+export interface SettlementLegacy {
+  gross: number;
+  count: number;
+  /** 店舗 (決済の明細の店舗の対応。決まっていなければ空) × 種類ごとの額 */
+  parts: { storeId?: StoreId; kind: "card" | "paypay"; amount: number; count: number }[];
+  /** 決済の明細の取引 (cashless_txns の ID) */
+  txnIds: string[];
 }
 
 export function settlementsOf(settings: Database["settings"] | undefined): SettlementBatch[] {
@@ -37,7 +52,13 @@ export function settlementsOf(settings: Database["settings"] | undefined): Settl
   return (v.list as SettlementBatch[]).filter((b) => b && typeof b.id === "string" && typeof b.date === "string" && Array.isArray(b.paymentIds));
 }
 
-export const batchDeposit = (b: Pick<SettlementBatch, "gross" | "deposit">): number => b.deposit ?? b.gross;
+/** 以前の売上の分 (なければ 0) */
+export const batchLegacyGross = (b: Pick<SettlementBatch, "legacy">): number => b.legacy?.gross ?? 0;
+/** 振込 1 回の対象額の全体 (入金の記録の分 + 以前の売上の分) */
+export const batchGrossAll = (b: Pick<SettlementBatch, "gross" | "legacy">): number => b.gross + batchLegacyGross(b);
+export const batchDeposit = (b: Pick<SettlementBatch, "gross" | "deposit" | "legacy">): number => b.deposit ?? batchGrossAll(b);
+/** 件数 (入金の記録 + 以前の売上の取引) */
+export const batchCount = (b: Pick<SettlementBatch, "paymentIds" | "legacy">): number => b.paymentIds.length + (b.legacy?.count ?? 0);
 
 export interface UncollectedItem {
   payment: Payment;

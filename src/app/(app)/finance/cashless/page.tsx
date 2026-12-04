@@ -41,6 +41,7 @@ export default async function CashlessPage({ searchParams }: { searchParams: Pro
   const openPayouts = payouts.filter((p) => !payoutSettled(db, p));
   const linked = views.filter((v) => v.state === "linked");
   const candidates = views.filter((v) => v.state === "candidate" || v.state === "none");
+  const legacy = views.filter((v) => v.state === "legacy");
   const base = "/finance/cashless";
   const ctx: CashlessCtx = { db, user, sp, set, match, views, unmatchedPayments, base, inScope, hq };
 
@@ -53,7 +54,7 @@ export default async function CashlessPage({ searchParams }: { searchParams: Pro
         actions={<LinkButton href="/finance?tab=settlement" variant="secondary">入金待ちの一覧</LinkButton>}
       />
       <div className="mb-6 grid grid-cols-2 gap-3 @3xl:grid-cols-4">
-        <Stat label="入金の記録とひも付いた決済" value={`${linked.length} 件`} sub={yen(linked.reduce((a, v) => a + v.effective, 0))} tone="good" href={`${base}?tab=match&state=linked`} />
+        <Stat label="入金の記録とひも付いた決済" value={`${linked.length} 件`} sub={`${yen(linked.reduce((a, v) => a + v.effective, 0))}${legacy.length ? ` · 以前の売上 ${legacy.length} 件` : ""}`} tone="good" href={`${base}?tab=match&state=linked`} />
         <Stat label="入金の記録のない決済" value={`${candidates.length} 件`} sub={`候補どおりに記録できる ${views.filter((v) => v.best).length} 件`} tone={candidates.length ? "warn" : undefined} href={`${base}?tab=match&state=open`} />
         <Stat label="合わない取引・入金" value={`${issues.length + unmatchedPayments.length} 件`} sub={`明細に決済のない入金 ${unmatchedPayments.length} 件`} tone={issues.length + unmatchedPayments.length ? "critical" : undefined} href={`${base}?tab=issues`} />
         <Stat label="消し込んでいない入金 (振込)" value={`${openPayouts.length} 件`} sub={openPayouts.length ? `${openPayouts.map((p) => PROVIDER_LABEL[p.provider]).filter((x, i, a) => a.indexOf(x) === i).join("・")}` : "なし"} href={`${base}?tab=payouts`} />

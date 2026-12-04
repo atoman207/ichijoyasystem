@@ -5,7 +5,7 @@ import { bankOfEntry } from "@/lib/cash-bank";
 import { bookStartOf, inBook } from "@/lib/cashbook";
 import { CASH_OUT_ACCOUNTS, PAYMENT_METHOD_LABEL } from "@/lib/constants";
 import { UNCOLLECTED_LABEL, uncollectedAmount, uncollectedKind } from "@/lib/payment-status";
-import { batchDeposit, settlementsOf } from "@/lib/settlements";
+import { batchDeposit, batchGrossAll, settlementsOf } from "@/lib/settlements";
 
 /**
  * 銀行への入金の内訳 (通帳の入金ごとに、どのお客様・どの案件か、手数料。経理の提案 2026-12-01「■9」の月次の資料)
@@ -111,8 +111,10 @@ export function depositReport(db: Database, month: string, inScope: (storeId: St
       const d = detailOf(p, uncollectedAmount(p), UNCOLLECTED_LABEL[k]);
       if (d) details.push(d);
     }
+    // 以前の売上 (このシステムを使い始める前のカード・PayPay の決済。以前のシステムで計上済み) は店舗・種類ごとに 1 行
+    for (const x of b.legacy?.parts ?? []) details.push({ date: b.date, customer: `以前の売上 ${x.count} 件`, invoiceNumber: "", orders: "", ...(x.storeId ? { storeId: x.storeId } : {}), kind: `${UNCOLLECTED_LABEL[x.kind]} (12/1 より前の決済)`, amount: x.amount, memo: "以前のシステムで計上した売上" });
     details.sort((x, y) => x.date.localeCompare(y.date) || x.invoiceNumber.localeCompare(y.invoiceNumber));
-    list.push({ id: b.id, kind: "settle", date: b.date, label: b.kinds.map((k) => UNCOLLECTED_LABEL[k]).join("・"), gross: b.gross, fee: b.fee, deposit: batchDeposit(b), note: b.note ?? "", details });
+    list.push({ id: b.id, kind: "settle", date: b.date, label: b.kinds.map((k) => UNCOLLECTED_LABEL[k]).join("・"), gross: batchGrossAll(b), fee: b.fee, deposit: batchDeposit(b), note: b.note ?? "", details });
   }
   // まとめての記録のない入金の確認 (対象額 = 入金額)
   for (const p of db.payments) {

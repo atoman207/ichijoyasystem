@@ -48,6 +48,7 @@ import { applyCashLink, planCashLink, type CashLinkInput } from "@/lib/cash-link
 import { applyLedgerCorrections, planLedgerCorrections, type LedgerCorrectionSpec } from "@/lib/ledger-corrections";
 import { applyPersonMigrate, personMigrateCsv, type PersonMigrateSpec } from "@/lib/person-migrate";
 import { applySupplierMaster, planSupplierMaster, type SupplierMasterSpec } from "@/lib/payables/supplier-master";
+import { applyCashlessSetup, planCashlessSetup, type CashlessSetupSpec } from "@/lib/cashless/setup";
 import { MATERIAL_ITEMS_ID, materialItems, parseMaterialItems } from "@/lib/accountant/material-sheet";
 import { compassCheck, compassCheckSheets, normalizeCompassData } from "@/lib/compass-check";
 import { applyInquiryRehome, planInquiryRehome, type InquiryRehomeSpec } from "@/lib/inquiry-rehome";
@@ -185,6 +186,7 @@ export async function POST(req: Request) {
   if (task === "material-items") return materialItemsFix(url, req);
   if (task === "compass-check") return compassCheckFix(url, req);
   if (task === "inquiry-rehome") return inquiryRehomeFix(url, req);
+  if (task === "cashless-setup") return cashlessSetupFix(url, req);
   if (task !== "quote-line-units") return NextResponse.json({ error: "unknown task" }, { status: 400 });
   const from = url.searchParams.get("from") ?? "";
   const to = url.searchParams.get("to") ?? from;
@@ -1256,6 +1258,17 @@ async function supplierMasterFix(url: URL, req: Request) {
     return { created: w.created.length, filled: w.filled.length };
   });
   return NextResponse.json({ ok: true, applied: true, ...summary, result, at: nowIso() });
+}
+
+/** PayPay・カードの照合の初めの設定: 決済会社の店舗の対応と、お預かりした明細の取込 (本文 = { stores, files }。src/lib/cashless/setup.ts) */
+async function cashlessSetupFix(url: URL, req: Request) {
+  const spec = (await req.json().catch(() => null)) as CashlessSetupSpec | null;
+  if (!spec || typeof spec !== "object" || (!Array.isArray(spec.files) && !Array.isArray(spec.stores))) return NextResponse.json({ error: "本文 (JSON) の stores か files を送ってください" }, { status: 400 });
+  const today = toDateKey(new Date());
+  const plan = planCashlessSetup(await syncDb(), spec, today);
+  if (url.searchParams.get("apply") !== "1" || plan.problems.length) return NextResponse.json({ ok: !plan.problems.length, applied: false, ...plan });
+  const result = await applyCashlessSetup(spec, SYSTEM_USER, today);
+  return NextResponse.json({ ok: true, applied: true, ...plan, result: { stores: result.stores, summary: result.outcome?.summary, states: result.states }, at: nowIso() });
 }
 
 /** 材料移動の品目と単価 (お客様のご回答 2026-12-04) */

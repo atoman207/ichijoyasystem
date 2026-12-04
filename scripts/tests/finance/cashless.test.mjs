@@ -596,6 +596,133 @@ section("8. ひも付けを外す・証憑と変更履歴");
   ok(db().auditLogs.filter((a) => a.entity === "cashless").length >= 5, "取込・消込・手入力の変更履歴");
 }
 
+section("9. 以前の売上 (このシステムを使い始める前の決済) を入金 (振込) で一緒に消し込む");
+{
+  const ACC = await imp("lib/accounting.ts");
+  const ARM = await imp("lib/ar-monthly.ts");
+  const DEP = await imp("lib/accountant/deposits.ts");
+  const BM = await imp("lib/bank/match.ts");
+  const BA = await imp("lib/bank/apply.ts");
+  eq(MODEL.CASHLESS_START, "2026-12-01", "このシステムで記録する決済は 2026-12-01 から");
+  // 以前のシステムの売上 (移行した受注) と、12/1 のあとのこのシステムの入金の記録
+  await store.mutate((x) => {
+    x.orders.push({ id: "o_old1", number: "O-OLD-0001", customerId: "cu1", storeId: "koshi", title: "畳表替え (移行)", category: "tatami", contractDate: "2026-11-28", status: "paid", total: 6600, siteAddress: "", workerIds: [], progressNotes: [], source: "import", salesDate: "2026-11-28", createdBy: "u_admin", createdAt: at, updatedAt: at });
+    x.invoices.push({ id: "i_new", number: "INV-NEW-0001", storeId: "koshi", customerId: "cu3", orderId: "o3", status: "paid", title: "", total: 5500, subtotal: 5000, taxAmount: 500, paidAmount: 5500, issueDate: "2026-12-02", dueDate: "2026-12-31", items: [], createdAt: at, updatedAt: at });
+    x.payments.push({ id: "p_new", invoiceId: "i_new", method: "paypay", amount: 5500, date: "2026-12-02", recordedBy: "u_admin", createdAt: at });
+  });
+  const LEG_ROWS = [
+    ["2026/11/28 10:00:00", "6,600", "取引完了", "PZ00000081", "S001", SHOP.koshi, "T1", "L1", "PayPay残高"],
+    ["2026/11/29 11:00:00", "2,750", "取引完了", "PZ00000082", "S001", SHOP.koshi, "T1", "L2", "PayPay残高"],
+    ["2026/12/02 09:00:00", "5,500", "取引完了", "PZ00000091", "S001", SHOP.koshi, "T1", "N1", "PayPay残高"],
+  ];
+  await IMPORT.importCashlessFiles(admin.id, [{ name: "PayPay_取引明細_2026-11.csv", bytes: iconv.encode(csv([PAYPAY_HEAD, ...LEG_ROWS]), "Shift_JIS") }], { today: "2026-12-05" });
+  const l1 = txnBy((t) => t.txnNo === "PZ00000081");
+  const l2 = txnBy((t) => t.txnNo === "PZ00000082");
+  const n1 = txnBy((t) => t.txnNo === "PZ00000091");
+  const view = (id) => MATCH.cashlessMatch(db()).views.find((v) => v.txn.id === id);
+  eq([view(l1.id).state, view(l2.id).state, view(n1.id).state, n1.paymentId], ["legacy", "legacy", "linked", "p_new"], "12/1 より前で入金の記録も候補もない決済は「以前の売上」・あとの決済は入金の記録とひも付く");
+  eq([view(l1.id).legacyOrders.map((o) => o.number), view(l2.id).legacyOrders.length, view(l1.id).issues], [["O-OLD-0001"], 0, []], "同じ日・同じ金額の移行した受注を参考に出す (合わない取引にはしない)");
+  ok(!MATCH.cashlessMatch(db()).autoRecords.some((x) => [l1.id, l2.id].includes(x.txnId)), "以前の売上は自動で記録しない");
+
+  // 入金 (振込) = 以前の売上 2 件 + このシステムの入金 1 件
+  const po = Buffer.from(csv([["入金日", "振込金額", "売上金額", "手数料", "対象期間"], ["2026/12/10", "14,520", "14,850", "330", "2026/11/25～2026/12/05"]]));
+  await IMPORT.importCashlessFiles(admin.id, [{ name: "PayPay_入金明細_2026-12.csv", bytes: po }], { today: "2026-12-12" });
+  const payout = MODEL.cashlessPayouts(db()).find((p) => p.date === "2026-12-10");
+  // (2031 年の取引は前のテストの入金待ち。この入金の期間の外なので選ばれない)
+  const lines = MATCH.payoutLines(db(), payout).filter((l) => l.txn.date < "2027");
+  eq([lines.length, lines.filter((l) => l.legacy).length, lines.filter((l) => l.picked).length, lines.reduce((a, l) => a + l.amount, 0), lines.filter((l) => l.legacy).every((l) => l.storeId === "koshi" && !l.payment)], [3, 2, 3, 14850, true], "入金にまとめる取引に以前の売上も入る (入金の記録はない)");
+  let r = await act(mgr, () => A.settleCashlessPayout(form({ payout: payout.id, txn: lines.map((l) => l.txn.id) })));
+  ok(/3 件 ¥14,850 を消し込みました \(手数料など ¥330\)/.test(r.msg ?? ""), `自店舗の店長が消し込める・以前の売上も合わせた額 (${r.msg ?? r.err})`);
+  const batch = SETL.settlementsOf(db().settings).find((b) => b.date === "2026-12-10");
+  eq([batch.gross, batch.legacy?.gross, batch.legacy?.count, batch.fee, batch.deposit, SETL.batchGrossAll(batch), SETL.batchCount(batch), batch.paymentIds], [5500, 9350, 2, 330, 14520, 14850, 3, ["p_new"]], "消込の記録: 対象額はこのシステムの入金だけ・以前の売上は別に持つ・手数料は振込 1 回分");
+  eq([txnBy((t) => t.id === l1.id).legacySettleId, txnBy((t) => t.id === l2.id).legacySettleId, view(l1.id).legacySettle?.date, db().payments.find((p) => p.id === "p_new").settleId], [batch.id, batch.id, "2026-12-10", batch.id], "以前の売上の取引にも消込の印");
+  eq(MATCH.payoutLines(db(), payout).filter((l) => l.txn.date < "2027").length, 0, "消し込んだあとは入金にまとめる取引に出ない");
+
+  // 仕訳: 普通預金 14,520 + 支払手数料 330 / 未収入金 14,850 (以前の売上の未入金も未収入金として引き継ぐ)
+  const jr = ACC.buildJournal(db(), { from: "2026-12-01", to: "2026-12-31", kinds: ["settle"] }).filter((x) => x.ref === batch.id);
+  const s = ACC.accountingSettings(db());
+  const dr = (acc) => jr.filter((x) => x.debit.account === acc).reduce((a, x) => a + x.debit.amount, 0);
+  eq([dr(s.bank), dr(s.settleFee), jr.filter((x) => x.credit.account === s.cardReceivable).reduce((a, x) => a + x.credit.amount, 0)], [14520, 330, 14850], "仕訳は振込 1 回分 (普通預金・支払手数料 / 未収入金)");
+  ok(jr.some((x) => /12\/1より前の決済 2 件/.test(x.memo)), "仕訳の摘要に以前の売上の件数");
+  // 売掛金・未収入金の月次の表: 以前の売上の入金は調整で戻す (このシステムの残高には入っていない)
+  const m = ARM.arMonthly(db(), "2026-12");
+  eq([m.receipts.settled, m.adjust.fee, m.adjust.legacy], [14520, 330, -9350], "月次の表: 銀行入金・手数料は振込 1 回分、以前の売上は調整");
+  ok(ARM.arMonthlyCsv(m, () => "").some((row) => /以前の売上/.test(String(row[0]))), "月次の表の CSV に以前の売上の調整の行");
+  // 入金の内訳 (税理士への資料)
+  const d = DEP.depositReport(db(), "2026-12", () => true).list.find((x) => x.id === batch.id);
+  eq([d.gross, d.fee, d.deposit, d.details.reduce((a, x) => a + x.amount, 0), d.details.some((x) => /以前の売上 2 件/.test(x.customer))], [14850, 330, 14520, 14850, true], "入金の内訳: 対象額 − 手数料 = 入金額・以前の売上の行");
+
+  // 消込の取消し → 以前の売上も入金待ちに戻る
+  r = await act(admin, () => A.cancelCashlessPayout(form({ payout: payout.id, reason: "選んだ取引の誤り" })));
+  eq([SETL.settlementsOf(db().settings).some((b) => b.id === batch.id), txnBy((t) => t.id === l1.id).legacySettleId, MATCH.payoutLines(db(), payout).filter((l) => l.legacy).length], [false, undefined, 2], "消込を取り消すと以前の売上もまた選べる");
+
+  // 銀行の明細から: 通帳の入金 1 行に、以前の売上 + このシステムの入金をまとめる候補
+  await store.mutate((x) => {
+    x.settings.push({ id: "bank_lines:acc_t:2026-12", value: { lines: [{ id: "bl_pp", accountId: "acc_t", date: "2026-12-10", dir: "in", amount: 14520, description: "振込 PAYPAY", seq: 1, fp: "fp_pp", importId: "imp_t" }] }, updatedBy: "u_admin", updatedAt: at });
+  });
+  const bl = () => db().settings.find((x) => x.id === "bank_lines:acc_t:2026-12").value.lines[0];
+  const ctx = BM.matchContext(db());
+  eq([ctx.legacy.length, BM.manualChoices(ctx).legacy.length], [2, 2], "銀行の明細の照合に以前の売上 (手で選ぶ欄も)");
+  const c = BM.lineCandidates(ctx, bl(), 20).find((x) => x.action === "settle");
+  eq([c?.paymentIds, (c?.legacyTxnIds ?? []).length, /うち以前の売上 2 件/.test(c?.title ?? "")], [["p_new"], 2, true], `通帳の入金額に合う組 (以前の売上を含む) (${c?.title})`);
+  let res;
+  await store.mutate((x) => {
+    res = BA.applyBankAction(x, admin.id, "bl_pp", { action: "settle", paymentIds: c.paymentIds, legacyTxnIds: c.legacyTxnIds }, "2026-12-31");
+  });
+  ok(!res.error && /うち以前の売上 2 件 ¥9,350/.test(res.summary ?? ""), `銀行の明細から消し込む (${res.error ?? res.summary})`);
+  const b2 = SETL.settlementsOf(db().settings).at(-1);
+  eq([b2.legacy?.gross, b2.fee, SETL.batchDeposit(b2), txnBy((t) => t.id === l2.id).legacySettleId], [9350, 330, 14520, b2.id], "銀行の明細からの消込も同じ記録");
+  eq(BM.matchContext(db()).legacy.length, 0, "消し込んだ以前の売上は候補に出ない");
+  await store.mutate((x) => {
+    res = BA.applyBankAction(x, admin.id, "bl_pp", { action: "settle", paymentIds: [], legacyTxnIds: [l1.id] }, "2026-12-31");
+  });
+  ok(/もう照合/.test(res.error ?? ""), "照合済みの行は二重に消し込まない");
+  await store.mutate((x) => {
+    res = BA.undoBankMatch(x, admin.id, "bl_pp", "確かめ直し", "2026-12-31");
+  });
+  ok(!res.error && BM.matchContext(db()).legacy.length === 2, `照合を取り消すと以前の売上はまた候補に出る (${res.error ?? res.summary})`);
+}
+
+section("10. ほかの店舗の端末で決済した入金 (同じ日だけ候補・自動ではひも付けない)");
+{
+  await store.mutate((x) => {
+    x.invoices.push({ id: "i_x", number: "INV-X-0001", storeId: "chuo", customerId: "cu5", orderId: "o5", status: "paid", title: "", total: 7150, subtotal: 6500, taxAmount: 650, paidAmount: 7150, issueDate: "2026-12-03", dueDate: "2026-12-31", items: [], createdAt: at, updatedAt: at });
+    x.payments.push({ id: "p_x", invoiceId: "i_x", method: "paypay", amount: 7150, date: "2026-12-03", recordedBy: "u_admin", createdAt: at });
+    x.invoices.push({ id: "i_y", number: "INV-Y-0001", storeId: "chuo", customerId: "cu6", orderId: "o6", status: "paid", title: "", total: 3850, subtotal: 3500, taxAmount: 350, paidAmount: 3850, issueDate: "2026-12-01", dueDate: "2026-12-31", items: [], createdAt: at, updatedAt: at });
+    x.payments.push({ id: "p_y", invoiceId: "i_y", method: "paypay", amount: 3850, date: "2026-12-01", recordedBy: "u_admin", createdAt: at });
+  });
+  const rows = [
+    ["2026/12/03 13:00:00", "7,150", "取引完了", "PZ00000101", "S001", SHOP.koshi, "T1", "X1", "PayPay残高"],
+    ["2026/12/03 15:00:00", "3,850", "取引完了", "PZ00000102", "S001", SHOP.koshi, "T1", "X2", "PayPay残高"],
+  ];
+  await IMPORT.importCashlessFiles(admin.id, [{ name: "PayPay_取引明細_2026-12.csv", bytes: iconv.encode(csv([PAYPAY_HEAD, ...rows]), "Shift_JIS") }], { today: "2026-12-05" });
+  const x1 = txnBy((t) => t.txnNo === "PZ00000101");
+  const x2 = txnBy((t) => t.txnNo === "PZ00000102");
+  const v1 = MATCH.cashlessMatch(db()).views.find((v) => v.txn.id === x1.id);
+  const v2 = MATCH.cashlessMatch(db()).views.find((v) => v.txn.id === x2.id);
+  eq([v1.state, v1.paymentCands.map((c) => [c.paymentId, c.otherStore]), x1.paymentId], ["candidate", [["p_x", true]], undefined], "合志店の端末の決済に、同じ日の中央店の請求書の入金の記録を候補に出す (自動ではひも付けない)");
+  ok(v1.issues.some((m) => /ほかの店舗の請求書/.test(m)), "理由: ほかの店舗の請求書");
+  eq([v2.paymentCands.length], [0], "ほかの店舗の請求書は日付が違えば候補にしない");
+  const r = await act(admin, () => A.linkCashlessTxn(form({ txn: x1.id, payment: "p_x" })));
+  ok(/ひも付けました/.test(r.msg ?? "") && txnBy((t) => t.id === x1.id).paymentId === "p_x", "人が選べばひも付けられる");
+}
+
+section("11. 初めの設定 (開発担当の data-fix: 店舗の対応 + お預かりした明細の取込)");
+{
+  const SETUP = await imp("lib/cashless/setup.ts");
+  const file = iconv.encode(csv([PAYPAY_HEAD, ["2026/11/20 10:00:00", "12,100", "取引完了", "PZ00000201", "S009", "みどり畳 西店", "T9", "W1", "PayPay残高"]]), "Shift_JIS");
+  const spec = { stores: [{ provider: "paypay", name: "みどり畳 西店", storeId: "nishi" }, { provider: "paypay", name: SHOP.koshi, storeId: "chuo" }], files: [{ name: "PayPay_取引明細_西.csv", base64: file.toString("base64") }] };
+  const plan = SETUP.planCashlessSetup(db(), spec, "2026-12-05");
+  eq([plan.problems, plan.stores.map((x) => x.action), plan.files.map((f) => [f.provider, f.txns])], [[], ["set", "keep"], [["paypay", 1]]], "確認: 新しい店舗の対応は登録・別の店舗に決めてある対応は変えない・明細の件数");
+  eq(SETUP.planCashlessSetup(db(), { stores: [{ provider: "paypay", name: "x", storeId: "nowhere" }] }, "2026-12-05").problems.length, 1, "ない店舗は断る");
+  const r1 = await SETUP.applyCashlessSetup(spec, "system", "2026-12-05");
+  const w = txnBy((t) => t.txnNo === "PZ00000201");
+  eq([r1.stores, MODEL.cashlessSettings(db()).stores[MODEL.storeKeyOf("paypay", "みどり畳 西店")], MODEL.cashlessSettings(db()).stores[MODEL.storeKeyOf("paypay", SHOP.koshi)], Boolean(w), MATCH.cashlessMatch(db()).views.find((v) => v.txn.id === w.id).state], [1, "nishi", "koshi", true, "legacy"], "取込: 店舗の対応を登録して明細を取り込む (12/1 より前は以前の売上)");
+  const n = txns().length;
+  const r2 = await SETUP.applyCashlessSetup(spec, "system", "2026-12-05");
+  eq([r2.stores, txns().length], [0, n], "2 回目は何も増えない");
+}
+
 fs.rmSync(work, { recursive: true, force: true });
 console.log(fails.length ? `\n${fails.length} 件失敗\n - ${fails.join("\n - ")}` : `\nすべて通りました (${pass})`);
 process.exit(fails.length ? 1 : 0);

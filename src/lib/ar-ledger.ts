@@ -2,7 +2,7 @@ import type { Customer, Database, PaymentMethod, StoreId } from "@/lib/db/types"
 import type { ArMonthly } from "@/lib/ar-monthly";
 import { awaitsCompletion, invoiceOrderIds, isRecognizedSale } from "@/lib/billing";
 import { openingInMonth, openingLabel, type ArOpening } from "@/lib/ar-opening";
-import { batchDeposit, settlementsOf } from "@/lib/settlements";
+import { batchDeposit, batchGrossAll, settlementsOf } from "@/lib/settlements";
 import { uncollectedAmount, uncollectedKind } from "@/lib/payment-status";
 
 /**
@@ -111,8 +111,10 @@ export function receiptKinds(db: Pick<Database, "payments" | "invoices" | "setti
     if (uncollectedKind(p) && p.settledOn?.startsWith(month)) r.settledGross += uncollectedAmount(p);
   }
   const batches = settlementsOf(db.settings).filter((b) => b.date.startsWith(month) && b.storeIds.some((id) => inScope(id)));
+  // 以前の売上 (このシステムを使い始める前の決済) の銀行への入金も、種類ごとの対象額に入れる (対象額 − 手数料 = 入金額 がそろうように)
+  for (const b of batches) for (const x of b.legacy?.parts ?? []) if (inScope(x.storeId ?? "hq")) rows.get(x.kind)!.settledGross += x.amount;
   const list = [...rows.values()];
-  return { rows: list, total: list.reduce((a, r) => a + r.total, 0), fee: batches.reduce((a, b) => a + b.fee, 0), deposit: batches.reduce((a, b) => a + batchDeposit(b), 0), gross: batches.reduce((a, b) => a + b.gross, 0) };
+  return { rows: list, total: list.reduce((a, r) => a + r.total, 0), fee: batches.reduce((a, b) => a + b.fee, 0), deposit: batches.reduce((a, b) => a + batchDeposit(b), 0), gross: batches.reduce((a, b) => a + batchGrossAll(b), 0) };
 }
 
 /** 売上の照合: 売上計上の対象 (売掛一覧・月別売上集計表で共通) の月の売上 */

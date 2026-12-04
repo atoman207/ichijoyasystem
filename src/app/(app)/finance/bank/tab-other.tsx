@@ -17,7 +17,7 @@ export function ImportTab({ db, accounts, accountId }: { db: Database; accounts:
   return (
     <div className="space-y-4">
       <Card>
-        <CardHeader title="入出金明細のファイルを取り込む" description="インターネットバンキングの画面で保存した入出金明細 (CSV・Excel・全銀協の形式) を選びます。何回取り込んでも、取込済みの明細は二重になりません。元のファイルは証憑として保存します" />
+        <CardHeader title="入出金明細のファイルを取り込む" description="インターネットバンキングの画面で保存した入出金明細 (CSV・Excel・全銀協の形式・PDF) か、明細・通帳の写真 (JPEG・PNG) を選びます。文字の読めない PDF と写真は AI が読み取り、残高のつながり・件数・合計が合うときだけ取り込みます (1 ページずつ読むため、少し時間がかかります)。1 つのファイルに複数の口座の明細があれば、登録した口座に振り分けます。何回取り込んでも、取込済みの明細は二重になりません。元のファイルは証憑として保存します" />
         {active.length ? (
           <form action={importBankFiles} className="grid grid-cols-1 gap-3 @3xl:grid-cols-3" data-testid="bank-import-form">
             <Field label="口座" required>
@@ -25,8 +25,8 @@ export function ImportTab({ db, accounts, accountId }: { db: Database; accounts:
                 {active.map((a) => <option key={a.id} value={a.id}>{accountLabel(a)}</option>)}
               </Select>
             </Field>
-            <Field label="ファイル (複数可・合わせて 4.2 MB まで)" required className="@3xl:col-span-2">
-              <Input type="file" name="files" multiple accept=".csv,.txt,.tsv,.xlsx,.xls,.dat,.zen,.fb" required />
+            <Field label="ファイル・写真 (複数可・合わせて 4.2 MB まで。写真は 1 枚 3.7 MB まで)" required className="@3xl:col-span-2">
+              <Input type="file" name="files" multiple accept=".csv,.txt,.tsv,.xlsx,.xls,.dat,.zen,.fb,.pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp" required />
             </Field>
             <div><Button type="submit">取り込む</Button></div>
           </form>
@@ -162,7 +162,7 @@ export function AccountsTab({ db, accounts, edit }: { db: Database; accounts: Ba
         </Table>
       </Card>
       <Card>
-        <CardHeader title={cur ? `口座を変更: ${accountLabel(cur)}` : "口座を登録"} description="口座番号は下 4 桁だけを登録します (全部の番号は保存しません)。全銀協の形式のファイルは銀行コード・支店コード・下 4 桁で、選んだ口座の明細か確かめます" />
+        <CardHeader title={cur ? `口座を変更: ${accountLabel(cur)}` : "口座を登録"} description="口座番号は下 4 桁だけを登録します (全部の番号は保存しません)。取り込んだ明細に書いてある銀行・支店 (コード)・口座番号の下 4 桁で、どの口座の明細かを見分けます (1 つのファイルに複数の口座の明細があれば、口座ごとに振り分けます)" />
         <form action={saveBankAccount} key={cur?.id ?? "new"} className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @4xl:grid-cols-4">
           {cur && <input type="hidden" name="id" value={cur.id} />}
           <Field label="銀行" required><Input name="bank" defaultValue={cur?.bank} required /></Field>

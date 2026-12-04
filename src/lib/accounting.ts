@@ -371,6 +371,22 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
       } else list.push({ storeId: inv.storeId, account, feeTax, amount: uncollectedAmount(p), count: 1 });
       byBatch.set(p.settleId, list);
     }
+    // 以前の売上 (このシステムを使い始める前のカード・PayPay の決済) の入金も同じ振込の仕訳に入れる。
+    // 以前の売掛残高のカード・PayPay の入金待ちは未収入金として引き継ぐ (ar-opening.ts の waiting) ため、貸方は同じ未収入金
+    for (const b of batches) {
+      if (!b.legacy?.parts.length) continue;
+      const list = byBatch.get(b.id) ?? [];
+      for (const x of b.legacy.parts) {
+        const storeId = x.storeId ?? "hq";
+        const feeTax = feeTaxOf(x.kind);
+        const hit = list.find((y) => y.storeId === storeId && y.account === s.cardReceivable && y.feeTax === feeTax);
+        if (hit) {
+          hit.amount += x.amount;
+          hit.count += x.count;
+        } else list.push({ storeId, account: s.cardReceivable, feeTax, amount: x.amount, count: x.count });
+      }
+      byBatch.set(b.id, list);
+    }
     for (const b of batches) {
       const parts = byBatch.get(b.id);
       if (!parts || !inRange(b.date, q)) continue;
@@ -378,7 +394,7 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
       const fee = Math.min(Math.max(0, b.fee), gross);
       const fees = fee > 0 ? apportion(fee, parts.map((x) => x.amount)) : parts.map(() => 0);
       const count = parts.reduce((a, x) => a + x.count, 0);
-      const what = `${b.kinds.map((k) => UNCOLLECTED_LABEL[k]).join("・")} の銀行への入金 ${count} 件 (対象 ${gross.toLocaleString("ja-JP")} 円・手数料 ${fee.toLocaleString("ja-JP")} 円・入金 ${(gross - fee).toLocaleString("ja-JP")} 円)${b.note ? ` ${b.note}` : ""}`;
+      const what = `${b.kinds.map((k) => UNCOLLECTED_LABEL[k]).join("・")} の銀行への入金 ${count} 件 (対象 ${gross.toLocaleString("ja-JP")} 円・手数料 ${fee.toLocaleString("ja-JP")} 円・入金 ${(gross - fee).toLocaleString("ja-JP")} 円)${b.legacy ? ` うち12/1より前の決済 ${b.legacy.count} 件 ${b.legacy.gross.toLocaleString("ja-JP")} 円` : ""}${b.note ? ` ${b.note}` : ""}`;
       // 店舗 × 科目ごとに 1 行 (部門を使わず全店舗を出すときは科目ごと)。手数料は税区分ごとに分ける (1 回の振込が 1 種類なら 1 行)
       const merged = !s.storeAsDepartment && !q.storeId;
       const lines: { storeId: StoreId; account: string; net: number; fees: { tax: string; fee: number }[] }[] = [];

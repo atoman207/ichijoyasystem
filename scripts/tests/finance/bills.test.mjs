@@ -464,9 +464,17 @@ section("仕入請求書に登録 (証憑のひも付け・差出人の覚え・
   eq(ARR.arrivalRows(db(), "2031-02", "2031-03-20").find((x) => x.supplier.id === "s1")?.state, "registered", "到着チェックは「登録済み」");
   r = await act(admin, () => A_BILL.discardBill(form({ id: part1, reason: "x" })));
   ok(/登録した請求書は破棄できません/.test(r.err ?? ""), "登録済みは破棄できない");
-  // メールの請求書の登録 → 差出人を覚える
+  // メールの請求書の登録 → 差出人を覚える・仕入先に登録番号がなければ読み取った番号を入れる
+  await store.mutate((x) => {
+    const d = x.documents.find((y) => y.id === mailDoc.id);
+    d.extracted = { ...d.extracted, registrationNumber: "T 9000-0000-0002-2" };
+  });
   r = await act(admin, () => A_PUR.createPurchase(form({ supplierId: "s2", storeId: "koshi", invoiceDate: "2031-02-19", dueDate: "2031-03-31", amount: 7700, account: "仕入高", intent: "save", documentId: mailDoc.id })));
   eq(INBOX.senderMemory(db())["m:info@hikari-shizai.example"]?.supplierId, "s2", "登録した仕入先を差出人として覚える");
+  eq([db().suppliers.find((x) => x.id === "s2").registrationNumber, db().suppliers.find((x) => x.id === "s2").email], ["T9000000000022", "info@hikari-shizai.example"], "仕入先に登録番号がなければ請求書の番号を入れる (メールアドレスは変えない)");
+  ok(db().auditLogs.some((a) => a.entity === "supplier" && a.entityId === "s2" && a.changes?.some((c) => c.field === "registrationNumber")), "登録番号の登録は変更履歴に残す");
+  eq(INBOX.matchSupplier(db(), { registration: "T9000000000022" }).supplierId, "s2", "次から登録番号で仕入先が決まる");
+  eq(db().suppliers.find((x) => x.id === "s1").registrationNumber, REG1, "登録番号のある仕入先は変えない");
   // 覚えた振り分け: 次の仕入先 1 の請求書は今回の店舗・科目
   const s = LEARN.suggestFor(db(), "s1");
   ok(s?.basedOn?.id === p.id && s.storeId === "koshi" && s.account === "仕入高", "次の請求書の初期値は今回の登録 (人が直した振り分けを覚える)");

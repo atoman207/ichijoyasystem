@@ -5,7 +5,7 @@ import { PAYMENT_METHOD_LABEL } from "@/lib/constants";
 import { bookStartOf, inBook, postCash } from "@/lib/cashbook";
 import { allocatePaid, invoiceOrderIds, isBatchInvoice, settleInvoiceOrders } from "@/lib/billing";
 import { awaitsDeposit, awaitsSettlement, bookAmountOf, uncollectedAmount, uncollectedKind, type UncollectedKind } from "@/lib/payment-status";
-import { SETTLEMENTS_ID, settlementsOf, type SettlementBatch } from "@/lib/settlements";
+import { SETTLEMENTS_ID, settlementsOf, type SettlementBatch, type SettlementLegacy } from "@/lib/settlements";
 import { expectedCashOf } from "@/lib/cash-expected";
 
 const yen = (n: number) => `¥${n.toLocaleString("ja-JP")}`;
@@ -208,25 +208,30 @@ export function linkCashEntry(db: Database, userId: string, cashId: string, invo
  * 決済会社からの入金・商品券の換金をまとめて消し込む (お客様のご要望 2026-11-29: 複数案件分がまとめて入金される。手数料は通帳でまとめて仕訳するので案件には付けない)。
  * deposit = 通帳に入った額 (任意)。選んだ入金の合計との差 = 手数料などとしてメモに残す
  */
-export function settlePayments(db: Database, userId: string, paymentIds: string[], settledOn: string, deposit?: number, memo?: string): { count: number; amount: number; note: string; fee?: number; error?: string } {
+export function settlePayments(db: Database, userId: string, paymentIds: string[], settledOn: string, deposit?: number, memo?: string, legacy?: SettlementLegacy): { count: number; amount: number; note: string; fee?: number; batchId?: string; error?: string } {
   const picked = paymentIds.map((id) => db.payments.find((x) => x.id === id)).filter((p): p is Payment => Boolean(p && awaitsSettlement(p)));
-  if (!picked.length) return { count: 0, amount: 0, note: "", error: "消し込む入金 (決済会社からの入金待ち・換金待ち) を選んでください。" };
-  // 入金の対象額 = 未収入金の額 (自社の商品券はプレミアム分だけ)
+  const old = legacy && legacy.gross > 0 && legacy.count > 0 ? legacy : undefined;
+  if (!picked.length && !old) return { count: 0, amount: 0, note: "", error: "消し込む入金 (決済会社からの入金待ち・換金待ち) を選んでください。" };
+  // 入金の対象額 = 未収入金の額 (自社の商品券はプレミアム分だけ)。以前の売上 (このシステムを使い始める前の決済) は別に持ち、手数料は振込 1 回分の全体
   const amount = picked.reduce((a, p) => a + uncollectedAmount(p), 0);
-  if (deposit !== undefined && deposit > amount) return { count: 0, amount, note: "", error: `通帳に入った金額 (${yen(deposit)}) が、選んだ入金の合計 (${yen(amount)}) より多くなっています。選び忘れた入金がないか確かめてください。` };
-  const fee = deposit !== undefined && deposit >= 0 ? amount - deposit : undefined;
-  const note = `${settledOn} に ${picked.length} 件 ${yen(amount)} をまとめて消込${deposit !== undefined ? ` (通帳の入金 ${yen(deposit)}${fee ? `・差額 ${yen(fee)} は支払手数料など` : ""})` : ""}`;
+  const all = amount + (old?.gross ?? 0);
+  if (deposit !== undefined && deposit > all) return { count: 0, amount, note: "", error: `通帳に入った金額 (${yen(deposit)}) が、選んだ入金の合計 (${yen(all)}) より多くなっています。選び忘れた入金がないか確かめてください。` };
+  const fee = deposit !== undefined && deposit >= 0 ? all - deposit : undefined;
+  const count = picked.length + (old?.count ?? 0);
+  const note = `${settledOn} に ${count} 件 ${yen(all)} をまとめて消込${old ? ` (うち以前の売上 ${old.count} 件 ${yen(old.gross)})` : ""}${deposit !== undefined ? ` (通帳の入金 ${yen(deposit)}${fee ? `・差額 ${yen(fee)} は支払手数料など` : ""})` : ""}`;
   const now = nowIso();
   // 1 回の振込の記録 (入金の対象額・手数料・実際の銀行入金額。お客様のご要望 2026-12-02「■6」)
   const batch: SettlementBatch = {
     id: newId("stl"),
     date: settledOn,
-    kinds: [...new Set(picked.map((p) => uncollectedKind(p)).filter((k): k is UncollectedKind => Boolean(k)))],
+    kinds: [...new Set([...picked.map((p) => uncollectedKind(p)), ...(old?.parts.map((x) => x.kind) ?? [])].filter((k): k is UncollectedKind => Boolean(k)))],
     gross: amount,
     ...(deposit !== undefined ? { deposit } : {}),
     fee: fee ?? 0,
     paymentIds: picked.map((p) => p.id),
-    storeIds: [...new Set(picked.map((p) => db.invoices.find((i) => i.id === p.invoiceId)?.storeId).filter((x): x is string => Boolean(x)))],
+    // 以前の売上で店舗の決まっていない取引は本部 (全店舗を見る人の画面に出す)
+    storeIds: [...new Set([...picked.map((p) => db.invoices.find((i) => i.id === p.invoiceId)?.storeId), ...(old?.parts.map((x) => x.storeId ?? "hq") ?? [])].filter((x): x is string => Boolean(x)))],
+    ...(old ? { legacy: { gross: old.gross, count: old.count, parts: old.parts.map((x) => ({ ...x })), txnIds: [...old.txnIds] } } : {}),
     ...(memo?.trim() ? { note: memo.trim().slice(0, 200) } : {}),
     by: userId,
     at: now,
@@ -240,9 +245,10 @@ export function settlePayments(db: Database, userId: string, paymentIds: string[
     p.settleId = batch.id;
     p.settleNote = note.slice(0, 300);
     const inv = db.invoices.find((i) => i.id === p.invoiceId);
-    if (inv) addAudit(db, { userId, action: "update", entity: "payment", entityId: inv.id, entityLabel: inv.number, summary: `${uncollectedKind(p) === "premium" ? "商品券のプレミアム分" : PAYMENT_METHOD_LABEL[p.method]} の入金を確認 (${yen(uncollectedAmount(p))} / ${settledOn} · まとめて消込 ${picked.length} 件)`, storeId: inv.storeId });
+    if (inv) addAudit(db, { userId, action: "update", entity: "payment", entityId: inv.id, entityLabel: inv.number, summary: `${uncollectedKind(p) === "premium" ? "商品券のプレミアム分" : PAYMENT_METHOD_LABEL[p.method]} の入金を確認 (${yen(uncollectedAmount(p))} / ${settledOn} · まとめて消込 ${count} 件)`, storeId: inv.storeId });
   }
-  return { count: picked.length, amount, note, fee };
+  if (old) addAudit(db, { userId, action: "update", entity: "settings", entityId: SETTLEMENTS_ID, entityLabel: `消込 ${settledOn}`, summary: `以前の売上 (このシステムを使い始める前のカード・PayPay の決済) ${old.count} 件 ${yen(old.gross)} の銀行への入金を確認 (${settledOn} · まとめて消込 ${count} 件)`, storeId: old.parts[0]?.storeId ?? "hq" });
+  return { count, amount, note, fee, batchId: batch.id };
 }
 
 /**
@@ -264,7 +270,7 @@ export function unsettleBatch(db: Database, userId: string, batchId: string, rea
   const now = nowIso();
   const row = db.settings.find((x) => x.id === SETTLEMENTS_ID);
   if (row) Object.assign(row, { value: { list: list.filter((x) => x.id !== b.id) }, updatedBy: userId, updatedAt: now });
-  addAudit(db, { userId, action: "delete", entity: "settings", entityId: SETTLEMENTS_ID, entityLabel: `消込 ${b.date}`, summary: `決済会社からの入金・換金の消込を取消し (${b.date} · ${count} 件 ${yen(b.gross)}${b.deposit !== undefined ? ` · 通帳 ${yen(b.deposit)}` : ""}) · 理由: ${reason}`, changes: [{ field: "deletedRecord", before: { ...b }, after: null }] });
+  addAudit(db, { userId, action: "delete", entity: "settings", entityId: SETTLEMENTS_ID, entityLabel: `消込 ${b.date}`, summary: `決済会社からの入金・換金の消込を取消し (${b.date} · ${count} 件 ${yen(b.gross)}${b.legacy ? ` · 以前の売上 ${b.legacy.count} 件 ${yen(b.legacy.gross)}` : ""}${b.deposit !== undefined ? ` · 通帳 ${yen(b.deposit)}` : ""}) · 理由: ${reason}`, changes: [{ field: "deletedRecord", before: { ...b }, after: null }] });
   return { count };
 }
 

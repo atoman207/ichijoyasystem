@@ -2,7 +2,7 @@ import type { Database, Invoice, StoreId } from "@/lib/db/types";
 import { awaitsCompletion, invoiceOrderIds, isRecognizedSale } from "@/lib/billing";
 import { receivablesAsOf } from "@/lib/ar-ap";
 import { UNCOLLECTED_LABEL, bookAmountOf, premiumWaitOf, uncollectedAmount, uncollectedKind, type UncollectedKind } from "@/lib/payment-status";
-import { batchDeposit, settlementsOf, uncollectedAsOf, type SettlementBatch } from "@/lib/settlements";
+import { batchCount, batchDeposit, batchGrossAll, batchLegacyGross, settlementsOf, uncollectedAsOf, type SettlementBatch } from "@/lib/settlements";
 
 /**
  * 月次の売掛金・未収入金 (税理士に提出する売掛一覧の月次の表。お客様のご要望 2026-12-02「■7」)
@@ -26,7 +26,8 @@ export interface ArMonthly {
   opening: { receivable: number; uncollected: number; total: number };
   sales: number;
   receipts: { cash: number; transfer: number; other: number; voucherCash: number; settled: number; total: number };
-  adjust: { fee: number; voucherUsed: number; premium: number; total: number };
+  /** legacy = 以前の売上 (このシステムを使い始める前のカード・PayPay の決済) の銀行への入金 (マイナス = 銀行入金・手数料に入っているが、このシステムの残高には入っていない分を戻す) */
+  adjust: { fee: number; voucherUsed: number; premium: number; legacy: number; total: number };
   advance: { received: number; applied: number };
   /** 売掛金 → 未収入金 に振り替えた額 (当月。入金には数えない) と、当月に銀行へ入金された対象額 */
   uncollected: { added: Record<UncollectedKind, number>; settledGross: Record<UncollectedKind, number>; closing: Record<UncollectedKind, number>; closingItems: ReturnType<typeof uncollectedAsOf>["items"] };
@@ -105,7 +106,7 @@ export function arMonthly(db: Pick<Database, "orders" | "invoices" | "payments" 
   }
 
   const receipts = { cash: 0, transfer: 0, other: 0, voucherCash: 0, settled: 0, total: 0 };
-  const adjust = { fee: 0, voucherUsed: 0, premium: 0, total: 0 };
+  const adjust = { fee: 0, voucherUsed: 0, premium: 0, legacy: 0, total: 0 };
   const advance = { received: 0, applied: 0 };
   const added = zero();
   const settledGross = zero();
@@ -155,10 +156,12 @@ export function arMonthly(db: Pick<Database, "orders" | "invoices" | "payments" 
   for (const b of monthBatches) {
     receipts.settled += batchDeposit(b);
     adjust.fee += b.fee;
+    // 以前の売上 (以前のシステムで計上した売上) は、このシステムの売掛金・未収入金に入っていないため戻す
+    adjust.legacy -= batchLegacyGross(b);
   }
   receipts.settled += looseSettled;
   receipts.total = receipts.cash + receipts.transfer + receipts.other + receipts.voucherCash + receipts.settled;
-  adjust.total = adjust.fee + adjust.voucherUsed + adjust.premium;
+  adjust.total = adjust.fee + adjust.voucherUsed + adjust.premium + adjust.legacy;
 
   const opening = { receivable: arPrev.totals.balance, uncollected: ucPrev.total, total: arPrev.totals.balance + ucPrev.total };
   const closing = { receivable: arEnd.totals.balance, uncollected: ucEnd.total, total: arEnd.totals.balance + ucEnd.total };
@@ -219,6 +222,7 @@ export function arMonthlyCsv(r: ArMonthly, name: (customerId: string) => string)
     ["調整: 決済手数料など", r.adjust.fee],
     ["調整: 販売済みの自社の商品券の充当", r.adjust.voucherUsed],
     ["調整: 商品券のプレミアム分 (入金待ちにしないもの)", r.adjust.premium],
+    ["調整: 以前の売上 (12/1 より前のカード・PayPay の決済) の入金", r.adjust.legacy],
     ["前受金: 当月に受け取った売上計上前の入金", r.advance.received],
     ["前受金: 当月の売上に充当", r.advance.applied],
     ["計算した月末残高 (売掛金 + 未収入金)", r.expected],
@@ -231,7 +235,7 @@ export function arMonthlyCsv(r: ArMonthly, name: (customerId: string) => string)
     ...kinds.map((k) => [UNCOLLECTED_LABEL[k], r.uncollected.added[k], r.uncollected.settledGross[k], r.uncollected.closing[k]]),
     [],
     ["銀行への入金日", "種類", "入金の対象額 (手数料を引く前)", "支払手数料など", "実際の銀行入金額", "件数", "メモ"],
-    ...r.batches.map((b) => [b.date, b.kinds.map((k) => UNCOLLECTED_LABEL[k]).join("・"), b.gross, b.fee, batchDeposit(b), b.paymentIds.length, b.note ?? ""]),
+    ...r.batches.map((b) => [b.date, b.kinds.map((k) => UNCOLLECTED_LABEL[k]).join("・"), batchGrossAll(b), b.fee, batchDeposit(b), batchCount(b), `${b.legacy ? `うち以前の売上 ${b.legacy.count} 件 ${b.legacy.gross} 円 ` : ""}${b.note ?? ""}`.trim()]),
     [],
     ["月末の未収入金の明細: 受領日", "種類", "請求番号", "お客様", "金額"],
     ...r.uncollected.closingItems.map((x) => [x.payment.date, UNCOLLECTED_LABEL[x.kind], x.invoiceNumber, name(x.customerId), x.amount]),

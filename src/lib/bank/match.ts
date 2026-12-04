@@ -1,7 +1,7 @@
 import type { Customer, Database, Invoice, Payment, PurchaseInvoice, PurchasePayMethod, StoreId } from "@/lib/db/types";
 import { CASH_IN_ACCOUNTS, CASH_OUT_ACCOUNTS } from "@/lib/constants";
 import { awaitsSettlement, UNCOLLECTED_LABEL, uncollectedAmount, uncollectedKind, type UncollectedKind } from "@/lib/payment-status";
-import { batchDeposit, settlementsOf } from "@/lib/settlements";
+import { batchCount, batchDeposit, batchGrossAll, settlementsOf } from "@/lib/settlements";
 import { purchaseMethodOf } from "@/lib/ar-ap";
 import { payDateOf } from "@/lib/suppliers";
 import { payPlan } from "@/lib/payables/schedule";
@@ -9,7 +9,8 @@ import { recurringOf, recurringRows } from "@/lib/payables/recurring";
 import { isLiveBatch, liveTransferOf, transferBatches } from "@/lib/payables/transfer";
 import { dayDiff, nameKey, nameScore } from "@/lib/statements/read";
 import { BANK_FEES } from "./parse";
-import { cashlessSettings, feeRateOf, feeTaxOf, FEE_TAX_RATE } from "@/lib/cashless/model";
+import { cashlessSettings, feeRateOf, feeTaxOf, FEE_TAX_RATE, PROVIDER_LABEL } from "@/lib/cashless/model";
+import { openLegacyLines } from "@/lib/cashless/match";
 import { bankPayers, isLinked, linkedRefs, MANUAL_CATEGORY_LABEL, type BankLine, type BankMatchKind, type BankRef, type ManualCategory } from "./lines";
 
 /**
@@ -45,6 +46,8 @@ export interface Candidate {
   rest?: number;
   /** 消込: 入金の ID */
   paymentIds?: string[];
+  /** 消込: 以前の売上 (このシステムを使い始める前のカード・PayPay の決済) の取引の ID */
+  legacyTxnIds?: string[];
   /** 結び付け: 種類と ID */
   links?: { type: string; id: string }[];
   purchaseIds?: string[];
@@ -93,7 +96,24 @@ const INTEREST_WORDS = /利息|リソク|リシ|利子/;
 const TAX_WORDS = /税|ゼイ|シヤカイホケン|社会保険|ネンキン|年金|ケンコウホケン|健康保険/;
 const SALARY_WORDS = /給与|キユウヨ|キュウヨ|賞与|シヨウヨ/;
 const DEBIT_WORDS = /振替|フリカエ|口座振替|引落|ヒキオトシ/;
+/** 自社の口座の間の移動 (インターネットバンキングの資金移動・定期預金・積立) */
+const INTERNAL_WORDS = /資金移動|シキンイドウ|預金振替|ヨキンフリカエ|定期預金|テイキヨキン|積立|ツミタテ/;
+/** 借入・返済 (日本政策金融公庫・商工中金・保証協会の付く融資など) */
+const LOAN_WORDS = /返済|ヘンサイ|ローン|貸付|カシツケ|国金|コクキン|公庫|ニツポンコウコ|セイサクキンユウ|商工中金|シヨウコウチユウキン|借入|カリイレ|融資|保証協会|ホシヨウキヨウカイ/;
+// (短いカナの言葉は使わない: 「ユウシ」は「キユウシユウ」(九州) の中にもある)
+/** 公共料金・通信・保険・リース (経費の記録と結び付かない引き落とし) */
+const UTILITY_WORDS = /電気|デンキ|電力|デンリヨク|ガス|水道|スイドウ|電話|デンワ|NTT|ドコモ|DOCOMO|KDDI|ソフトバンク|SOFTBANK|保険|ホケン|共済|キヨウサイ|リ-ス|リース/;
 const CASH_WORDS = /ATM|現金|ゲンキン|預入|アズケイレ|引出|ヒキダシ|カ-ド|カード/;
+
+/** 以前の売上 (このシステムを使い始める前のカード・PayPay の決済。以前のシステムで計上済み) */
+export interface LegacyItem {
+  txnId: string;
+  date: string;
+  amount: number;
+  kind: "card" | "paypay";
+  storeId?: StoreId;
+  label: string;
+}
 
 export interface MatchContext {
   db: Database;
@@ -105,6 +125,8 @@ export interface MatchContext {
   approvedBySupplier: Map<string, PurchaseInvoice[]>;
   /** 決済会社などからの入金待ち */
   awaiting: Payment[];
+  /** 以前の売上 (このシステムを使い始める前のカード・PayPay の決済) で、銀行への入金をまだ消し込んでいないもの */
+  legacy: LegacyItem[];
   invoiceById: Map<string, Invoice>;
   customerName: Map<string, string>;
   customerById: Map<string, Customer>;
@@ -150,6 +172,7 @@ export function matchContext(db: Database): MatchContext {
     openByCustomer,
     approvedBySupplier,
     awaiting: db.payments.filter((p) => awaitsSettlement(p)).sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt)),
+    legacy: openLegacyLines(db).map((x) => ({ txnId: x.txn.id, date: x.txn.date, amount: x.amount, kind: x.txn.method === "card" ? "card" : "paypay", ...(x.storeId ? { storeId: x.storeId } : {}), label: `${x.txn.date}${x.txn.time ? ` ${x.txn.time}` : ""} · ${PROVIDER_LABEL[x.txn.provider]} · 以前の売上 (12/1 より前の決済)${x.storeId ? ` · ${db.stores.find((s) => s.id === x.storeId)?.name ?? ""}` : ""}` })),
     invoiceById: new Map(db.invoices.map((i) => [i.id, i])),
     customerName: new Map(db.customers.map((c) => [c.id, c.name])),
     customerById: new Map(db.customers.map((c) => [c.id, c])),
@@ -276,18 +299,24 @@ function settlementCandidates(ctx: MatchContext, l: BankLine): Candidate[] {
   const text = textOf(l);
   const hinted = (Object.keys(HINT) as UncollectedKind[]).filter((k) => HINT[k].test(text));
   const amt = l.amount;
-  const groups = new Map<string, { kind: UncollectedKind; label: string; list: Payment[] }>();
+  // 入金待ち (このシステムの入金の記録) と以前の売上 (12/1 より前の決済) を日付の順に並べる
+  type Item = { id: string; date: string; amount: number; payment?: Payment; legacy?: LegacyItem };
+  const items: (Item & { kind: UncollectedKind; store: string; issuer: string })[] = [];
   for (const p of ctx.awaiting) {
-    if (p.date > l.date) continue;
     const kind = uncollectedKind(p);
     if (!kind) continue;
+    items.push({ id: `p:${p.id}`, date: p.date, amount: uncollectedAmount(p), payment: p, kind, store: ctx.invoiceById.get(p.invoiceId)?.storeId ?? "", issuer: kind === "voucher" ? (p.voucher?.issuer ?? "") : "" });
+  }
+  for (const x of ctx.legacy) items.push({ id: `l:${x.txnId}`, date: x.date, amount: x.amount, legacy: x, kind: x.kind, store: x.storeId ?? "", issuer: "" });
+  items.sort((a, b) => a.date.localeCompare(b.date));
+  const groups = new Map<string, { kind: UncollectedKind; label: string; list: Item[] }>();
+  for (const it of items) {
+    if (it.date > l.date) continue;
+    const { kind, store, issuer } = it;
     if (hinted.length && !hinted.includes(kind)) continue;
-    const inv = ctx.invoiceById.get(p.invoiceId);
-    const store = inv?.storeId ?? "";
-    const issuer = kind === "voucher" ? (p.voucher?.issuer ?? "") : "";
     for (const [gk, label] of [[`${kind}|${issuer}`, `${UNCOLLECTED_LABEL[kind]}${issuer ? ` (${issuer})` : ""}`], [`${kind}|${issuer}|${store}`, `${UNCOLLECTED_LABEL[kind]}${issuer ? ` (${issuer})` : ""}・${ctx.db.stores.find((s) => s.id === store)?.name ?? ""}`]] as const) {
       const g = groups.get(gk) ?? { kind, label, list: [] };
-      g.list.push(p);
+      g.list.push(it);
       groups.set(gk, g);
     }
   }
@@ -296,7 +325,7 @@ function settlementCandidates(ctx: MatchContext, l: BankLine): Candidate[] {
   for (const g of groups.values()) {
     const list = g.list;
     const pre = [0];
-    for (const p of list) pre.push(pre[pre.length - 1] + uncollectedAmount(p));
+    for (const p of list) pre.push(pre[pre.length - 1] + p.amount);
     // 続けて並んだ入金待ち (日付の順) の合計 − 通帳の入金額 = 手数料 が 0 円〜上限のもの。合計は i を戻すほど増えるので、上限を超えたら止める
     const cap = amt / (1 - Math.min(0.5, FEE_MAX_RATE[g.kind])) + 990;
     for (let j = list.length - 1; j >= 0; j--) {
@@ -315,20 +344,23 @@ function settlementCandidates(ctx: MatchContext, l: BankLine): Candidate[] {
         if (i === 0) score += 5;
         const lastDate = list[j].date;
         score += dayDiff(lastDate, l.date) <= 45 ? 8 : -10;
-        const ids = list.slice(i, j + 1).map((p) => p.id);
-        const sig = [...ids].sort().join("+");
+        const run = list.slice(i, j + 1);
+        const ids = run.flatMap((x) => (x.payment ? [x.payment.id] : []));
+        const lg = run.flatMap((x) => (x.legacy ? [x.legacy.txnId] : []));
+        const sig = run.map((x) => x.id).sort().join("+");
         if (seen.has(sig)) continue;
         seen.add(sig);
         best.push({
           sig,
-          key: `stl:${sig.slice(0, 120)}:${ids.length}`,
+          key: `stl:${sig.slice(0, 120)}:${run.length}`,
           action: "settle",
           matchKind: "settlement",
-          title: `${g.label}の入金待ち ${ids.length} 件をまとめて消込`,
+          title: `${g.label}の入金待ち ${run.length} 件${lg.length ? ` (うち以前の売上 ${lg.length} 件)` : ""}をまとめて消込`,
           score: Math.round(score),
-          reasons: [`${list[i].date}〜${list[j].date} の入金待ち ${ids.length} 件の合計 ${yen(gross)}`, ...(fee ? [`手数料 ${yen(fee)} (${(rate * 100).toFixed(2)}%)`] : ["手数料なし (対象額と同じ)"]), ...(hinted.includes(g.kind) ? ["摘要が決済の種類と合う"] : [])],
-          refs: list.slice(i, j + 1).map((p) => ({ type: "payment", id: p.id, label: `${ctx.invoiceById.get(p.invoiceId)?.number ?? ""} ${ctx.customerName.get(ctx.invoiceById.get(p.invoiceId)?.customerId ?? "") ?? ""} 様 ${p.date}`, amount: uncollectedAmount(p) })),
+          reasons: [`${list[i].date}〜${list[j].date} の入金待ち ${run.length} 件の合計 ${yen(gross)}`, ...(fee ? [`手数料 ${yen(fee)} (${(rate * 100).toFixed(2)}%)`] : ["手数料なし (対象額と同じ)"]), ...(hinted.includes(g.kind) ? ["摘要が決済の種類と合う"] : []), ...(lg.length ? ["12/1 より前の決済は以前のシステムで計上した売上の入金として記録"] : [])],
+          refs: run.map((x) => (x.payment ? { type: "payment", id: x.payment.id, label: `${ctx.invoiceById.get(x.payment.invoiceId)?.number ?? ""} ${ctx.customerName.get(ctx.invoiceById.get(x.payment.invoiceId)?.customerId ?? "") ?? ""} 様 ${x.date}`, amount: x.amount } : { type: "cashless_txn", id: x.legacy!.txnId, label: x.legacy!.label, amount: x.amount })),
           paymentIds: ids,
+          ...(lg.length ? { legacyTxnIds: lg } : {}),
         });
       }
     }
@@ -351,7 +383,7 @@ function depositLinks(ctx: MatchContext, l: BankLine): Candidate[] {
   // 決済会社などの入金を消込済み (1 回の振込の記録)
   for (const b of settlementsOf(db.settings)) {
     if (batchDeposit(b) !== amt || !within(l.date, b.date, 5, 5) || isLinked(ctx.linked, "settlement", b.id, l.id)) continue;
-    out.push({ key: `link:stl:${b.id}`, action: "link", matchKind: "settlement", title: `消込済みの入金 (${b.date} · ${b.paymentIds.length} 件) に結び付け`, score: 92 - Math.abs(dayDiff(b.date, l.date)), reasons: [`通帳の入金額 ${yen(amt)} と同じ`, `消込の日 ${b.date}`], refs: [{ type: "settlement", id: b.id, label: `${b.kinds.map((k) => UNCOLLECTED_LABEL[k]).join("・")} ${b.date} 対象 ${yen(b.gross)}・手数料 ${yen(b.fee)}`, amount: batchDeposit(b) }], links: [{ type: "settlement", id: b.id }] });
+    out.push({ key: `link:stl:${b.id}`, action: "link", matchKind: "settlement", title: `消込済みの入金 (${b.date} · ${batchCount(b)} 件) に結び付け`, score: 92 - Math.abs(dayDiff(b.date, l.date)), reasons: [`通帳の入金額 ${yen(amt)} と同じ`, `消込の日 ${b.date}`], refs: [{ type: "settlement", id: b.id, label: `${b.kinds.map((k) => UNCOLLECTED_LABEL[k]).join("・")} ${b.date} 対象 ${yen(batchGrossAll(b))}・手数料 ${yen(b.fee)}`, amount: batchDeposit(b) }], links: [{ type: "settlement", id: b.id }] });
   }
   // 振込の入金をもう登録してある (請求書の画面の「入金を登録」)
   const transfers = db.payments.filter((p) => p.method === "transfer" && within(l.date, p.date, 7, 7) && !isLinked(ctx.linked, "payment", p.id, l.id));
@@ -554,11 +586,17 @@ function withdrawalLinks(ctx: MatchContext, l: BankLine): Candidate[] {
 function classifySuggestions(l: BankLine): Candidate[] {
   const text = textOf(l);
   const make = (category: ManualCategory, score: number, why: string): Candidate => ({ key: `cls:${category}`, action: "classify", matchKind: "manual", title: `「${MANUAL_CATEGORY_LABEL[category]}」に分類`, score, reasons: [why], refs: [], category });
-  if (l.dir === "in") return INTEREST_WORDS.test(text) ? [make("interest", 70, "摘要に「利息」")] : [];
   const out: Candidate[] = [];
+  if (INTERNAL_WORDS.test(text)) out.push(make("internal", 60, "摘要が口座の間の資金移動・定期預金・積立らしい"));
+  if (LOAN_WORDS.test(text)) out.push(make("loan", 60, "摘要が借入・返済らしい"));
+  if (l.dir === "in") {
+    if (INTEREST_WORDS.test(text)) out.push(make("interest", 70, "摘要に「利息」"));
+    return out;
+  }
   if (FEE_WORDS.test(text) && l.amount <= 3300) out.push(make("fee", 75, "摘要に「手数料」"));
   if (TAX_WORDS.test(text)) out.push(make("tax", 50, "摘要が税金・社会保険らしい"));
   if (SALARY_WORDS.test(text)) out.push(make("salary", 50, "摘要が給与らしい"));
+  if (UTILITY_WORDS.test(text) && !TAX_WORDS.test(text)) out.push(make("other", 40, "摘要が公共料金・通信・保険・リースらしい (経費の記録があれば、そちらを選んでください)"));
   return out;
 }
 
@@ -582,6 +620,7 @@ function targetKeys(c: Candidate): string[] {
   return [
     ...(c.allocs ?? []).map((a) => `inv:${a.invoiceId}`),
     ...(c.paymentIds ?? []).map((id) => `pay:${id}`),
+    ...(c.legacyTxnIds ?? []).map((id) => `lgc:${id}`),
     ...(c.links ?? []).map((x) => `${x.type}:${x.id}`),
     ...(c.purchaseIds ?? []).map((id) => `pur:${id}`),
     ...(c.batchId ? [`batch:${c.batchId}`] : []),
@@ -632,5 +671,7 @@ export function manualChoices(ctx: MatchContext, opts: { storeOf?: (id: StoreId)
   });
   const purchases = [...ctx.approvedBySupplier.values()].flat().map((p) => ({ id: p.id, label: `${db.suppliers.find((s) => s.id === p.supplierId)?.name ?? ""} · ${p.number} · ${yen(p.amount)} · 支払予定日 ${payDateOf(p)}`, amount: p.amount }));
   const expenses = db.expenses.filter((e) => e.status === "approved" && e.paymentMethod === "transfer").map((e) => ({ id: e.id, label: `${db.users.find((u) => u.id === e.submittedBy)?.name ?? ""} · ${e.number} ${e.vendor} · ${yen(e.amount)}`, amount: e.amount }));
-  return { invoices, awaiting, purchases, expenses };
+  // 以前の売上 (12/1 より前の決済) も同じ欄で選べる (項目名 lgc)
+  const legacy = ctx.legacy.map((x) => ({ id: x.txnId, label: `${x.label} · ${yen(x.amount)}`, amount: x.amount }));
+  return { invoices, awaiting, legacy, purchases, expenses };
 }

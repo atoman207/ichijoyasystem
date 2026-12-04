@@ -307,7 +307,7 @@ export async function settleCashlessPayout(formData: FormData) {
     const p = findPayout(db, id);
     if (!p) fail(to, "入金 (振込) の記録が見つかりません。");
     const lines = payoutLines(db, p).filter((l) => txnIds.includes(l.txn.id));
-    if (!lines.every((l) => canManageCashless(user, l.invoice.storeId))) fail(to, "ほかの店舗の入金が入っています。本部スタッフ・管理者が消し込んでください。");
+    if (!lines.every((l) => canManageCashless(user, l.storeId ?? "hq"))) fail(to, "ほかの店舗の入金が入っています。本部スタッフ・管理者が消し込んでください。");
     const res = settlePayout(db, user.id, id, txnIds, nowIso());
     if (res.error) fail(to, res.error);
     addAudit(db, { userId: user.id, action: "update", entity: "cashless", entityId: id, entityLabel: `${PROVIDER_LABEL[p.provider]}の入金`, summary: `${PROVIDER_LABEL[p.provider]}からの入金 (${p.date} 通帳 ${yen(p.deposit)}) で ${res.count} 件 ${yen(res.amount ?? 0)} を消込 (手数料など ${yen(res.fee ?? 0)})` });

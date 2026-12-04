@@ -19,7 +19,7 @@ const yen = (n: number) => `${Math.round(n).toLocaleString("ja-JP")} 円`;
 const sec = (ms: number) => `${(ms / 1000).toFixed(1)} 秒`;
 const fmtAt = (iso?: string) => (iso ? new Date(iso).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "-");
 const ERROR_LABEL: Record<string, string> = { timeout: "時間切れ", rate_limit: "混雑", quota: "残高・上限", auth: "キー", api: "API の失敗", unsupported: "モデル", refusal: "AI が拒否", truncated: "長すぎ", bad_output: "形式の誤り" };
-const KIND_LABEL: Record<string, string> = { voice: "音声 (読み上げ・音声入力)", assistant: "AI アシスタント", guest: "ログイン前の案内", eval: "精度の評価", other: "書類の読取・要約など", ocr: "書類の読取", train: "学習", contractor_quote: "協力業者の見積書の読取", costing_chat: "原価・粗利のチャット", koutei_draft: "工程表の案", maker_docs: "商品資料の検索", bill_inbox: "仕入先の請求書の読取 (受信箱)", card_slip: "カードの加盟店控えの読取" };
+const KIND_LABEL: Record<string, string> = { voice: "音声 (読み上げ・音声入力)", assistant: "AI アシスタント", guest: "ログイン前の案内", eval: "精度の評価", other: "書類の読取・要約など", ocr: "書類の読取", train: "学習", contractor_quote: "協力業者の見積書の読取", costing_chat: "原価・粗利のチャット", koutei_draft: "工程表の案", maker_docs: "商品資料の検索", bill_inbox: "仕入先の請求書の読取 (受信箱)", card_slip: "カードの加盟店控えの読取", bank_statement: "銀行の入出金明細の読取" };
 const ISSUE_LABEL: Record<string, string> = { number: "根拠のない数字", no_evidence: "データを調べずに回答", action: "実行したような書き方", link: "根拠のないリンク", screen: "資料にない画面・ボタン" };
 const DEGRADED_LABEL: Record<string, string> = { budget: "予算の上限", outage: "AI の障害 (遮断中)", error: "AI の失敗", limit: "1 時間の回数の上限" };
 

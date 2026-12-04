@@ -4,7 +4,7 @@ import { addAudit, newId } from "@/lib/db/store";
 import { applyPayment, settlePayments, unsettleBatch } from "@/lib/payments";
 import { liveInvoicesOfOrder } from "@/lib/billing";
 import { addEvidence, linkEvidence, type EvidenceFile } from "@/lib/evidence/evidence";
-import { cashlessMatch, HOLDABLE_ORDER, payoutLines, payoutSettled } from "./match";
+import { cashlessMatch, HOLDABLE_ORDER, legacyOfLines, payoutLines, payoutSettled } from "./match";
 import { addSlip, addSlipHold, cashlessPayouts, cashlessSlipHolds, cashlessSlips, cashlessTxns, effectiveAmounts, PROVIDER_LABEL, touchPayout, touchSlipHold, touchTxn, type CashlessPayout, type CashlessSlipHold, type CashlessTxn } from "./model";
 
 /**
@@ -369,20 +369,23 @@ export function settlePayout(db: Database, userId: string, payoutId: string, txn
   if (payoutSettled(db, payout)) return { error: "この入金はもう消し込んであります。" };
   const want = new Set(txnIds);
   const lines = payoutLines(db, payout).filter((l) => want.has(l.txn.id));
-  if (!lines.length) return { error: "この入金にまとめる取引を選んでください (入金の記録とひも付いた、決済会社からの入金待ちの取引)。" };
-  const res = settlePayments(db, userId, lines.map((l) => l.payment.id), payout.date, payout.deposit, `${PROVIDER_LABEL[payout.provider]}からの入金 ${payout.date}`);
+  if (!lines.length) return { error: "この入金にまとめる取引を選んでください (入金の記録とひも付いた、決済会社からの入金待ちの取引か、以前の売上の取引)。" };
+  // 以前の売上 (このシステムを使い始める前の決済) は入金の記録がないため、消込の記録に内訳だけを残す
+  const legacy = legacyOfLines(lines);
+  const res = settlePayments(db, userId, lines.flatMap((l) => (l.payment ? [l.payment.id] : [])), payout.date, payout.deposit, `${PROVIDER_LABEL[payout.provider]}からの入金 ${payout.date}`, legacy);
   if (res.error) return { error: res.error };
-  const batchId = db.payments.find((p) => p.id === lines[0].payment.id)?.settleId;
+  const batchId = res.batchId;
   payout.settleId = batchId;
   payout.settledAt = now;
   delete payout.needsCheck;
   touchPayout(db, payout, userId, now);
   for (const l of lines) {
     l.txn.payoutId = payout.id;
+    if (l.legacy && batchId) l.txn.legacySettleId = batchId;
     touchTxn(db, l.txn, userId, now);
   }
   if (batchId) for (const id of payout.evidenceIds) linkEvidence(db, id, { type: "settlement", id: batchId, label: `${PROVIDER_LABEL[payout.provider]} ${payout.date}` }, userId, now);
-  return { count: res.count, amount: res.amount, fee: res.fee };
+  return { count: res.count, amount: res.amount + (legacy?.gross ?? 0), fee: res.fee };
 }
 
 /** 消込の取消し (入金待ちに戻す) */
@@ -402,6 +405,7 @@ export function cancelPayoutSettle(db: Database, userId: string, payoutId: strin
   for (const t of cashlessTxns(db)) {
     if (t.payoutId !== payout.id) continue;
     delete t.payoutId;
+    delete t.legacySettleId;
     touchTxn(db, t, userId, now);
   }
   return { count };

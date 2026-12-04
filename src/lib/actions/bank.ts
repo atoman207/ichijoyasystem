@@ -9,7 +9,8 @@ import { canManageBank } from "@/lib/auth/permissions";
 import { toDateKey } from "@/lib/format";
 import { addEvidence, evidenceDocs } from "@/lib/evidence/evidence";
 import { putEvidenceFiles } from "@/lib/evidence/store";
-import { accountMismatch, lineFingerprints, parseBankFile, type ParsedStatement } from "@/lib/bank/parse";
+import { lineFingerprints, parseBankFile, routePart, type ParsedStatement } from "@/lib/bank/parse";
+import { bankDocumentKind, readBankDocument } from "@/lib/bank/pdf";
 import {
   accountLabel,
   BANK_ACCOUNT_TYPE_LABEL,
@@ -39,7 +40,7 @@ import { fail, numField, requireActionUser, safeReturn, str, withMsg } from "./g
 const BASE = "/finance/bank";
 const yen = (n: number) => `¥${n.toLocaleString("ja-JP")}`;
 const MAX_BYTES = 4.2 * 1024 * 1024;
-const FILE_RE = /\.(csv|txt|tsv|xlsx|xls|dat|zen|fb)$/i;
+const FILE_RE = /\.(csv|txt|tsv|xlsx|xls|dat|zen|fb|pdf|jpe?g|png|webp|heic|heif)$/i;
 
 function guard(user: Awaited<ReturnType<typeof requireActionUser>>, back: string) {
   if (!canManageBank(user)) fail(back, "銀行の入出金明細は本部スタッフ・管理者が扱います。");
@@ -107,43 +108,69 @@ interface FileResult {
   duplicates: number;
   warnings: string[];
   error?: string;
+  /** AI で読み取った (確かめ済み) */
+  ai?: boolean;
+  /** 取り込んだ口座ごと (ファイルに口座が複数・選んだ口座と違う口座に振り分けたとき) */
+  accounts: { id: string; label: string; added: number; duplicates: number }[];
 }
 
-/** 明細のファイルを取り込む (複数可。同じ明細は 2 回取り込まない。元のファイルは証憑として保存) */
+/** 同じ明細の印 (ゆるい): 日付・入出金・金額・残高。PDF・写真から読んだ明細は摘要の書き方が CSV と違うことがあるため */
+const looseKey = (l: { date: string; dir: string; amount: number; balance?: number }) => (l.balance === undefined ? undefined : [l.date, l.dir, l.amount, l.balance].join("|"));
+const DOC_FILE = /\.(pdf|jpe?g|png|webp|heic|heif)$/i;
+
+/** 明細のファイルを取り込む (複数可。同じ明細は 2 回取り込まない。元のファイルは証憑として保存。ファイルの中の口座ごとに、登録した口座へ振り分ける) */
 export async function importBankFiles(formData: FormData) {
   const user = await requireActionUser();
   const back = `${BASE}?tab=import`;
   guard(user, back);
   const accountId = str(formData, "accountId");
-  const account = bankAccounts(getDb().settings).find((a) => a.id === accountId && a.active);
+  const accounts = bankAccounts(getDb().settings);
+  const account = accounts.find((a) => a.id === accountId && a.active);
   if (!account) fail(back, "取り込む口座を選んでください (口座のタブで登録します)。");
   const files: { name: string; bytes: Buffer }[] = [];
   for (const f of formData.getAll("files")) {
     if (typeof f !== "object" || !("arrayBuffer" in f) || (f as File).size === 0) continue;
     const file = f as File;
-    if (!FILE_RE.test(file.name)) fail(back, `${file.name}: 銀行の画面で保存した CSV・Excel・全銀協の形式のファイルを選んでください。`);
+    if (!FILE_RE.test(file.name)) fail(back, `${file.name}: 銀行の画面で保存した CSV・Excel・全銀協の形式のファイルか、明細の PDF・写真 (JPEG・PNG) を選んでください。`);
     files.push({ name: file.name, bytes: Buffer.from(await file.arrayBuffer()) });
   }
   if (!files.length) fail(back, "取り込むファイルを選んでください。");
   if (files.reduce((a, f) => a + f.bytes.length, 0) > MAX_BYTES) fail(back, "一度に送れるのは合わせて 4.2 MB までです。期間を分けて保存したファイルを選んでください。");
   const today = toDateKey(new Date());
 
-  // 読み取り (書く前に)
-  const parsed = files.map((f) => {
+  // 読み取り (書く前に。PDF・写真の AI の読み取りもここで済ませる)
+  const parsed: { file: (typeof files)[number]; parts: ParsedStatement[]; targets: (string | undefined)[]; errors: string[]; sha: string; doc: boolean; ai: boolean }[] = [];
+  for (const f of files) {
     let parts: ParsedStatement[];
+    let doc = false;
+    let ai = false;
+    let checked = false;
     try {
-      parts = parseBankFile(f.name, new Uint8Array(f.bytes), { refDate: today });
+      if (bankDocumentKind(f.name, f.bytes)) {
+        const r = await readBankDocument(f.name, f.bytes, { refDate: today, userId: user.id });
+        parts = r.parts;
+        doc = true;
+        ai = r.via === "ai";
+        checked = Boolean(r.checked);
+      } else parts = parseBankFile(f.name, new Uint8Array(f.bytes), { refDate: today });
     } catch {
       parts = [{ format: "table", lines: [], errors: ["ファイルを読めませんでした。銀行の画面で保存し直したファイルを選んでください"], warnings: [] }];
     }
     const errors = parts.flatMap((p) => p.errors);
-    for (const p of parts) {
-      const why = accountMismatch(p.account, account);
-      if (why) errors.push(`選んだ口座 (${accountLabel(account)}) と違う口座の明細です: ${why}`);
-    }
+    if (checked && errors.length) errors.push("写真・PDF を撮り直す (明るく・まっすぐ・1 ページずつ) か、銀行の画面で CSV を保存して取り込んでください");
+    // 口座の振り分け: 口座の情報がない・選んだ口座に合う → 選んだ口座 / ほかの登録した口座に合う → その口座 / ない → 取り込まない
+    const targets = parts.map((p) => {
+      if (!p.lines.length) return undefined;
+      const r = routePart(p.account, account, accounts);
+      if ("error" in r) {
+        errors.push(`${parts.length > 1 && p.part ? `${p.part}: ` : ""}${r.error}`);
+        return undefined;
+      }
+      return r.accountId;
+    });
     const sha = createHash("sha256").update(f.bytes).digest("hex");
-    return { file: f, parts, errors, sha };
-  });
+    parsed.push({ file: f, parts, targets, errors, sha, doc, ai });
+  }
 
   // 証憑のファイルを先に保存 (同じファイルを保存済みなら保存しない)
   const known = new Map<string, string>();
@@ -160,85 +187,158 @@ export async function importBankFiles(formData: FormData) {
   const results: FileResult[] = [];
   await mutate((db) => {
     const now = nowIso();
-    const existing = bankLines(db.settings, { accountId });
-    const fps = new Set(existing.map((l) => l.fp));
-    let seq = existing.reduce((a, l) => Math.max(a, l.seq), 0);
+    const live = new Map(bankAccounts(db.settings).filter((a) => a.active).map((a) => [a.id, a]));
     const imports = bankImports(db.settings);
-    for (const p of parsed) {
-      if (p.errors.length) {
-        results.push({ name: p.file.name, added: 0, duplicates: 0, warnings: [], error: p.errors.slice(0, 3).join(" / ") });
-        continue;
-      }
-      const lines = p.parts.flatMap((x) => x.lines);
-      if (!lines.length) {
-        results.push({ name: p.file.name, added: 0, duplicates: 0, warnings: [], error: "明細の行がありません" });
-        continue;
-      }
-      const importId = newId("bki");
-      const marks = lineFingerprints(lines);
-      const added: BankLine[] = [];
-      let duplicates = 0;
-      lines.forEach((l, i) => {
-        if (fps.has(marks[i])) {
-          duplicates += 1;
-          return;
+    const docImports = new Set(imports.filter((x) => DOC_FILE.test(x.fileName)).map((x) => x.id));
+    // 口座ごと: 取込済みの印・ゆるい印 (すべて / PDF・写真から読んだ明細)・並び
+    const caches = new Map<string, { fps: Set<string>; loose: Map<string, number>; looseDoc: Map<string, number>; seq: number }>();
+    const bump = (m: Map<string, number>, k: string | undefined) => k && m.set(k, (m.get(k) ?? 0) + 1);
+    const cacheOf = (id: string) => {
+      let c = caches.get(id);
+      if (!c) {
+        const existing = bankLines(db.settings, { accountId: id });
+        c = { fps: new Set(existing.map((l) => l.fp)), loose: new Map(), looseDoc: new Map(), seq: existing.reduce((a, l) => Math.max(a, l.seq), 0) };
+        for (const l of existing) {
+          bump(c.loose, looseKey(l));
+          if (docImports.has(l.importId)) bump(c.looseDoc, looseKey(l));
         }
-        fps.add(marks[i]);
-        seq += 1;
-        const line: BankLine = {
-          id: newId("bkl"),
-          accountId,
-          date: l.date,
-          ...(l.valueDate ? { valueDate: l.valueDate } : {}),
-          dir: l.dir,
-          amount: l.amount,
-          description: l.description.slice(0, 200),
-          ...(l.payer ? { payer: l.payer.slice(0, 120) } : {}),
-          ...(l.kindLabel ? { kindLabel: l.kindLabel } : {}),
-          ...(l.ref ? { ref: l.ref } : {}),
-          ...(l.balance !== undefined ? { balance: l.balance } : {}),
-          seq,
-          fp: marks[i],
-          importId,
-        };
-        linesRow(db, accountId, l.date.slice(0, 7), user.id, now).push(line);
-        added.push(line);
-      });
-      const warnings = p.parts.flatMap((x) => x.warnings);
-      const months = [...new Set(added.map((l) => l.date.slice(0, 7)))];
-      for (const m of months) {
-        const all = bankLines(db.settings, { accountId, month: m });
-        const prev = bankLines(db.settings, { accountId, to: `${m}-00` }).filter((l) => l.balance !== undefined).slice(-1);
-        for (const b of balanceBreaks([...prev, ...all]).filter((x) => x.date.startsWith(m))) warnings.push(`${b.date} の残高が前の行からの計算 (${yen(b.expected)}) と合いません (${yen(b.actual)})。抜けている明細がないか確かめてください`);
+        caches.set(id, c);
       }
-      const dates = lines.map((l) => l.date).sort();
-      const from = p.parts.map((x) => x.from).filter(Boolean).sort()[0] ?? dates[0];
-      const to = p.parts.map((x) => x.to).filter(Boolean).sort().at(-1) ?? dates.at(-1);
-      // 証憑: 元のファイル (同じファイルなら前の証憑にひも付けを足すだけ)
+      return c;
+    };
+    for (const p of parsed) {
+      const fail1 = (error: string) => results.push({ name: p.file.name, added: 0, duplicates: 0, warnings: [], error, accounts: [] });
+      if (p.errors.length) {
+        fail1(p.errors.slice(0, 3).join(" / ") + (p.errors.length > 3 && p.ai ? ` / ${p.errors.at(-1)}` : ""));
+        continue;
+      }
+      if (!p.parts.some((x) => x.lines.length)) {
+        fail1("明細の行がありません");
+        continue;
+      }
+      const groups = new Map<string, ParsedStatement[]>();
+      p.parts.forEach((x, i) => {
+        const id = p.targets[i];
+        if (id && x.lines.length) groups.set(id, [...(groups.get(id) ?? []), x]);
+      });
+      const gone = [...groups.keys()].filter((id) => !live.has(id));
+      if (gone.length) {
+        fail1("取り込む口座が見つかりません (使わない口座になっています)。口座のタブで確かめてください");
+        continue;
+      }
+      const recs: { rec: BankImport; acc: BankAccount; lines: number }[] = [];
+      const res: FileResult = { name: p.file.name, added: 0, duplicates: 0, warnings: [], accounts: [], ...(p.ai ? { ai: true } : {}) };
+      for (const [accId, parts] of groups) {
+        const acc = live.get(accId)!;
+        const c = cacheOf(accId);
+        const lines = parts.flatMap((x) => x.lines);
+        const importId = newId("bki");
+        const marks = lineFingerprints(lines);
+        const seen = new Map<string, number>();
+        const added: BankLine[] = [];
+        let duplicates = 0;
+        lines.forEach((l, i) => {
+          const k = looseKey(l);
+          const n = k ? (seen.get(k) ?? 0) + 1 : 0;
+          if (k) seen.set(k, n);
+          // PDF・写真の明細はゆるい印でも同じ明細とみなす (CSV で取り込んだ明細と摘要の書き方が違う)。CSV の明細は PDF・写真から取り込んだ明細とだけ
+          const looseDup = k ? (p.doc ? (c.loose.get(k) ?? 0) : (c.looseDoc.get(k) ?? 0)) >= n : false;
+          if (c.fps.has(marks[i]) || looseDup) {
+            duplicates += 1;
+            return;
+          }
+          c.fps.add(marks[i]);
+          c.seq += 1;
+          const line: BankLine = {
+            id: newId("bkl"),
+            accountId: accId,
+            date: l.date,
+            ...(l.valueDate ? { valueDate: l.valueDate } : {}),
+            dir: l.dir,
+            amount: l.amount,
+            description: l.description.slice(0, 200),
+            ...(l.payer ? { payer: l.payer.slice(0, 120) } : {}),
+            ...(l.kindLabel ? { kindLabel: l.kindLabel } : {}),
+            ...(l.ref ? { ref: l.ref } : {}),
+            ...(l.balance !== undefined ? { balance: l.balance } : {}),
+            seq: c.seq,
+            fp: marks[i],
+            importId,
+          };
+          linesRow(db, accId, l.date.slice(0, 7), user.id, now).push(line);
+          added.push(line);
+        });
+        for (const l of added) {
+          bump(c.loose, looseKey(l));
+          if (p.doc) bump(c.looseDoc, looseKey(l));
+        }
+        if (p.doc) docImports.add(importId);
+        const warnings = parts.flatMap((x) => x.warnings);
+        const months = [...new Set(added.map((l) => l.date.slice(0, 7)))];
+        for (const m of months) {
+          const all = bankLines(db.settings, { accountId: accId, month: m });
+          const prev = bankLines(db.settings, { accountId: accId, to: `${m}-00` }).filter((l) => l.balance !== undefined).slice(-1);
+          for (const b of balanceBreaks([...prev, ...all]).filter((x) => x.date.startsWith(m))) warnings.push(`${b.date} の残高が前の行からの計算 (${yen(b.expected)}) と合いません (${yen(b.actual)})。抜けている明細がないか確かめてください`);
+        }
+        const dates = lines.map((l) => l.date).sort();
+        const from = parts.map((x) => x.from).filter(Boolean).sort()[0] ?? dates[0];
+        const to = parts.map((x) => x.to).filter(Boolean).sort().at(-1) ?? dates.at(-1);
+        const rec: BankImport = { id: importId, accountId: accId, fileName: p.file.name.slice(0, 120), format: parts[0].format, ...(from ? { from } : {}), ...(to ? { to } : {}), added: added.length, duplicates, warnings: warnings.slice(0, 20), by: user.id, at: now };
+        recs.push({ rec, acc, lines: lines.length });
+        res.added += added.length;
+        res.duplicates += duplicates;
+        res.warnings.push(...warnings);
+        res.accounts.push({ id: accId, label: accountLabel(acc), added: added.length, duplicates });
+      }
+      // 証憑: 元のファイル (1 つのファイル = 1 件。同じファイルを保存済みなら、その証憑を取込の記録に残す)
       let evidenceId = known.get(p.sha);
       const st = stored.get(p.sha);
       if (st) {
-        const r = addEvidence(db, { id: st.id, month: st.month, kind: "bank_statement", title: `入出金明細 ${accountLabel(account)} ${from ?? ""}〜${to ?? ""}`, date: to, counterparty: account.bank, source: "upload", receivedAt: now, files: st.files, refs: [{ type: "bank_import", id: importId, label: p.file.name }], note: `${lines.length} 行 (新しく取り込んだ ${added.length} 行)` }, user.id, now);
+        const from = recs.map((x) => x.rec.from).filter(Boolean).sort()[0];
+        const to = recs.map((x) => x.rec.to).filter(Boolean).sort().at(-1);
+        const total = recs.reduce((a, x) => a + x.lines, 0);
+        const r = addEvidence(
+          db,
+          {
+            id: st.id,
+            month: st.month,
+            kind: "bank_statement",
+            title: `入出金明細 ${recs.map((x) => accountLabel(x.acc)).join("・")} ${from ?? ""}〜${to ?? ""}`.slice(0, 200),
+            date: to,
+            counterparty: recs[0].acc.bank,
+            source: "upload",
+            receivedAt: now,
+            files: st.files,
+            refs: recs.map((x) => ({ type: "bank_import", id: x.rec.id, label: recs.length > 1 ? `${p.file.name} (${accountLabel(x.acc)})` : p.file.name })),
+            note: `${total} 行 (新しく取り込んだ ${res.added} 行${p.ai ? "・AI で読み取り" : ""})`,
+          },
+          user.id,
+          now,
+        );
         evidenceId = r.doc.id;
         known.set(p.sha, r.doc.id);
       }
-      const rec: BankImport = { id: importId, accountId, fileName: p.file.name.slice(0, 120), format: p.parts[0].format, ...(from ? { from } : {}), ...(to ? { to } : {}), added: added.length, duplicates, warnings: warnings.slice(0, 20), ...(evidenceId ? { evidenceId } : {}), by: user.id, at: now };
-      imports.unshift(rec);
-      results.push({ name: p.file.name, added: added.length, duplicates, warnings });
-      addAudit(db, { userId: user.id, action: "import", entity: "accounting", entityId: importId, entityLabel: `入出金明細 ${accountLabel(account)}`, summary: `銀行の入出金明細を取込 (${p.file.name} · ${from ?? ""}〜${to ?? ""} · 新しい明細 ${added.length} 行${duplicates ? ` · 取込済み ${duplicates} 行` : ""})`, storeId: "hq" });
+      for (const { rec, acc } of recs) {
+        if (evidenceId) rec.evidenceId = evidenceId;
+        imports.unshift(rec);
+        addAudit(db, { userId: user.id, action: "import", entity: "accounting", entityId: rec.id, entityLabel: `入出金明細 ${accountLabel(acc)}`, summary: `銀行の入出金明細を取込 (${p.file.name}${p.ai ? " · AI で読み取り" : ""} · ${rec.from ?? ""}〜${rec.to ?? ""} · 新しい明細 ${rec.added} 行${rec.duplicates ? ` · 取込済み ${rec.duplicates} 行` : ""})`, storeId: "hq" });
+      }
+      results.push(res);
     }
     saveSettingRow(db, BANK_IMPORTS_ID, { list: JSON.parse(JSON.stringify(imports.slice(0, 300))) }, user.id, now);
   });
   revalidatePath(BASE);
   const ok = results.filter((r) => !r.error);
   const ng = results.filter((r) => r.error);
+  const split = (r: FileResult) => (r.accounts.length > 1 || r.accounts.some((a) => a.id !== accountId) ? ` · 口座ごと: ${r.accounts.map((a) => `${a.label} ${a.added} 行${a.duplicates ? ` (取込済み ${a.duplicates} 行)` : ""}`).join("、")}` : "");
   const text = [
-    ...ok.map((r) => `${r.name}: 新しい明細 ${r.added} 行${r.duplicates ? ` (取込済みの ${r.duplicates} 行は除きました)` : ""}${r.warnings.length ? ` · 注意 ${r.warnings.length} 件` : ""}`),
+    ...ok.map((r) => `${r.name}${r.ai ? " (AI で読み取り・残高と件数を確かめました)" : ""}: 新しい明細 ${r.added} 行${r.duplicates ? ` (取込済みの ${r.duplicates} 行は除きました)` : ""}${r.warnings.length ? ` · 注意 ${r.warnings.length} 件` : ""}${split(r)}`),
     ...ng.map((r) => `${r.name}: 取り込めませんでした (${r.error})`),
   ].join(" / ");
   const added = ok.reduce((a, r) => a + r.added, 0);
   if (!ok.length) fail(back, text);
-  redirect(withMsg(added ? `${BASE}?tab=unmatched&account=${accountId}` : back, text));
+  const firstNew = ok.flatMap((r) => r.accounts).find((a) => a.added && a.id === accountId) ?? ok.flatMap((r) => r.accounts).find((a) => a.added);
+  redirect(withMsg(added ? `${BASE}?tab=unmatched&account=${firstNew?.id ?? accountId}` : back, text));
 }
 
 /** 取り込みを取り消す (その取込の、まだ照合していない明細を消す) */
@@ -294,7 +394,7 @@ export async function recordBankMatch(formData: FormData) {
       if (!line) fail(back, "明細の行が見つかりません。");
       const c = lineCandidates(matchContext(db), line, 200).find((x) => x.key === cand);
       if (!c) fail(back, "候補の内容が変わりました (ほかの画面で記録した可能性があります)。画面を開き直してください。");
-      input = { action: c.action, allocs: c.allocs, rest: c.rest, paymentIds: c.paymentIds, links: c.links, purchaseIds: c.purchaseIds, method: c.method, batchId: c.batchId, recurringKey: c.recurringKey, expenseIds: c.expenseIds, category: c.category, note: note || undefined };
+      input = { action: c.action, allocs: c.allocs, rest: c.rest, paymentIds: c.paymentIds, legacyTxnIds: c.legacyTxnIds, links: c.links, purchaseIds: c.purchaseIds, method: c.method, batchId: c.batchId, recurringKey: c.recurringKey, expenseIds: c.expenseIds, category: c.category, note: note || undefined };
     } else {
       const actionRaw = str(formData, "action");
       const action = ACTIONS.includes(actionRaw as BankActionKind) ? (actionRaw as BankActionKind) : undefined;
@@ -305,6 +405,7 @@ export async function recordBankMatch(formData: FormData) {
         allocs: invoices.map((id) => ({ invoiceId: id, amount: Math.round(numField(formData, `amt:${id}`)) })),
         rest: Math.round(numField(formData, "rest")),
         paymentIds: all(formData, "pay"),
+        legacyTxnIds: all(formData, "lgc"),
         links: all(formData, "ref").map((x) => {
           const i = x.indexOf(":");
           return { type: x.slice(0, i), id: x.slice(i + 1) };
@@ -361,7 +462,7 @@ export async function recordBankBulk(formData: FormData) {
     });
     let total = 0;
     for (const { lineId, c } of plan) {
-      const r = applyBankAction(db, user.id, lineId, { action: c.action, allocs: c.allocs, rest: c.rest, paymentIds: c.paymentIds, links: c.links, purchaseIds: c.purchaseIds, method: c.method, batchId: c.batchId, recurringKey: c.recurringKey, expenseIds: c.expenseIds, category: c.category, note: "まとめて照合 (候補どおり)" }, today);
+      const r = applyBankAction(db, user.id, lineId, { action: c.action, allocs: c.allocs, rest: c.rest, paymentIds: c.paymentIds, legacyTxnIds: c.legacyTxnIds, links: c.links, purchaseIds: c.purchaseIds, method: c.method, batchId: c.batchId, recurringKey: c.recurringKey, expenseIds: c.expenseIds, category: c.category, note: "まとめて照合 (候補どおり)" }, today);
       if (r.error) fail(back, `${r.line?.date ?? ""} ${c.title}: ${r.error} (何も記録していません)`);
       total += r.line?.amount ?? 0;
     }

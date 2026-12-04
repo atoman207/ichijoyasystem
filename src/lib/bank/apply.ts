@@ -3,7 +3,7 @@ import type { Database, PurchasePayMethod } from "@/lib/db/types";
 import { addAudit, nowIso } from "@/lib/db/store";
 import { CASH_IN_ACCOUNTS, CASH_OUT_ACCOUNTS, PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
 import { applyPayment, settlePayments, unsettleBatch, voidPayment } from "@/lib/payments";
-import { batchDeposit, settlementsOf } from "@/lib/settlements";
+import { batchCount, batchDeposit, batchGrossAll, settlementsOf } from "@/lib/settlements";
 import { awaitsSettlement, uncollectedAmount } from "@/lib/payment-status";
 import { RECURRING_ID, recurringOf } from "@/lib/payables/recurring";
 import { isLiveBatch, transferBatches } from "@/lib/payables/transfer";
@@ -11,6 +11,8 @@ import { payExpense, payPurchase, payTransferBatch, unpayExpense, unpayPurchase,
 import { nameKey } from "@/lib/statements/read";
 import { BANK_MATCH_LABEL, BANK_PAYERS_ID, bankPayers, findBankLine, isLinked, linkedRefs, MANUAL_CATEGORIES, MANUAL_CATEGORY_LABEL, saveSettingRow, touchLine, type BankLine, type BankMatch, type BankMatchKind, type BankRef, type ManualCategory } from "./lines";
 import { FEE_SLACK, payeeOf, type BankActionKind } from "./match";
+import { legacyOfLines, openLegacyLines } from "@/lib/cashless/match";
+import { touchTxn } from "@/lib/cashless/model";
 
 /**
  * 銀行の明細 1 行の照合を記録する・取り消す (mutate の中で呼ぶ。問題があれば error に理由の文を返す。呼ぶ側は error のときに mutate を止める)
@@ -28,6 +30,8 @@ export interface BankActionInput {
   /** 入金の登録: 請求書のない残り (理由が要る) */
   rest?: number;
   paymentIds?: string[];
+  /** 消込: 以前の売上 (このシステムを使い始める前のカード・PayPay の決済) の取引の ID */
+  legacyTxnIds?: string[];
   links?: { type: string; id: string }[];
   purchaseIds?: string[];
   method?: PurchasePayMethod;
@@ -73,7 +77,7 @@ function linkTarget(db: Database, type: string, id: string): { ref?: BankRef; er
   if (type === "settlement") {
     const b = settlementsOf(db.settings).find((x) => x.id === id);
     if (!b) return { error: "消込の記録が見つかりません。" };
-    return { ref: { type, id, label: `${b.date} の消込 ${b.paymentIds.length} 件 (対象 ${yen(b.gross)}・手数料 ${yen(b.fee)})`, amount: batchDeposit(b) } };
+    return { ref: { type, id, label: `${b.date} の消込 ${batchCount(b)} 件 (対象 ${yen(batchGrossAll(b))}・手数料 ${yen(b.fee)})`, amount: batchDeposit(b) } };
   }
   if (type === "cash") {
     const c = db.cashEntries.find((x) => x.id === id);
@@ -158,17 +162,27 @@ export function applyBankAction(db: Database, userId: string, lineId: string, in
       const e = dirErr("in");
       if (e) return { error: e };
       const ids = [...new Set(input.paymentIds ?? [])];
+      const lgIds = [...new Set(input.legacyTxnIds ?? [])];
       const picked = ids.map((id) => db.payments.find((p) => p.id === id));
-      if (!ids.length || picked.some((p) => !p || !awaitsSettlement(p))) return { error: "消し込む入金 (決済会社からの入金待ち・換金待ち) を選び直してください (もう消込済みの入金があります)。" };
-      const gross = sum(picked.map((p) => uncollectedAmount(p!)));
+      if ((!ids.length && !lgIds.length) || picked.some((p) => !p || !awaitsSettlement(p))) return { error: "消し込む入金 (決済会社からの入金待ち・換金待ち) を選び直してください (もう消込済みの入金があります)。" };
+      // 以前の売上 (12/1 より前の決済): まだ消し込んでいないことを確かめ直す
+      const open = lgIds.length ? new Map(openLegacyLines(db).map((x) => [x.txn.id, x])) : new Map<string, ReturnType<typeof openLegacyLines>[number]>();
+      const lgLines = lgIds.map((id) => open.get(id));
+      if (lgLines.some((x) => !x)) return { error: "以前の売上の決済を選び直してください (もう消込済みか、入金の記録とひも付いた決済があります)。" };
+      const legacy = legacyOfLines(lgLines.map((x) => x!));
+      const gross = sum(picked.map((p) => uncollectedAmount(p!))) + (legacy?.gross ?? 0);
       const fee = gross - line.amount;
       if (fee < 0) return { error: `選んだ入金の合計 (${yen(gross)}) が通帳の入金額 (${yen(line.amount)}) より少なくなっています。選び忘れた入金がないか確かめてください。` };
       if (fee > Math.max(gross * 0.08, FEE_SLACK) && !note) return { error: `手数料 (${yen(fee)}) が対象額の 8% を超えています。選んだ入金を確かめるか、理由を入れてください。` };
-      const r = settlePayments(db, userId, ids, line.date, line.amount, note ? `${memo} · ${note}` : memo);
+      const r = settlePayments(db, userId, ids, line.date, line.amount, note ? `${memo} · ${note}` : memo, legacy);
       if (r.error) return { error: r.error };
       const batch = settlementsOf(db.settings).at(-1)!;
-      match = { kind: "settlement", refs: [{ type: "settlement", id: batch.id, label: `${line.date} の消込 ${r.count} 件 (対象 ${yen(r.amount)}・手数料 ${yen(fee)})`, amount: line.amount }], created: true, ...(note ? { note } : {}), by: userId, at: now };
-      summary = `入金待ち ${r.count} 件をまとめて消込 (対象 ${yen(r.amount)} · 手数料 ${yen(fee)})`;
+      for (const x of lgLines) {
+        x!.txn.legacySettleId = batch.id;
+        touchTxn(db, x!.txn, userId, now);
+      }
+      match = { kind: "settlement", refs: [{ type: "settlement", id: batch.id, label: `${line.date} の消込 ${r.count} 件 (対象 ${yen(gross)}・手数料 ${yen(fee)})`, amount: line.amount }], created: true, ...(note ? { note } : {}), by: userId, at: now };
+      summary = `入金待ち ${r.count} 件をまとめて消込 (対象 ${yen(gross)} · 手数料 ${yen(fee)}${legacy ? ` · うち以前の売上 ${legacy.count} 件 ${yen(legacy.gross)}` : ""})`;
       break;
     }
     case "link": {

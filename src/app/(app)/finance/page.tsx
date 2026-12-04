@@ -6,7 +6,7 @@ import { ReceivablesTab } from "./tab-ar";
 import { MonthlyTab } from "./tab-monthly";
 import { SettleBulk } from "@/components/finance/SettleBulk";
 import { UNCOLLECTED_LABEL, awaitsSettlement, uncollectedAmount, uncollectedKind, type UncollectedKind } from "@/lib/payment-status";
-import { batchDeposit, settlementsOf, uncollectedAsOf } from "@/lib/settlements";
+import { batchCount, batchDeposit, batchGrossAll, settlementsOf, uncollectedAsOf } from "@/lib/settlements";
 import { cancelSettlement } from "@/lib/actions/payments";
 import { PayablesTab } from "./tab-ap";
 import { customerName, supplierName, userName } from "@/lib/db/queries";
@@ -166,8 +166,8 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
               {batches.map((b) => (
                 <Tr key={b.id}>
                   <Td className="text-xs tnum">{fmtDate(b.date)}</Td>
-                  <Td className="text-xs">{b.kinds.map((k) => UNCOLLECTED_LABEL[k]).join("・")} ({b.paymentIds.length} 件){b.note ? <div className="text-ink-3">{b.note}</div> : null}</Td>
-                  <Td align="right">{yen(b.gross)}</Td>
+                  <Td className="text-xs">{b.kinds.map((k) => UNCOLLECTED_LABEL[k]).join("・")} ({batchCount(b)} 件){b.legacy ? <div className="text-ink-3">うち以前の売上 (12/1 より前の決済) {b.legacy.count} 件 {yen(b.legacy.gross)}</div> : null}{b.note ? <div className="text-ink-3">{b.note}</div> : null}</Td>
+                  <Td align="right">{yen(batchGrossAll(b))}</Td>
                   <Td align="right" className={b.fee > 0 ? "text-warn-ink" : "text-ink-3"}>{b.deposit === undefined ? "記録なし" : yen(b.fee)}</Td>
                   <Td align="right" className="font-medium">{yen(batchDeposit(b))}</Td>
                   <Td className="text-xs">

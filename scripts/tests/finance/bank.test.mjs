@@ -432,6 +432,14 @@ section("6. 出金の照合 (仕入の支払・総合振込・定期の支払・
   ok(/その他/.test(r.err ?? ""), "「その他」は内容が要る");
   r = await act(office, () => A.recordBankMatch(form({ line: li.id, action: "classify", category: "interest" })));
   eq(L.bankLines(db().settings).find((x) => x.id === li.id).match?.category, "interest", "分類して照合済み");
+  // 通帳の摘要の言葉から分類の候補 (資金移動・借入の返済・公共料金・保険)
+  const fake = (dir, amount, description) => ({ id: `fk_${description}`, accountId: acc.id, date: "2026-10-20", dir, amount, description, seq: 1, fp: `fk_${description}`, importId: "x" });
+  const cls = (dir, amount, d) => cands(fake(dir, amount, d)).filter((c) => c.action === "classify").map((c) => c.category);
+  eq(cls("out", 500000, "IBｼｷﾝｲﾄﾞｳ"), ["internal"], "資金移動 (半角カナ) → 口座間の振替");
+  eq(cls("in", 500000, "IB資金移動"), ["internal"], "入金の資金移動 → 口座間の振替");
+  eq(cls("out", 83000, "ﾍﾝｻｲ ﾆﾂﾎﾟﾝｺｳｺ"), ["loan"], "返済・公庫 → 借入・返済");
+  eq(cls("out", 12000, "ｷﾕｳｼﾕｳﾃﾞﾝﾘﾖｸ"), ["other"], "電力 → その他 (公共料金)");
+  eq(cls("out", 30000, "ｼﾔｶｲﾎｹﾝﾘﾖｳ"), ["tax"], "社会保険料は税金・社会保険だけ (保険の「その他」は出さない)");
 }
 
 section("7. 合わない明細と月の確認");

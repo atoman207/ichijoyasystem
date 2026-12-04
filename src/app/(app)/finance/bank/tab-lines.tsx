@@ -168,7 +168,7 @@ function ManualForms({ ctx, l, back }: { ctx: MatchContext; l: BankLine; back: s
               <Note>入金待ちの請求書はありません。</Note>
             )}
           </Card>
-          {choices.awaiting.length > 0 && (
+          {(choices.awaiting.length > 0 || choices.legacy.length > 0) && (
             <Card>
               <CardHeader title="カード・PayPay・商品券の入金待ちを選んで消込" description={`チェックした入金待ちの合計 − 通帳の入金 ${yen(l.amount)} = 手数料として記録します`} />
               <form action={recordBankMatch} className="space-y-2">
@@ -177,6 +177,9 @@ function ManualForms({ ctx, l, back }: { ctx: MatchContext; l: BankLine; back: s
                 <ul className="max-h-80 space-y-1 overflow-y-auto text-sm">
                   {choices.awaiting.slice(0, 200).map((x) => (
                     <li key={x.id}><label className="flex items-center gap-2"><input type="checkbox" name="pay" value={x.id} /> {x.label}</label></li>
+                  ))}
+                  {choices.legacy.slice(0, 200).map((x) => (
+                    <li key={x.id}><label className="flex items-center gap-2"><input type="checkbox" name="lgc" value={x.id} /> {x.label}</label></li>
                   ))}
                 </ul>
                 <Field label="メモ"><Input name="note" /></Field>

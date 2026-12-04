@@ -3,7 +3,7 @@ import type { Database, StoreId, User } from "@/lib/db/types";
 import { canAccessStore, canSeeAllStores } from "@/lib/auth/permissions";
 import { arMonthly } from "@/lib/ar-monthly";
 import { UNCOLLECTED_LABEL, type UncollectedKind } from "@/lib/payment-status";
-import { batchDeposit } from "@/lib/settlements";
+import { batchCount, batchDeposit, batchGrossAll } from "@/lib/settlements";
 import { fmtDate, fmtMonth, toDateKey, yen } from "@/lib/format";
 import { AutoApplyForm } from "@/components/schedule/AutoApplyForm";
 import { Card, CardHeader, EmptyRow, Field, Input, LinkButton, Note, Select, Stat, Table, Td, Th, Tr } from "@/components/ui";
@@ -74,6 +74,7 @@ export function MonthlyTab({ db, user, sp }: { db: Database; user: User; sp: Rec
               {row("決済手数料など (対象額 − 銀行入金額)", r.adjust.fee, { sub: true })}
               {row("販売済みの自社の商品券の充当", r.adjust.voucherUsed, { sub: true })}
               {row("商品券のプレミアム分 (入金待ちにしないもの)", r.adjust.premium, { sub: true })}
+              {r.adjust.legacy !== 0 && row("以前の売上 (12/1 より前のカード・PayPay の決済) の入金", r.adjust.legacy, { sub: true })}
               {(r.advance.received > 0 || r.advance.applied > 0) && row("前受金: 当月に受け取った売上計上前の入金", r.advance.received, { sign: "+" })}
               {(r.advance.received > 0 || r.advance.applied > 0) && row("前受金: 当月の売上に充当", r.advance.applied, { sign: "−" })}
               {row("計算した月末残高", r.expected, { strong: true })}
@@ -107,7 +108,7 @@ export function MonthlyTab({ db, user, sp }: { db: Database; user: User; sp: Rec
             <tbody>
               {r.batches.length === 0 && <tr><td colSpan={5} className="px-3 py-3 text-center text-xs text-ink-3">この月の銀行への入金の記録はありません</td></tr>}
               {r.batches.map((b) => (
-                <tr key={b.id} className="border-t border-line"><td className="px-3 py-1.5 text-xs tnum">{fmtDate(b.date)}</td><td className="px-3 py-1.5 text-xs">{b.kinds.map((k) => UNCOLLECTED_LABEL[k]).join("・")} ({b.paymentIds.length} 件)</td><td className="px-3 py-1.5 text-right tnum">{yen(b.gross)}</td><td className="px-3 py-1.5 text-right tnum">{yen(b.fee)}</td><td className="px-3 py-1.5 text-right font-medium tnum">{yen(batchDeposit(b))}</td></tr>
+                <tr key={b.id} className="border-t border-line"><td className="px-3 py-1.5 text-xs tnum">{fmtDate(b.date)}</td><td className="px-3 py-1.5 text-xs">{b.kinds.map((k) => UNCOLLECTED_LABEL[k]).join("・")} ({batchCount(b)} 件){b.legacy ? ` · うち以前の売上 ${b.legacy.count} 件` : ""}</td><td className="px-3 py-1.5 text-right tnum">{yen(batchGrossAll(b))}</td><td className="px-3 py-1.5 text-right tnum">{yen(b.fee)}</td><td className="px-3 py-1.5 text-right font-medium tnum">{yen(batchDeposit(b))}</td></tr>
               ))}
             </tbody>
           </table>

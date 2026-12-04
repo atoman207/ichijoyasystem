@@ -90,7 +90,7 @@ export type ManualCategory = keyof typeof MANUAL_CATEGORY_LABEL;
 export const MANUAL_CATEGORIES: Record<BankDir, ManualCategory[]> = { in: ["interest", "internal", "loan", "other"], out: ["fee", "internal", "loan", "tax", "salary", "other"] };
 
 export interface BankRef {
-  /** payment / invoice / settlement / cash / purchase / transfer_batch / recurring / expense */
+  /** payment / invoice / settlement / cash / purchase / transfer_batch / recurring / expense / cashless_txn (以前の売上の決済) */
   type: string;
   id: string;
   label: string;

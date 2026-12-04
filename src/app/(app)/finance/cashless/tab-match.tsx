@@ -18,6 +18,7 @@ const STATE: Record<TxnView["state"], { label: string; tone: "good" | "warn" | "
   refund: { label: "返金・取消", tone: "info" },
   ignored: { label: "対応不要", tone: "neutral" },
   held: { label: "受注の入金として予約", tone: "info" },
+  legacy: { label: "以前の売上 (12/1 より前)", tone: "neutral" },
 };
 
 const LINKED_BY: Record<string, string> = { auto: "自動", manual: "手で選択", record: "この画面で記録", slip: "加盟店控え", auto_record: "その日の予定の案件に自動で記録", hold: "予約 → 請求書の発行のときに記録" };
@@ -196,6 +197,28 @@ function Candidates({ v, here, canAct }: { v: TxnView; here: string; canAct: (st
       </div>
     );
   }
+  if (v.state === "legacy") {
+    return (
+      <div className="text-ink-2" data-testid="cashless-legacy">
+        このシステムを使い始める前 (12/1 より前) の決済です。以前のシステムで売上・売掛金を計上しているため、入金の記録は作りません。
+        {v.legacySettle ? (
+          <div className="text-ink-3">銀行への入金 {fmtDate(v.legacySettle.date)} で消込済み</div>
+        ) : (
+          <div className="text-ink-3">決済会社からの入金 (振込) は「入金と手数料」のタブで、ほかの取引と一緒に消し込みます。</div>
+        )}
+        {v.legacyOrders && v.legacyOrders.length > 0 && (
+          <div className="mt-1 text-ink-3">
+            参考: 同じ日・同じ金額の受注{" "}
+            {v.legacyOrders.map((o) => (
+              <span key={o.id} className="mr-2">
+                <Link href={`/orders/${o.id}`} className="font-mono text-accent hover:underline">{o.number}</Link> {customerName(o.customerId)}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
   if (v.state === "held") {
     const o = v.holdOrder;
     return (
@@ -237,6 +260,7 @@ function Candidates({ v, here, canAct }: { v: TxnView; here: string; canAct: (st
           <span>
             入金の記録 <Link href={`/invoices/${c.invoiceId}#payment`} className="font-mono text-accent hover:underline">{c.invoiceNumber}</Link> {fmtDate(c.date)} {yen(c.amount)}
             {c.slip ? <span className="ml-1 text-good-ink">(控えと一致)</span> : null}
+            {c.otherStore ? <span className="ml-1 text-warn-ink">(ほかの店舗の請求書)</span> : null}
           </span>
           <Button type="submit" variant="secondary" size="sm">この入金とひも付ける</Button>
         </form>

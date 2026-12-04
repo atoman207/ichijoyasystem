@@ -2,9 +2,9 @@ import type { Database, Invoice, Payment, ScheduleKind, StoreId } from "@/lib/db
 import { invoiceOrderIds, liveInvoicesOfOrder } from "@/lib/billing";
 import { awaitsSettlement, uncollectedAmount } from "@/lib/payment-status";
 import { paymentMethodsOf } from "@/lib/site-info";
-import { settlementsOf } from "@/lib/settlements";
+import { settlementsOf, type SettlementLegacy } from "@/lib/settlements";
 import { dayDiff } from "@/lib/statements/read";
-import { cashlessImports, cashlessPayouts, cashlessSettings, cashlessSlipHolds, cashlessSlips, cashlessTxns, effectiveAmounts, expectedFeeOf, feeRateOf, feeTaxOf, isUnsureTxn, type CashlessMethod, type CashlessPayout, type CashlessProvider, type CashlessSettings, type CashlessSlip, type CashlessTxn, txnStore } from "./model";
+import { CASHLESS_START, cashlessImports, cashlessPayouts, cashlessSettings, cashlessSlipHolds, cashlessSlips, cashlessTxns, effectiveAmounts, expectedFeeOf, feeRateOf, feeTaxOf, isUnsureTxn, type CashlessMethod, type CashlessPayout, type CashlessProvider, type CashlessSettings, type CashlessSlip, type CashlessTxn, txnStore } from "./model";
 
 /**
  * PayPay・カードの取引と入金の記録の照合 (経理の第 2 段階)
@@ -18,12 +18,15 @@ import { cashlessImports, cashlessPayouts, cashlessSettings, cashlessSlipHolds, 
  *    その日に納品・施工・現見の予定がある案件で請求の残りが同じ金額の請求書が 1 件だけ (ほかに同じ日・同じ金額の案件がない・支払予定方法がほかの方法でない)
  * 5. 自動の予約 (PayPay): 請求書のまだない受注で同じ条件のものが 1 件だけ → 受注の入金として予約し、請求書を発行したときに記録する (ops.ts の applyOrderHolds)
  *    自動の記録・予約は 1 つの取引に 1 回だけ (autoDone)。転送されたメール・日時の読めないメール (isUnsureTxn) はしない
+ * 6. 以前の売上 (legacy): このシステムを使い始める前 (CASHLESS_START より前) の取引で、入金の記録も候補もないもの。以前のシステム (コンパス) で
+ *    計上した売上なので問題にしない。移行した受注 (source = import) のうち 売上計上日・金額 (と店舗) が同じものを参考に出す。
+ *    銀行への入金 (振込) の消込に入れられる (payoutLines・legacyTxns → settlePayments の legacy = 売掛金 (以前の分) を減らす)
  * 計算だけで、何も書き換えない (自動のひも付けは ops.ts の applyAutoLinks が書く)
  */
 
 type MatchDb = Pick<Database, "payments" | "invoices" | "orders" | "quotes" | "schedule" | "settings">;
 
-export type TxnState = "linked" | "held" | "candidate" | "none" | "cancelled" | "refund" | "ignored";
+export type TxnState = "linked" | "held" | "candidate" | "none" | "legacy" | "cancelled" | "refund" | "ignored";
 
 export interface PaymentCandidate {
   paymentId: string;
@@ -32,6 +35,8 @@ export interface PaymentCandidate {
   date: string;
   amount: number;
   slip?: boolean;
+  /** ほかの店舗の請求書の入金 (同じ日だけ。端末をほかの店舗で使った決済。自動ではひも付けない) */
+  otherStore?: boolean;
 }
 
 export interface InvoiceCandidate {
@@ -74,6 +79,10 @@ export interface TxnView {
   best?: InvoiceCandidate;
   /** 入金として予約した受注 (請求書の発行のときに記録する) */
   holdOrder?: { id: string; number: string; customerId: string; storeId: StoreId };
+  /** 以前の売上: 売上計上日・金額が同じ移行した受注 (同じ店舗を先に。参考) */
+  legacyOrders?: { id: string; number: string; customerId: string; storeId: StoreId }[];
+  /** 以前の売上を入れた銀行への入金の消込 */
+  legacySettle?: { id: string; date: string };
   /** 合わない理由 (なければ空) */
   issues: string[];
 }
@@ -145,6 +154,23 @@ export function confirmedPayments(db: Pick<Database, "settings" | "payments">): 
   return linkedPayments(txns, effectiveAmounts(txns), new Map(db.payments.map((p) => [p.id, p]))).confirmed;
 }
 
+type LegacyOrder = { id: string; number: string; customerId: string; storeId: StoreId };
+
+/** 移行した受注 (以前のシステムの売上) の索引: 売上計上日 (なければ契約日)|金額 */
+function legacyOrderIndex(orders: MatchDb["orders"]): Map<string, LegacyOrder[]> {
+  const out = new Map<string, LegacyOrder[]>();
+  for (const o of orders) {
+    if (o.source !== "import" || o.deleted) continue;
+    const date = o.salesDate ?? o.contractDate;
+    if (!date || date >= CASHLESS_START) continue;
+    const k = `${date}|${o.total}`;
+    const list = out.get(k) ?? [];
+    list.push({ id: o.id, number: o.number, customerId: o.customerId, storeId: o.storeId });
+    out.set(k, list);
+  }
+  return out;
+}
+
 export function cashlessMatch(db: MatchDb): MatchResult {
   const set = cashlessSettings(db);
   const txns = cashlessTxns(db);
@@ -187,6 +213,8 @@ export function cashlessMatch(db: MatchDb): MatchResult {
 
   const views: TxnView[] = [];
   const eventOrdersOf = new Map<string, OrderCandidate[]>();
+  let legacyIndex: Map<string, LegacyOrder[]> | undefined;
+  const batchById = new Map(settlementsOf(db.settings).map((b) => [b.id, b]));
   for (const t of txns) {
     const storeId = txnStore(set, t);
     const effective = t.kind === "sale" ? (eff.get(t.id) ?? t.amount) : t.amount;
@@ -244,10 +272,12 @@ export function cashlessMatch(db: MatchDb): MatchResult {
       const inv = invById.get(q.invoiceId)!;
       const dd = Math.abs(dayDiff(t.date, q.date));
       if (dd > 2) continue;
-      if (storeId ? inv.storeId !== storeId : dd !== 0) continue;
+      // 店舗の対応が決まっていれば同じ店舗 (2 日以内)。ほかの店舗の請求書は同じ日だけ (店舗の端末をほかの店舗のお客様に使った決済)
+      const other = Boolean(storeId && inv.storeId !== storeId);
+      if (storeId ? other && dd !== 0 : dd !== 0) continue;
       const c = cardOk(t, q);
       if (!c.ok) continue;
-      v.paymentCands.push({ paymentId: q.id, invoiceId: inv.id, invoiceNumber: inv.number, date: q.date, amount: q.amount, ...(c.strong ? { slip: true } : {}) });
+      v.paymentCands.push({ paymentId: q.id, invoiceId: inv.id, invoiceNumber: inv.number, date: q.date, amount: q.amount, ...(c.strong ? { slip: true } : {}), ...(other ? { otherStore: true } : {}) });
     }
     // 未入金の請求書の候補
     for (const inv of db.invoices) {
@@ -304,6 +334,14 @@ export function cashlessMatch(db: MatchDb): MatchResult {
       v.orderCands = v.orderCands.slice(0, 5);
     }
     v.state = v.paymentCands.length || v.invoiceCands.length || v.orderCands.length ? "candidate" : "none";
+    // 以前の売上 (このシステムを使い始める前の決済で、入金の記録も候補もない)
+    if (v.state === "none" && t.date < CASHLESS_START) {
+      v.state = "legacy";
+      const orders = (legacyIndex ??= legacyOrderIndex(db.orders)).get(`${t.date}|${effective}`) ?? [];
+      v.legacyOrders = [...orders].sort((x, y) => Number(y.storeId === storeId) - Number(x.storeId === storeId)).slice(0, 3);
+      const b = t.legacySettleId ? batchById.get(t.legacySettleId) : undefined;
+      if (b) v.legacySettle = { id: b.id, date: b.date };
+    }
     const [a, b] = v.invoiceCands;
     if (!v.paymentCands.length && a && storeId && (!b || a.score - b.score >= 25) && a.score >= 10) v.best = a;
   }
@@ -321,8 +359,11 @@ export function cashlessMatch(db: MatchDb): MatchResult {
     if (v.state !== "candidate" || !v.paymentCands.length) continue;
     // メールだけで受け取った要確認の取引 (転送されたメール・読めなかった項目) は人が選ぶ
     if (v.txn.needsCheck && !v.txn.sources.includes("statement")) continue;
-    const strong = v.paymentCands.filter((c) => c.slip);
-    const pick = strong.length === 1 ? strong[0] : v.paymentCands.length === 1 ? v.paymentCands[0] : undefined;
+    // ほかの店舗の請求書の入金は人が選ぶ (同じ店舗の候補があれば、そちらだけで決める)
+    const own = v.paymentCands.filter((c) => !c.otherStore);
+    if (!own.length) continue;
+    const strong = own.filter((c) => c.slip);
+    const pick = strong.length === 1 ? strong[0] : own.length === 1 && v.paymentCands.length === 1 ? own[0] : undefined;
     if (!pick) continue;
     const others = (back.get(pick.paymentId) ?? []).filter((id) => id !== v.txn.id);
     // ほかの取引も同じ入金の候補: カードの控えで強く合うのがこの取引だけならこれ
@@ -345,7 +386,8 @@ export function cashlessMatch(db: MatchDb): MatchResult {
     const t = v.txn;
     if (t.provider !== "paypay" || t.kind !== "sale" || (v.state !== "candidate" && v.state !== "none") || linkedAuto.has(t.id)) continue;
     // 店舗の対応が決まった決済だけ (決まっていない端末の決済を、ほかの店舗の案件に自動で記録しない)
-    if (!v.storeId || t.ignored || t.autoDone || t.paymentId || t.holdOrderId || isUnsureTxn(t) || v.effective <= 0 || v.paymentCands.length) continue;
+    // このシステムを使い始める前 (CASHLESS_START より前) の決済は入金を自動で作らない (以前のシステムで計上した売上。ひも付けは人が選ぶ)
+    if (!v.storeId || t.ignored || t.autoDone || t.paymentId || t.holdOrderId || isUnsureTxn(t) || v.effective <= 0 || v.paymentCands.length || t.date < CASHLESS_START) continue;
     const ev = v.invoiceCands.filter((c) => c.event);
     const evOrders = eventOrdersOf.get(t.id) ?? [];
     if (ev.length === 1 && !evOrders.length && ev[0].plan !== "other" && invUse.get(ev[0].invoiceId) === 1) autoRecords.push({ txnId: t.id, invoiceId: ev[0].invoiceId });
@@ -356,7 +398,8 @@ export function cashlessMatch(db: MatchDb): MatchResult {
   for (const v of views) {
     if (v.state === "none") v.issues.push("入金の記録も、同じ金額の未入金の請求書も見つかりません");
     else if (v.state === "candidate" && !autoLinks.some((l) => l.txnId === v.txn.id)) {
-      if (v.paymentCands.length > 1) v.issues.push(`同じ金額の入金の記録が ${v.paymentCands.length} 件あります。どれか選んでください`);
+      if (v.paymentCands.length && v.paymentCands.every((c) => c.otherStore)) v.issues.push(`ほかの店舗の請求書に同じ日・同じ金額の入金の記録があります (${v.paymentCands.map((c) => c.invoiceNumber).join("・")})。この店舗の端末で決済したか確かめて選んでください`);
+      else if (v.paymentCands.length > 1) v.issues.push(`同じ金額の入金の記録が ${v.paymentCands.length} 件あります。どれか選んでください`);
       else if (!v.paymentCands.length && !v.best) v.issues.push(v.invoiceCands.length ? `入金の記録がありません (候補の請求書 ${v.invoiceCands.length} 件。選んで記録してください)` : "請求書がまだありません (受注の入金として予約すると、請求書を発行したときに記録します)");
     }
   }
@@ -386,33 +429,77 @@ export function cashlessMatch(db: MatchDb): MatchResult {
 
 export interface PayoutLine {
   txn: CashlessTxn;
-  payment: Payment;
-  invoice: Invoice;
+  /** 入金の記録 (以前の売上 legacy の行にはない) */
+  payment?: Payment;
+  invoice?: Invoice;
   amount: number;
   /** 初期値で選ぶ */
   picked: boolean;
+  /** 以前の売上 (このシステムを使い始める前の決済。以前のシステムで売上・売掛金を計上済み) */
+  legacy?: boolean;
+  /** 店舗 (以前の売上は決済会社の店舗の対応から) */
+  storeId?: StoreId;
 }
 
-/** 入金 (振込) にまとめる取引の候補: その会社の、入金の記録とひも付いていて、まだ銀行への入金を消し込んでいない取引 */
+/**
+ * 入金 (振込) にまとめる取引の候補: その会社の、入金の記録とひも付いていて、まだ銀行への入金を消し込んでいない取引。
+ * 以前の売上 (cashlessMatch の state = legacy。このシステムを使い始める前の決済) も、まだ消し込んでいなければ入れる
+ */
 export function payoutLines(db: MatchDb, payout: CashlessPayout): PayoutLine[] {
+  const set = cashlessSettings(db);
   const txns = cashlessTxns(db);
   const eff = effectiveAmounts(txns);
   const payById = new Map(db.payments.map((p) => [p.id, p]));
   const invById = new Map(db.invoices.map((i) => [i.id, i]));
   const settled = new Set(cashlessPayouts(db).filter((p) => p.id !== payout.id && payoutSettled(db, p)).map((p) => p.id));
+  const batches = new Set(settlementsOf(db.settings).map((b) => b.id));
+  let legacy: Set<string> | undefined;
   const out: PayoutLine[] = [];
   for (const t of txns) {
     if (t.provider !== payout.provider || t.kind !== "sale" || t.ignored || (eff.get(t.id) ?? 0) <= 0) continue;
     if (t.payoutId && settled.has(t.payoutId)) continue;
-    const p = t.paymentId ? payById.get(t.paymentId) : undefined;
-    if (!p || !awaitsSettlement(p)) continue;
-    const inv = invById.get(p.invoiceId);
-    if (!inv) continue;
     const inPeriod = payout.periodFrom || payout.periodTo ? (!payout.periodFrom || t.date >= payout.periodFrom) && (!payout.periodTo || t.date <= payout.periodTo) : t.date < payout.date;
     const picked = t.payoutDate ? t.payoutDate === payout.date : inPeriod;
-    out.push({ txn: t, payment: p, invoice: inv, amount: uncollectedAmount(p), picked });
+    const p = t.paymentId ? payById.get(t.paymentId) : undefined;
+    if (!p) {
+      // 以前の売上
+      if (t.date >= CASHLESS_START || t.holdOrderId || (t.legacySettleId && batches.has(t.legacySettleId))) continue;
+      legacy ??= new Set(cashlessMatch(db).views.filter((v) => v.state === "legacy").map((v) => v.txn.id));
+      if (!legacy.has(t.id)) continue;
+      const storeId = txnStore(set, t);
+      out.push({ txn: t, amount: eff.get(t.id) ?? t.amount, picked, legacy: true, ...(storeId ? { storeId } : {}) });
+      continue;
+    }
+    if (!awaitsSettlement(p)) continue;
+    const inv = invById.get(p.invoiceId);
+    if (!inv) continue;
+    out.push({ txn: t, payment: p, invoice: inv, amount: uncollectedAmount(p), picked, storeId: inv.storeId });
   }
   return out.sort((a, b) => a.txn.date.localeCompare(b.txn.date) || (a.txn.time ?? "").localeCompare(b.txn.time ?? ""));
+}
+
+/** まだ銀行への入金を消し込んでいない以前の売上 (このシステムを使い始める前のカード・PayPay の決済)。銀行の明細の照合の候補 */
+export function openLegacyLines(db: MatchDb): (PayoutLine & { legacy: true })[] {
+  return cashlessMatch(db)
+    .views.filter((v) => v.state === "legacy" && v.txn.kind === "sale" && v.effective > 0 && !v.legacySettle)
+    .map((v) => ({ txn: v.txn, amount: v.effective, picked: false, legacy: true as const, ...(v.storeId ? { storeId: v.storeId } : {}) }))
+    .sort((a, b) => a.txn.date.localeCompare(b.txn.date) || (a.txn.time ?? "").localeCompare(b.txn.time ?? ""));
+}
+
+/** 以前の売上の行から、消込の記録に残す内訳 (settlePayments の legacy) を作る */
+export function legacyOfLines(lines: Pick<PayoutLine, "txn" | "amount" | "legacy" | "storeId">[]): SettlementLegacy | undefined {
+  const old = lines.filter((l) => l.legacy && l.amount > 0);
+  if (!old.length) return undefined;
+  const parts = new Map<string, SettlementLegacy["parts"][number]>();
+  for (const l of old) {
+    const kind = l.txn.method === "card" ? "card" : "paypay";
+    const k = `${l.storeId ?? ""}|${kind}`;
+    const cur = parts.get(k) ?? { ...(l.storeId ? { storeId: l.storeId } : {}), kind, amount: 0, count: 0 };
+    cur.amount += l.amount;
+    cur.count += 1;
+    parts.set(k, cur);
+  }
+  return { gross: old.reduce((s, l) => s + l.amount, 0), count: old.length, parts: [...parts.values()], txnIds: old.map((l) => l.txn.id) };
 }
 
 export interface PayoutSummary {

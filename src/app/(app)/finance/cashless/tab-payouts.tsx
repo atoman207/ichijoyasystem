@@ -2,9 +2,9 @@ import Link from "@/components/ui/Link";
 import { canManageCashless } from "@/lib/auth/permissions";
 import { addCashlessPayout, cancelCashlessPayout, deleteCashlessPayout } from "@/lib/actions/cashless";
 import { payoutLines, payoutSettled } from "@/lib/cashless/match";
-import { cashlessPayouts, cashlessTxns, feeRateOf, feeTaxOf, PROVIDER_LABEL } from "@/lib/cashless/model";
+import { cashlessPayouts, cashlessSettings, cashlessTxns, effectiveAmounts, feeRateOf, feeTaxOf, PROVIDER_LABEL, txnStore } from "@/lib/cashless/model";
 import { customerName, userName } from "@/lib/db/queries";
-import { settlementsOf } from "@/lib/settlements";
+import { batchDeposit, settlementsOf } from "@/lib/settlements";
 import { fmtDate, toDateKey, yen } from "@/lib/format";
 import { Badge, Button, Card, CardHeader, EmptyRow, Field, Input, Select, Table, Td, Th, Tr } from "@/components/ui";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
@@ -20,7 +20,7 @@ export function PayoutsTab({ db, user, sp, set, base, hq, inScope }: CashlessCtx
   const sel = payouts.find((p) => p.id === sp.payout) ?? payouts.find((p) => !payoutSettled(db, p));
   const batches = new Map(settlementsOf(db.settings).map((b) => [b.id, b]));
   const here = (id?: string) => `${base}?tab=payouts${id ? `&payout=${id}` : ""}`;
-  const lines = sel && !payoutSettled(db, sel) ? payoutLines(db, sel).filter((l) => inScope(l.invoice.storeId)) : [];
+  const lines = sel && !payoutSettled(db, sel) ? payoutLines(db, sel).filter((l) => inScope(l.storeId ?? "hq")) : [];
   const settledTxns = sel && payoutSettled(db, sel) ? payoutLinesSettled(db, sel.id) : [];
   const today = toDateKey(new Date());
 
@@ -77,9 +77,9 @@ export function PayoutsTab({ db, user, sp, set, base, hq, inScope }: CashlessCtx
                 const b = batches.get(sel.settleId!);
                 return b ? (
                   <dl className="grid grid-cols-2 gap-2 rounded-xl border border-line bg-subtle p-3 text-sm @3xl:grid-cols-4">
-                    <div><dt className="text-[11px] text-ink-3">入金の対象額 ({b.paymentIds.length} 件)</dt><dd className="font-medium tnum">{yen(b.gross)}</dd></div>
+                    <div><dt className="text-[11px] text-ink-3">入金の対象額 ({b.paymentIds.length} 件)</dt><dd className="font-medium tnum">{yen(b.gross)}</dd>{b.legacy && <dd className="text-[11px] text-ink-3">ほかに以前の売上 {b.legacy.count} 件 {yen(b.legacy.gross)}</dd>}</div>
                     <div><dt className="text-[11px] text-ink-3">支払手数料など</dt><dd className="font-medium tnum">{yen(b.fee)}</dd></div>
-                    <div><dt className="text-[11px] text-ink-3">実際の銀行入金額</dt><dd className="font-medium tnum">{yen(b.deposit ?? b.gross)}</dd></div>
+                    <div><dt className="text-[11px] text-ink-3">実際の銀行入金額</dt><dd className="font-medium tnum">{yen(batchDeposit(b))}</dd></div>
                     <div><dt className="text-[11px] text-ink-3">消し込んだ人</dt><dd>{userName(b.by)}</dd></div>
                   </dl>
                 ) : null;
@@ -91,7 +91,7 @@ export function PayoutsTab({ db, user, sp, set, base, hq, inScope }: CashlessCtx
                     <Tr key={r.id}>
                       <Td className="text-xs tnum">{fmtDate(r.date)} {r.time ?? ""}</Td>
                       <Td className="text-xs">{r.storeId ? stores.get(r.storeId)?.shortName ?? r.storeId : "-"}</Td>
-                      <Td className="text-xs">{r.invoiceId ? <Link href={`/invoices/${r.invoiceId}`} className="font-mono text-accent hover:underline">{r.invoiceNumber}</Link> : "-"} {r.customer}</Td>
+                      <Td className="text-xs">{r.invoiceId ? <Link href={`/invoices/${r.invoiceId}`} className="font-mono text-accent hover:underline">{r.invoiceNumber}</Link> : r.legacy ? <Badge tone="neutral">以前の売上</Badge> : "-"} {r.customer}</Td>
                       <Td align="right" className="tnum">{yen(r.amount)}</Td>
                     </Tr>
                   ))}
@@ -130,13 +130,13 @@ export function PayoutsTab({ db, user, sp, set, base, hq, inScope }: CashlessCtx
                   txnId: l.txn.id,
                   date: l.txn.date,
                   time: l.txn.time,
-                  store: stores.get(l.invoice.storeId)?.shortName ?? l.invoice.storeId,
-                  invoiceId: l.invoice.id,
-                  invoiceNumber: l.invoice.number,
-                  customer: customerName(l.invoice.customerId),
+                  store: l.storeId ? (stores.get(l.storeId)?.shortName ?? l.storeId) : "店舗未設定",
+                  ...(l.invoice ? { invoiceId: l.invoice.id, invoiceNumber: l.invoice.number } : {}),
+                  customer: l.invoice ? customerName(l.invoice.customerId) : "",
                   amount: l.amount,
                   picked: l.picked,
-                  canSettle: canManageCashless(user, l.invoice.storeId),
+                  ...(l.legacy ? { legacy: true } : {}),
+                  canSettle: canManageCashless(user, l.storeId ?? "hq"),
                 }))}
               />
               {hq && (
@@ -182,12 +182,15 @@ export function PayoutsTab({ db, user, sp, set, base, hq, inScope }: CashlessCtx
 
 /** 消し込んだ入金の取引の内訳 */
 function payoutLinesSettled(db: CashlessCtx["db"], payoutId: string) {
-  return cashlessTxns(db)
+  const set = cashlessSettings(db);
+  const txns = cashlessTxns(db);
+  const eff = effectiveAmounts(txns);
+  return txns
     .filter((t) => t.payoutId === payoutId)
     .map((t) => {
       const p = t.paymentId ? db.payments.find((x) => x.id === t.paymentId) : undefined;
       const inv = p ? db.invoices.find((i) => i.id === p.invoiceId) : undefined;
-      return { id: t.id, date: t.date, time: t.time, storeId: inv?.storeId, invoiceId: inv?.id, invoiceNumber: inv?.number, customer: inv ? customerName(inv.customerId) : "", amount: p?.amount ?? t.amount };
+      return { id: t.id, date: t.date, time: t.time, storeId: inv?.storeId ?? (t.legacySettleId ? txnStore(set, t) : undefined), invoiceId: inv?.id, invoiceNumber: inv?.number, customer: inv ? customerName(inv.customerId) : "", amount: p?.amount ?? eff.get(t.id) ?? t.amount, legacy: !p && Boolean(t.legacySettleId) };
     })
     .sort((a, b) => a.date.localeCompare(b.date) || (a.time ?? "").localeCompare(b.time ?? ""));
 }

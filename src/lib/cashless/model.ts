@@ -87,8 +87,20 @@ export interface CashlessTxn {
   ignored?: { by: string; at: string; reason: string };
   /** 消し込んだ入金 (振込) */
   payoutId?: string;
+  /**
+   * 以前の売上 (CASHLESS_START より前で入金の記録のない取引) を入れた銀行への入金の消込 (payment_settlements の ID)。
+   * 消込を取り消すと記録がなくなるので、印は消込の記録があるときだけ有効 (legacySettled)
+   */
+  legacySettleId?: string;
   createdAt: string;
 }
+
+/**
+ * このシステムでカード・PayPay の入金を記録し始めた日 (本番の開始 2026-12-01)。
+ * これより前の売上は以前のシステム (コンパス) で売上・売掛金に計上してあり、入金の記録 (請求書) がない。
+ * 決済の明細のその取引は「以前の売上」として照合の問題にせず、銀行への入金の消込のときに 売掛金 (以前の分) を減らす
+ */
+export const CASHLESS_START = "2026-12-01";
 
 export interface CashlessPayout {
   id: string;

@@ -16,9 +16,12 @@ export interface PayoutPickRow {
   date: string;
   time?: string;
   store: string;
-  invoiceId: string;
-  invoiceNumber: string;
+  /** 請求書 (以前の売上の行にはない) */
+  invoiceId?: string;
+  invoiceNumber?: string;
   customer: string;
+  /** 以前の売上 (このシステムを使い始める前の決済。以前のシステムで売上・売掛金を計上済み) */
+  legacy?: boolean;
   amount: number;
   picked: boolean;
   canSettle: boolean;
@@ -84,7 +87,15 @@ export function CashlessPayoutPicker({ payoutId, deposit, statementGross, rate, 
                 </td>
                 <td className="px-3 py-1.5 text-xs">{r.store}</td>
                 <td className="px-3 py-1.5 text-xs">
-                  <Link href={`/invoices/${r.invoiceId}`} className="font-mono text-accent hover:underline">{r.invoiceNumber}</Link> {r.customer}
+                  {r.invoiceId ? (
+                    <>
+                      <Link href={`/invoices/${r.invoiceId}`} className="font-mono text-accent hover:underline">{r.invoiceNumber}</Link> {r.customer}
+                    </>
+                  ) : r.legacy ? (
+                    <span className="text-ink-2">以前の売上 (12/1 より前の決済。以前のシステムで計上済み)</span>
+                  ) : (
+                    "-"
+                  )}
                 </td>
                 <td className="px-3 py-1.5 text-right tnum">{yen(r.amount)}</td>
               </tr>
@@ -115,6 +126,7 @@ export function CashlessPayoutPicker({ payoutId, deposit, statementGross, rate, 
         </div>
       </dl>
       {warn && <p className="text-xs text-warn-ink">{warn}</p>}
+      {sel.some((r) => r.legacy) && <p className="text-xs text-ink-2">以前の売上の取引は、以前のシステムで計上した売掛金の回収として記録します (このシステムの売上・未収入金には入りません。手数料は振込 1 回分の全体)。</p>}
       <div className="flex justify-end">
         <PendingButton type="submit" disabled={!sel.length || actualFee < 0} className={buttonClass("primary")}>
           選んだ {sel.length} 件をこの入金でまとめて消込

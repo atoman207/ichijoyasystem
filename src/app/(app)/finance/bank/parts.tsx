@@ -32,6 +32,8 @@ export function refHref(db: Database, r: BankRef): string | undefined {
       return `/invoices/${r.id}`;
     case "settlement":
       return "/finance?tab=monthly";
+    case "cashless_txn":
+      return "/finance/cashless?tab=match&state=all";
     case "cash": {
       const c = db.cashEntries.find((x) => x.id === r.id);
       return c ? `/cashbook?store=${c.storeId}&month=${c.date.slice(0, 7)}` : undefined;
