@@ -3,7 +3,7 @@ import { Download, Scale } from "lucide-react";
 import Link from "@/components/ui/Link";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canImportData, canViewReports } from "@/lib/auth/permissions";
+import { canImportData, canSeeAllStoreFigures, canViewReports } from "@/lib/auth/permissions";
 import { policyReader } from "@/lib/access-policy";
 import { yen } from "@/lib/format";
 import { visibleStores } from "@/lib/management";
@@ -78,6 +78,11 @@ export default async function SalesCheckPage({ searchParams }: { searchParams: P
         description="店舗別・月別に、旧システム (売上台帳・販売管理ソフト) から移行した売上と新システムの売上を並べて確かめます。売上の月は売上計上日 (施工完了日)、金額は税込です"
       />
       <Flash msg={sp.msg} err={sp.err} />
+      {canSeeAllStoreFigures(user) && (
+        <Note tone="accent">
+          コンパス (以前の販売管理ソフト) の売上との年度別・月別・店舗別の照合と、差の理由は <Link href="/data/compass-check" className="text-accent hover:underline">コンパスとの売上の照合</Link> で確かめられます。
+        </Note>
+      )}
 
       <Card className="mb-4">
         <div className="flex flex-wrap items-center gap-2 text-sm">

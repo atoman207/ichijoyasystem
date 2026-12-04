@@ -36,7 +36,15 @@ export interface CorporateMergeSpec {
    * 人 (お客様) が確かめた、同じ売上の組 (受注番号)。個人のお客様・得意先どうしの組も (お客様のご連絡 2026-12-03「■4・■6」)。
    * 金額・売上日・店舗は台帳の受注のまま、お客様は伝票の得意先 (コンパスの請求先) にする
    */
-  pairs?: { ledger: string[]; slips: string[]; reason: string; /** お客様が確かめた正しい金額 (台帳と伝票の金額が違うとき。どちらかの金額) */ total?: number }[];
+  pairs?: {
+    ledger: string[];
+    slips: string[];
+    reason: string;
+    /** お客様が確かめた正しい金額 (台帳と伝票の金額が違うとき。どちらかの金額) */
+    total?: number;
+    /** お客様は台帳の受注のまま (伝票の得意先がお名前の分からない得意先のとき。「一般売上」は印がなくても台帳のまま) */
+    keepCustomer?: boolean;
+  }[];
   /** お客様が確かめた二重登録: remove を取り消し (削除済み)、remove につながる予定などは keep へ (受注番号。どちらも移行した売上・同じお客様・同じ金額) */
   duplicates?: { remove: string; keep: string; reason: string }[];
   /** 売上の店舗の訂正 (受注番号・店舗 ID。移行した売上) */
@@ -207,7 +215,7 @@ export function planCorporateMerge(db: Database, spec: CorporateMergeSpec): Corp
       else if (!(days <= 31)) problems.push(`${label}: 日付が離れています`);
       else {
         for (const o of [...L, ...S]) explicit.add(o.id);
-        confirmed.push({ ledgerIds: L.map((o) => o.id), slipOrderIds: S.map((o) => o.id), ledgerTotal: lt, slipTotal: st, month: (L[0].salesDate ?? "").slice(0, 7), reason: p.reason, toSlipCustomer: true, ...(fixed ? { total: p.total } : {}) });
+        confirmed.push({ ledgerIds: L.map((o) => o.id), slipOrderIds: S.map((o) => o.id), ledgerTotal: lt, slipTotal: st, month: (L[0].salesDate ?? "").slice(0, 7), reason: p.reason, toSlipCustomer: true, ...(fixed ? { total: p.total } : {}), ...(p.keepCustomer ? { keepCustomer: true } : {}) });
       }
     }
   }

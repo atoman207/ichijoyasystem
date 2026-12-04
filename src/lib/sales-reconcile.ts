@@ -2,6 +2,7 @@ import type { Customer, Database, Order } from "@/lib/db/types";
 import { taxRate } from "@/lib/sales-ledger";
 import { nameKey } from "@/lib/name-key";
 import { moveCustomerRecords } from "@/lib/customer-delete";
+import { isGenericCustomer } from "@/lib/sales-relink";
 
 export { nameKey };
 
@@ -76,6 +77,11 @@ export interface ReconcilePair {
    * 残す台帳の受注 (1 件) の金額をこの額にし、伝票の金額と同じなら品目ごとの金額 (amounts) も伝票のものにする
    */
   total?: number;
+  /**
+   * お客様は台帳の受注のまま (伝票の得意先がお客様を決めない得意先「一般売上」や、お名前の分からない得意先のとき)。
+   * 伝票の得意先が「一般売上」(isGenericCustomer) の組は、この印がなくても台帳のお客様のまま
+   */
+  keepCustomer?: boolean;
 }
 
 export interface ReconcileReport {
@@ -215,6 +221,7 @@ function siteOfPair(main: Order, slips: Order[], customerAddress: string | undef
 export function applyReconcile(db: Database, pairs: ReconcilePair[], opts: { now: string }): ReconcileReport {
   const orderById = new Map(db.orders.map((o) => [o.id, o]));
   const addressOf = new Map(db.customers.map((c) => [c.id, c.address]));
+  const customerOfId = new Map(db.customers.map((c) => [c.id, c]));
   const remove = new Map<string, string>(); // 消す受注 → まとめ先
   const customerMoves = new Map<string, Set<string>>(); // 台帳の顧客 → まとめ先の得意先の顧客
   const movedOrders = new Map<string, { from: string; to: string }>(); // お客様が変わった台帳の受注
@@ -237,10 +244,12 @@ export function applyReconcile(db: Database, pairs: ReconcilePair[], opts: { now
       if (ss.length === 1 && ss[0].total === p.total && ss[0].amounts) main.amounts = structuredClone(ss[0].amounts);
       main.total = p.total;
     }
-    // お客様: 台帳の顧客なら、伝票の得意先の顧客 (得意先コード・電話・住所のある方) にする
+    // お客様: 台帳の顧客なら、伝票の得意先の顧客 (得意先コード・電話・住所のある方) にする。
+    // 伝票の得意先が「一般売上」(お客様を決めない得意先) か、台帳のお客様のままにする組は付け替えない
     const slipCustomer = ss[0].customerId;
+    const keep = p.keepCustomer || isGenericCustomer(customerOfId.get(slipCustomer));
     for (const l of ls) {
-      if (l.customerId !== slipCustomer && (p.toSlipCustomer || (LEDGER_CUSTOMER.test(l.customerId) && slipCustomer.startsWith("c_s")))) {
+      if (!keep && l.customerId !== slipCustomer && (p.toSlipCustomer || (LEDGER_CUSTOMER.test(l.customerId) && slipCustomer.startsWith("c_s")))) {
         // 台帳の顧客 (得意先コードのない顧客) だけ、記録が残らなければまとめて消す。得意先どうしは受注だけを付け替える
         if (LEDGER_CUSTOMER.test(l.customerId)) (customerMoves.get(l.customerId) ?? customerMoves.set(l.customerId, new Set()).get(l.customerId)!).add(slipCustomer);
         movedOrders.set(l.id, { from: l.customerId, to: slipCustomer });

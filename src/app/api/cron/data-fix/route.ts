@@ -47,6 +47,12 @@ import { applyFaxMobile, planFaxMobile, type FaxMobileHint } from "@/lib/fax-mob
 import { applyCashLink, planCashLink, type CashLinkInput } from "@/lib/cash-link";
 import { applyLedgerCorrections, planLedgerCorrections, type LedgerCorrectionSpec } from "@/lib/ledger-corrections";
 import { applyPersonMigrate, personMigrateCsv, type PersonMigrateSpec } from "@/lib/person-migrate";
+import { applySupplierMaster, planSupplierMaster, type SupplierMasterSpec } from "@/lib/payables/supplier-master";
+import { MATERIAL_ITEMS_ID, materialItems, parseMaterialItems } from "@/lib/accountant/material-sheet";
+import { compassCheck, compassCheckSheets, normalizeCompassData } from "@/lib/compass-check";
+import { readCompassData, saveCompassData } from "@/lib/compass-store";
+import { writeXlsx } from "@/lib/xlsx-write";
+import { SUPPLIER_KIND_LABEL } from "@/lib/constants";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -123,6 +129,16 @@ export const maxDuration = 60;
  *   task = customer-persons: 過去の顧客情報・案件履歴の担当者名・携帯電話番号・メールアドレスを、法人の顧客の「先方の担当者」に移す
  *     (お客様のご要望 2026-12-03。src/lib/person-migrate.ts)。本文 (JSON) = { persons: [{ code, name, phone, email, title, cases, evidence }], representatives, skipNotes }
  *     (名前はコードに書かない)。既定は確認だけ、csv=1 で一覧、apply=1 で書き込み (顧客・案件ごとに変更履歴)。何度実行しても同じ
+ *   task = supplier-master: 仕入先のマスター登録 (お客様のご回答 2026-12-04「仕入先64社のマスター登録」。src/lib/payables/supplier-master.ts)。
+ *     本文 (JSON) = { file (従来の買掛一覧・支払予定表・買掛支払管理を読んだ内容 = takeover.ts の TakeoverFile), aliases: { 支払予定表の名前: 取引先コード },
+ *     exclude: [登録しない名前], book: { 取引先コード: payable | accrued }, extra: [表にない支払先] }。仕入先の名前・条件はコードに書かない。
+ *     以前の買掛残高 (請求書) は入れない。既定は確認だけ、apply=1 で書き込み (仕入先ごとに変更履歴)。何度実行しても同じ
+ *   task = material-items: 材料移動の品目と単価 (お客様のご回答 2026-12-04「材料移動の11月分の品目・単価は登録していただいて結構」)。
+ *     本文 (JSON) = { text } (1 行 1 品目: 欄・品目・単価・備考のタブ区切り = 画面の「品目と単価の一覧」と同じ)。既定は確認だけ、apply=1 で書き込み、変更履歴
+ *   task = compass-check: コンパスと新システムの売上の照合 (/data/compass-check) に使うコンパスの売上 (伝票ごとの税込の金額・月の集計表) を保存する
+ *     (お客様のご要望 2026-12-04「年度別・月別・店舗別の売上を照合し、差異がある場合は、その理由が分かる状態に」。src/lib/compass-check.ts)。
+ *     本文 (JSON) = { slips: [{ no, date, gross, taxGuess?, name? }], monthly: [{ month, net, gross }], source }。既定は確認だけ (年度ごとの差と理由)、
+ *     apply=1 で保存、xlsx=1 で保存済みのデータの Excel
  *   task = avatars: 社員の顔写真を登録する (お客様のご要望 2026-11-26「顔写真は弊社ホームページのスタッフ紹介から」)。写真と社員はコードに書かず、
  *     本文 (JSON) = { photos: [{ userId, name (確かめ用。社員の名前と同じ), image (JPEG・PNG・WebP の base64。512 KB まで), note? }] } で受け取る。
  *     今の写真と同じ中身なら何もしない。前の写真は以前の写真に残し、ファイルは消さない (src/lib/avatar-photos.ts)。既定は確認だけ、apply=1 で書き込み、社員ごとに変更履歴
@@ -164,6 +180,9 @@ export async function POST(req: Request) {
   if (task === "cash-link") return cashLinkFix(url);
   if (task === "ledger-corrections") return ledgerCorrectionsFix(url, req);
   if (task === "customer-persons") return customerPersonsFix(url, req);
+  if (task === "supplier-master") return supplierMasterFix(url, req);
+  if (task === "material-items") return materialItemsFix(url, req);
+  if (task === "compass-check") return compassCheckFix(url, req);
   if (task !== "quote-line-units") return NextResponse.json({ error: "unknown task" }, { status: 400 });
   const from = url.searchParams.get("from") ?? "";
   const to = url.searchParams.get("to") ?? from;
@@ -816,6 +835,7 @@ async function slipCustomersFix(url: URL, req: Request) {
     customersReceiving: new Set(plan.moves.map((m) => m.toId)).size,
     ledgerCustomers: new Set(plan.moves.map((m) => m.fromId)).size,
     emptied: plan.emptied.length,
+    generic: plan.generic?.length ?? 0,
     ambiguous: plan.ambiguous,
     missingCustomer: plan.missingCustomer,
     sample: plan.moves.slice(0, 20),
@@ -1204,4 +1224,87 @@ async function customerPersonsFix(url: URL, req: Request) {
   const done = await mutate((db) => applyPersonMigrate(db, spec, { now: nowIso(), newId, audit: (e) => addAudit(db, { userId: SYSTEM_USER, ...e }) }));
   const { rows: doneRows, ...result } = done;
   return NextResponse.json({ ok: true, applied: true, total: doneRows.length, ...result, at: nowIso() });
+}
+
+/** 仕入先のマスター登録 (お客様のご回答 2026-12-04) */
+async function supplierMasterFix(url: URL, req: Request) {
+  const spec = (await req.json().catch(() => null)) as SupplierMasterSpec | null;
+  if (!spec || typeof spec !== "object" || !spec.file || !Array.isArray(spec.file.suppliers)) return NextResponse.json({ error: "本文 (JSON) の file を送ってください" }, { status: 400 });
+  const today = toDateKey(new Date());
+  const plan = planSupplierMaster(await syncDb(), spec, today);
+  const count = (a: string) => plan.rows.filter((r) => r.action === a).length;
+  const summary = {
+    suppliers: plan.rows.length,
+    create: count("create"),
+    fill: count("fill"),
+    same: count("same"),
+    extra: plan.extra,
+    book: { payable: plan.rows.filter((r) => r.bookAs === "payable").length, accrued: plan.rows.filter((r) => r.bookAs === "accrued").length },
+    problems: plan.problems,
+    rows: plan.rows,
+  };
+  if (url.searchParams.get("apply") !== "1" || plan.problems.length) return NextResponse.json({ ok: !plan.problems.length, applied: false, ...summary });
+  const result = await mutate((db) => {
+    const now = nowIso();
+    const mp = planSupplierMaster(db, spec, today);
+    const w = applySupplierMaster(db, mp, spec, () => newId("sup"), now);
+    for (const s of w.created) addAudit(db, { userId: SYSTEM_USER, action: "create", entity: "supplier", entityId: s.id, entityLabel: s.name, summary: `${SUPPLIER_KIND_LABEL[s.kind ?? "supplier"]}を登録 (${s.name}${s.payProfile?.code ? ` / 取引先コード ${s.payProfile.code}` : ""} / 従来の買掛一覧・支払予定表・買掛支払管理の表とお客様のご回答 2026-12-04 から)`, storeId: "hq" });
+    for (const f of w.filled) addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "supplier", entityId: f.supplier.id, entityLabel: f.supplier.name, summary: `従来の表から空の項目を入れました (${f.fills.join("・")})`, storeId: "hq" });
+    addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "data", entityId: "supplier-master", entityLabel: "仕入先のマスター登録", summary: `仕入先を ${w.created.length} 社登録・${w.filled.length} 社に空の項目を入れました`, storeId: "hq" });
+    return { created: w.created.length, filled: w.filled.length };
+  });
+  return NextResponse.json({ ok: true, applied: true, ...summary, result, at: nowIso() });
+}
+
+/** 材料移動の品目と単価 (お客様のご回答 2026-12-04) */
+async function materialItemsFix(url: URL, req: Request) {
+  const body = (await req.json().catch(() => null)) as { text?: unknown } | null;
+  if (typeof body?.text !== "string" || !body.text.trim()) return NextResponse.json({ error: "本文 (JSON) の text を送ってください" }, { status: 400 });
+  const { items, bad } = parseMaterialItems(body.text.slice(0, 20_000));
+  const db0 = await syncDb();
+  const before = materialItems(db0.settings);
+  const same = JSON.stringify(before) === JSON.stringify(items);
+  const summary = { items, bad, before: before.length, same };
+  if (url.searchParams.get("apply") !== "1" || bad.length || !items.length || items.length > 100 || same) return NextResponse.json({ ok: !bad.length && items.length > 0 && items.length <= 100, applied: false, ...summary });
+  await mutate((db) => {
+    const prev = materialItems(db.settings);
+    const now = nowIso();
+    const row = db.settings.find((s) => s.id === MATERIAL_ITEMS_ID);
+    if (row) Object.assign(row, { value: { items }, updatedBy: SYSTEM_USER, updatedAt: now });
+    else db.settings.push({ id: MATERIAL_ITEMS_ID, value: { items }, updatedBy: SYSTEM_USER, updatedAt: now });
+    const text = (l: typeof items) => l.map((x) => `${x.name} ${x.price}`.trim()).join("・").slice(0, 1500) || "(なし)";
+    addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "accounting", entityId: MATERIAL_ITEMS_ID, entityLabel: "材料移動の品目と単価", summary: `材料移動の品目と単価の一覧を登録 (${prev.length} → ${items.length} 品目。お客様の材料移動の表の 2026 年 11 月分から)`, changes: [{ field: "materialItems", before: text(prev), after: text(items) }] });
+  });
+  return NextResponse.json({ ok: true, applied: true, ...summary, at: nowIso() });
+}
+
+/** コンパスと新システムの売上の照合のデータ (お客様のご要望 2026-12-04) */
+async function compassCheckFix(url: URL, req: Request) {
+  const db0 = await syncDb();
+  const names = new Map(db0.stores.map((s) => [s.id, s.name]));
+  if (url.searchParams.get("xlsx") === "1") {
+    const saved = await readCompassData();
+    if (!saved) return NextResponse.json({ error: "コンパスの売上のデータが保存されていません" }, { status: 404 });
+    const buf = writeXlsx(compassCheckSheets(compassCheck(db0, saved), (id) => names.get(id) ?? id));
+    return new NextResponse(new Uint8Array(buf), { headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" } });
+  }
+  const data = normalizeCompassData(await req.json().catch(() => null));
+  if (!data) return NextResponse.json({ error: "本文 (JSON) の slips・monthly を読み取れません" }, { status: 400 });
+  const check = compassCheck(db0, data);
+  const summary = {
+    slips: data.slips.length,
+    monthly: data.monthly.length,
+    totals: { system: check.totals.system, compass: check.totals.compass, diff: check.totals.diff, reasons: check.totals.reasons },
+    years: check.years.map((y) => ({ label: y.label, system: y.system, compass: y.compass, diff: y.diff, reasons: y.reasons })),
+    details: check.details.length,
+    taxGuessed: check.taxGuessed,
+    period: check.period,
+  };
+  if (url.searchParams.get("apply") !== "1") return NextResponse.json({ ok: true, applied: false, ...summary });
+  const now = nowIso();
+  await saveCompassData(data, now);
+  await mutate((db) => {
+    addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "data", entityId: "compass_check", entityLabel: "コンパスとの売上の照合", summary: `コンパスの売上のデータを保存 (伝票 ${data.slips.length} 枚・月の集計 ${data.monthly.length} か月${data.source ? ` / ${data.source}` : ""})`, storeId: "hq" });
+  });
+  return NextResponse.json({ ok: true, applied: true, ...summary, at: now });
 }

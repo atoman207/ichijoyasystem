@@ -15,6 +15,14 @@ import type { Customer, Database } from "@/lib/db/types";
 
 /** 売上台帳の取込で作ったお客様の ID */
 export const LEDGER_CUSTOMER = /^c_[0-9a-f]{12}$/;
+/**
+ * お客様を決めない得意先 (コンパスの「一般売上」= 店頭の物販・ミニ畳作り・お名前を聞かない網戸の張替えなど)。
+ * 台帳の受注は、この得意先に付け替えない (台帳のお名前・現場の名前のまま。お客様のご回答 2026-12-04 の個人のお客様の統合)
+ */
+export function isGenericCustomer(c: Pick<Customer, "name"> | undefined): boolean {
+  return Boolean(c) && c!.name.normalize("NFKC").replace(/\s+/g, "") === "一般売上";
+}
+
 /** 伝票を取り込んだ経過メモの ID (pn_s<伝票№>_<指紋>) */
 const SLIP_NOTE = "pn_s";
 
@@ -39,6 +47,8 @@ export interface RelinkPlan {
   ambiguous: { orderId: string; orderNumber: string; codes: string[] }[];
   /** 伝票の得意先のお客様が登録されていない受注 (付け替えない) */
   missingCustomer: { orderId: string; orderNumber: string; code: string }[];
+  /** 伝票の得意先が「一般売上」の受注 (付け替えない。isGenericCustomer) */
+  generic?: { orderId: string; orderNumber: string; code: string }[];
   /** 付け替えると記録が何も残らない台帳のお客様 (削除する) */
   emptied: { id: string; code: string; name: string }[];
 }
@@ -81,7 +91,7 @@ function referencedCustomers(db: Database, skipOrders: Set<string>): Set<string>
 export function planSlipRelink(db: Database, slips: { no: string; customerCode: string }[]): RelinkPlan {
   const codeOf = new Map(slips.filter((s) => s.no && s.customerCode).map((s) => [s.no, s.customerCode]));
   const customers = new Map(db.customers.map((c) => [c.id, c]));
-  const plan: RelinkPlan = { moves: [], ambiguous: [], missingCustomer: [], emptied: [] };
+  const plan: RelinkPlan = { moves: [], ambiguous: [], missingCustomer: [], generic: [], emptied: [] };
   for (const o of db.orders) {
     if (o.id.startsWith("o_s") || !LEDGER_CUSTOMER.test(o.customerId)) continue;
     const nos = slipNosOf(o).filter((n) => codeOf.has(n));
@@ -97,6 +107,10 @@ export function planSlipRelink(db: Database, slips: { no: string; customerCode: 
       continue;
     }
     if (to.id === o.customerId) continue;
+    if (isGenericCustomer(to)) {
+      plan.generic!.push({ orderId: o.id, orderNumber: o.number, code: codes[0] });
+      continue;
+    }
     const from = customers.get(o.customerId);
     plan.moves.push({ orderId: o.id, orderNumber: o.number, salesDate: o.salesDate, total: o.total, storeId: o.storeId, fromId: o.customerId, fromCode: from?.code ?? "", fromName: from?.name ?? "", toId: to.id, toCode: to.code, toName: to.name, slipNos: nos });
   }
