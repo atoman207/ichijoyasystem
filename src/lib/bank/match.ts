@@ -9,6 +9,7 @@ import { recurringOf, recurringRows } from "@/lib/payables/recurring";
 import { isLiveBatch, liveTransferOf, transferBatches } from "@/lib/payables/transfer";
 import { dayDiff, nameKey, nameScore } from "@/lib/statements/read";
 import { BANK_FEES } from "./parse";
+import { cashlessSettings, feeRateOf, feeTaxOf, FEE_TAX_RATE } from "@/lib/cashless/model";
 import { bankPayers, isLinked, linkedRefs, MANUAL_CATEGORY_LABEL, type BankLine, type BankMatchKind, type BankRef, type ManualCategory } from "./lines";
 
 /**
@@ -83,8 +84,8 @@ const HINT: Record<UncollectedKind, RegExp> = {
   voucher: /県|ケンチヨウ|シヤクシヨ|市役所|ヤクバ|役場|シヨウコウカイ|ショウコウカイ|商工会|シヨウヒンケン|商品券|ジチタイ/,
   premium: /県|ケンチヨウ|シヤクシヨ|市役所|ヤクバ|役場|シヨウコウカイ|ショウコウカイ|商工会|シヨウヒンケン|商品券|プレミアム/,
 };
-/** 決済の手数料の目安の率 (候補の並びにだけ使う) */
-const FEE_RATE: Record<UncollectedKind, number> = { card: 0.0324, paypay: 0.0198, voucher: 0, premium: 0 };
+/** 決済の手数料の目安の率 (候補の並びにだけ使う。PayPay・カードは PayPay・カードの照合の設定の率 (+ 消費税) を使う = matchContext の feeRate) */
+const FEE_RATE: Record<UncollectedKind, number> = { card: 0.0324, paypay: 0.02178, voucher: 0, premium: 0 };
 const FEE_MAX_RATE: Record<UncollectedKind, number> = { card: 0.05, paypay: 0.04, voucher: 0, premium: 0 };
 
 const FEE_WORDS = /手数料|テスウリヨウ|テスウリョウ/;
@@ -109,6 +110,17 @@ export interface MatchContext {
   customerById: Map<string, Customer>;
   /** 支払予定表 (月ごとに 1 回だけ作る) */
   planOf: (month: string) => ReturnType<typeof payPlan>;
+  /** 決済の手数料の目安の率 (PayPay・カードの照合の設定。消費税を足す設定なら税込の率) */
+  feeRate: Record<UncollectedKind, number>;
+}
+
+function feeRates(db: Database): Record<UncollectedKind, number> {
+  const set = cashlessSettings(db);
+  const of = (p: "paypay" | "card", fallback: number) => {
+    const r = feeRateOf(set, p);
+    return r === undefined ? fallback : (r / 100) * (feeTaxOf(set, p) ? 1 + FEE_TAX_RATE : 1);
+  };
+  return { ...FEE_RATE, paypay: of("paypay", FEE_RATE.paypay), card: of("card", FEE_RATE.card) };
 }
 
 export function matchContext(db: Database): MatchContext {
@@ -132,6 +144,7 @@ export function matchContext(db: Database): MatchContext {
   for (const list of approvedBySupplier.values()) list.sort((a, b) => payDateOf(a).localeCompare(payDateOf(b)) || a.invoiceDate.localeCompare(b.invoiceDate));
   return {
     db,
+    feeRate: feeRates(db),
     linked: linkedRefs(db.settings),
     payers: bankPayers(db.settings),
     openByCustomer,
@@ -298,7 +311,7 @@ function settlementCandidates(ctx: MatchContext, l: BankLine): Candidate[] {
         let score = 45;
         if (hinted.includes(g.kind)) score += 30;
         if (fee === 0) score += g.kind === "voucher" || g.kind === "premium" ? 20 : 6;
-        else if (FEE_RATE[g.kind] > 0) score += Math.max(0, 15 - Math.abs(rate - FEE_RATE[g.kind]) * 400);
+        else if (ctx.feeRate[g.kind] > 0) score += Math.max(0, 15 - Math.abs(rate - ctx.feeRate[g.kind]) * 400);
         if (i === 0) score += 5;
         const lastDate = list[j].date;
         score += dayDiff(lastDate, l.date) <= 45 ? 8 : -10;
@@ -557,6 +570,52 @@ export function lineCandidates(ctx: MatchContext, l: BankLine, max = 6): Candida
 
 /** 候補の確からしさの言葉 */
 export const confidenceOf = (score: number): { label: string; tone: "good" | "info" | "warn" } => (score >= 85 ? { label: "確か", tone: "good" } : score >= 60 ? { label: "有力", tone: "info" } : { label: "参考", tone: "warn" });
+
+/** まとめて照合できる候補の基準: 「確か」(85 点以上) で、2 番目の候補と BULK_GAP 点以上離れている */
+export const BULK_MIN_SCORE = 85;
+export const BULK_GAP = 15;
+/** 1 回にまとめて照合する行の上限 */
+export const BULK_MAX = 100;
+
+/** 候補が使う記録 (同じ記録を 2 つの行の候補が使うときは、どちらもまとめて照合しない) */
+function targetKeys(c: Candidate): string[] {
+  return [
+    ...(c.allocs ?? []).map((a) => `inv:${a.invoiceId}`),
+    ...(c.paymentIds ?? []).map((id) => `pay:${id}`),
+    ...(c.links ?? []).map((x) => `${x.type}:${x.id}`),
+    ...(c.purchaseIds ?? []).map((id) => `pur:${id}`),
+    ...(c.batchId ? [`batch:${c.batchId}`] : []),
+    ...(c.recurringKey ? [`rec:${c.recurringKey}`] : []),
+    ...(c.expenseIds ?? []).map((id) => `exp:${id}`),
+  ];
+}
+
+export interface BulkPick {
+  line: BankLine;
+  cand: Candidate;
+  /** 2 番目の候補の点 (なければ undefined) */
+  second?: number;
+}
+
+/**
+ * まとめて照合できる行 (照合していない行のうち、一番の候補が確かなもの): 「確か」(85 点以上)・注意 (差額など) がない・請求書のない残りがない・分類でない・
+ * 2 番目の候補と 15 点以上離れている・今日までの日付・ほかの行の候補と同じ記録を使わない。決めるのは人 (画面で印を外せる)。
+ * サーバーは記録の前にもう一度この関数で確かめる (開いているあいだに変わった行は記録しない)
+ */
+export function bulkCandidates(ctx: MatchContext, lines: BankLine[], today: string): BulkPick[] {
+  const picks: BulkPick[] = [];
+  for (const l of lines) {
+    if (l.match || l.date > today) continue;
+    const [top, next] = lineCandidates(ctx, l, 2);
+    if (!top || top.score < BULK_MIN_SCORE || top.warn || top.rest || top.action === "classify") continue;
+    if (next && next.score > top.score - BULK_GAP) continue;
+    if (!targetKeys(top).length) continue;
+    picks.push({ line: l, cand: top, ...(next ? { second: next.score } : {}) });
+  }
+  const uses = new Map<string, number>();
+  for (const p of picks) for (const k of new Set(targetKeys(p.cand))) uses.set(k, (uses.get(k) ?? 0) + 1);
+  return picks.filter((p) => targetKeys(p.cand).every((k) => uses.get(k) === 1));
+}
 
 /** 手で選ぶための一覧 (照合の詳しい画面): 未入金の請求書・入金待ち・支払承認済みの仕入・精算待ちの経費 */
 export function manualChoices(ctx: MatchContext, opts: { storeOf?: (id: StoreId) => string } = {}) {

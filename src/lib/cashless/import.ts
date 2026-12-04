@@ -6,7 +6,7 @@ import { readStatementFile } from "@/lib/statements/read";
 import { addEvidence, evidenceDocs, monthOf, type EvidenceFile } from "@/lib/evidence/evidence";
 import { putEvidenceFiles } from "@/lib/evidence/store";
 import { parseStatementTables, STATEMENT_KIND_LABEL, type ParsedStatement } from "./parse";
-import { applyAutoLinks } from "./ops";
+import { applyAutoLinks, autoSummary } from "./ops";
 import { PROVIDER_LABEL, recordImport, upsertPayouts, upsertTxns, type CashlessImport, type CashlessImportFile, type CashlessProvider } from "./model";
 
 /**
@@ -103,8 +103,8 @@ export async function importCashlessFiles(userId: string, files: ImportInput[], 
         problems: p.problems.slice(0, 10),
       });
     }
-    const linked = applyAutoLinks(db, userId, now);
-    const imp: CashlessImport = { id: newId("cim"), at: now, by: userId, files: fileRows, linked };
+    const auto = applyAutoLinks(db, userId, now);
+    const imp: CashlessImport = { id: newId("cim"), at: now, by: userId, files: fileRows, linked: auto.linked, ...(auto.recorded ? { recorded: auto.recorded } : {}), ...(auto.held ? { held: auto.held } : {}), ...(auto.applied ? { applied: auto.applied } : {}) };
     recordImport(db, imp, userId, now);
     const added = fileRows.reduce((a, f) => a + f.added, 0);
     const same = fileRows.reduce((a, f) => a + f.same + f.merged, 0);
@@ -116,7 +116,7 @@ export async function importCashlessFiles(userId: string, files: ImportInput[], 
         `${fileRows.length} 個のファイルを取り込みました: 新しい取引 ${added} 件`,
         same ? `取込済みの取引 ${same} 件` : "",
         payouts ? `入金 (振込) ${payouts} 件` : "",
-        linked ? `入金の記録と自動でひも付け ${linked} 件` : "",
+        autoSummary(auto),
         bad.length ? `読めなかったファイル ${bad.map((f) => f.name).join("・")}` : "",
       ]
         .filter(Boolean)

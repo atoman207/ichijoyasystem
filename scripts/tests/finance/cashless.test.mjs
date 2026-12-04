@@ -94,6 +94,9 @@ const EV = await imp("lib/evidence/evidence.ts");
 const SETL = await imp("lib/settlements.ts");
 const PERM = await imp("lib/auth/permissions.ts");
 const A = await imp("lib/actions/cashless.ts");
+const INVI = await imp("lib/invoice-issue.ts");
+const PAYM = await imp("lib/payments.ts");
+const CASES = await imp("lib/actions/cases.ts");
 
 const at = "2031-01-01T00:00:00.000Z";
 const u = (id, role, storeId) => ({ id, name: id, kana: id, role, storeId, active: true, email: `${id}@example.test`, createdAt: at, updatedAt: at });
@@ -188,6 +191,7 @@ section("2. 取込 (証憑に保存・取り込み直しても増えない)");
   const r = await IMPORT.importCashlessFiles(admin.id, [{ name: "PayPay_取引明細.csv", bytes: paypayFile }], { today: "2031-10-20" });
   const f = r.import.files[0];
   eq([f.kind, f.added, f.same, f.problems.length], ["paypay_txn", 7, 0, 0], `取引を登録 (${r.summary})`);
+  ok(!db().payments.some((p) => p.invoiceId === "i2") && !r.import.recorded, "店舗の対応が決まっていない決済は、その日の予定の案件でも自動で記録しない");
   const ev = EV.evidenceDocs(db()).filter((d) => d.kind === "settlement_statement");
   eq([ev.length, ev[0].files.length, ev[0].id === f.evidenceId], [1, 1, true], "明細のファイルを証憑 (決済会社の明細) に保存");
   ok(fs.existsSync(path.join(work, "uploads")), "ファイルの本体はディスク");
@@ -218,19 +222,14 @@ section("3. 照合 (店舗の対応・自動のひも付け・候補・まとめ
   r = await act(admin, () => A.saveCashlessSetup(form({ [`store:${keyOf("paypay", SHOP.koshi)}`]: "koshi", [`store:${keyOf("paypay", SHOP.tamana)}`]: "", paypayRate: "1.98" })));
   eq([r.msg, MODEL.cashlessSettings(db()).stores], ["保存しました。", { [keyOf("paypay", SHOP.koshi)]: "koshi" }], "店舗の対応を保存");
 
+  // 保存のあとの照合で: その日に納品の予定のある同じ金額の案件 (請求書) が 1 件だけの PayPay の決済は、自動で入金を記録する
   m = MATCH.cashlessMatch(db());
   const b = m.views.find((v) => v.txn.txnNo === "PX00000001");
-  eq([b.state, b.best?.invoiceId, b.best?.score, b.invoiceCands.length], ["candidate", "i2", 65, 1], "支払予定方法・その日の納品の予定・発行日から候補の請求書");
-  ok(b.best.reasons.some((x) => /納品/.test(x)) && b.best.reasons.some((x) => /支払予定方法/.test(x)), "候補の理由");
+  const p2 = db().payments.find((p) => p.invoiceId === "i2");
+  eq([b.state, p2?.method, p2?.amount, p2?.date, db().invoices.find((i) => i.id === "i2").status, b.txn.paymentId === p2?.id, b.txn.linkedBy, Boolean(b.txn.autoDone)], ["linked", "paypay", 8800, "2031-10-04", "paid", true, "auto_record", true], "その日に予定のある同じ金額の案件が 1 件だけの PayPay の決済は、自動で入金を記録してひも付ける");
+  ok(db().auditLogs.some((a) => a.userId === "system" && a.entityId === "i2" && /自動で記録/.test(a.summary) && /1 件だけ/.test(a.summary)), "自動の記録は変更履歴に「システム」と理由を残す");
   const dd = m.views.find((v) => v.txn.txnNo === "PX00000003" && v.txn.kind === "sale");
   ok(!dd.best && dd.issues.some((x) => /店舗の対応/.test(x)), "店舗の決まっていない決済は、まとめての記録の候補にしない");
-
-  r = await act(admin, () => A.recordCashlessBulk(form({ pick: [b.txn.id], [`inv_${b.txn.id}`]: "i3" })));
-  ok(/候補が変わりました/.test(r.msg ?? "") && !db().payments.some((p) => p.invoiceId === "i3"), "画面の候補と違う請求書は記録しない");
-  r = await act(admin, () => A.recordCashlessBulk(form({ pick: [b.txn.id], [`inv_${b.txn.id}`]: "i2" })));
-  ok(/1 件 ¥8,800/.test(r.msg ?? ""), `候補どおりにまとめて記録 (${r.msg ?? r.err})`);
-  const p2 = db().payments.find((p) => p.invoiceId === "i2");
-  eq([p2.method, p2.amount, p2.date, db().invoices.find((i) => i.id === "i2").status, txnBy((t) => t.id === b.txn.id).paymentId === p2.id, txnBy((t) => t.id === b.txn.id).linkedBy], ["paypay", 8800, "2031-10-04", "paid", true, "record"], "決済の日・電子決済で入金を記録し、取引とひも付ける");
   ok(/取引番号 PX00000001/.test(p2.memo ?? ""), "入金のメモに取引番号");
   const evd = EV.evidenceDocs(db()).find((d) => d.kind === "settlement_statement");
   ok(evd.refs.some((x) => x.type === "payment" && x.id === p2.id) && evd.refs.some((x) => x.type === "invoice" && x.id === "i2"), "明細の証憑から入金・請求書をたどれる");
@@ -259,8 +258,12 @@ section("3. 照合 (店舗の対応・自動のひも付け・候補・まとめ
   ok(/権限/.test(r.err ?? ""), "店長はほかの店舗の請求書に記録できない");
   r = await act(admin, () => A.recordCashlessTxn(form({ txn: d2.txn.id, invoice: "i3" })));
   ok(/店舗が違います/.test(r.err ?? ""), "決済の店舗と違う店舗の請求書には記録しない");
-  r = await act(admin, () => A.recordCashlessTxn(form({ txn: d2.txn.id, invoice: "i4" })));
-  eq(db().payments.find((p) => p.invoiceId === "i4")?.amount, 3300, "返金を差し引いた額で入金を記録");
+  ok(d2.best.reasons.length > 0 && !d2.txn.autoDone, "予定のない案件の候補は、自動では記録しない (候補として出す)");
+  r = await act(admin, () => A.recordCashlessBulk(form({ pick: [d2.txn.id], [`inv_${d2.txn.id}`]: "i3" })));
+  ok(/候補が変わりました/.test(r.msg ?? "") && !db().payments.some((p) => p.invoiceId === "i4"), "画面の候補と違う請求書は記録しない");
+  r = await act(admin, () => A.recordCashlessBulk(form({ pick: [d2.txn.id], [`inv_${d2.txn.id}`]: "i4" })));
+  ok(/1 件 ¥3,300/.test(r.msg ?? ""), `候補どおりにまとめて記録 (${r.msg ?? r.err})`);
+  eq([db().payments.find((p) => p.invoiceId === "i4")?.amount, txnBy((t) => t.id === d2.txn.id).linkedBy], [3300, "record"], "返金を差し引いた額で入金を記録");
 
   // 対応不要
   const cancelledSale = txnBy((t) => t.txnNo === "PX00000002" && t.kind === "sale");
@@ -287,7 +290,8 @@ section("4. 入金 (振込) と手数料の消込");
   const lines = MATCH.payoutLines(db(), payout);
   eq([lines.length, lines.filter((l) => l.picked).length, lines.reduce((a, l) => a + l.amount, 0)], [4, 4, 18700], "期間の中の、入金の記録とひも付いた入金待ちの取引");
   const sum = MATCH.payoutSummary(MODEL.cashlessSettings(db()), payout, 18700);
-  eq([sum.actualFee, sum.expectedFee, sum.diff, sum.grossDiff], [370, 370, 0, 0], "実際の差額と手数料率から計算した手数料が同じ");
+  eq([sum.actualFee, sum.expectedFee, sum.diff, sum.grossDiff, sum.tax], [370, 407, -37, 0, true], "PayPay の手数料は 1.98% + 消費税 (既定) で計算して、実際の差額と比べる");
+  eq([MODEL.expectedFeeOf(1.98, true, 18700), MODEL.expectedFeeOf(1.98, false, 18700), MODEL.expectedFeeOf(undefined, true, 18700), MODEL.feeRateLabel(1.98, true)], [407, 370, undefined, "1.98% + 消費税"], "手数料の計算 (税抜の率 + 消費税 10%)");
   let r = await act(mgr, () => A.settleCashlessPayout(form({ payout: payout.id, txn: lines.map((l) => l.txn.id) })));
   ok(/ほかの店舗/.test(r.err ?? ""), "店長はほかの店舗の入金を含む振込を消し込めない");
   r = await act(admin, () => A.settleCashlessPayout(form({ payout: payout.id, txn: lines.map((l) => l.txn.id) })));
@@ -304,7 +308,7 @@ section("4. 入金 (振込) と手数料の消込");
 
   // 予定表・請求書の「決済を確認しました」
   const ix = MATCH.caseCashlessIndex(db());
-  eq([ix("o2")?.state, ix("o2")?.label, ix("o5")], ["confirmed", "決済を確認しました", undefined], "案件の決済を確認した印");
+  eq([ix("o2")?.state, ix("o2")?.label, ix("o5")], ["confirmed", "PayPayの決済を確認しました (10/4 14:00 ¥8,800)", undefined], "案件の決済を確認した印 (決済が 1 件なら日時と金額)");
   ok(MATCH.confirmedPayments(db()).has(db().payments.find((p) => p.invoiceId === "i2").id), "ひも付けた入金は確認済み");
 
   r = await act(mgr, () => A.cancelCashlessPayout(form({ payout: payout.id, reason: "誤り" })));
@@ -314,6 +318,14 @@ section("4. 入金 (振込) と手数料の消込");
   r = await act(admin, () => A.cancelCashlessPayout(form({ payout: payout.id, reason: "選んだ取引の誤り" })));
   eq([/4 件を入金待ち/.test(r.msg ?? ""), SETL.settlementsOf(db().settings).length, db().payments.filter((p) => p.settledOn).length, txns().filter((t) => t.payoutId).length], [true, 0, 0, 0], "消込を取り消すと入金待ちに戻る");
   eq(MATCH.caseCashlessIndex(db())("o2")?.state, "confirmed", "明細でひも付けた決済は、消込を取り消しても確認済み");
+  // 手数料の消費税の設定 (欄のある画面から送ったときだけ変える)
+  const koshiOnly = { [`store:${keyOf("paypay", SHOP.koshi)}`]: "koshi", [`store:${keyOf("paypay", SHOP.tamana)}`]: "tamana", paypayRate: "1.98" };
+  r = await act(admin, () => A.saveCashlessSetup(form({ ...koshiOnly, taxFields: "1", cardTax: "on" })));
+  eq([MODEL.cashlessSettings(db()).paypayTax, MODEL.cashlessSettings(db()).cardTax, MATCH.payoutSummary(MODEL.cashlessSettings(db()), payout, 18700).expectedFee], [false, true, 370], "消費税を外すと 1.98% だけで計算");
+  r = await act(admin, () => A.saveCashlessSetup(form(koshiOnly)));
+  eq([MODEL.cashlessSettings(db()).paypayTax, MODEL.cashlessSettings(db()).cardTax], [false, true], "欄のない保存では消費税の設定を変えない");
+  r = await act(admin, () => A.saveCashlessSetup(form({ ...koshiOnly, taxFields: "1", paypayTax: "on" })));
+  eq([MODEL.cashlessSettings(db()).paypayTax, MODEL.cashlessSettings(db()).cardTax], [true, false], "消費税を足す設定に戻す");
   // 手で登録する入金
   r = await act(mgr, () => A.addCashlessPayout(form({ provider: "paypay", date: "2031-10-31", deposit: "1000" })));
   ok(/本部スタッフ・管理者/.test(r.err ?? ""), "入金の手入力は本部スタッフ・管理者");
@@ -431,7 +443,148 @@ section("6. カードの加盟店控え (撮影 → 確かめて入金として�
   eq([/取消の控え/.test(r.msg ?? ""), db().payments.length - n, EV.evidenceDocs(db()).filter((d) => d.kind === "card_slip").length], [true, 0, 2], "取消の控えは証憑だけ残す");
 }
 
-section("7. ひも付けを外す・証憑と変更履歴");
+section("7. 請求書の発行の前の決済 (その日の予定の案件に自動で記録・受注の入金として予約・カードの控え)");
+{
+  // 11 月の案件 (合志店の PayPay は店舗の対応が決まっている)
+  await store.mutate((x) => {
+    const order = (n, customerId, storeId, total, o = {}) => ({ id: `o${n}`, number: `O-2031-00${n}`, customerId, storeId, title: `畳表替え ${n}`, status: "scheduled", total, subtotal: Math.round(total / 1.1), taxAmount: total - Math.round(total / 1.1), items: [], history: [], progressNotes: [], source: "manual", workerIds: [], createdAt: at, updatedAt: at, ...o });
+    const inv = (n, customerId, storeId, total, o = {}) => ({ id: `i${n}`, number: `INV-2031-00${n}`, storeId, customerId, orderId: `o${n}`, status: "issued", title: "", total, subtotal: Math.round(total / 1.1), taxAmount: total - Math.round(total / 1.1), paidAmount: 0, issueDate: "2031-11-01", dueDate: "2031-12-31", items: [], createdAt: at, updatedAt: at, ...o });
+    const ev = (id, orderId, customerId, storeId, date) => ({ id, kind: "delivery", date, orderId, customerId, storeId, title: "納品", assigneeIds: [], createdAt: at, updatedAt: at });
+    x.orders.push(
+      order(18, "cu1", "koshi", 5000, { plannedPayment: "epay" }),
+      order(19, "cu2", "koshi", 6000),
+      order(20, "cu3", "koshi", 7000),
+      order(21, "cu4", "koshi", 7000),
+      order(22, "cu5", "koshi", 4000, { plannedPayment: "card" }),
+      order(23, "cu6", "koshi", 4500),
+      order(24, "cu7", "koshi", 9000),
+      order(25, "cu1", "koshi", 3000, { status: "completed" }),
+      order(26, "cu2", "koshi", 2500),
+      order(27, "cu5", "chuo", 12000),
+      order(28, "cu6", "chuo", 11000),
+    );
+    x.invoices.push(inv(19, "cu2", "koshi", 6000), inv(20, "cu3", "koshi", 7000), inv(21, "cu4", "koshi", 7000), inv(22, "cu5", "koshi", 4000), inv(23, "cu6", "koshi", 4500));
+    x.schedule.push(ev("ev18", "o18", "cu1", "koshi", "2031-11-05"), ev("ev19", "o19", "cu2", "koshi", "2031-11-06"), ev("ev20", "o20", "cu3", "koshi", "2031-11-07"), ev("ev21", "o21", "cu4", "koshi", "2031-11-07"), ev("ev22", "o22", "cu5", "koshi", "2031-11-08"), ev("ev23", "o23", "cu6", "koshi", "2031-11-09"), ev("ev26", "o26", "cu2", "koshi", "2031-11-13"));
+  });
+  // 転送された PayPay のメール (差出人が PayPay でない) は、予定の案件が 1 件でも自動で記録しない
+  await MAIL.intakePayPayMail({ kind: "paypay", sourceKey: "mail_2_201", receivedAt: "2031-11-09T03:00:00.000Z", fromAddress: "someone@example.test", fromName: "", subject: "Fwd: 【PayPay】決済完了のお知らせ", text: ["決済日時：2031/11/09 11:00", "決済金額：4,500円", `店舗名：${SHOP.koshi}`].join("\n"), links: [], files: [] });
+  const fwd = txnBy((t) => (t.mailKeys ?? []).includes("mail_2_201"));
+  ok(fwd.unsure && !fwd.paymentId && !db().payments.some((p) => p.invoiceId === "i23"), "転送されたメールの決済は、その日の予定の案件が 1 件でも自動で記録しない (要確認)");
+  eq(MATCH.cashlessMatch(db()).views.find((v) => v.txn.id === fwd.id).best?.invoiceId, "i23", "候補としては出す");
+
+  const rows = [
+    ["2031/11/05 10:00:00", "5,000", "取引完了", "PN00000001", "S001", SHOP.koshi, "T1", "N1", "PayPay残高"],
+    ["2031/11/06 11:00:00", "6,000", "取引完了", "PN00000002", "S001", SHOP.koshi, "T1", "N2", "PayPay残高"],
+    ["2031/11/07 12:00:00", "7,000", "取引完了", "PN00000003", "S001", SHOP.koshi, "T1", "N3", "PayPay残高"],
+    ["2031/11/08 13:00:00", "4,000", "取引完了", "PN00000004", "S001", SHOP.koshi, "T1", "N4", "PayPay残高"],
+    ["2031/11/10 15:00:00", "9,000", "取引完了", "PN00000005", "S001", SHOP.koshi, "T1", "N5", "PayPay残高"],
+    ["2031/11/11 16:00:00", "3,000", "取引完了", "PN00000006", "S001", SHOP.koshi, "T1", "N6", "PayPay残高"],
+    ["2031/11/13 10:00:00", "2,500", "取引完了", "PN00000007", "S001", SHOP.koshi, "T1", "N7", "PayPay残高"],
+  ];
+  const r = await IMPORT.importCashlessFiles(admin.id, [{ name: "PayPay_取引明細_11月.csv", bytes: iconv.encode(csv([PAYPAY_HEAD, ...rows]), "Shift_JIS") }], { today: "2031-11-20" });
+  eq([r.import.recorded, r.import.held], [1, 2], `取込のあとに自動で記録 1 件・予約 2 件 (${r.summary})`);
+  ok(/その日の予定の案件に入金を自動で記録 1 件/.test(r.summary) && /受注の入金として予約 2 件/.test(r.summary), "取込の要約に自動の記録・予約の件数");
+  const tx = (no) => txnBy((t) => t.txnNo === no);
+  // 予定の案件の請求書が 1 件だけ → 記録
+  const p19 = db().payments.find((p) => p.invoiceId === "i19");
+  eq([p19?.method, p19?.amount, p19?.date, tx("PN00000002").linkedBy], ["paypay", 6000, "2031-11-06", "auto_record"], "その日の予定の案件の請求書に自動で入金を記録");
+  // 同じ日・同じ金額の予定の案件が 2 件 → 記録しない
+  ok(!db().payments.some((p) => p.invoiceId === "i20" || p.invoiceId === "i21") && MATCH.cashlessMatch(db()).views.find((v) => v.txn.txnNo === "PN00000003").state === "candidate", "予定の案件が 2 件あれば自動では記録しない (候補から選ぶ)");
+  // 支払予定方法がカードの案件 → 記録しない
+  ok(!db().payments.some((p) => p.invoiceId === "i22") && !tx("PN00000004").autoDone, "支払予定方法がほかの方法の案件には自動で記録しない");
+  // 請求書のまだない受注 → 予約
+  const h18 = tx("PN00000001");
+  eq([h18.holdOrderId, h18.hold?.by, h18.hold?.userId, tx("PN00000007").holdOrderId], ["o18", "auto", "system", "o26"], "請求書のまだない予定の受注は、受注の入金として自動で予約");
+  let m = MATCH.cashlessMatch(db());
+  const v18 = m.views.find((v) => v.txn.id === h18.id);
+  eq([v18.state, v18.holdOrder?.number], ["held", "O-2031-0018"], "予約した取引の状況");
+  let ix = MATCH.caseCashlessIndex(db());
+  eq([ix("o18")?.state, ix("o18")?.label], ["confirmed", "PayPayの決済を確認しました (11/5 10:00 ¥5,000)"], "請求書の発行の前でも「決済を確認しました」(予定表)");
+  ok(/請求書を発行すると/.test(ix("o18")?.detail ?? ""), "請求書の発行のときに記録すると知らせる");
+  let rr = await act(admin, () => A.ignoreCashlessTxn(form({ txn: h18.id, reason: "x" })));
+  ok(/予約を外して/.test(rr.err ?? ""), "予約した取引は対応不要にできない (先に予約を外す)");
+  // 請求書を発行すると入金を記録する
+  await store.mutate((x) => void INVI.buildOrderInvoice(x, admin, x.orders.find((o) => o.id === "o18"), { issueDate: "2031-11-20", dueDays: 30, sentVia: "visit" }));
+  const inv18 = db().invoices.find((i) => i.orderId === "o18");
+  const p18 = db().payments.find((p) => p.invoiceId === inv18.id);
+  eq([p18?.method, p18?.amount, p18?.date, inv18.status, tx("PN00000001").paymentId === p18?.id, tx("PN00000001").linkedBy, tx("PN00000001").holdOrderId, Boolean(tx("PN00000001").hold?.appliedAt)], ["paypay", 5000, "2031-11-05", "paid", true, "hold", undefined, true], "請求書を発行したときに、予約した決済を入金 (決済の日) として記録");
+  // 一度自動で記録した決済は、入金を取り消しても自動で記録し直さない
+  await store.mutate((x) => void PAYM.voidPayment(x, admin.id, p19.id, "誤り", "2031-11-20"));
+  rr = await act(admin, () => A.runCashlessMatch(form({})));
+  ok(!db().payments.some((p) => p.invoiceId === "i19"), "自動で記録した入金を取り消しても、自動では記録し直さない");
+  // 予約を外す
+  rr = await act(mgr, () => A.releaseCashlessHold(form({ txn: tx("PN00000007").id })));
+  ok(/予約を外しました/.test(rr.msg ?? "") && !tx("PN00000007").holdOrderId, "予約を外す (自店舗の店長)");
+  rr = await act(admin, () => A.runCashlessMatch(form({})));
+  ok(!tx("PN00000007").holdOrderId && MATCH.cashlessMatch(db()).views.find((v) => v.txn.txnNo === "PN00000007").orderCands.some((o) => o.orderId === "o26"), "外した予約は自動では付け直さない (受注は候補に出す)");
+  // 手で予約 → 人が先に同じ額の入金を記録していれば、新しく記録せずひも付ける
+  m = MATCH.cashlessMatch(db());
+  const v24 = m.views.find((v) => v.txn.txnNo === "PN00000005");
+  eq(v24.orderCands.map((o) => o.orderId), ["o24"], "予定のない受注も候補 (請求書がまだない)");
+  rr = await act(mgr, () => A.holdCashlessTxn(form({ txn: v24.txn.id, order: "o27" })));
+  ok(/権限/.test(rr.err ?? ""), "ほかの店舗の受注には予約できない");
+  rr = await act(admin, () => A.holdCashlessTxn(form({ txn: v24.txn.id, order: "o19" })));
+  ok(/請求書があります/.test(rr.err ?? ""), "請求書のある受注には予約しない");
+  rr = await act(mgr, () => A.holdCashlessTxn(form({ txn: v24.txn.id, order: "o24" })));
+  eq([/予約しました/.test(rr.msg ?? ""), tx("PN00000005").hold?.by, tx("PN00000005").hold?.userId], [true, "manual", "u_mgr"], "受注の入金として手で予約");
+  rr = await act(admin, () => A.recordCashlessTxn(form({ txn: v24.txn.id, invoice: "i20" })));
+  ok(/予約を外して/.test(rr.err ?? "") && !db().payments.some((p) => p.invoiceId === "i20"), "予約した取引は、予約を外すまでほかの請求書に記録しない");
+  await store.mutate((x) => {
+    x.invoices.push({ id: "i24", number: "INV-2031-0024", storeId: "koshi", customerId: "cu7", orderId: "o24", status: "paid", title: "", total: 9000, subtotal: 8182, taxAmount: 818, paidAmount: 9000, issueDate: "2031-11-12", dueDate: "2031-12-31", items: [], createdAt: at, updatedAt: at });
+    x.payments.push({ id: "p24", invoiceId: "i24", recordedBy: "u_mgr", createdAt: at, method: "paypay", amount: 9000, date: "2031-11-12" });
+  });
+  m = MATCH.cashlessMatch(db());
+  ok(m.views.find((v) => v.txn.txnNo === "PN00000005").issues.some((x) => /同じ額の入金の記録/.test(x)), "請求書に同じ額の入金があると知らせる");
+  rr = await act(admin, () => A.runCashlessMatch(form({})));
+  eq([db().payments.filter((p) => p.invoiceId === "i24").length, tx("PN00000005").paymentId, tx("PN00000005").linkedBy], [1, "p24", "hold"], `記録済みの入金とひも付け、二重に記録しない (${rr.msg})`);
+  // 納品時の集金 (請求書を作る) で同じ額の PayPay を記録すると、予約した決済とひも付く
+  rr = await act(admin, () => A.holdCashlessTxn(form({ txn: tx("PN00000006").id, order: "o25" })));
+  ok(tx("PN00000006").holdOrderId === "o25", "完了した受注 (請求書なし) にも予約できる");
+  rr = await act(mgr, () => CASES.recordCollection("o25", form({ amount: "3000", method: "paypay", date: "2031-11-11" })));
+  const c25 = db().invoices.find((i) => i.orderId === "o25");
+  eq([db().payments.filter((p) => p.invoiceId === c25?.id).length, tx("PN00000006").paymentId === db().payments.find((p) => p.invoiceId === c25?.id)?.id, tx("PN00000006").linkedBy], [1, true, "hold"], `納品時の集金の入金と予約した決済をひも付ける (${rr.msg ?? rr.err})`);
+
+  // カードの加盟店控え (請求書の発行の前): 控えを保存して予約 → 請求書の発行で入金
+  const photo = new File([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 7, 7, 7])], "slip.jpg", { type: "image/jpeg" });
+  const withPhoto = (o) => {
+    const fd = form(o);
+    fd.set("photo", photo);
+    return fd;
+  };
+  rr = await act(staff, () => A.readCardSlipPhoto(withPhoto({ order: "o18" })));
+  ok(/権限|決まっていません/.test(rr.err ?? ""), "ほかの店舗の受注の控えは撮影できない");
+  rr = await act(staff, () => A.readCardSlipPhoto(withPhoto({ order: "o27", returnTo: "/schedule?qe=ev27" })));
+  const slip = rr.sp?.get("slip");
+  eq([rr.path, rr.sp?.get("order"), rr.sp?.get("invoice"), rr.err, /^[0-9a-f]{16}$/.test(slip ?? "")], ["/finance/card-slip", "o27", null, null, true], "請求書のない受注は受注のまま確認の画面へ");
+  rr = await act(staff, () => A.recordCardSlipAction(form({ slip, date: "2031-11-12", time: "10:30", amount: "13,000", confirm: "on" })));
+  ok(/受注の金額/.test(rr.err ?? ""), `受注の金額より多い控えは断る (${JSON.stringify([rr.err, rr.msg, rr.url])})`);
+  rr = await act(staff, () => A.recordCardSlipAction(form({ slip, date: "2031-11-12", time: "10:30", amount: "12,000", approvalNo: "777777", cardLast4: "4321", brand: "VISA", confirm: "on" })));
+  eq([rr.path, /請求書を発行したときに/.test(rr.msg ?? "")], ["/schedule", true], `控えを保存して元の画面へ (${rr.msg ?? rr.err})`);
+  const hold = MODEL.cashlessSlipHolds(db()).find((h) => h.orderId === "o27");
+  const hev = EV.evidenceDocs(db()).find((d) => d.id === hold?.evidenceId);
+  eq([hold?.amount, hold?.by, hev?.kind, hev?.refs.map((x) => x.type)], [12000, "u_staff", "card_slip", ["order"]], "控えの写真を証憑 (受注とつなぐ) に保存して予約");
+  ix = MATCH.caseCashlessIndex(db());
+  eq([ix("o27")?.state, ix("o27")?.label], ["unconfirmed", "カードの控えを撮影しました (11/12 10:30 ¥12,000)"], "予定表に「カードの控えを撮影しました」");
+  await store.mutate((x) => void INVI.buildOrderInvoice(x, admin, x.orders.find((o) => o.id === "o27"), { issueDate: "2031-11-20", dueDays: 30, sentVia: "visit" }));
+  const inv27 = db().invoices.find((i) => i.orderId === "o27");
+  const p27 = db().payments.find((p) => p.invoiceId === inv27.id);
+  const hold2 = MODEL.cashlessSlipHolds(db()).find((h) => h.orderId === "o27");
+  eq([p27?.method, p27?.amount, p27?.date, p27?.recordedBy, hold2.paymentId === p27?.id, MODEL.cashlessSlips(db()).some((x) => x.paymentId === p27?.id && x.approvalNo === "777777")], ["card", 12000, "2031-11-12", "u_staff", true, true], "請求書を発行したときに、控えをカードの入金 (撮影した人) として記録");
+  ok(EV.evidenceDocs(db()).find((d) => d.id === hold2.evidenceId).refs.some((x) => x.type === "payment" && x.id === p27.id), "控えの証憑から入金をたどれる");
+  eq(MATCH.caseCashlessIndex(db())("o27")?.state, "unconfirmed", "明細で確かめるまでは「未確認」");
+  // 控えの記録をやめる
+  rr = await act(staff, () => A.readCardSlipPhoto(withPhoto({ order: "o28" })));
+  const slip3 = rr.sp?.get("slip");
+  await act(staff, () => A.recordCardSlipAction(form({ slip: slip3, date: "2031-11-13", amount: "11000", confirm: "on" })));
+  const h28 = MODEL.cashlessSlipHolds(db()).find((h) => h.orderId === "o28");
+  rr = await act(staff, () => A.cancelCardSlipHold(form({ hold: h28.id, reason: "" })));
+  ok(/理由/.test(rr.err ?? ""), "記録をやめるには理由が必要");
+  rr = await act(staff, () => A.cancelCardSlipHold(form({ hold: h28.id, reason: "撮影の誤り" })));
+  await store.mutate((x) => void INVI.buildOrderInvoice(x, admin, x.orders.find((o) => o.id === "o28"), { issueDate: "2031-11-20", dueDays: 30, sentVia: "visit" }));
+  ok(!db().payments.some((p) => p.invoiceId === db().invoices.find((i) => i.orderId === "o28").id) && EV.evidenceDocs(db()).some((d) => d.id === h28.evidenceId), "やめた控えは記録しない (写真は証憑に残る)");
+}
+
+section("8. ひも付けを外す・証憑と変更履歴");
 {
   const c1 = txnBy((t) => t.txnNo === "C0001");
   let r = await act(mgr, () => A.unlinkCashlessTxn(form({ txn: c1.id })));
@@ -439,7 +592,7 @@ section("7. ひも付けを外す・証憑と変更履歴");
   r = await act(admin, () => A.unlinkCashlessTxn(form({ txn: c1.id })));
   ok(!txnBy((t) => t.id === c1.id).paymentId && db().payments.some((p) => p.invoiceId === "i5"), "ひも付けを外しても入金の記録は残る");
   r = await act(admin, () => A.runCashlessMatch(form({})));
-  ok(/1 件/.test(r.msg ?? "") && txnBy((t) => t.id === c1.id).paymentId, "照合し直すと自動でひも付け直す");
+  ok(/自動でひも付け 1 件/.test(r.msg ?? "") && txnBy((t) => t.id === c1.id).paymentId, `照合し直すと自動でひも付け直す (${r.msg})`);
   ok(db().auditLogs.filter((a) => a.entity === "cashless").length >= 5, "取込・消込・手入力の変更履歴");
 }
 

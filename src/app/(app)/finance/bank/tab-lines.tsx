@@ -2,20 +2,22 @@ import Link from "@/components/ui/Link";
 import type { Database } from "@/lib/db/types";
 import { yen } from "@/lib/format";
 import { accountLabel, MANUAL_CATEGORIES, MANUAL_CATEGORY_LABEL, type BankAccount, type BankLine } from "@/lib/bank/lines";
-import { lineCandidates, manualChoices, payeeOf, type MatchContext } from "@/lib/bank/match";
+import { BULK_MAX, confidenceOf, lineCandidates, manualChoices, payeeOf, type BulkPick, type MatchContext } from "@/lib/bank/match";
 import { BANK_PURCHASE_METHODS } from "@/lib/bank/apply";
-import { recordBankMatch } from "@/lib/actions/bank";
+import { recordBankBulk, recordBankMatch } from "@/lib/actions/bank";
 import { PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
 import { nameScore } from "@/lib/statements/read";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
-import { Button, Card, CardHeader, EmptyState, Field, Input, Note, Pager, Select, paginate } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, EmptyState, Field, Input, Note, Pager, Select, paginate } from "@/components/ui";
 import { CandidateRow, LineHead, MatchedBox } from "./parts";
 
 /** 入金の照合・出金の照合・合わない明細 (行ごとに一番の候補。「くわしく」で全部の候補と手で選ぶ欄) */
-export function LinesTab({ db, ctx, lines, accounts, here, detailHref, selected, page, path, sp, empty }: {
+export function LinesTab({ db, ctx, lines, bulk, accounts, here, detailHref, selected, page, path, sp, empty }: {
   db: Database;
   ctx: MatchContext;
   lines: BankLine[];
+  /** まとめて照合できる行 (入金の照合・出金の照合の画面) */
+  bulk?: BulkPick[];
   accounts: BankAccount[];
   here: string;
   detailHref: (lineId: string) => string;
@@ -31,6 +33,7 @@ export function LinesTab({ db, ctx, lines, accounts, here, detailHref, selected,
   const many = accounts.length > 1;
   return (
     <div className="space-y-3">
+      {bulk && bulk.length > 0 && <BulkCard bulk={bulk} back={here} label={label} many={many} />}
       {paged.items.map((l) => {
         const open = selected === l.id;
         const cands = l.match ? [] : lineCandidates(ctx, l, open ? 8 : 1);
@@ -57,6 +60,65 @@ export function LinesTab({ db, ctx, lines, accounts, here, detailHref, selected,
       })}
       <Pager paged={paged} path={path} sp={sp} />
     </div>
+  );
+}
+
+/**
+ * 候補どおりにまとめて照合 (一番の候補が「確か」で、2 番目の候補と離れていて、注意・請求書のない残りがなく、ほかの行と同じ記録を使わない行)。
+ * 印を外した行は照合しない。記録の前にサーバーで同じ候補かを確かめ直す
+ */
+function BulkCard({ bulk, back, label, many }: { bulk: BulkPick[]; back: string; label: Map<string, string>; many: boolean }) {
+  const list = bulk.slice(0, BULK_MAX);
+  const total = list.reduce((a, b) => a + b.line.amount, 0);
+  return (
+    <Card>
+      <CardHeader title={`候補どおりにまとめて照合 (${list.length} 行 · ${yen(total)})`} description="一番の候補が「確か」で、ほかの候補と点数が離れていて、差額などの注意がない明細です。確かめて、違うものは印を外してください。照合はあとから理由をつけて取り消せます" />
+      <form action={recordBankBulk} data-testid="bank-bulk">
+        <NoEnterSubmit />
+        <input type="hidden" name="returnTo" value={back} />
+        <div className="overflow-x-auto rounded-xl border border-line">
+          <table className="w-full min-w-[760px] text-sm">
+            <thead className="bg-subtle text-left text-xs text-ink-3">
+              <tr>
+                <th className="px-3 py-2">照合</th>
+                <th className="px-3 py-2">明細</th>
+                <th className="px-3 py-2 text-right">金額</th>
+                <th className="px-3 py-2">候補</th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.map((b) => {
+                const conf = confidenceOf(b.cand.score);
+                return (
+                  <tr key={b.line.id} className="border-t border-line/60 align-top">
+                    <td className="px-3 py-2">
+                      <input type="checkbox" name="pick" value={`${b.line.id}|${b.cand.key}`} defaultChecked aria-label="この明細を照合する" className="h-4 w-4" />
+                    </td>
+                    <td className="px-3 py-2 text-xs">
+                      <div className="tnum">{b.line.date}</div>
+                      <div className="text-ink-2">{payeeOf(b.line) || b.line.description}</div>
+                      {many && <div className="text-ink-3">{label.get(b.line.accountId)}</div>}
+                    </td>
+                    <td className="px-3 py-2 text-right text-xs tnum">{yen(b.line.amount)}</td>
+                    <td className="px-3 py-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge tone={conf.tone}>{conf.label}</Badge>
+                        <span className="font-medium">{b.cand.title}</span>
+                      </div>
+                      <div className="mt-0.5 text-ink-3">{b.cand.reasons.join("・")}</div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        {bulk.length > BULK_MAX && <p className="mt-2 text-xs text-ink-3">一度に照合できるのは {BULK_MAX} 行までです。照合したあと、残りがここに並びます。</p>}
+        <div className="mt-3 flex justify-end">
+          <Button type="submit">印を付けた明細を候補どおりに照合する</Button>
+        </div>
+      </form>
+    </Card>
   );
 }
 

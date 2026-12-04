@@ -1,11 +1,11 @@
 import Link from "@/components/ui/Link";
 import { canManageCashless } from "@/lib/auth/permissions";
-import { linkCashlessTxn, recordCashlessBulk, recordCashlessTxn, runCashlessMatch, unlinkCashlessTxn } from "@/lib/actions/cashless";
+import { holdCashlessTxn, linkCashlessTxn, recordCashlessBulk, recordCashlessTxn, releaseCashlessHold, runCashlessMatch, unlinkCashlessTxn } from "@/lib/actions/cashless";
 import type { TxnView } from "@/lib/cashless/match";
 import { PROVIDER_LABEL, TXN_KIND_LABEL, TXN_SOURCE_LABEL, type CashlessProvider } from "@/lib/cashless/model";
-import { customerName } from "@/lib/db/queries";
+import { customerName, userName } from "@/lib/db/queries";
 import type { Store } from "@/lib/db/types";
-import { fmtDate, yen } from "@/lib/format";
+import { fmtDate, fmtDateTime, yen } from "@/lib/format";
 import { Badge, Button, Card, CardHeader, EmptyRow, Pager, StoreTag, Table, Td, Th, Tr, paginate } from "@/components/ui";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import type { CashlessCtx } from "./ctx";
@@ -17,9 +17,10 @@ const STATE: Record<TxnView["state"], { label: string; tone: "good" | "warn" | "
   cancelled: { label: "取消済み", tone: "neutral" },
   refund: { label: "返金・取消", tone: "info" },
   ignored: { label: "対応不要", tone: "neutral" },
+  held: { label: "受注の入金として予約", tone: "info" },
 };
 
-const LINKED_BY: Record<string, string> = { auto: "自動", manual: "手で選択", record: "この画面で記録", slip: "加盟店控え" };
+const LINKED_BY: Record<string, string> = { auto: "自動", manual: "手で選択", record: "この画面で記録", slip: "加盟店控え", auto_record: "その日の予定の案件に自動で記録", hold: "予約 → 請求書の発行のときに記録" };
 
 export function TxnCell({ v, stores }: { v: TxnView; stores: Map<string, Store> }) {
   const t = v.txn;
@@ -55,7 +56,7 @@ export function MatchTab({ db, user, sp, views, base }: CashlessCtx) {
   const state = sp.state === "linked" || sp.state === "all" ? sp.state : "open";
   const month = /^\d{4}-\d{2}$/.test(sp.month ?? "") ? sp.month : undefined;
   const months = [...new Set(views.map((v) => v.txn.date.slice(0, 7)))].sort().reverse();
-  const rows = views.filter((v) => v.txn.kind === "sale" && v.state !== "ignored" && (!prov || v.txn.provider === prov) && (!month || v.txn.date.startsWith(month)) && (state === "all" || (state === "linked" ? v.state === "linked" : v.state === "candidate" || v.state === "none")));
+  const rows = views.filter((v) => v.txn.kind === "sale" && v.state !== "ignored" && (!prov || v.txn.provider === prov) && (!month || v.txn.date.startsWith(month)) && (state === "all" || (state === "linked" ? v.state === "linked" : v.state === "candidate" || v.state === "none" || v.state === "held")));
   const paged = paginate(rows, sp.page, 100);
   const bulk = views.filter((v) => v.best && canManageCashless(user, v.best.storeId));
   const here = `${base}?tab=match${prov ? `&prov=${prov}` : ""}&state=${state}${month ? `&month=${month}` : ""}${paged.page > 1 ? `&page=${paged.page}` : ""}`;
@@ -195,6 +196,35 @@ function Candidates({ v, here, canAct }: { v: TxnView; here: string; canAct: (st
       </div>
     );
   }
+  if (v.state === "held") {
+    const o = v.holdOrder;
+    return (
+      <div>
+        {o ? (
+          <>
+            受注 <Link href={`/orders/${o.id}`} className="font-mono text-accent hover:underline">{o.number}</Link> {customerName(o.customerId)}
+          </>
+        ) : (
+          <span className="text-warn-ink">予約した受注が見つかりません</span>
+        )}
+        <div className="text-ink-3">
+          {t.hold?.by === "auto" ? "その日に予定のある同じ金額の受注が 1 件だけのため、自動で予約" : `${t.hold ? userName(t.hold.userId) : ""} が予約`}
+          {t.hold?.at ? ` (${fmtDateTime(t.hold.at)})` : ""} · 請求書を発行したときに入金として記録します
+        </div>
+        {(o ? canAct(o.storeId) : true) && (
+          <details className="mt-1">
+            <summary className="cursor-pointer text-ink-3">予約を外す</summary>
+            <form action={releaseCashlessHold} className="mt-1">
+              <NoEnterSubmit />
+              <input type="hidden" name="txn" value={t.id} />
+              <input type="hidden" name="returnTo" value={here} />
+              <Button type="submit" variant="danger" size="sm">予約を外す (自動ではもう記録しません)</Button>
+            </form>
+          </details>
+        )}
+      </div>
+    );
+  }
   if (v.state !== "candidate" && v.state !== "none") return <span className="text-ink-3">-</span>;
   return (
     <div className="space-y-2">
@@ -225,13 +255,19 @@ function Candidates({ v, here, canAct }: { v: TxnView; here: string; canAct: (st
         </form>
       ))}
       {v.orderCands.map((o) => (
-        <div key={o.orderId} className="rounded-lg border border-dashed border-line px-2 py-1.5">
-          受注 <Link href={`/orders/${o.orderId}`} className="font-mono text-accent hover:underline">{o.number}</Link> {customerName(o.customerId)} {yen(o.total)}
-          {o.event ? " · その日に予定あり" : ""}
-          <div className="text-[11px] text-ink-3">
-            請求書がまだありません。<Link href={`/orders/${o.orderId}/sales`} className="text-accent hover:underline">売上確定・請求書の発行</Link>のあとに記録してください
-          </div>
-        </div>
+        <form key={o.orderId} action={holdCashlessTxn} className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-line px-2 py-1.5">
+          <NoEnterSubmit />
+          <input type="hidden" name="txn" value={t.id} />
+          <input type="hidden" name="order" value={o.orderId} />
+          <input type="hidden" name="returnTo" value={here} />
+          <span className="min-w-0 flex-1">
+            受注 <Link href={`/orders/${o.orderId}`} className="font-mono text-accent hover:underline">{o.number}</Link> {customerName(o.customerId)} {yen(o.total)}
+            {o.event ? " · その日に予定あり" : ""}
+            {o.plan === "same" ? " · 支払予定方法が同じ" : o.plan === "other" ? " · 支払予定方法が違う" : ""}
+            <div className="text-[11px] text-ink-3">請求書がまだありません。予約すると、請求書を発行したときに入金 (決済会社からの入金待ち) として記録します</div>
+          </span>
+          {canAct(o.storeId) && <Button type="submit" variant="secondary" size="sm">この受注の入金として予約</Button>}
+        </form>
       ))}
       {!v.paymentCands.length && !v.invoiceCands.length && !v.orderCands.length && <span className="text-ink-3">同じ金額の入金の記録・未入金の請求書がありません</span>}
     </div>

@@ -21,6 +21,7 @@ import { completedCaseLock, completedLockMessage, quoteCompletedLock } from "@/l
 import { assertCaseStore, assertStore, choice, fail, numField, requireActionUser, safeReturn, str, withMsg } from "./guards";
 import { isBatchInvoice } from "@/lib/billing";
 import { invoiceTitleOf } from "@/lib/doc-title-sync";
+import { applyOrderHolds } from "@/lib/cashless/ops";
 
 /* ------------------------------------------------------------------ */
 /* 現場情報・引継ぎ事項 (見積・受注)                                     */
@@ -303,6 +304,8 @@ export async function recordCollection(orderId: string, formData: FormData) {
     o.updatedAt = now;
     o.progressNotes.push({ id: newId("pn"), at: now, userId: user.id, kind: "note", body: `納品時に ${PAYMENT_METHOD_LABEL[method]} で ¥${amount.toLocaleString("ja-JP")} を受領${method === "card" || method === "paypay" ? " (決済会社からの入金待ち)" : ""}` });
     addAudit(db, { userId: user.id, action: "create", entity: "payment", entityId: inv.id, entityLabel: inv.number, summary: `納品時の集金を記録 (¥${amount.toLocaleString("ja-JP")} / ${PAYMENT_METHOD_LABEL[method]})`, storeId: o.storeId });
+    // 請求書の発行の前に予約した PayPay の決済・カードの控え: 同じ額の入金の記録 (いま記録した集金) とひも付け、ほかは残りの範囲で入金として記録する
+    applyOrderHolds(db, now, [o.id]);
   });
   revalidatePath(back);
   revalidatePath("/cases");

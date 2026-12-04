@@ -1,18 +1,23 @@
 import "server-only";
-import type { Database, Payment } from "@/lib/db/types";
-import { addAudit } from "@/lib/db/store";
+import type { Database, Invoice, Payment } from "@/lib/db/types";
+import { addAudit, newId } from "@/lib/db/store";
 import { applyPayment, settlePayments, unsettleBatch } from "@/lib/payments";
+import { liveInvoicesOfOrder } from "@/lib/billing";
 import { addEvidence, linkEvidence, type EvidenceFile } from "@/lib/evidence/evidence";
-import { cashlessMatch, payoutLines, payoutSettled } from "./match";
-import { addSlip, cashlessPayouts, cashlessTxns, effectiveAmounts, PROVIDER_LABEL, touchPayout, touchTxn, type CashlessPayout, type CashlessTxn } from "./model";
+import { cashlessMatch, HOLDABLE_ORDER, payoutLines, payoutSettled } from "./match";
+import { addSlip, addSlipHold, cashlessPayouts, cashlessSlipHolds, cashlessSlips, cashlessTxns, effectiveAmounts, PROVIDER_LABEL, touchPayout, touchSlipHold, touchTxn, type CashlessPayout, type CashlessSlipHold, type CashlessTxn } from "./model";
 
 /**
  * PayPay・カードの取引の書き込み (mutate の中で呼ぶ。問題があれば理由の文を返し、何も書かない)
- * - ひも付け (取引 ↔ 入金の記録)・取引から入金を記録 (applyPayment)・自動のひも付け
+ * - ひも付け (取引 ↔ 入金の記録)・取引から入金を記録 (applyPayment)・自動のひも付け・自動の記録 (PayPay・その日の予定の案件が 1 件だけ)
+ * - 受注の入金として予約 (請求書の発行の前の決済・カードの控え) → 請求書を発行したときに記録 (applyOrderHolds。請求書を作るところが呼ぶ)
  * - 入金 (振込) の消込 (settlePayments = 未収入金の消込と手数料の記録) と取消し (unsettleBatch)
  */
 
 const yen = (n: number) => `¥${n.toLocaleString("ja-JP")}`;
+/** 自動の記録・予約の記録の人 (変更履歴に「システム」) */
+const SYSTEM = "system";
+const OPEN_INVOICE = new Set<Invoice["status"]>(["issued", "partially_paid", "overdue"]);
 
 export const txnLabel = (t: Pick<CashlessTxn, "provider" | "date" | "time" | "amount" | "txnNo" | "storeName">) =>
   `${PROVIDER_LABEL[t.provider]} ${t.date}${t.time ? ` ${t.time}` : ""} ${yen(t.amount)}${t.storeName ? ` (${t.storeName})` : ""}`;
@@ -47,6 +52,11 @@ export function linkTxnPayment(db: Database, userId: string, txnId: string, paym
   t.paymentId = p.id;
   t.linkedBy = by;
   t.linkedAt = now;
+  // 受注の入金として予約していた取引は、入金の記録とひも付いた時点で予約を終える
+  if (t.holdOrderId) {
+    delete t.holdOrderId;
+    if (t.hold) t.hold.appliedAt = now;
+  }
   touchTxn(db, t, userId, now);
   linkTxnEvidence(db, t, p, userId, now);
   return undefined;
@@ -66,12 +76,13 @@ export function unlinkTxn(db: Database, userId: string, txnId: string, now: stri
 }
 
 /** 取引から入金を記録する (請求書の「入金を登録」と同じ applyPayment。日付 = 決済の日・額 = 返金を差し引いた額)。作った入金の記録を返す */
-export function recordTxnPayment(db: Database, userId: string, txnId: string, invoiceId: string, now: string): { payment?: Payment; error?: string } {
+export function recordTxnPayment(db: Database, userId: string, txnId: string, invoiceId: string, now: string, opts: { by?: "record" | "auto_record" | "hold"; why?: string } = {}): { payment?: Payment; error?: string } {
   const all = cashlessTxns(db);
   const t = all.find((x) => x.id === txnId);
   if (!t) return { error: "取引が見つかりません。" };
   if (t.kind !== "sale" || t.ignored) return { error: "この取引からは入金を記録できません。" };
   if (t.paymentId && db.payments.some((p) => p.id === t.paymentId)) return { error: "この取引はすでに入金の記録とひも付いています。" };
+  if (t.holdOrderId && opts.by !== "hold") return { error: "この取引は受注の入金として予約しています (請求書を発行したときに記録します)。別の請求書に記録するときは、先に予約を外してください。" };
   const amount = effectiveAmounts(all).get(t.id) ?? t.amount;
   if (amount <= 0) return { error: "全額を返金・取消した取引です。入金の記録は要りません。" };
   const inv = db.invoices.find((i) => i.id === invoiceId);
@@ -82,18 +93,251 @@ export function recordTxnPayment(db: Database, userId: string, txnId: string, in
   if (err) return { error: `${inv.number}: ${err}` };
   const p = db.payments.length > before ? db.payments[db.payments.length - 1] : undefined;
   if (!p) return { error: "入金を記録できませんでした。" };
-  const e = linkTxnPayment(db, userId, t.id, p.id, "record", now);
+  const e = linkTxnPayment(db, userId, t.id, p.id, opts.by ?? "record", now);
   if (e) return { error: e };
-  addAudit(db, { userId, action: "create", entity: "payment", entityId: inv.id, entityLabel: inv.number, summary: `${txnLabel({ ...t, amount })} の決済を入金として記録 (${t.method === "card" ? "カード" : "電子決済"} · 決済会社からの入金待ち)`, storeId: inv.storeId });
+  addAudit(db, { userId, action: "create", entity: "payment", entityId: inv.id, entityLabel: inv.number, summary: `${txnLabel({ ...t, amount })} の決済を入金として${opts.by === "auto_record" ? "自動で" : ""}記録 (${t.method === "card" ? "カード" : "電子決済"} · 決済会社からの入金待ち${opts.why ? ` · ${opts.why}` : ""})`, storeId: inv.storeId });
   return { payment: p };
 }
 
-/** 照合して、相手が 1 つに決まる取引を自動でひも付ける。ひも付けた件数 */
-export function applyAutoLinks(db: Database, userId: string, now: string): number {
+export interface AutoResult {
+  /** 入金の記録と自動でひも付けた */
+  linked: number;
+  /** その日の予定の案件に自動で入金を記録した */
+  recorded: number;
+  /** 請求書のまだない受注の入金として自動で予約した */
+  held: number;
+  /** 予約した決済・控えを、発行された請求書の入金として記録した */
+  applied: number;
+}
+export const autoTotal = (r: AutoResult) => r.linked + r.recorded + r.held + r.applied;
+
+/** 自動の処理の結果の文 (取込・照合し直す の知らせ) */
+export function autoSummary(r: AutoResult): string {
+  return [
+    r.linked ? `入金の記録と自動でひも付け ${r.linked} 件` : "",
+    r.recorded ? `その日の予定の案件に入金を自動で記録 ${r.recorded} 件` : "",
+    r.held ? `請求書の発行の前の受注の入金として予約 ${r.held} 件` : "",
+    r.applied ? `予約した決済を請求書の入金として記録 ${r.applied} 件` : "",
+  ]
+    .filter(Boolean)
+    .join("・");
+}
+
+/**
+ * 照合して、相手が 1 つに決まる取引を自動で処理する: ① 入金の記録とひも付け ② その日の予定の案件の請求書に入金を記録 (PayPay)
+ * ③ 請求書のまだない受注の入金として予約 (PayPay) ④ 予約した決済・控えのうち請求書が発行されたものを記録。
+ * ②③ は取引ごとに 1 回だけ (autoDone。人が入金を取り消した・予約を外した取引を自動で記録し直さない)
+ */
+export function applyAutoLinks(db: Database, userId: string, now: string): AutoResult {
   const r = cashlessMatch(db);
-  let n = 0;
-  for (const l of r.autoLinks) if (!linkTxnPayment(db, userId, l.txnId, l.paymentId, l.slip ? "slip" : "auto", now)) n += 1;
-  return n;
+  const out: AutoResult = { linked: 0, recorded: 0, held: 0, applied: 0 };
+  for (const l of r.autoLinks) if (!linkTxnPayment(db, userId, l.txnId, l.paymentId, l.slip ? "slip" : "auto", now)) out.linked += 1;
+  for (const a of r.autoRecords) {
+    const t = findTxn(db, a.txnId);
+    if (!t || t.autoDone) continue;
+    t.autoDone = now;
+    touchTxn(db, t, SYSTEM, now);
+    if (!recordTxnPayment(db, SYSTEM, a.txnId, a.invoiceId, now, { by: "auto_record", why: "その日に予定のある同じ金額の案件が 1 件だけ" }).error) out.recorded += 1;
+  }
+  for (const h of r.autoHolds) {
+    const t = findTxn(db, h.txnId);
+    if (!t || t.autoDone) continue;
+    t.autoDone = now;
+    touchTxn(db, t, SYSTEM, now);
+    if (!holdTxn(db, SYSTEM, h.txnId, h.orderId, "auto", now)) out.held += 1;
+  }
+  out.applied = applyOrderHolds(db, now).recorded;
+  return out;
+}
+
+/* ---------------- 受注の入金として予約 (請求書の発行の前) ---------------- */
+
+/**
+ * 取引を、請求書のまだない受注の入金として予約する (請求書を発行したときに applyOrderHolds が入金を記録する)。
+ * 請求書がもうあれば断る (その請求書の入金として記録する)
+ */
+export function holdTxn(db: Database, userId: string, txnId: string, orderId: string, by: "auto" | "manual", now: string): string | undefined {
+  const all = cashlessTxns(db);
+  const t = all.find((x) => x.id === txnId);
+  if (!t) return "取引が見つかりません。";
+  if (t.kind !== "sale" || t.ignored) return "この取引は予約できません。";
+  if (t.paymentId && db.payments.some((p) => p.id === t.paymentId)) return "この取引はすでに入金の記録とひも付いています。";
+  if (t.holdOrderId) return "この取引はもう受注の入金として予約しています。";
+  const amount = effectiveAmounts(all).get(t.id) ?? t.amount;
+  if (amount <= 0) return "全額を返金・取消した取引です。";
+  const o = db.orders.find((x) => x.id === orderId);
+  if (!o || o.deleted) return "受注が見つかりません。";
+  if (!HOLDABLE_ORDER.has(o.status)) return `受注 ${o.number} は予約できる状態ではありません (契約の承認のあと・取消でない受注だけ)。`;
+  if (liveInvoicesOfOrder(db.invoices, o).length) return `受注 ${o.number} には請求書があります。請求書の入金として記録してください。`;
+  if (amount > o.total) return `決済の額 (${yen(amount)}) が受注の金額 (${yen(o.total)}) より多いため、予約できません。`;
+  t.holdOrderId = o.id;
+  t.hold = { orderId: o.id, by, userId, at: now };
+  touchTxn(db, t, userId, now);
+  for (const id of t.evidenceIds) linkEvidence(db, id, { type: "order", id: o.id, label: o.number }, userId, now);
+  addAudit(db, { userId, action: "update", entity: "order", entityId: o.id, entityLabel: o.number, summary: `${txnLabel({ ...t, amount })} の決済を受注の入金として${by === "auto" ? "自動で" : ""}予約 (請求書を発行したときに入金を記録${by === "auto" ? " · その日に予定のある同じ金額の受注が 1 件だけ" : ""})`, storeId: o.storeId });
+  return undefined;
+}
+
+/** 予約を外す (自動ではもう予約・記録しない) */
+export function releaseHold(db: Database, userId: string, txnId: string, now: string): { txn?: CashlessTxn; orderId?: string; error?: string } {
+  const t = findTxn(db, txnId);
+  if (!t) return { error: "取引が見つかりません。" };
+  if (!t.holdOrderId) return { error: "この取引は予約していません。" };
+  const orderId = t.holdOrderId;
+  delete t.holdOrderId;
+  delete t.hold;
+  t.autoDone = now;
+  touchTxn(db, t, userId, now);
+  return { txn: t, orderId };
+}
+
+/**
+ * 予約の入金を記録する請求書: 受注の有効な請求書に、同じ支払方法・同じ金額のまだ決済とひも付いていない入金の記録があればそれ (人が先に記録した。二重にしない)、
+ * なければ残りが決済の額以上の未入金の請求書 (受注が指している請求書を先に)
+ */
+function holdTarget(db: Database, orderId: string, method: Payment["method"], amount: number, free: (p: Payment) => boolean): { invoice: Invoice; existing?: Payment } | undefined {
+  const o = db.orders.find((x) => x.id === orderId);
+  if (!o || o.deleted) return undefined;
+  const invs = liveInvoicesOfOrder(db.invoices, o);
+  for (const inv of invs) {
+    const existing = db.payments.find((p) => p.invoiceId === inv.id && p.method === method && p.amount === amount && free(p));
+    if (existing) return { invoice: inv, existing };
+  }
+  const open = invs.find((i) => OPEN_INVOICE.has(i.status) && i.total - i.paidAmount >= amount);
+  return open ? { invoice: open } : undefined;
+}
+
+/**
+ * 予約した決済 (PayPay・明細の取引) と請求書の発行の前に撮影したカードの控えを、発行された請求書の入金として記録する (mutate の中で呼ぶ)。
+ * 請求書を作るところ (受注 1 件の請求書・締め日のまとめ請求・納品時の集金) と、照合 (applyAutoLinks) が呼ぶ。orderIds を渡せばその受注だけ。
+ * 控えを先に記録し、決済の取引は同じ額の入金の記録があればひも付けるだけ (同じ決済を二重に記録しない)
+ */
+export function applyOrderHolds(db: Database, now: string, orderIds?: string[]): { recorded: number; linked: number } {
+  const only = orderIds ? new Set(orderIds) : undefined;
+  const out = { recorded: 0, linked: 0 };
+  // カードの控え
+  const holds = cashlessSlipHolds(db).filter((h) => !h.paymentId && !h.cancelled && (!only || only.has(h.orderId)));
+  if (holds.length) {
+    const slipPays = new Set(cashlessSlips(db).map((x) => x.paymentId));
+    for (const h of holds) {
+      const target = holdTarget(db, h.orderId, "card", h.amount, (p) => !slipPays.has(p.id));
+      if (!target) continue;
+      const inv = target.invoice;
+      const detail = [h.brand, h.cardLast4 ? `下4桁 ${h.cardLast4}` : "", h.approvalNo ? `承認番号 ${h.approvalNo}` : ""].filter(Boolean).join(" · ");
+      let payment = target.existing;
+      if (!payment) {
+        const before = db.payments.length;
+        const err = applyPayment(db, h.by, inv, { date: h.date, amount: h.amount, method: "card", memo: `カード (加盟店控え)${detail ? ` ${detail}` : ""}`.slice(0, 200) });
+        if (err || db.payments.length === before) continue;
+        payment = db.payments[db.payments.length - 1];
+        out.recorded += 1;
+      } else out.linked += 1;
+      slipPays.add(payment.id);
+      addSlip(db, { id: `cs_${payment.id}`, paymentId: payment.id, invoiceId: inv.id, storeId: inv.storeId, date: h.date, ...(h.time ? { time: h.time } : {}), amount: h.amount, ...(h.approvalNo ? { approvalNo: h.approvalNo } : {}), ...(h.cardLast4 ? { cardLast4: h.cardLast4 } : {}), ...(h.brand ? { brand: h.brand } : {}), ...(h.terminal ? { terminal: h.terminal } : {}), evidenceId: h.evidenceId, by: h.by, at: now }, h.by, now);
+      h.paymentId = payment.id;
+      h.invoiceId = inv.id;
+      h.appliedAt = now;
+      touchSlipHold(db, h, h.by, now);
+      linkEvidence(db, h.evidenceId, { type: "invoice", id: inv.id, label: inv.number }, h.by, now);
+      linkEvidence(db, h.evidenceId, { type: "payment", id: payment.id, label: inv.number }, h.by, now);
+      addAudit(db, { userId: h.by, action: target.existing ? "update" : "create", entity: "payment", entityId: inv.id, entityLabel: inv.number, summary: `請求書の発行の前に撮影したカードの控え (${yen(h.amount)} / ${h.date}${detail ? ` · ${detail}` : ""}) を${target.existing ? "記録済みのカードの入金とひも付け" : "入金として記録 (決済会社からの入金待ち)"}`, storeId: inv.storeId });
+    }
+  }
+  // 予約した決済の取引
+  const all = cashlessTxns(db);
+  const held = all.filter((t) => t.holdOrderId && t.kind === "sale" && !t.ignored && !(t.paymentId && db.payments.some((p) => p.id === t.paymentId)) && (!only || only.has(t.holdOrderId)));
+  if (!held.length) return out;
+  const eff = effectiveAmounts(all);
+  for (const t of held) {
+    const amount = eff.get(t.id) ?? t.amount;
+    if (amount <= 0) continue;
+    const linked = new Set(cashlessTxns(db).filter((x) => x.paymentId && x.id !== t.id && x.kind === "sale" && !x.ignored).map((x) => x.paymentId!));
+    const target = holdTarget(db, t.holdOrderId!, t.method, amount, (p) => !linked.has(p.id));
+    if (!target) continue;
+    const who = t.hold?.userId ?? SYSTEM;
+    if (target.existing) {
+      if (linkTxnPayment(db, who, t.id, target.existing.id, "hold", now)) continue;
+      out.linked += 1;
+      addAudit(db, { userId: who, action: "update", entity: "payment", entityId: target.invoice.id, entityLabel: target.invoice.number, summary: `予約した ${txnLabel({ ...t, amount })} の決済を、記録済みの入金とひも付け`, storeId: target.invoice.storeId });
+    } else {
+      if (recordTxnPayment(db, who, t.id, target.invoice.id, now, { by: "hold", why: "請求書の発行の前に予約した決済" }).error) continue;
+      out.recorded += 1;
+    }
+    delete t.holdOrderId;
+    if (t.hold) t.hold.appliedAt = now;
+    touchTxn(db, t, who, now);
+  }
+  return out;
+}
+
+export interface SlipHoldInput {
+  orderId: string;
+  date: string;
+  time?: string;
+  amount: number;
+  approvalNo?: string;
+  cardLast4?: string;
+  brand?: string;
+  terminal?: string;
+  merchant?: string;
+  cancel?: boolean;
+  evidence: { id: string; month: string; files: EvidenceFile[] };
+}
+
+/**
+ * 請求書の発行の前に撮影したカードの加盟店控え: 控えの写真を証憑 (card_slip。受注とつなぐ) に保存し、予約 (CashlessSlipHold) を残す。
+ * 請求書を発行したときに applyOrderHolds がカードの入金と控えの記録を作る。取消の控えは証憑だけ
+ */
+export function holdCardSlip(db: Database, userId: string, s: SlipHoldInput, now: string): { hold?: CashlessSlipHold; evidenceId?: string; error?: string } {
+  const o = db.orders.find((x) => x.id === s.orderId);
+  if (!o || o.deleted) return { error: "受注が見つかりません。" };
+  if (!s.cancel && !HOLDABLE_ORDER.has(o.status)) return { error: `受注 ${o.number} は入金を記録できる状態ではありません。` };
+  if (!s.cancel && s.amount > o.total) return { error: `控えの金額 (${yen(s.amount)}) が受注の金額 (${yen(o.total)}) より多くなっています。金額を確かめてください。` };
+  const detail = [s.brand, s.cardLast4 ? `下4桁 ${s.cardLast4}` : "", s.approvalNo ? `承認番号 ${s.approvalNo}` : ""].filter(Boolean).join(" · ");
+  const ev = addEvidence(
+    db,
+    {
+      id: s.evidence.id,
+      month: s.evidence.month,
+      kind: "card_slip",
+      title: `カードの加盟店控え${s.cancel ? " (取消)" : ""} ${o.number}${detail ? ` ${detail}` : ""}`.slice(0, 200),
+      date: s.date,
+      amount: s.cancel ? -s.amount : s.amount,
+      ...(s.merchant || s.brand ? { counterparty: s.merchant || s.brand } : {}),
+      source: "photo",
+      receivedAt: now,
+      storeId: o.storeId,
+      files: s.evidence.files,
+      refs: [{ type: "order", id: o.id, label: o.number }],
+      note: s.cancel ? "取消・返品の控え (入金は記録していません)" : "請求書の発行の前に撮影 (請求書を発行したときに、カードの入金として記録します)",
+    },
+    userId,
+    now,
+  );
+  if (s.cancel) {
+    addAudit(db, { userId, action: "create", entity: "evidence", entityId: ev.doc.id, entityLabel: o.number, summary: `カードの取消の控えを保存 (${yen(s.amount)} / ${s.date}${detail ? ` · ${detail}` : ""})`, storeId: o.storeId });
+    return { evidenceId: ev.doc.id };
+  }
+  const hold: CashlessSlipHold = { id: newId("csh"), orderId: o.id, storeId: o.storeId, date: s.date, ...(s.time ? { time: s.time } : {}), amount: s.amount, ...(s.approvalNo ? { approvalNo: s.approvalNo } : {}), ...(s.cardLast4 ? { cardLast4: s.cardLast4 } : {}), ...(s.brand ? { brand: s.brand } : {}), ...(s.terminal ? { terminal: s.terminal } : {}), ...(s.merchant ? { merchant: s.merchant } : {}), evidenceId: ev.doc.id, by: userId, at: now };
+  addSlipHold(db, hold, userId, now);
+  addAudit(db, { userId, action: "create", entity: "order", entityId: o.id, entityLabel: o.number, summary: `請求書の発行の前にカードの控えを撮影 (${yen(s.amount)} / ${s.date}${detail ? ` · ${detail}` : ""} · 請求書を発行したときにカードの入金として記録)`, storeId: o.storeId });
+  // 撮影のあいだに請求書が発行されていれば、すぐに記録する
+  applyOrderHolds(db, now, [o.id]);
+  return { hold, evidenceId: ev.doc.id };
+}
+
+/** 撮影したカードの控え (請求書の発行の前) の予約を取り消す (控えの写真は証憑に残す) */
+export function cancelSlipHold(db: Database, userId: string, holdId: string, reason: string, now: string): { hold?: CashlessSlipHold; error?: string } {
+  const h = cashlessSlipHolds(db).find((x) => x.id === holdId);
+  if (!h) return { error: "撮影した控えが見つかりません。" };
+  if (h.paymentId) return { error: "この控えはもう入金として記録しました。取り消すときは、請求書の入金履歴から入金を取り消してください。" };
+  if (h.cancelled) return { error: "この控えはもう取り消してあります。" };
+  if (!reason.trim()) return { error: "取り消す理由を入れてください。" };
+  h.cancelled = { by: userId, at: now, reason: reason.trim().slice(0, 200) };
+  touchSlipHold(db, h, userId, now);
+  const o = db.orders.find((x) => x.id === h.orderId);
+  addAudit(db, { userId, action: "update", entity: "order", entityId: h.orderId, entityLabel: o?.number ?? h.orderId, summary: `撮影したカードの控え (${yen(h.amount)} / ${h.date}) の記録をやめました (理由: ${h.cancelled.reason})`, storeId: h.storeId });
+  return { hold: h };
 }
 
 export function ignoreTxn(db: Database, userId: string, txnId: string, reason: string, now: string): string | undefined {
@@ -101,6 +345,7 @@ export function ignoreTxn(db: Database, userId: string, txnId: string, reason: s
   if (!t) return "取引が見つかりません。";
   if (!reason.trim()) return "対応不要にする理由を入れてください。";
   if (t.paymentId && db.payments.some((p) => p.id === t.paymentId)) return "入金の記録とひも付いた取引です。先にひも付けを外してください。";
+  if (t.holdOrderId) return "受注の入金として予約した取引です。先に予約を外してください。";
   t.ignored = { by: userId, at: now, reason: reason.trim().slice(0, 200) };
   touchTxn(db, t, userId, now);
   return undefined;

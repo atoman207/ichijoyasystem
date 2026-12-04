@@ -285,8 +285,8 @@ export function CaseWorkSection({ work, order, eventId, returnTo: listReturn, on
             </p>
           )}
           {work.cashless.detail && <p className="mt-0.5 text-[11px] text-ink-3">{work.cashless.detail}</p>}
-          {work.cashless.slipInvoiceId && (
-            <Link href={`/finance/card-slip?invoice=${work.cashless.slipInvoiceId}&returnTo=${encodeURIComponent(returnTo)}`} className={clsx(buttonClass("secondary", "sm"), "mt-1.5")} data-testid="case-card-slip">
+          {(work.cashless.slipInvoiceId || work.cashless.slipOrderId) && (
+            <Link href={`/finance/card-slip?${work.cashless.slipInvoiceId ? `invoice=${work.cashless.slipInvoiceId}` : `order=${work.cashless.slipOrderId}`}&returnTo=${encodeURIComponent(returnTo)}`} className={clsx(buttonClass("secondary", "sm"), "mt-1.5")} data-testid="case-card-slip">
               <Camera />
               カードの控えを撮影して記録
             </Link>

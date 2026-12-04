@@ -231,7 +231,7 @@ export interface QuickWork {
   /** ポスティングの枚数 (現場の担当者がその場で入れる。個人のお客様の受注だけ。お客様のご要望 2026-12-01「■2」) */
   posting?: PostingEntry;
   /** カード・PayPay の決済の確認 (決済会社の明細・お知らせで確かめた = confirmed。src/lib/cashless/match.ts) と、カードの加盟店控えを撮影して記録する請求書 */
-  cashless?: { state?: "confirmed" | "unconfirmed"; label?: string; detail?: string; slipInvoiceId?: string };
+  cashless?: { state?: "confirmed" | "unconfirmed"; label?: string; detail?: string; slipInvoiceId?: string; /** 請求書のまだない受注 (控えを保存して、請求書の発行のときに記録) */ slipOrderId?: string };
 }
 
 export interface QuickDocs {

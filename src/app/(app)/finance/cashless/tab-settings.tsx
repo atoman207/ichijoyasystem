@@ -65,12 +65,25 @@ export function SettingsTab({ db, set }: CashlessCtx) {
       <Card>
         <CardHeader title="手数料率" description="入金 (振込) の消込のときに、選んだ取引の合計から計算した手数料と、実際の差額 (売上 − 通帳の振込金額) を比べます。手数料の仕訳は実際の差額で作ります" />
         <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
-          <Field label={`${PROVIDER_LABEL.paypay} の手数料率 (%)`} hint="PayPay の決済システム利用料">
-            <Input name="paypayRate" inputMode="decimal" defaultValue={String(set.paypayRate)} />
-          </Field>
-          <Field label={`${PROVIDER_LABEL.card} の手数料率 (%)`} hint="空欄 = 率で計算しない (実際の差額だけ)">
-            <Input name="cardRate" inputMode="decimal" defaultValue={set.cardRate !== undefined ? String(set.cardRate) : ""} />
-          </Field>
+          <div className="space-y-2">
+            <Field label={`${PROVIDER_LABEL.paypay} の手数料率 (%)`} hint="PayPay の決済システム利用料 (税抜の率)">
+              <Input name="paypayRate" inputMode="decimal" defaultValue={String(set.paypayRate)} />
+            </Field>
+            <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" name="paypayTax" defaultChecked={set.paypayTax} className="mt-0.5 h-4 w-4" data-testid="paypay-tax" />
+              <span>手数料に消費税 (10%) を足して比べる (例: 1.98% + 消費税 = 2.178%)</span>
+            </label>
+          </div>
+          <div className="space-y-2">
+            <Field label={`${PROVIDER_LABEL.card} の手数料率 (%)`} hint="空欄 = 率で計算しない (実際の差額だけ)">
+              <Input name="cardRate" inputMode="decimal" defaultValue={set.cardRate !== undefined ? String(set.cardRate) : ""} />
+            </Field>
+            <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" name="cardTax" defaultChecked={set.cardTax} className="mt-0.5 h-4 w-4" />
+              <span>手数料に消費税 (10%) を足して比べる (カードの決済手数料は非課税のことが多いため、ふつうは外します)</span>
+            </label>
+          </div>
+          <input type="hidden" name="taxFields" value="1" />
         </div>
         <div className="mt-3">
           <Note>

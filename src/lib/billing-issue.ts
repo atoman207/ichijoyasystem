@@ -3,6 +3,7 @@ import type { Channel, Database, Invoice, Order, StoreId, User } from "@/lib/db/
 import { addAudit, newId, nextNumber, nowIso } from "@/lib/db/store";
 import { CHANNEL_LABEL } from "@/lib/constants";
 import { yen } from "@/lib/format";
+import { applyOrderHolds } from "@/lib/cashless/ops";
 import { batchAmounts, batchLines, batchTitle, invoiceCoversOrder, isRecognizedSale } from "@/lib/billing";
 
 /**
@@ -68,5 +69,7 @@ export function createBatchInvoice(
   }
   db.commLogs.push({ id: newId("cl"), customerId: c.id, storeId: p.storeId, channel: p.sentVia, direction: "outbound", subject: `ご請求書 ${number} (${p.periodTo} 締め)`, body: `${p.periodFrom}〜${p.periodTo} に施工完了した ${lines.length} 件をまとめたご請求書 (${yen(amounts.total)}) を発行しました (送付方法: ${CHANNEL_LABEL[p.sentVia]})。お支払期限: ${p.dueDate}`, at: now, userId: user.id, relatedType: "invoice", relatedId: invoiceId });
   addAudit(db, { userId: user.id, action: "create", entity: "invoice", entityId: invoiceId, entityLabel: number, summary: `締め日のまとめ請求書を発行 (${c.name} · ${p.periodTo} 締め · ${lines.length} 件: ${lines.map((l) => l.number).join("・")} · ${yen(amounts.total)} / ${CHANNEL_LABEL[p.sentVia]})`, storeId: p.storeId });
+  // 請求書の発行の前に受けた PayPay の決済・撮影したカードの控え (受注の入金として予約) を入金として記録する
+  applyOrderHolds(db, now, orders.map((o) => o.id));
   return { invoiceId, number, count: lines.length, total: amounts.total };
 }

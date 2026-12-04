@@ -60,6 +60,9 @@ export function ImportTab({ db, hq }: CashlessCtx) {
                         {fmtDateTime(imp.at)}
                         <div className="text-ink-3">{imp.by === "system" ? "メールから自動" : userName(imp.by)}</div>
                         {imp.linked > 0 && <div className="text-good-ink">自動でひも付け {imp.linked} 件</div>}
+                        {(imp.recorded ?? 0) > 0 && <div className="text-good-ink">予定の案件に自動で記録 {imp.recorded} 件</div>}
+                        {(imp.held ?? 0) > 0 && <div className="text-good-ink">受注の入金として予約 {imp.held} 件</div>}
+                        {(imp.applied ?? 0) > 0 && <div className="text-good-ink">予約を請求書の入金に記録 {imp.applied} 件</div>}
                       </>
                     ) : null}
                   </Td>

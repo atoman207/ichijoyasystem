@@ -10,6 +10,7 @@ import { invoiceOrderIds } from "@/lib/billing";
 import { markSent, markUnsent } from "@/lib/invoice-send";
 import { assertStore, choice, fail, numField, requireActionUser, safeReturn, str, withMsg } from "./guards";
 import { applyPayment } from "@/lib/payments";
+import { applyOrderHolds } from "@/lib/cashless/ops";
 import { paymentExtrasOf } from "@/lib/payment-form";
 import type { PaymentMethod } from "@/lib/db/types";
 
@@ -32,6 +33,8 @@ export async function recordPayment(invoiceId: string, formData: FormData) {
     if (method === "voucher" && extra.voucher.kind === "own" && extra.voucher.bookAmount === undefined) fail(back, "商品券を販売した額 (お客様から受け取った額。例: 額面 6 万円を 5 万円で販売 → 50000) を入れてください。");
     const err = applyPayment(db, user.id, inv, { date, amount, method, memo: str(formData, "memo") || undefined, voucher: method === "voucher" ? extra.voucher : undefined });
     if (err) fail(back, err);
+    // 請求書の発行の前に予約した PayPay の決済・カードの控え: いま記録した同じ額の入金とひも付ける
+    if (method === "card" || method === "paypay") applyOrderHolds(db, nowIso(), invoiceOrderIds(inv));
   });
   revalidatePath("/invoices");
   revalidatePath("/cashbook");

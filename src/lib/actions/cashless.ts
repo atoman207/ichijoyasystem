@@ -11,10 +11,12 @@ import { putEvidenceFiles } from "@/lib/evidence/store";
 import { AiError, aiEnabled } from "@/lib/ai/provider";
 import { readCardSlip, type CardSlipRead } from "@/lib/ai/card-slip";
 import { importCashlessFiles } from "@/lib/cashless/import";
-import { cashlessMatch, payoutLines, payoutSettled } from "@/lib/cashless/match";
-import { applyAutoLinks, cancelPayoutSettle, findPayout, findTxn, ignoreTxn, linkTxnPayment, recordCardSlip, recordTxnPayment, restoreTxn, settlePayout, txnLabel, unlinkTxn } from "@/lib/cashless/ops";
-import { cashlessSettings, PROVIDER_LABEL, removePayout, saveCashlessSettings, txnStore, upsertPayouts, type CashlessProvider } from "@/lib/cashless/model";
+import { cashlessMatch, HOLDABLE_ORDER, payoutLines, payoutSettled } from "@/lib/cashless/match";
+import { applyAutoLinks, autoSummary, autoTotal, cancelPayoutSettle, cancelSlipHold, findPayout, findTxn, holdCardSlip, holdTxn, ignoreTxn, linkTxnPayment, recordCardSlip, recordTxnPayment, releaseHold, restoreTxn, settlePayout, txnLabel, unlinkTxn } from "@/lib/cashless/ops";
+import { cashlessSettings, cashlessSlipHolds, PROVIDER_LABEL, removePayout, saveCashlessSettings, txnStore, upsertPayouts, type CashlessProvider } from "@/lib/cashless/model";
 import { isSlipId, readSlipDraft, readSlipPhoto, removeSlipDraft, saveSlipDraft } from "@/lib/cashless/slip-store";
+import { liveInvoicesOfOrder } from "@/lib/billing";
+import type { Database, Invoice, Order } from "@/lib/db/types";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
 
 /**
@@ -71,11 +73,11 @@ export async function runCashlessMatch(formData: FormData) {
   const n = await mutate((db) => {
     const now = nowIso();
     const c = applyAutoLinks(db, user.id, now);
-    if (c) addAudit(db, { userId: user.id, action: "update", entity: "cashless", entityId: "match", entityLabel: "決済の照合", summary: `決済の取引と入金の記録を自動でひも付け (${c} 件)` });
+    if (autoTotal(c)) addAudit(db, { userId: user.id, action: "update", entity: "cashless", entityId: "match", entityLabel: "決済の照合", summary: `決済の照合: ${autoSummary(c)}` });
     return c;
   });
   revalidate();
-  redirect(withMsg(to, n ? `${n} 件の取引を入金の記録と自動でひも付けました。` : "新しく自動でひも付けられる取引はありませんでした。"));
+  redirect(withMsg(to, autoTotal(n) ? `${autoSummary(n)} (合わせて ${autoTotal(n)} 件)。` : "新しく自動で処理できる取引はありませんでした。"));
 }
 
 /** 選んだ入金の記録とひも付ける */
@@ -174,6 +176,46 @@ export async function recordCashlessBulk(formData: FormData) {
   revalidate();
   const msg = `${res.ok} 件 ${yen(res.amount)} を入金として記録しました (決済会社からの入金待ち)。${res.errors.length ? ` 記録しなかった取引: ${res.errors.slice(0, 5).join(" / ")}${res.errors.length > 5 ? ` ほか ${res.errors.length - 5} 件` : ""}` : ""}`;
   redirect(withMsg(to, msg));
+}
+
+/** 請求書のまだない受注の入金として予約する (請求書を発行したときに入金として記録) */
+export async function holdCashlessTxn(formData: FormData) {
+  const user = await requireActionUser();
+  const to = back(formData, "match");
+  const txnId = str(formData, "txn");
+  const orderId = str(formData, "order");
+  const number = await mutate((db) => {
+    const o = db.orders.find((x) => x.id === orderId);
+    if (!o) fail(to, "受注が見つかりません。");
+    if (!canManageCashless(user, o.storeId)) fail(to, "この店舗の入金を記録する権限がありません。");
+    const t = findTxn(db, txnId);
+    if (!t) fail(to, "取引が見つかりません。");
+    const mapped = txnStore(cashlessSettings(db), t);
+    if (mapped && mapped !== o.storeId) fail(to, "決済の店舗と受注の店舗が違います。店舗の対応が誤っていれば、設定のタブで直してください。");
+    const err = holdTxn(db, user.id, txnId, orderId, "manual", nowIso());
+    if (err) fail(to, err);
+    return o.number;
+  });
+  revalidate();
+  redirect(withMsg(to, `${number} の入金として予約しました。請求書を発行したときに、入金 (決済会社からの入金待ち) として記録します。`));
+}
+
+/** 受注の入金としての予約を外す */
+export async function releaseCashlessHold(formData: FormData) {
+  const user = await requireActionUser();
+  const to = back(formData, "match");
+  const txnId = str(formData, "txn");
+  await mutate((db) => {
+    const t = findTxn(db, txnId);
+    if (!t?.holdOrderId) fail(to, "この取引は予約していません。");
+    const o = db.orders.find((x) => x.id === t.holdOrderId);
+    if (o ? !canManageCashless(user, o.storeId) : !canManageCashless(user)) fail(to, "この店舗の入金を照合する権限がありません。");
+    const r = releaseHold(db, user.id, txnId, nowIso());
+    if (r.error) fail(to, r.error);
+    addAudit(db, { userId: user.id, action: "update", entity: "order", entityId: r.orderId!, entityLabel: o?.number ?? r.orderId!, summary: `${txnLabel(r.txn!)} の決済の、受注の入金としての予約を外しました`, ...(o ? { storeId: o.storeId } : {}) });
+  });
+  revalidate();
+  redirect(withMsg(to, "予約を外しました。照合の一覧から、入金として記録する請求書・受注を選び直してください。"));
 }
 
 export async function ignoreCashlessTxn(formData: FormData) {
@@ -319,7 +361,9 @@ export async function saveCashlessSetup(formData: FormData) {
       if (!val) delete stores[key];
       else if (storeIds.has(val)) stores[key] = val;
     }
-    const next = { stores, paypayRate: paypay ?? cur.paypayRate, ...(card !== undefined ? { cardRate: card } : {}) };
+    // 手数料に消費税を足すか (欄のある画面から送ったときだけ変える)
+    const taxSent = str(formData, "taxFields") === "1";
+    const next = { stores, paypayRate: paypay ?? cur.paypayRate, ...(card !== undefined ? { cardRate: card } : {}), paypayTax: taxSent ? formData.get("paypayTax") === "on" : cur.paypayTax, cardTax: taxSent ? formData.get("cardTax") === "on" : cur.cardTax };
     const now = nowIso();
     saveCashlessSettings(db, next, user.id, now);
     addAudit(db, { userId: user.id, action: "update", entity: "settings", entityId: "cashless_settings", entityLabel: "決済会社の店舗の対応・手数料率", summary: "決済会社の店舗の対応・手数料率を保存", changes: [{ field: "cashless_settings", before: cur, after: next }] });
@@ -339,22 +383,28 @@ function slipBack(fd: FormData): string {
   return `${SLIP}${q.size ? `?${q}` : ""}`;
 }
 
-/** 請求書・受注から、控えを記録する請求書を決める (受注は入金前の請求書が 1 枚のとき) */
-function slipInvoice(invoiceId: string, orderId: string) {
-  const db = getDb();
-  if (invoiceId) return db.invoices.find((i) => i.id === invoiceId);
-  if (!orderId) return undefined;
-  const list = db.invoices.filter((i) => i.status !== "void" && i.status !== "draft" && (i.orderId === orderId || (i.orderIds ?? []).includes(orderId)) && i.total > i.paidAmount);
-  return list.length === 1 ? list[0] : undefined;
+/**
+ * 請求書・受注から、控えを記録する先を決める: 請求書 (受注は入金前の請求書が 1 枚のとき) か、請求書のまだない受注 (請求書を発行したときに記録する)
+ */
+function slipTarget(db: Database, invoiceId: string | undefined, orderId: string | undefined): { inv?: Invoice; order?: Order } {
+  if (invoiceId) return { inv: db.invoices.find((i) => i.id === invoiceId) };
+  if (!orderId) return {};
+  const o = db.orders.find((x) => x.id === orderId);
+  if (!o || o.deleted) return {};
+  const live = liveInvoicesOfOrder(db.invoices, o);
+  const open = live.filter((i) => i.status !== "draft" && i.total > i.paidAmount);
+  if (open.length === 1) return { inv: open[0] };
+  if (!live.length && HOLDABLE_ORDER.has(o.status)) return { order: o };
+  return {};
 }
 
 /** 撮影した控えを読み取る (AI がなければ読み取らずに確認の画面へ) */
 export async function readCardSlipPhoto(formData: FormData) {
   const user = await requireActionUser();
   const to = slipBack(formData);
-  const inv = slipInvoice(str(formData, "invoice"), str(formData, "order"));
-  if (!inv) fail(to, "入金を記録する請求書が決まっていません。請求書の画面から開いてください。");
-  if (!canRecordCardSlip(user, inv.storeId)) fail(to, "この店舗の入金を記録する権限がありません。");
+  const { inv, order } = slipTarget(getDb(), str(formData, "invoice"), str(formData, "order"));
+  if (!inv && !order) fail(to, "入金を記録する請求書・受注が決まっていません。請求書・受注の画面から開いてください。");
+  if (!canRecordCardSlip(user, (inv ?? order)!.storeId)) fail(to, "この店舗の入金を記録する権限がありません。");
   const f = formData.get("photo");
   if (!f || typeof f !== "object" || !("arrayBuffer" in f) || (f as File).size === 0) fail(to, "控えの写真を選んでください。");
   const file = f as File;
@@ -372,8 +422,9 @@ export async function readCardSlipPhoto(formData: FormData) {
       readError = e instanceof AiError ? e.message : "控えを読み取れませんでした。控えを見ながら入力してください。";
     }
   }
-  const id = await saveSlipDraft({ by: user.id, invoiceId: inv.id, ...(str(formData, "order") ? { orderId: str(formData, "order") } : {}), ...(str(formData, "returnTo") ? { returnTo: safeReturn(str(formData, "returnTo"), "") || undefined } : {}), fileName: file.name || "slip.jpg", mime, ...(read ? { read } : {}), ...(readError ? { readError } : {}) }, bytes);
-  const q = new URLSearchParams({ slip: id, invoice: inv.id });
+  const orderId = order?.id ?? (str(formData, "order") || undefined);
+  const id = await saveSlipDraft({ by: user.id, ...(inv ? { invoiceId: inv.id } : {}), ...(orderId ? { orderId } : {}), ...(str(formData, "returnTo") ? { returnTo: safeReturn(str(formData, "returnTo"), "") || undefined } : {}), fileName: file.name || "slip.jpg", mime, ...(read ? { read } : {}), ...(readError ? { readError } : {}) }, bytes);
+  const q = new URLSearchParams(inv ? { slip: id, invoice: inv.id } : { slip: id, order: order!.id });
   if (str(formData, "returnTo")) q.set("returnTo", str(formData, "returnTo"));
   redirect(`${SLIP}?${q}`);
 }
@@ -383,11 +434,12 @@ export async function recordCardSlipAction(formData: FormData) {
   const user = await requireActionUser();
   const slipId = str(formData, "slip");
   const draft = await readSlipDraft(slipId);
-  const to = draft ? `${SLIP}?slip=${slipId}&invoice=${draft.invoiceId ?? ""}${draft.returnTo ? `&returnTo=${encodeURIComponent(draft.returnTo)}` : ""}` : SLIP;
+  const to = draft ? `${SLIP}?slip=${slipId}${draft.invoiceId ? `&invoice=${draft.invoiceId}` : draft.orderId ? `&order=${draft.orderId}` : ""}${draft.returnTo ? `&returnTo=${encodeURIComponent(draft.returnTo)}` : ""}` : SLIP;
   if (!draft || !isSlipId(slipId)) fail(SLIP, "撮影した控えが見つかりません。もう一度撮影してください。");
-  const inv = getDb().invoices.find((i) => i.id === draft.invoiceId);
-  if (!inv) fail(to, "請求書が見つかりません。");
-  if (!canRecordCardSlip(user, inv.storeId)) fail(to, "この店舗の入金を記録する権限がありません。");
+  // 撮影のあとに請求書が発行されていれば、その請求書に記録する
+  const { inv, order } = slipTarget(getDb(), draft.invoiceId, draft.orderId);
+  if (!inv && !order) fail(to, draft.invoiceId ? "請求書が見つかりません。" : "入金を記録する請求書・受注が決まりません (請求書が何枚もある・入金済み・取消など)。受注の画面から開き直してください。");
+  if (!canRecordCardSlip(user, (inv ?? order)!.storeId)) fail(to, "この店舗の入金を記録する権限がありません。");
   const date = parseDate(str(formData, "date"));
   if (!date) fail(to, "決済の日付を入れてください。");
   const amount = parseYen(str(formData, "amount"));
@@ -406,8 +458,22 @@ export async function recordCardSlipAction(formData: FormData) {
   const ext = /png/.test(draft.mime) ? "png" : /webp/.test(draft.mime) ? "webp" : "jpg";
   const stored = await putEvidenceFiles(evId, month, [{ name: `card-slip.${ext}`, bytes: photo }]);
   if (!stored.files.length) fail(to, `控えの写真を保存できませんでした (${stored.skipped.join(" / ")})。`);
+  const detail = { date, ...(time ? { time } : {}), amount, ...(approvalNo ? { approvalNo } : {}), ...(last4 ? { cardLast4: last4 } : {}), ...(str(formData, "brand") ? { brand: str(formData, "brand").slice(0, 30) } : {}), ...(str(formData, "terminal") ? { terminal: str(formData, "terminal").slice(0, 30) } : {}), ...(str(formData, "merchant") ? { merchant: str(formData, "merchant").slice(0, 60) } : {}), cancel, evidence: { id: evId, month, files: stored.files } };
+  if (!inv) {
+    // 請求書のまだない受注: 控えを保存して予約 (請求書を発行したときにカードの入金として記録)
+    const o = order!;
+    await mutate((db) => {
+      const res = holdCardSlip(db, user.id, { orderId: o.id, ...detail }, nowIso());
+      if (res.error) fail(to, res.error);
+    });
+    await removeSlipDraft(slipId);
+    revalidate();
+    revalidatePath(`/orders/${o.id}`);
+    const dest = draft.returnTo ? safeReturn(draft.returnTo, `/orders/${o.id}`) : `/orders/${o.id}`;
+    redirect(withMsg(dest, cancel ? "取消の控えを保存しました (入金は記録していません)。" : `カードの控え ${yen(amount)} を保存しました。${o.number} の請求書を発行したときに、カードの入金 (決済会社からの入金待ち) として記録します。`));
+  }
   const r = await mutate((db) => {
-    const res = recordCardSlip(db, user.id, { invoiceId: inv.id, date, ...(time ? { time } : {}), amount, ...(approvalNo ? { approvalNo } : {}), ...(last4 ? { cardLast4: last4 } : {}), ...(str(formData, "brand") ? { brand: str(formData, "brand").slice(0, 30) } : {}), ...(str(formData, "terminal") ? { terminal: str(formData, "terminal").slice(0, 30) } : {}), ...(str(formData, "merchant") ? { merchant: str(formData, "merchant").slice(0, 60) } : {}), cancel, evidence: { id: evId, month, files: stored.files } }, nowIso());
+    const res = recordCardSlip(db, user.id, { invoiceId: inv.id, ...detail }, nowIso());
     if (res.error) fail(to, res.error);
     return res;
   });
@@ -426,6 +492,24 @@ export async function discardCardSlip(formData: FormData) {
   await removeSlipDraft(slipId);
   const q = new URLSearchParams();
   if (draft?.invoiceId) q.set("invoice", draft.invoiceId);
+  else if (draft?.orderId) q.set("order", draft.orderId);
   if (draft?.returnTo) q.set("returnTo", draft.returnTo);
   redirect(withMsg(`${SLIP}${q.size ? `?${q}` : ""}`, "撮影した控えを消しました。もう一度撮影してください。"));
+}
+
+/** 請求書の発行の前に撮影したカードの控えの記録をやめる (控えの写真は証憑に残す) */
+export async function cancelCardSlipHold(formData: FormData) {
+  const user = await requireActionUser();
+  const holdId = str(formData, "hold");
+  const reason = str(formData, "reason");
+  const to = safeReturn(str(formData, "returnTo"), SLIP);
+  await mutate((db) => {
+    const h = cashlessSlipHolds(db).find((x) => x.id === holdId);
+    if (!h) fail(to, "撮影した控えが見つかりません。");
+    if (!canRecordCardSlip(user, h.storeId) && !canManageCashless(user, h.storeId)) fail(to, "この店舗の入金を記録する権限がありません。");
+    const r = cancelSlipHold(db, user.id, holdId, reason, nowIso());
+    if (r.error) fail(to, r.error);
+  });
+  revalidate();
+  redirect(withMsg(to, "撮影した控えの記録をやめました (控えの写真は証憑に残しています)。"));
 }

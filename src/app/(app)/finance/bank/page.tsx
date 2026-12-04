@@ -4,7 +4,7 @@ import { getDb } from "@/lib/db/store";
 import { canManageBank } from "@/lib/auth/permissions";
 import { toDateKey } from "@/lib/format";
 import { bankAccounts, bankLines, bankMonths } from "@/lib/bank/lines";
-import { matchContext } from "@/lib/bank/match";
+import { bulkCandidates, matchContext } from "@/lib/bank/match";
 import { AutoApplyForm } from "@/components/schedule/AutoApplyForm";
 import { Field, Flash, Input, LinkButton, LinkTabs, PageHeader, Select } from "@/components/ui";
 import { LinesTab } from "./tab-lines";
@@ -89,6 +89,7 @@ export default async function BankPage({ searchParams }: { searchParams: Promise
           db={db}
           ctx={ctx!}
           lines={inMonth.filter((l) => l.dir === tab)}
+          bulk={bulkCandidates(ctx!, bankLines(db.settings).filter((l) => !l.match && l.dir === tab && l.date.startsWith(month)), today).filter((b) => !account || b.line.accountId === account)}
           accounts={accounts}
           here={here}
           detailHref={(id) => href(tab, { line: id, ...(sp.page ? { page: sp.page } : {}) })}

@@ -451,6 +451,41 @@ section("7. 合わない明細と月の確認");
   ok(/照合済み/.test(r.err ?? ""), "照合済みの明細のある取込は取り消せない");
 }
 
+section("7b. 候補どおりにまとめて照合");
+{
+  const ctx = M.matchContext(db());
+  const open = L.bankLines(db().settings).filter((l) => !l.match && l.date.startsWith("2026-10"));
+  const ins = open.filter((l) => l.dir === "in");
+  const outs = open.filter((l) => l.dir === "out");
+  const pin = M.bulkCandidates(ctx, ins, "2026-12-31");
+  eq(pin.map((b) => [b.line.amount, b.cand.action]), [[48380, "settle"], [9580, "link"]], "入金: 一番の候補が確かな明細だけ (カードの入金待ちの消込・消込済みへの結び付け)");
+  ok(pin.every((b) => b.cand.score >= M.BULK_MIN_SCORE && !b.cand.warn && !b.cand.rest && (b.second === undefined || b.second <= b.cand.score - M.BULK_GAP)), "確か (85 点以上)・注意なし・2 番目の候補と離れている");
+  ok(!pin.some((b) => b.line.amount === 66000), "2 番目の候補と点数が近い明細 (96 点と 92 点) はまとめない");
+  const l48 = ins.find((l) => l.amount === 48380);
+  eq([M.bulkCandidates(ctx, [l48, { ...l48, id: "copy" }], "2026-12-31").length, M.bulkCandidates(ctx, [l48], "2026-12-31").length], [0, 1], "2 つの明細の候補が同じ記録を使うときは、どちらもまとめない");
+  eq(M.bulkCandidates(ctx, ins, "2026-10-10").length, 0, "今日より先の日付の明細はまとめない");
+  const pout = M.bulkCandidates(ctx, outs, "2026-12-31");
+  eq(pout.map((b) => [b.line.amount, b.cand.action]), [[50440, "pay_transfer"], [33440, "link"], [4400, "pay_expense"]], "出金: 総合振込・支払済みの仕入・経費の振込");
+
+  const picks = (list) => list.map((b) => `${b.line.id}|${b.cand.key}`);
+  let r = await act(mgr, () => A.recordBankBulk(form({ pick: picks(pin) })));
+  ok(/本部スタッフ・管理者/.test(r.err ?? ""), "店長はまとめて照合できない");
+  r = await act(office, () => A.recordBankBulk(form({ pick: [] })));
+  ok(/印を付けて/.test(r.err ?? ""), "印がなければ断る");
+  const tampered = [picks(pin)[0], `${pin[1].line.id}|link:stl:other`];
+  r = await act(office, () => A.recordBankBulk(form({ pick: tampered, returnTo: "/finance/bank?tab=in" })));
+  ok(/候補の内容が変わった/.test(r.err ?? "") && !lineBy((l) => l.id === pin[0].line.id).match, "候補が変わった明細があれば、何も記録しない");
+  r = await act(office, () => A.recordBankBulk(form({ pick: picks(pin), returnTo: "/finance/bank?tab=in" })));
+  ok(/2 行 \(¥57,960\) を候補どおりに照合/.test(r.msg ?? ""), `入金をまとめて照合 (${r.msg ?? r.err})`);
+  eq([lineBy((l) => l.id === pin[0].line.id).match?.kind, lineBy((l) => l.id === pin[1].line.id).match?.kind, ["pc1", "pc2"].map((id) => db().payments.find((p) => p.id === id).settledOn)], ["settlement", "settlement", ["2026-10-16", "2026-10-16"]], "消込・結び付けを記録 (1 行ずつ照合したときと同じ)");
+  ok(db().auditLogs.some((a) => a.entityId === "bank_bulk" && /2 行/.test(a.summary)) && pin.every((b) => db().auditLogs.some((a) => a.entityId === b.line.id && /銀行の明細を照合/.test(a.summary))), "変更履歴 (まとめての照合と、明細ごとの照合)");
+  r = await act(office, () => A.recordBankBulk(form({ pick: picks(pin) })));
+  ok(/候補の内容が変わった/.test(r.err ?? ""), "照合した明細はもうまとめて照合しない");
+  r = await act(office, () => A.recordBankBulk(form({ pick: picks(pout), returnTo: "/finance/bank?tab=out" })));
+  ok(/3 行/.test(r.msg ?? ""), `出金をまとめて照合 (${r.msg ?? r.err})`);
+  eq([db().expenses.find((e) => e.id === "e1").status, pout.every((b) => lineBy((l) => l.id === b.line.id).match)], ["paid", true], "経費の精算・総合振込の支払完了を記録");
+}
+
 section("8. 画面 (Enter キーでは記録しない・画面の言葉)");
 {
   const dir = path.join(root, "src/app/(app)/finance/bank");
@@ -459,7 +494,7 @@ section("8. 画面 (Enter キーでは記録しない・画面の言葉)");
   for (const file of files) {
     const src = fs.readFileSync(file, "utf8");
     const forms = src.split("<form ").slice(1).map((b) => b.slice(0, b.indexOf("</form>")));
-    for (const b of forms.filter((x) => /action=\{(recordBankMatch|undoBankMatchAction|undoBankImport)/.test(x))) {
+    for (const b of forms.filter((x) => /action=\{(recordBankMatch|recordBankBulk|undoBankMatchAction|undoBankImport)/.test(x))) {
       const first = b.slice(b.indexOf(">") + 1).trimStart();
       ok(first.startsWith("<NoEnterSubmit />") || first.startsWith("{hidden}"), `${path.basename(file)}: ${b.slice(0, 40)}… の先頭に <NoEnterSubmit />`);
     }

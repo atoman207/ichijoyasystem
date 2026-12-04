@@ -26,12 +26,14 @@ export interface PayoutPickRow {
 
 const yen = (n: number) => `${n < 0 ? "−" : ""}¥${Math.abs(Math.round(n)).toLocaleString("ja-JP")}`;
 
-export function CashlessPayoutPicker({ payoutId, deposit, statementGross, rate, rows, returnTo }: { payoutId: string; deposit: number; statementGross?: number; rate?: number; rows: PayoutPickRow[]; returnTo: string }) {
+export function CashlessPayoutPicker({ payoutId, deposit, statementGross, rate, tax = false, rows, returnTo }: { payoutId: string; deposit: number; statementGross?: number; rate?: number; tax?: boolean; rows: PayoutPickRow[]; returnTo: string }) {
   const [picked, setPicked] = useState<Set<string>>(() => new Set(rows.filter((r) => r.picked && r.canSettle).map((r) => r.txnId)));
   const sel = rows.filter((r) => picked.has(r.txnId));
   const gross = sel.reduce((a, r) => a + r.amount, 0);
   const actualFee = gross - deposit;
-  const expectedFee = rate !== undefined ? Math.round((gross * rate) / 100) : undefined;
+  // 手数料 (税抜の率) + 消費税 (設定。model.ts の expectedFeeOf と同じ計算)
+  const base = rate !== undefined ? Math.round((gross * rate) / 100) : undefined;
+  const expectedFee = base !== undefined ? (tax ? base + Math.round(base * 0.1) : base) : undefined;
   const diff = expectedFee !== undefined ? actualFee - expectedFee : undefined;
   const allOn = rows.length > 0 && rows.every((r) => !r.canSettle || picked.has(r.txnId));
   const toggle = (id: string) =>
@@ -104,7 +106,7 @@ export function CashlessPayoutPicker({ payoutId, deposit, statementGross, rate, 
           <dd className="font-medium tnum">{yen(actualFee)}</dd>
         </div>
         <div>
-          <dt className="text-[11px] text-ink-3">手数料率から計算した手数料{rate !== undefined ? ` (${rate}%)` : ""}</dt>
+          <dt className="text-[11px] text-ink-3">手数料率から計算した手数料{rate !== undefined ? ` (${rate}%${tax ? " + 消費税" : ""})` : ""}</dt>
           <dd className="tnum">{expectedFee !== undefined ? yen(expectedFee) : "率の設定なし"}</dd>
         </div>
         <div>

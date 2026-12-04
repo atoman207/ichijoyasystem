@@ -4,11 +4,13 @@ import { addAudit, newId, nextNumber, nowIso } from "@/lib/db/store";
 import { addDays } from "@/lib/format";
 import { CHANNEL_LABEL } from "@/lib/constants";
 import { invoiceTitleOf } from "@/lib/doc-title-sync";
+import { applyOrderHolds } from "@/lib/cashless/ops";
 export { PRE_ISSUE_STATUSES, canIssueFor } from "@/lib/invoice-rules";
 
 /**
  * 受注 1 件の請求書を作る (受注の画面の「請求書を発行」と、予定表の「まとめて印刷」の事前発行で共通。mutate の中で呼ぶ)
  * ------------------------------------------------------------
+ * 請求書の発行の前に受けた PayPay の決済・撮影したカードの控え (受注の入金として予約) は、ここで入金として記録する (cashless/ops.ts の applyOrderHolds)。
  * 施工完了のあと: 受注は「請求済」。施工完了の前 (納品・施工の日にお渡しする請求書。お客様のご要望 2026-11-25「⑦」): 受注の状態は変えず、
  * 施工完了の登録で「請求済」になる。売上・売掛は施工完了 (売上計上日) から数える (billing.ts の awaitsCompletion)
  */
@@ -55,5 +57,6 @@ export function buildOrderInvoice(db: Database, user: User, o: Order, opts: { is
   o.updatedAt = now;
   db.commLogs.push({ id: newId("cl"), customerId: o.customerId, storeId: o.storeId, channel: opts.sentVia, direction: "outbound", subject: `ご請求書 ${number}`, body: `${pre ? "納品・施工の日にお渡しするご請求書" : "施工完了に伴い、ご請求書"} (¥${o.total.toLocaleString("ja-JP")}) を発行しました${pre ? "" : ` (送付方法: ${CHANNEL_LABEL[opts.sentVia]})`}。お支払期限: ${addDays(opts.issueDate, opts.dueDays)}`, at: now, userId: user.id, relatedType: "invoice", relatedId: invoiceId });
   addAudit(db, { userId: user.id, action: "create", entity: "invoice", entityId: invoiceId, entityLabel: number, summary: `請求書を発行 (¥${o.total.toLocaleString("ja-JP")} / ${pre ? "施工完了の前に発行 (納品・施工の日にお渡し)" : CHANNEL_LABEL[opts.sentVia]})${opts.note ? ` · ${opts.note}` : ""}`, storeId: o.storeId });
+  applyOrderHolds(db, now, [o.id]);
   return invoiceId;
 }

@@ -34,7 +34,7 @@ import { postingEntryOf } from "@/lib/posting-entry";
 import type { QuickWork } from "@/components/schedule/quick-types";
 import { ATTACHMENT_ACCEPT, canAddToParent, canViewAttachment, resolveParent, toView } from "@/lib/attachments";
 import { canConfirmSales, canIssueReceipt, canOutputDocument, canRecordCardSlip, canVoidReceipt } from "@/lib/auth/permissions";
-import { caseCashlessIndex, plannedMethod } from "@/lib/cashless/match";
+import { caseCashlessIndex, HOLDABLE_ORDER, plannedMethod } from "@/lib/cashless/match";
 import { invoiceAccessInfo, orderAccessInfo, quoteAccessInfo } from "@/lib/case-access";
 import { addresseeLooksPartial, partLabel, receiptChecks, receiptDraft, receiptHeading, receiptWanted } from "@/lib/receipts";
 import { outputsOf } from "@/lib/doc-outputs";
@@ -382,8 +382,11 @@ function quickWork(db: Database, user: User, e: ScheduleEvent): QuickWork | unde
     // カード・PayPay の決済の確認 (経理の第 2 段階。決済会社の明細・お知らせで確かめた入金か) と、カードの加盟店控えの撮影
     const cl = caseCashlessIndex(db)(o.id);
     const inv = liveInvoicesOfOrder(db.invoices, o)[0];
-    const slip = inv && inv.status !== "void" && inv.total > inv.paidAmount && canRecordCardSlip(user, inv.storeId) && (cl || plannedMethod(db, o, "card") === "same") ? inv.id : undefined;
-    if (cl || slip) out.cashless = { ...(cl ? { state: cl.state, label: cl.label, detail: cl.detail } : {}), ...(slip ? { slipInvoiceId: slip } : {}) };
+    const wantsSlip = Boolean(cl) || plannedMethod(db, o, "card") === "same";
+    const slip = inv && inv.status !== "void" && inv.total > inv.paidAmount && canRecordCardSlip(user, inv.storeId) && wantsSlip ? inv.id : undefined;
+    // 請求書のまだない受注: 控えを撮影して保存し、請求書を発行したときに入金として記録する
+    const slipOrder = !inv && !o.deleted && HOLDABLE_ORDER.has(o.status) && canRecordCardSlip(user, o.storeId) && wantsSlip ? o.id : undefined;
+    if (cl || slip || slipOrder) out.cashless = { ...(cl ? { state: cl.state, label: cl.label, detail: cl.detail } : {}), ...(slip ? { slipInvoiceId: slip } : {}), ...(slipOrder ? { slipOrderId: slipOrder } : {}) };
   }
   return out;
 }

@@ -10,6 +10,7 @@ import { nameKey, rowFingerprint } from "@/lib/statements/read";
  * - cashless_payouts:<入金の月 YYYY-MM> … 入金 (振込)
  * - cashless_imports … 取込の記録 (新しい 200 件)
  * - cashless_slips:<撮影の月> … カードの加盟店控えから記録した入金 (承認番号・カードの下 4 桁。明細の取引とのひも付けに使う)
+ * - cashless_slip_holds:<撮影の月> … 請求書の発行の前に撮影したカードの加盟店控え (請求書を発行したときに入金を記録する)
  * - cashless_settings … 決済会社の店舗・端末 → システムの店舗、手数料率
  * 取消・返金は元の取引から差し引き (effectiveAmount)、全額を取り消した取引は入金の記録が要らない。
  * import は型と statements/read.ts だけ (画面・サーバー・テストで共通)
@@ -64,10 +65,24 @@ export interface CashlessTxn {
   refOf?: string;
   /** 要確認 (メールで読めなかった項目など) */
   needsCheck?: string;
+  /**
+   * 自動で入金を記録・予約しない理由 (転送されたメール・決済の日時が読めなかったメール)。明細で確かめると消える
+   */
+  unsure?: string;
   /** ひも付けた入金の記録 */
   paymentId?: string;
-  linkedBy?: "auto" | "manual" | "record" | "slip";
+  /**
+   * auto = 入金の記録と自動でひも付け / manual = 手で選択 / record = 照合の画面で記録 / slip = 加盟店控え /
+   * auto_record = その日の予定の案件に自動で記録 / hold = 予約した受注の請求書の発行のときに記録
+   */
+  linkedBy?: "auto" | "manual" | "record" | "slip" | "auto_record" | "hold";
   linkedAt?: string;
+  /** 請求書の発行の前の受注の入金として予約 (請求書を発行したときに入金を記録する) */
+  holdOrderId?: string;
+  /** 予約した人・予約の仕方 (記録したあとも残す) */
+  hold?: { orderId: string; by: "auto" | "manual"; userId: string; at: string; appliedAt?: string };
+  /** 自動の記録・予約をもうしない (1 回自動で処理した・人が予約を外した。取り消した入金を自動で記録し直さないため) */
+  autoDone?: string;
   /** 対応不要 (別の会社の取引・テストの決済など) */
   ignored?: { by: string; at: string; reason: string };
   /** 消し込んだ入金 (振込) */
@@ -127,6 +142,12 @@ export interface CashlessImport {
   files: CashlessImportFile[];
   /** 取り込んだあとに自動でひも付けた取引 */
   linked: number;
+  /** その日の予定の案件に自動で入金を記録した取引 */
+  recorded?: number;
+  /** 請求書のまだない受注の入金として自動で予約した取引 */
+  held?: number;
+  /** 予約した決済を請求書の入金として記録した */
+  applied?: number;
 }
 
 export interface CashlessSlip {
@@ -146,20 +167,52 @@ export interface CashlessSlip {
   at: string;
 }
 
+/** 請求書の発行の前に撮影したカードの加盟店控え (請求書を発行したときに、カードの入金と控えの記録 CashlessSlip を作る) */
+export interface CashlessSlipHold {
+  id: string;
+  orderId: string;
+  storeId: StoreId;
+  date: string;
+  time?: string;
+  amount: number;
+  approvalNo?: string;
+  cardLast4?: string;
+  brand?: string;
+  terminal?: string;
+  merchant?: string;
+  evidenceId: string;
+  by: string;
+  at: string;
+  /** 請求書の発行のときに記録した入金 */
+  paymentId?: string;
+  invoiceId?: string;
+  appliedAt?: string;
+  /** 取り消した (撮り間違い・別の案件の控えなど) */
+  cancelled?: { by: string; at: string; reason: string };
+}
+
 export interface CashlessSettings {
   /** 決済会社の店舗 (storeKey) → システムの店舗。"" = まだ決めていない */
   stores: Record<string, StoreId>;
   /** PayPay の手数料率 (%)。既定 1.98 */
   paypayRate: number;
+  /** PayPay の手数料率は税抜 (計算した手数料に消費税 10% を足す)。既定 true (PayPay の決済システム利用料 1.98% + 消費税) */
+  paypayTax: boolean;
   /** カードの手数料率 (%)。空 = 実際の差額 (売上 − 振込金額) を手数料にする */
   cardRate?: number;
+  /** カードの手数料率は税抜。既定 false (カードの決済手数料は非課税) */
+  cardTax: boolean;
 }
+
+/** 手数料の消費税 (手数料率が税抜のとき) */
+export const FEE_TAX_RATE = 0.1;
 
 export const CASHLESS_SETTINGS_ID = "cashless_settings";
 export const CASHLESS_IMPORTS_ID = "cashless_imports";
 export const TXN_PREFIX = "cashless_txns:";
 export const PAYOUT_PREFIX = "cashless_payouts:";
 export const SLIP_PREFIX = "cashless_slips:";
+export const SLIP_HOLD_PREFIX = "cashless_slip_holds:";
 export const DEFAULT_PAYPAY_RATE = 1.98;
 
 type Settings = Pick<Database, "settings">;
@@ -209,6 +262,9 @@ export function cashlessPayouts(db: Settings): CashlessPayout[] {
 export function cashlessSlips(db: Settings): CashlessSlip[] {
   return listOf<CashlessSlip>(db, SLIP_PREFIX).filter((s) => s && typeof s.paymentId === "string");
 }
+export function cashlessSlipHolds(db: Settings): CashlessSlipHold[] {
+  return listOf<CashlessSlipHold>(db, SLIP_HOLD_PREFIX).filter((h) => h && typeof h.id === "string" && typeof h.orderId === "string");
+}
 export function cashlessImports(db: Settings): CashlessImport[] {
   return listOf<CashlessImport>(db, CASHLESS_IMPORTS_ID).filter((x) => x && Array.isArray(x.files));
 }
@@ -217,17 +273,35 @@ export function cashlessSettings(db: Settings): CashlessSettings {
   const v = (db.settings ?? []).find((s) => s.id === CASHLESS_SETTINGS_ID)?.value as Partial<CashlessSettings> | undefined;
   const rate = typeof v?.paypayRate === "number" && v.paypayRate >= 0 && v.paypayRate < 20 ? v.paypayRate : DEFAULT_PAYPAY_RATE;
   const card = typeof v?.cardRate === "number" && v.cardRate >= 0 && v.cardRate < 20 ? v.cardRate : undefined;
-  return { stores: v?.stores && typeof v.stores === "object" ? { ...v.stores } : {}, paypayRate: rate, ...(card !== undefined ? { cardRate: card } : {}) };
+  return {
+    stores: v?.stores && typeof v.stores === "object" ? { ...v.stores } : {},
+    paypayRate: rate,
+    paypayTax: typeof v?.paypayTax === "boolean" ? v.paypayTax : true,
+    ...(card !== undefined ? { cardRate: card } : {}),
+    cardTax: v?.cardTax === true,
+  };
 }
 
 export function saveCashlessSettings(db: Settings, next: CashlessSettings, userId: string, now: string) {
   const row = db.settings.find((s) => s.id === CASHLESS_SETTINGS_ID);
-  const value = { stores: next.stores, paypayRate: next.paypayRate, ...(next.cardRate !== undefined ? { cardRate: next.cardRate } : {}) };
+  const value = { stores: next.stores, paypayRate: next.paypayRate, paypayTax: next.paypayTax, ...(next.cardRate !== undefined ? { cardRate: next.cardRate } : {}), cardTax: next.cardTax };
   if (row) Object.assign(row, { value, updatedBy: userId, updatedAt: now });
   else db.settings.push({ id: CASHLESS_SETTINGS_ID, value, updatedBy: userId, updatedAt: now });
 }
 
 export const feeRateOf = (set: CashlessSettings, provider: CashlessProvider): number | undefined => (provider === "paypay" ? set.paypayRate : set.cardRate);
+/** 手数料率は税抜か (計算した手数料に消費税を足す) */
+export const feeTaxOf = (set: CashlessSettings, provider: CashlessProvider): boolean => (provider === "paypay" ? set.paypayTax : set.cardTax);
+
+/** 手数料率から計算した手数料 (税抜の率は消費税 10% を足す。率がなければ undefined)。画面とサーバーで共通 */
+export function expectedFeeOf(rate: number | undefined, tax: boolean, gross: number): number | undefined {
+  if (rate === undefined) return undefined;
+  const fee = Math.round((gross * rate) / 100);
+  return tax ? fee + Math.round(fee * FEE_TAX_RATE) : fee;
+}
+
+/** 手数料率の書き方 (例: 1.98% + 消費税) */
+export const feeRateLabel = (rate: number | undefined, tax: boolean): string => (rate === undefined ? "率の設定なし" : `${rate}%${tax ? " + 消費税" : ""}`);
 
 /* ---------------- 店舗の対応 ---------------- */
 
@@ -294,6 +368,10 @@ function fillFrom(t: CashlessTxn, n: NewTxn): boolean {
   }
   if (t.needsCheck && n.source === "statement") {
     delete t.needsCheck;
+    changed = true;
+  }
+  if (t.unsure && n.source === "statement") {
+    delete t.unsure;
     changed = true;
   }
   return changed;
@@ -470,6 +548,17 @@ export function recordImport(db: Settings, imp: CashlessImport, userId: string, 
 
 export function addSlip(db: Settings, slip: CashlessSlip, userId: string, now: string) {
   rowFor(db, `${SLIP_PREFIX}${slip.at.slice(0, 7)}`, userId, now).list.push(slip);
+}
+
+export function addSlipHold(db: Settings, hold: CashlessSlipHold, userId: string, now: string) {
+  rowFor(db, `${SLIP_HOLD_PREFIX}${hold.at.slice(0, 7)}`, userId, now).list.push(hold);
+}
+export const touchSlipHold = (db: Settings, h: CashlessSlipHold, userId: string, now: string) => touchRow(db, `${SLIP_HOLD_PREFIX}${h.at.slice(0, 7)}`, userId, now);
+
+/** 自動で入金を記録・予約してはいけない取引 (転送されたメール・日時の読めなかったメール。以前の取引は要確認の文から) */
+export function isUnsureTxn(t: Pick<CashlessTxn, "unsure" | "needsCheck" | "sources">): boolean {
+  if (t.unsure) return true;
+  return !t.sources.includes("statement") && /差出人が PayPay|日時が読めなかった/.test(t.needsCheck ?? "");
 }
 
 /** 取引 1 件を書き換えたら呼ぶ (行の更新の印) */

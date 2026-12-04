@@ -4,7 +4,7 @@ import { awaitsSettlement, uncollectedAmount } from "@/lib/payment-status";
 import { paymentMethodsOf } from "@/lib/site-info";
 import { settlementsOf } from "@/lib/settlements";
 import { dayDiff } from "@/lib/statements/read";
-import { cashlessImports, cashlessPayouts, cashlessSettings, cashlessSlips, cashlessTxns, effectiveAmounts, feeRateOf, txnStore, type CashlessMethod, type CashlessPayout, type CashlessProvider, type CashlessSettings, type CashlessSlip, type CashlessTxn } from "./model";
+import { cashlessImports, cashlessPayouts, cashlessSettings, cashlessSlipHolds, cashlessSlips, cashlessTxns, effectiveAmounts, expectedFeeOf, feeRateOf, feeTaxOf, isUnsureTxn, type CashlessMethod, type CashlessPayout, type CashlessProvider, type CashlessSettings, type CashlessSlip, type CashlessTxn, txnStore } from "./model";
 
 /**
  * PayPay・カードの取引と入金の記録の照合 (経理の第 2 段階)
@@ -14,12 +14,16 @@ import { cashlessImports, cashlessPayouts, cashlessSettings, cashlessSlips, cash
  * 2. 入金の記録のない取引: 請求の残りが同じ金額の未入金の請求書を候補にする。案件の支払予定方法がカード・PayPay・その日に納品・施工・現見の予定 (同じ店舗) で点を足す
  *    候補が 1 つ (か、ほかより明らかに上) なら「候補どおりにまとめて記録」の対象
  * 3. 合わない取引: 入金の記録のない取引・明細に決済のない入金の記録 (取り込んだ明細の期間の中)・返金の元が分からない・取り消した決済に入金が残っている など
- * 計算だけで、何も書き換えない (自動のひも付けは actions/cashless.ts が書く)
+ * 4. 自動の記録 (PayPay。お客様へのご提案「その日の予定のうち、金額が同じ案件が 1 件に決まれば自動でひも付けて入金を記録」): 入金の記録がなく、
+ *    その日に納品・施工・現見の予定がある案件で請求の残りが同じ金額の請求書が 1 件だけ (ほかに同じ日・同じ金額の案件がない・支払予定方法がほかの方法でない)
+ * 5. 自動の予約 (PayPay): 請求書のまだない受注で同じ条件のものが 1 件だけ → 受注の入金として予約し、請求書を発行したときに記録する (ops.ts の applyOrderHolds)
+ *    自動の記録・予約は 1 つの取引に 1 回だけ (autoDone)。転送されたメール・日時の読めないメール (isUnsureTxn) はしない
+ * 計算だけで、何も書き換えない (自動のひも付けは ops.ts の applyAutoLinks が書く)
  */
 
 type MatchDb = Pick<Database, "payments" | "invoices" | "orders" | "quotes" | "schedule" | "settings">;
 
-export type TxnState = "linked" | "candidate" | "none" | "cancelled" | "refund" | "ignored";
+export type TxnState = "linked" | "held" | "candidate" | "none" | "cancelled" | "refund" | "ignored";
 
 export interface PaymentCandidate {
   paymentId: string;
@@ -39,6 +43,10 @@ export interface InvoiceCandidate {
   remaining: number;
   score: number;
   reasons: string[];
+  /** 決済の日に、この案件の納品・施工・現見の予定がある */
+  event: boolean;
+  /** 案件の支払予定方法 (same = この支払方法 / other = ほかのカード・PayPay) */
+  plan?: "same" | "other";
 }
 
 export interface OrderCandidate {
@@ -48,6 +56,7 @@ export interface OrderCandidate {
   storeId: StoreId;
   total: number;
   event: boolean;
+  plan?: "same" | "other";
 }
 
 export interface TxnView {
@@ -63,6 +72,8 @@ export interface TxnView {
   orderCands: OrderCandidate[];
   /** 「候補どおりにまとめて記録」で記録する請求書 */
   best?: InvoiceCandidate;
+  /** 入金として予約した受注 (請求書の発行のときに記録する) */
+  holdOrder?: { id: string; number: string; customerId: string; storeId: StoreId };
   /** 合わない理由 (なければ空) */
   issues: string[];
 }
@@ -79,6 +90,10 @@ export interface MatchResult {
   unmatchedPayments: UnmatchedPayment[];
   /** 自動でひも付けてよい組 */
   autoLinks: { txnId: string; paymentId: string; slip?: boolean }[];
+  /** 自動で入金を記録してよい組 (PayPay・その日の予定の案件が 1 件だけ) */
+  autoRecords: { txnId: string; invoiceId: string }[];
+  /** 自動で受注の入金として予約してよい組 (請求書のまだない受注が 1 件だけ) */
+  autoHolds: { txnId: string; orderId: string }[];
   /** 確かめた (明細・メールの取引とひも付いた) 入金の記録 */
   confirmed: Set<string>;
 }
@@ -87,6 +102,8 @@ export interface MatchResult {
 export const PAY_EVENT_KINDS: ScheduleKind[] = ["delivery", "install", "onsite_quote", "reform", "pickup", "site"];
 
 const OPEN_INVOICE = new Set(["issued", "partially_paid", "overdue"]);
+/** 予約できる受注 (契約の承認のあと・取消でない) */
+export const HOLDABLE_ORDER = new Set(["confirmed", "scheduled", "in_progress", "completed", "invoiced"]);
 
 /** 案件の支払予定方法がこの支払方法か (現場の情報の支払い方法 → 受注の入金の予定方法) */
 export function plannedMethod(db: Pick<Database, "quotes">, o: { siteInfo?: Parameters<typeof paymentMethodsOf>[0]; quoteId?: string; plannedPayment?: string } | undefined, method: CashlessMethod): "same" | "other" | undefined {
@@ -169,6 +186,7 @@ export function cashlessMatch(db: MatchDb): MatchResult {
   const cardPayments = db.payments.filter((p) => (p.method === "card" || p.method === "paypay") && invById.get(p.invoiceId) && invById.get(p.invoiceId)!.status !== "void");
 
   const views: TxnView[] = [];
+  const eventOrdersOf = new Map<string, OrderCandidate[]>();
   for (const t of txns) {
     const storeId = txnStore(set, t);
     const effective = t.kind === "sale" ? (eff.get(t.id) ?? t.amount) : t.amount;
@@ -199,6 +217,23 @@ export function cashlessMatch(db: MatchDb): MatchResult {
       continue;
     }
     if (t.paymentId) v.issues.push("ひも付けていた入金の記録が取り消されました");
+    // 受注の入金として予約した取引 (請求書を発行したときに入金を記録する)
+    if (t.holdOrderId) {
+      const o = orderById.get(t.holdOrderId);
+      v.state = "held";
+      if (o) v.holdOrder = { id: o.id, number: o.number, customerId: o.customerId, storeId: o.storeId };
+      if (effective <= 0) v.issues.push("全額を返金・取消した決済です。予約を外してください");
+      else if (!o || o.deleted || !HOLDABLE_ORDER.has(o.status)) v.issues.push(`予約した受注${o ? ` ${o.number}` : ""}が取り消されています。予約を外してください`);
+      else {
+        const live = liveInvoicesOfOrder(db.invoices, o);
+        const same = live.find((i) => cardPayments.some((q) => q.invoiceId === i.id && q.method === t.method && q.amount === effective && !linkedPay.has(q.id)));
+        const open = live.find((i) => OPEN_INVOICE.has(i.status) && i.total - i.paidAmount >= effective);
+        if (same) v.issues.push(`請求書 ${same.number} に同じ額の入金の記録があります。「照合し直す」でひも付けます`);
+        else if (open) v.issues.push(`請求書 ${open.number} が発行されています。「照合し直す」で入金として記録します`);
+        else if (live.length) v.issues.push(`受注の請求書 ${live[0].number} の残りが決済の額より少ないため、記録していません。予約を外して、記録する請求書を選び直してください`);
+      }
+      continue;
+    }
     if (effective <= 0) {
       v.state = "cancelled";
       continue;
@@ -231,7 +266,8 @@ export function cashlessMatch(db: MatchDb): MatchResult {
         score += 20;
         reasons.push(`支払予定方法が${t.method === "card" ? "カード" : "PayPay"}`);
       } else if (plan === "other") score -= 5;
-      if (hasEvent(t.date, orderIds, inv.customerId)) {
+      const event = hasEvent(t.date, orderIds, inv.customerId);
+      if (event) {
         score += 30;
         reasons.push("その日に納品・施工・現見の予定");
       }
@@ -240,9 +276,19 @@ export function cashlessMatch(db: MatchDb): MatchResult {
         reasons.push("請求書の発行日が近い");
       }
       if (!storeId) score -= 10;
-      v.invoiceCands.push({ invoiceId: inv.id, number: inv.number, customerId: inv.customerId, storeId: inv.storeId, ...(order ? { orderId: order.id } : {}), remaining, score, reasons });
+      v.invoiceCands.push({ invoiceId: inv.id, number: inv.number, customerId: inv.customerId, storeId: inv.storeId, ...(order ? { orderId: order.id } : {}), remaining, score, reasons, event, ...(plan ? { plan } : {}) });
     }
     v.invoiceCands.sort((a, b) => b.score - a.score || a.number.localeCompare(b.number));
+    // 請求書のまだない受注で、その日に予定のあるもの (自動の記録・予約が 1 件に決まるかを確かめる)
+    const evOrders: OrderCandidate[] = [];
+    for (const o of db.orders) {
+      if (o.deleted || o.total !== effective || !HOLDABLE_ORDER.has(o.status)) continue;
+      if (storeId && o.storeId !== storeId) continue;
+      if (liveInvoicesOfOrder(db.invoices, o).length || !hasEvent(t.date, [o.id], o.customerId)) continue;
+      const plan = plannedMethod(db, o, t.method);
+      evOrders.push({ orderId: o.id, number: o.number, customerId: o.customerId, storeId: o.storeId, total: o.total, event: true, ...(plan ? { plan } : {}) });
+    }
+    eventOrdersOf.set(t.id, evOrders);
     // 請求書のまだない受注 (売上確定・請求書の発行が先)
     if (!v.invoiceCands.length && !v.paymentCands.length) {
       for (const o of db.orders) {
@@ -251,7 +297,8 @@ export function cashlessMatch(db: MatchDb): MatchResult {
         if (liveInvoicesOfOrder(db.invoices, o).length) continue;
         const ev = hasEvent(t.date, [o.id], o.customerId);
         if (!ev && !storeId) continue;
-        v.orderCands.push({ orderId: o.id, number: o.number, customerId: o.customerId, storeId: o.storeId, total: o.total, event: ev });
+        const plan = plannedMethod(db, o, t.method);
+        v.orderCands.push({ orderId: o.id, number: o.number, customerId: o.customerId, storeId: o.storeId, total: o.total, event: ev, ...(plan ? { plan } : {}) });
       }
       v.orderCands.sort((a, b) => Number(b.event) - Number(a.event));
       v.orderCands = v.orderCands.slice(0, 5);
@@ -283,12 +330,34 @@ export function cashlessMatch(db: MatchDb): MatchResult {
     autoLinks.push({ txnId: v.txn.id, paymentId: pick.paymentId, ...(pick.slip ? { slip: true } : {}) });
   }
 
+  // 自動の記録・予約 (PayPay): その日に予定のある同じ金額の案件が 1 件だけ (請求書があれば入金を記録・なければ受注の入金として予約)
+  const autoRecords: MatchResult["autoRecords"] = [];
+  const autoHolds: MatchResult["autoHolds"] = [];
+  const invUse = new Map<string, number>();
+  const orderUse = new Map<string, number>();
+  for (const v of views) {
+    for (const c of v.invoiceCands) if (c.event) invUse.set(c.invoiceId, (invUse.get(c.invoiceId) ?? 0) + 1);
+    for (const o of eventOrdersOf.get(v.txn.id) ?? []) orderUse.set(o.orderId, (orderUse.get(o.orderId) ?? 0) + 1);
+  }
+  const heldOrders = new Set(txns.filter((t) => t.holdOrderId && !liveLink(t, payById)).map((t) => t.holdOrderId!));
+  const linkedAuto = new Set(autoLinks.map((l) => l.txnId));
+  for (const v of views) {
+    const t = v.txn;
+    if (t.provider !== "paypay" || t.kind !== "sale" || (v.state !== "candidate" && v.state !== "none") || linkedAuto.has(t.id)) continue;
+    // 店舗の対応が決まった決済だけ (決まっていない端末の決済を、ほかの店舗の案件に自動で記録しない)
+    if (!v.storeId || t.ignored || t.autoDone || t.paymentId || t.holdOrderId || isUnsureTxn(t) || v.effective <= 0 || v.paymentCands.length) continue;
+    const ev = v.invoiceCands.filter((c) => c.event);
+    const evOrders = eventOrdersOf.get(t.id) ?? [];
+    if (ev.length === 1 && !evOrders.length && ev[0].plan !== "other" && invUse.get(ev[0].invoiceId) === 1) autoRecords.push({ txnId: t.id, invoiceId: ev[0].invoiceId });
+    else if (!v.invoiceCands.length && evOrders.length === 1 && evOrders[0].plan !== "other" && orderUse.get(evOrders[0].orderId) === 1 && !heldOrders.has(evOrders[0].orderId)) autoHolds.push({ txnId: t.id, orderId: evOrders[0].orderId });
+  }
+
   // 理由 (合わない取引)
   for (const v of views) {
     if (v.state === "none") v.issues.push("入金の記録も、同じ金額の未入金の請求書も見つかりません");
     else if (v.state === "candidate" && !autoLinks.some((l) => l.txnId === v.txn.id)) {
       if (v.paymentCands.length > 1) v.issues.push(`同じ金額の入金の記録が ${v.paymentCands.length} 件あります。どれか選んでください`);
-      else if (!v.paymentCands.length && !v.best) v.issues.push(v.invoiceCands.length ? `入金の記録がありません (候補の請求書 ${v.invoiceCands.length} 件。選んで記録してください)` : "請求書がまだありません (売上確定・請求書の発行のあとに記録してください)");
+      else if (!v.paymentCands.length && !v.best) v.issues.push(v.invoiceCands.length ? `入金の記録がありません (候補の請求書 ${v.invoiceCands.length} 件。選んで記録してください)` : "請求書がまだありません (受注の入金として予約すると、請求書を発行したときに記録します)");
     }
   }
 
@@ -310,7 +379,7 @@ export function cashlessMatch(db: MatchDb): MatchResult {
   }
   unmatchedPayments.sort((a, b) => a.payment.date.localeCompare(b.payment.date));
   views.sort((a, b) => b.txn.date.localeCompare(a.txn.date) || (b.txn.time ?? "").localeCompare(a.txn.time ?? ""));
-  return { views, unmatchedPayments, autoLinks, confirmed };
+  return { views, unmatchedPayments, autoLinks, autoRecords, autoHolds, confirmed };
 }
 
 /* ---------------- 入金 (振込) と手数料 ---------------- */
@@ -348,7 +417,7 @@ export function payoutLines(db: MatchDb, payout: CashlessPayout): PayoutLine[] {
 
 export interface PayoutSummary {
   gross: number;
-  /** 手数料率から計算した手数料 (率がなければ undefined) */
+  /** 手数料率から計算した手数料 (税抜の率は消費税を足す。率がなければ undefined) */
   expectedFee?: number;
   /** 実際の差額 (対象の合計 − 振込金額) */
   actualFee: number;
@@ -357,25 +426,45 @@ export interface PayoutSummary {
   /** 明細の売上金額と、選んだ取引の合計の差 */
   grossDiff?: number;
   rate?: number;
+  /** 手数料率は税抜 (消費税を足した) */
+  tax: boolean;
 }
 
 export function payoutSummary(set: CashlessSettings, payout: Pick<CashlessPayout, "provider" | "deposit" | "gross">, gross: number): PayoutSummary {
   const rate = feeRateOf(set, payout.provider);
-  const expectedFee = rate !== undefined ? Math.round((gross * rate) / 100) : undefined;
+  const tax = feeTaxOf(set, payout.provider);
+  const expectedFee = expectedFeeOf(rate, tax, gross);
   const actualFee = gross - payout.deposit;
-  return { gross, rate, expectedFee, actualFee, ...(expectedFee !== undefined ? { diff: actualFee - expectedFee } : {}), ...(payout.gross !== undefined ? { grossDiff: payout.gross - gross } : {}) };
+  return { gross, rate, tax, expectedFee, actualFee, ...(expectedFee !== undefined ? { diff: actualFee - expectedFee } : {}), ...(payout.gross !== undefined ? { grossDiff: payout.gross - gross } : {}) };
 }
 
 /* ---------------- 案件の決済の確認 (予定表) ---------------- */
 
 export type CaseCashless = { state: "confirmed" | "unconfirmed"; label: string; methods: CashlessMethod[]; detail: string };
 
+const mdOf = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
+const yenOf = (n: number) => `¥${n.toLocaleString("ja-JP")}`;
+const methodWord = (m: CashlessMethod) => (m === "card" ? "カード" : "PayPay");
+
 /**
- * 受注のカード・PayPay の入金の確認の状況 (予定表の小さな画面・チップ)。明細・メールの取引とひも付いた入金か、銀行への入金を消し込んだ入金は「確認」。
- * カード・PayPay の入金がなければ undefined
+ * 受注のカード・PayPay の決済の確認の状況 (予定表の小さな画面・チップ)。明細・メールの取引とひも付いた入金か、銀行への入金を消し込んだ入金は「確認」。
+ * 請求書の発行の前に予約した PayPay の決済 (お知らせ・明細で確かめた決済) も「確認」、撮影したカードの控え (請求書の発行の前) は「未確認」で、
+ * どちらも請求書を発行したときに入金として記録する。決済が 1 件なら日時と金額を添える (例: PayPay の決済を確認しました (12/3 14:32 ¥33,000))。
+ * カード・PayPay の入金も予約もなければ undefined
  */
 export function caseCashlessIndex(db: MatchDb, confirmed?: Set<string>) {
   const conf = confirmed ?? confirmedPayments(db);
+  const txns = cashlessTxns(db);
+  const eff = effectiveAmounts(txns);
+  const txnOfPayment = new Map<string, CashlessTxn>();
+  const holdsByOrder = new Map<string, CashlessTxn[]>();
+  for (const t of txns) {
+    if (t.kind !== "sale" || t.ignored) continue;
+    if (t.paymentId) txnOfPayment.set(t.paymentId, t);
+    else if (t.holdOrderId && (eff.get(t.id) ?? 0) > 0) holdsByOrder.set(t.holdOrderId, [...(holdsByOrder.get(t.holdOrderId) ?? []), t]);
+  }
+  const slipHolds = new Map<string, { amount: number; date: string; time?: string }[]>();
+  for (const h of cashlessSlipHolds(db)) if (!h.paymentId && !h.cancelled) slipHolds.set(h.orderId, [...(slipHolds.get(h.orderId) ?? []), h]);
   const byInvoice = new Map<string, Payment[]>();
   for (const p of db.payments) if (p.method === "card" || p.method === "paypay") byInvoice.set(p.invoiceId, [...(byInvoice.get(p.invoiceId) ?? []), p]);
   const byOrder = new Map<string, Payment[]>();
@@ -386,13 +475,29 @@ export function caseCashlessIndex(db: MatchDb, confirmed?: Set<string>) {
     for (const oid of invoiceOrderIds(inv)) byOrder.set(oid, [...(byOrder.get(oid) ?? []), ...pays]);
   }
   return (orderId: string | undefined): CaseCashless | undefined => {
-    const pays = orderId ? byOrder.get(orderId) : undefined;
-    if (!pays?.length) return undefined;
-    const methods = [...new Set(pays.map((p) => p.method as CashlessMethod))];
-    const what = methods.map((m) => (m === "card" ? "カード" : "PayPay")).join("・");
-    const ok = pays.filter((p) => conf.has(p.id) || p.settledOn);
-    if (ok.length === pays.length) return { state: "confirmed", label: "決済を確認しました", methods, detail: `${what}の決済を明細・お知らせで確認しました` };
-    return { state: "unconfirmed", label: `${what}決済 (未確認)`, methods, detail: `${what}の入金の記録はありますが、決済会社の明細・お知らせではまだ確認していません` };
+    if (!orderId) return undefined;
+    const pays = byOrder.get(orderId) ?? [];
+    const held = holdsByOrder.get(orderId) ?? [];
+    const slips = slipHolds.get(orderId) ?? [];
+    if (!pays.length && !held.length && !slips.length) return undefined;
+    // 決済 1 件ごと: 確認したか・日時・金額・方法
+    type Item = { ok: boolean; method: CashlessMethod; date: string; time?: string; amount: number };
+    const items: Item[] = [
+      ...pays.map((p): Item => {
+        const t = txnOfPayment.get(p.id);
+        return { ok: conf.has(p.id) || Boolean(p.settledOn), method: p.method as CashlessMethod, date: t?.date ?? p.date, ...(t?.time ? { time: t.time } : {}), amount: t ? (eff.get(t.id) ?? p.amount) : p.amount };
+      }),
+      ...held.map((t): Item => ({ ok: true, method: t.method, date: t.date, ...(t.time ? { time: t.time } : {}), amount: eff.get(t.id) ?? t.amount })),
+      ...slips.map((h): Item => ({ ok: false, method: "card", date: h.date, ...(h.time ? { time: h.time } : {}), amount: h.amount })),
+    ];
+    const methods = [...new Set(items.map((x) => x.method))];
+    const what = methods.map(methodWord).join("・");
+    const one = items.length === 1 ? ` (${mdOf(items[0].date)}${items[0].time ? ` ${items[0].time}` : ""} ${yenOf(items[0].amount)})` : "";
+    const waiting = held.length + slips.length;
+    const later = waiting ? `。請求書を発行すると、${waiting === items.length ? "" : "予約した決済を "}入金として記録します` : "";
+    if (items.every((x) => x.ok)) return { state: "confirmed", label: `${what}の決済を確認しました${one}`, methods, detail: `${what}の決済を明細・お知らせで確認しました${later}` };
+    if (slips.length && !pays.length && !held.length) return { state: "unconfirmed", label: `カードの控えを撮影しました${one}`, methods, detail: `請求書を発行すると、カードの入金 (決済会社からの入金待ち) として記録します` };
+    return { state: "unconfirmed", label: `${what}決済 (未確認)${one}`, methods, detail: `${pays.length ? `${what}の入金の記録はありますが、` : ""}決済会社の明細・お知らせではまだ確認していません${later}` };
   };
 }
 

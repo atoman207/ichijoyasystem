@@ -11,6 +11,8 @@ import { RECEIPT_TO_PAYMENT, cleanParts, partLabel, pendingReceiptCash, pendingR
 import { msgWithLink } from "@/lib/msg-link";
 import { makeReceipt, reviseReceipt as reviseReceiptIn } from "@/lib/receipt-issue";
 import { applyPayment } from "@/lib/payments";
+import { applyOrderHolds } from "@/lib/cashless/ops";
+import { invoiceOrderIds } from "@/lib/billing";
 import { BACKEND } from "@/lib/db/store";
 import { missingTables, recheckMissingTables } from "@/lib/db/supabase";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
@@ -49,6 +51,8 @@ function recordForReceipt(db: Database, userId: string, r: Receipt, date: string
     if (err) fail(back, err);
     total += amount;
   }
+  // 請求書の発行の前に予約した PayPay の決済・カードの控え: いま記録した同じ額の入金とひも付ける
+  if (total > 0) applyOrderHolds(db, nowIso(), invoiceOrderIds(inv));
   return { total, cash: pendingReceiptCash(db, inv), voucher: pendingReceiptVoucher(db, inv) };
 }
 

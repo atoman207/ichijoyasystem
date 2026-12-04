@@ -94,6 +94,8 @@ export async function intakePayPayMail(job: FinanceMailJob): Promise<void> {
         ...(r.terminal ? { terminal: r.terminal } : {}),
         ...(r.payDetail ? { payDetail: r.payDetail } : {}),
         ...(needs.length ? { needsCheck: `メールから取り込みました: ${needs.join("・")}。明細を取り込むと確かめられます` } : {}),
+        // 転送されたメール・日時の読めなかったメールは、その日の予定の案件に自動で入金を記録しない (人が選ぶ)
+        ...(forwarded || !r.date ? { unsure: [forwarded, !r.date ? "決済の日時が読めませんでした" : ""].filter(Boolean).join("・") } : {}),
       };
       upsertTxns(db, [n], SYSTEM, now);
     } else if (r.kind === "payout" && r.deposit !== undefined && r.payoutDate) {

@@ -4,12 +4,15 @@ import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canManageFinance, canRecordCardSlip } from "@/lib/auth/permissions";
 import { aiEnabled } from "@/lib/ai/provider";
-import { discardCardSlip, recordCardSlipAction } from "@/lib/actions/cashless";
+import { cancelCardSlipHold, discardCardSlip, recordCardSlipAction } from "@/lib/actions/cashless";
 import { readSlipDraft } from "@/lib/cashless/slip-store";
-import { customerName } from "@/lib/db/queries";
+import { cashlessSlipHolds } from "@/lib/cashless/model";
+import { HOLDABLE_ORDER } from "@/lib/cashless/match";
+import { liveInvoicesOfOrder } from "@/lib/billing";
+import { customerName, userName } from "@/lib/db/queries";
 import { isSitePath } from "@/lib/site-path";
-import { fmtDate, toDateKey, yen } from "@/lib/format";
-import type { Invoice } from "@/lib/db/types";
+import { fmtDate, fmtDateTime, toDateKey, yen } from "@/lib/format";
+import type { Invoice, Order } from "@/lib/db/types";
 import { Button, Card, CardHeader, Field, Input, LinkButton, Note, PageHeader } from "@/components/ui";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { CardSlipCapture } from "@/components/finance/CardSlipCapture";
@@ -22,7 +25,8 @@ const OPEN = new Set(["issued", "partially_paid", "overdue"]);
 
 /**
  * カードの加盟店控えの撮影 → AI の読み取り → 確かめて入金 (カード・決済会社からの入金待ち) として記録。控えの写真は証憑として保存する。
- * 請求書の画面・受注の画面・予定表の小さな画面から開く (?invoice= / ?order=)
+ * 請求書の画面・受注の画面・予定表の小さな画面から開く (?invoice= / ?order=)。
+ * 請求書のまだない受注 (納品の日にカードでお支払い → あとで売上確定・請求書の発行) は、控えを保存して予約し、請求書を発行したときに入金として記録する
  */
 export default async function CardSlipPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
@@ -33,10 +37,17 @@ export default async function CardSlipPage({ searchParams }: { searchParams: Pro
   let inv: Invoice | undefined = db.invoices.find((i) => i.id === (draft?.invoiceId ?? sp.invoice));
   const orderInvoices = !inv && sp.order ? db.invoices.filter((i) => OPEN.has(i.status) && (i.orderId === sp.order || (i.orderIds ?? []).includes(sp.order!)) && i.total > i.paidAmount) : [];
   if (!inv && orderInvoices.length === 1) inv = orderInvoices[0];
+  // 請求書のまだない受注 (契約の承認のあと・取消でない)
+  const orderId = draft?.orderId ?? sp.order;
+  const o0 = !inv && orderId ? db.orders.find((x) => x.id === orderId && !x.deleted) : undefined;
+  const order: Order | undefined = o0 && !liveInvoicesOfOrder(db.invoices, o0).length && HOLDABLE_ORDER.has(o0.status) ? o0 : undefined;
   if (inv && !canRecordCardSlip(user, inv.storeId)) redirect(`/invoices/${inv.id}?err=` + encodeURIComponent("この店舗の入金を記録する権限がありません。"));
-  if (draft && draft.by !== user.id && !canManageFinance(user) && !(inv && canRecordCardSlip(user, inv.storeId))) redirect("/finance?err=" + encodeURIComponent("撮影した控えが見つかりません。"));
-  const back = returnTo ?? (inv ? `/invoices/${inv.id}#payment` : sp.order ? `/orders/${sp.order}` : "/finance");
-  const remaining = inv ? inv.total - inv.paidAmount : 0;
+  if (order && !canRecordCardSlip(user, order.storeId)) redirect(`/orders/${order.id}?err=` + encodeURIComponent("この店舗の入金を記録する権限がありません。"));
+  if (draft && draft.by !== user.id && !canManageFinance(user) && !(inv && canRecordCardSlip(user, inv.storeId)) && !(order && canRecordCardSlip(user, order.storeId))) redirect("/finance?err=" + encodeURIComponent("撮影した控えが見つかりません。"));
+  const back = returnTo ?? (inv ? `/invoices/${inv.id}#payment` : orderId ? `/orders/${orderId}` : "/finance");
+  const remaining = inv ? inv.total - inv.paidAmount : order ? order.total - cashlessSlipHolds(db).filter((h) => h.orderId === order.id && !h.cancelled && !h.paymentId).reduce((a, h) => a + h.amount, 0) : 0;
+  const holds = order ? cashlessSlipHolds(db).filter((h) => h.orderId === order.id && !h.cancelled && !h.paymentId) : [];
+  const here = `/finance/card-slip?order=${order?.id ?? ""}${returnTo ? `&returnTo=${encodeURIComponent(returnTo)}` : ""}`;
   const read = draft?.read;
   const today = toDateKey(new Date());
 
@@ -44,7 +55,7 @@ export default async function CardSlipPage({ searchParams }: { searchParams: Pro
     <div className="mx-auto max-w-3xl">
       <PageHeader title="カードの加盟店控えから入金を記録" description="お客様にお渡しした控えとは別の、加盟店控え (売上票) を撮影してください。読み取った内容を確かめて、カードの入金 (決済会社からの入金待ち) として記録します。控えの写真は証憑として保存します" back={{ href: back, label: "元の画面に戻る" }} />
 
-      {!inv && (
+      {!inv && !order && (
         <Card>
           {orderInvoices.length > 1 ? (
             <>
@@ -86,6 +97,55 @@ export default async function CardSlipPage({ searchParams }: { searchParams: Pro
         </Card>
       )}
 
+      {order && (
+        <Card className="mb-4">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+            <div>
+              受注 <Link href={`/orders/${order.id}`} className="font-mono text-accent hover:underline">{order.number}</Link> {customerName(order.customerId)}
+            </div>
+            <div className="tnum">
+              受注の金額 {yen(order.total)}
+              {holds.length > 0 && <> · 撮影済みの控え {yen(order.total - remaining)}</>}
+            </div>
+          </div>
+          <p className="mt-2 text-xs text-ink-2" data-testid="card-slip-order-note">
+            この受注の請求書はまだありません。控えを撮影して確かめると、控えの写真を証憑として保存し、売上確定・請求書の発行のときにカードの入金 (決済会社からの入金待ち) として記録します。
+          </p>
+          {holds.length > 0 && (
+            <ul className="mt-3 space-y-2 text-xs">
+              {holds.map((h) => (
+                <li key={h.id} className="rounded-lg border border-line px-3 py-2">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <span className="tnum">
+                      {fmtDate(h.date)} {h.time ?? ""} · <span className="font-medium">{yen(h.amount)}</span>
+                      {[h.brand, h.cardLast4 ? `下4桁 ${h.cardLast4}` : "", h.approvalNo ? `承認 ${h.approvalNo}` : ""].filter(Boolean).map((x) => ` · ${x}`).join("")}
+                    </span>
+                    <span className="text-ink-3">{userName(h.by)} · {fmtDateTime(h.at)} · 請求書の発行を待っています</span>
+                  </div>
+                  <details className="mt-1">
+                    <summary className="cursor-pointer text-ink-3">記録をやめる</summary>
+                    <form action={cancelCardSlipHold} className="mt-1 flex flex-wrap items-center gap-1">
+                      <NoEnterSubmit />
+                      <input type="hidden" name="hold" value={h.id} />
+                      <input type="hidden" name="returnTo" value={here} />
+                      <input name="reason" required maxLength={200} placeholder="理由 (例: 撮影の誤り)" className="field h-7 w-48 py-0.5 text-[11px]" aria-label="記録をやめる理由" />
+                      <Button type="submit" variant="danger" size="sm">記録をやめる</Button>
+                    </form>
+                  </details>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      )}
+
+      {order && !draft && (
+        <Card>
+          <CardHeader title="控えを撮影する" description={aiEnabled() ? "金額・日時・承認番号・カードの下 4 桁を AI で読み取ります。読み取った内容はこのあと確かめて直せます" : "控えの写真を保存して、内容は控えを見ながら入力します"} />
+          {remaining > 0 ? <CardSlipCapture orderId={order.id} returnTo={returnTo} ai={aiEnabled()} /> : <Note>この受注の金額の分の控えは、もう撮影してあります。</Note>}
+        </Card>
+      )}
+
       {inv && !draft && (
         <Card>
           <CardHeader title="控えを撮影する" description={aiEnabled() ? "金額・日時・承認番号・カードの下 4 桁を AI で読み取ります。読み取った内容はこのあと確かめて直せます" : "控えの写真を保存して、内容は控えを見ながら入力します"} />
@@ -93,7 +153,7 @@ export default async function CardSlipPage({ searchParams }: { searchParams: Pro
         </Card>
       )}
 
-      {inv && draft && (
+      {(inv || order) && draft && (
         <Card>
           <CardHeader title="読み取った内容を確かめる" description="控えの写真と見比べて、違っていれば直してください" />
           <div className="grid grid-cols-1 gap-4 @3xl:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
@@ -134,7 +194,7 @@ export default async function CardSlipPage({ searchParams }: { searchParams: Pro
                   <Input name="merchant" defaultValue={read?.merchant ?? ""} />
                 </Field>
               </div>
-              {read?.amount !== undefined && read.amount !== remaining && !read.cancel && <p className="text-xs text-warn-ink">読み取った金額 ({yen(read.amount)}) が請求の残り ({yen(remaining)}) と違います。一部だけカードでお支払いの場合はそのままで構いません。</p>}
+              {read?.amount !== undefined && read.amount !== remaining && !read.cancel && <p className="text-xs text-warn-ink">読み取った金額 ({yen(read.amount)}) が{inv ? "請求の残り" : "受注の金額 (撮影済みの控えを除く)"} ({yen(remaining)}) と違います。一部だけカードでお支払いの場合はそのままで構いません。</p>}
               {read?.date && read.date !== today && <p className="text-xs text-ink-3">控えの日付: {fmtDate(read.date)}</p>}
               <label className="flex items-start gap-2 text-sm">
                 <input type="checkbox" name="cancel" defaultChecked={read?.cancel === true} className="mt-0.5 h-4 w-4" />
@@ -145,7 +205,7 @@ export default async function CardSlipPage({ searchParams }: { searchParams: Pro
                 <span>控えと見比べて確かめました</span>
               </label>
               <div className="flex flex-wrap justify-end gap-2">
-                <Button type="submit">入金として記録する</Button>
+                <Button type="submit">{inv ? "入金として記録する" : "控えを保存する (請求書の発行のときに記録)"}</Button>
               </div>
             </form>
           </div>

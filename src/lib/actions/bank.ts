@@ -28,7 +28,7 @@ import {
   type BankLine,
   type ManualCategory,
 } from "@/lib/bank/lines";
-import { lineCandidates, matchContext, type BankActionKind } from "@/lib/bank/match";
+import { BULK_MAX, bulkCandidates, lineCandidates, matchContext, type BankActionKind } from "@/lib/bank/match";
 import { applyBankAction, undoBankMatch, type BankActionInput } from "@/lib/bank/apply";
 import { fail, numField, requireActionUser, safeReturn, str, withMsg } from "./guards";
 
@@ -321,6 +321,52 @@ export async function recordBankMatch(formData: FormData) {
     const r = applyBankAction(db, user.id, lineId, input, today);
     if (r.error) fail(back, r.error);
     msg = `照合しました: ${r.summary}`;
+  });
+  revalidate();
+  redirect(withMsg(back, msg));
+}
+
+/**
+ * 候補どおりにまとめて照合する (入金の照合・出金の照合の画面の「まとめて照合」)。印を付けた行の「行 ID:候補の key」を受け取り、
+ * 記録の前の状態で bulkCandidates を計算し直して、同じ候補のままの行だけを順に照合する。どれか 1 つでも記録できなければ何も記録しない
+ */
+export async function recordBankBulk(formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), `${BASE}?tab=in`);
+  guard(user, back);
+  const picks = formData
+    .getAll("pick")
+    .map(String)
+    .map((v) => {
+      const i = v.indexOf("|");
+      return i > 0 ? { line: v.slice(0, i), cand: v.slice(i + 1) } : undefined;
+    })
+    .filter((x): x is { line: string; cand: string } => Boolean(x));
+  if (!picks.length) fail(back, "照合する明細に印を付けてください。");
+  if (picks.length > BULK_MAX) fail(back, `一度にまとめて照合できるのは ${BULK_MAX} 行までです。`);
+  const today = toDateKey(new Date());
+  let msg = "";
+  await mutate((db) => {
+    const ids = new Set(picks.map((p) => p.line));
+    const lines = bankLines(db.settings).filter((l) => ids.has(l.id));
+    // 画面と同じ範囲 (同じ月・同じ向きの照合していない行。すべての口座) で計算する (ほかの行と同じ記録を使う候補は、画面と同じくまとめて照合しない)
+    const months = new Set(lines.map((l) => l.date.slice(0, 7)));
+    const dirs = new Set(lines.map((l) => l.dir));
+    const all = bankLines(db.settings).filter((l) => !l.match && dirs.has(l.dir) && months.has(l.date.slice(0, 7)));
+    const ok = new Map(bulkCandidates(matchContext(db), all, today).map((b) => [b.line.id, b.cand]));
+    const plan = picks.map((p) => {
+      const c = ok.get(p.line);
+      if (!c || c.key !== p.cand) fail(back, "候補の内容が変わった明細があります (ほかの画面で記録した可能性があります)。画面を開き直してください。何も記録していません。");
+      return { lineId: p.line, c };
+    });
+    let total = 0;
+    for (const { lineId, c } of plan) {
+      const r = applyBankAction(db, user.id, lineId, { action: c.action, allocs: c.allocs, rest: c.rest, paymentIds: c.paymentIds, links: c.links, purchaseIds: c.purchaseIds, method: c.method, batchId: c.batchId, recurringKey: c.recurringKey, expenseIds: c.expenseIds, category: c.category, note: "まとめて照合 (候補どおり)" }, today);
+      if (r.error) fail(back, `${r.line?.date ?? ""} ${c.title}: ${r.error} (何も記録していません)`);
+      total += r.line?.amount ?? 0;
+    }
+    addAudit(db, { userId: user.id, action: "update", entity: "accounting", entityId: "bank_bulk", entityLabel: "銀行の明細のまとめての照合", summary: `候補どおりにまとめて照合 (${plan.length} 行 · ${yen(total)})`, storeId: "hq" });
+    msg = `${plan.length} 行 (${yen(total)}) を候補どおりに照合しました。`;
   });
   revalidate();
   redirect(withMsg(back, msg));

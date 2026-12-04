@@ -2,7 +2,7 @@ import Link from "@/components/ui/Link";
 import { canManageCashless } from "@/lib/auth/permissions";
 import { addCashlessPayout, cancelCashlessPayout, deleteCashlessPayout } from "@/lib/actions/cashless";
 import { payoutLines, payoutSettled } from "@/lib/cashless/match";
-import { cashlessPayouts, cashlessTxns, feeRateOf, PROVIDER_LABEL } from "@/lib/cashless/model";
+import { cashlessPayouts, cashlessTxns, feeRateOf, feeTaxOf, PROVIDER_LABEL } from "@/lib/cashless/model";
 import { customerName, userName } from "@/lib/db/queries";
 import { settlementsOf } from "@/lib/settlements";
 import { fmtDate, toDateKey, yen } from "@/lib/format";
@@ -124,6 +124,7 @@ export function PayoutsTab({ db, user, sp, set, base, hq, inScope }: CashlessCtx
                 deposit={sel.deposit}
                 statementGross={sel.gross}
                 rate={feeRateOf(set, sel.provider)}
+                tax={feeTaxOf(set, sel.provider)}
                 returnTo={here(sel.id)}
                 rows={lines.map((l) => ({
                   txnId: l.txn.id,
