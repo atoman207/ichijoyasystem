@@ -245,7 +245,13 @@ export interface EvidenceQuery {
   includeDeleted?: boolean;
 }
 
-const fold = (s: string | undefined) => (s ?? "").normalize("NFKC").toLowerCase().replace(/\s+/g, "");
+/** 比べるための文字 (全角・半角・ひらがな / カタカナ・大文字 / 小文字・空白の違いをそろえる) */
+const fold = (s: string | undefined) =>
+  (s ?? "")
+    .normalize("NFKC")
+    .replace(/[\u3041-\u3096]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0x60))
+    .toLowerCase()
+    .replace(/\s+/g, "");
 
 /**
  * 探す (取引の年月日・金額の範囲・取引先。電子帳簿保存法の検索の 3 つ + 種類・言葉)。

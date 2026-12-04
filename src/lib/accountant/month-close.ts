@@ -1,5 +1,5 @@
 import type { Database, StoreId, User } from "@/lib/db/types";
-import { canAccessStore, canViewPurchase } from "@/lib/auth/permissions";
+import { canAccessStore, canManageCompanyCard, canViewPurchase } from "@/lib/auth/permissions";
 import { arMonthly } from "@/lib/ar-monthly";
 import { awaitsCompletion, batchTerms, closingDateFor, invoiceOrderIds, isRecognizedSale } from "@/lib/billing";
 import { sendIndex } from "@/lib/invoice-send";
@@ -12,6 +12,7 @@ import { arrivalRows } from "@/lib/payables/arrival";
 import { recurringRows } from "@/lib/payables/recurring";
 import { salesSummary } from "@/lib/sales-summary";
 import { payDateOf } from "@/lib/suppliers";
+import { cardLines } from "@/lib/company-card/card";
 
 /**
  * 月末の確認 (経理の第 1 段階 2026-12-03)
@@ -125,5 +126,10 @@ export function monthClose(db: Database, user: User, month: string, today: strin
   const ap = apMonthly(db, month, { scope: "payable", storeId, canView: (p) => canViewPurchase(user, p) });
   push({ id: "ap_check", group: "payable", label: "買掛一覧の月末残と未払いの一覧の一致", count: ap.check.diff === 0 ? 0 : 1, amount: ap.check.closing, detail: ap.check.diff === 0 ? `一致 (${yen(ap.check.closing)})` : `差 ${yen(ap.check.diff)}`, href: `/payables?tab=ap&month=${month}${q}` });
   push({ id: "ap_unset", group: "payable", label: "支払方法が未設定の仕入先 (未払いの請求書あり)", count: ap.unset, detail: ap.unset ? "仕入先の「いつもの支払方法」を設定してください (買掛一覧の総合振込の分に入りません)" : "ありません", href: "/finance?tab=ap&method=unset" });
+  // 会社のカードの利用明細 (取り込んだ月までの振り分け待ち。店舗が決まる前の行なので、全店舗を見るときだけ)
+  if (!storeId && canManageCompanyCard(user)) {
+    const openCard = cardLines(db).filter((l) => l.status === "open" && l.date <= to);
+    push({ id: "card_open", group: "payable", label: "会社のカードの利用明細の振り分け待ち", count: openCard.length, amount: openCard.reduce((a, l) => a + l.amount, 0), detail: openCard.length ? "店舗・勘定科目を選んで経費として登録するか、対象外にしてください" : "ありません (利用明細を取り込んだ分)", href: "/expenses/card", items: openCard.map((l) => ({ label: `${l.date.slice(5).replace("-", "/")} ${l.merchant} ${yen(l.amount)}`, href: `/expenses/card?month=${l.date.slice(0, 7)}` })) });
+  }
   return out;
 }

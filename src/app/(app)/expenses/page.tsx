@@ -1,7 +1,7 @@
 import Link from "@/components/ui/Link";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canSeeAllStores, scopeByStore, canViewExpense } from "@/lib/auth/permissions";
+import { canManageCompanyCard, canSeeAllStores, scopeByStore, canViewExpense } from "@/lib/auth/permissions";
 import { userName } from "@/lib/db/queries";
 import { fmtDate, toDateKey, yen } from "@/lib/format";
 import { EXPENSE_METHOD_LABEL, EXPENSE_STATUS } from "@/lib/constants";
@@ -35,7 +35,7 @@ export default async function ExpensesPage({ searchParams }: { searchParams: Pro
   return (
     <div>
       <Flash msg={sp.msg} err={sp.err} />
-      <PageHeader title="経費精算" actions={<><LinkButton href="/cashbook" variant="ghost">現金出納帳</LinkButton><LinkButton href="/capture?kind=receipt" variant="secondary">レシートを撮影・取込</LinkButton><LinkButton href="/expenses/new">+ 経費を登録</LinkButton></>} />
+      <PageHeader title="経費精算" actions={<><LinkButton href="/cashbook" variant="ghost">現金出納帳</LinkButton>{canManageCompanyCard(user) && <LinkButton href="/expenses/card" variant="ghost">会社のカードの利用明細</LinkButton>}<LinkButton href="/capture?kind=receipt" variant="secondary">レシートを撮影・取込</LinkButton><LinkButton href="/expenses/new">+ 経費を登録</LinkButton></>} />
       <div className="mb-6 grid grid-cols-2 gap-3 @3xl:grid-cols-4">
         <Stat label="今月の経費 (申請済)" value={yen(thisMonth.reduce((a, e) => a + e.amount, 0))} sub={`${thisMonth.length} 件`} />
         <Stat label="承認待ち" value={`${scoped.filter((e) => e.status === "pending_approval").length} 件`} sub={yen(scoped.filter((e) => e.status === "pending_approval").reduce((a, e) => a + e.amount, 0))} href={`${base}?status=pending_approval`} />
