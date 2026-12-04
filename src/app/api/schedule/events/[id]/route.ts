@@ -33,7 +33,8 @@ import { WORK_ROLES, WORK_ROLE_LABEL, workStaffOf } from "@/lib/work-staff";
 import { postingEntryOf } from "@/lib/posting-entry";
 import type { QuickWork } from "@/components/schedule/quick-types";
 import { ATTACHMENT_ACCEPT, canAddToParent, canViewAttachment, resolveParent, toView } from "@/lib/attachments";
-import { canConfirmSales, canIssueReceipt, canOutputDocument, canVoidReceipt } from "@/lib/auth/permissions";
+import { canConfirmSales, canIssueReceipt, canOutputDocument, canRecordCardSlip, canVoidReceipt } from "@/lib/auth/permissions";
+import { caseCashlessIndex, plannedMethod } from "@/lib/cashless/match";
 import { invoiceAccessInfo, orderAccessInfo, quoteAccessInfo } from "@/lib/case-access";
 import { addresseeLooksPartial, partLabel, receiptChecks, receiptDraft, receiptHeading, receiptWanted } from "@/lib/receipts";
 import { outputsOf } from "@/lib/doc-outputs";
@@ -378,6 +379,11 @@ function quickWork(db: Database, user: User, e: ScheduleEvent): QuickWork | unde
     const prefer = [...e.assigneeIds].sort((a, b) => Number(b === user.id) - Number(a === user.id));
     const posting = postingEntryOf(db, user, o, { date: e.date, preferIds: prefer });
     if (posting) out.posting = posting;
+    // カード・PayPay の決済の確認 (経理の第 2 段階。決済会社の明細・お知らせで確かめた入金か) と、カードの加盟店控えの撮影
+    const cl = caseCashlessIndex(db)(o.id);
+    const inv = liveInvoicesOfOrder(db.invoices, o)[0];
+    const slip = inv && inv.status !== "void" && inv.total > inv.paidAmount && canRecordCardSlip(user, inv.storeId) && (cl || plannedMethod(db, o, "card") === "same") ? inv.id : undefined;
+    if (cl || slip) out.cashless = { ...(cl ? { state: cl.state, label: cl.label, detail: cl.detail } : {}), ...(slip ? { slipInvoiceId: slip } : {}) };
   }
   return out;
 }
