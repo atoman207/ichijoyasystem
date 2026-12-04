@@ -5,7 +5,7 @@ import type { StoreId } from "@/lib/db/types";
 import type { CaseOption } from "@/lib/case-choice";
 import { CATEGORY_LABEL, CHANNEL_LABEL } from "@/lib/constants";
 import { MEDIA, MEDIA_KEYS } from "@/lib/media";
-import { checkCustomerDuplicates } from "@/lib/actions/customers";
+import { checkInquiryCustomerCandidates } from "@/lib/actions/customers";
 import { loadCustomerCases } from "@/lib/actions/inquiries";
 import { AutoStoreSelect } from "@/components/features/AutoStoreSelect";
 import { DuplicateWatcher } from "@/components/features/DuplicateWatcher";
@@ -202,7 +202,7 @@ export function InquiryForm({
           </Select>
         </Field>
       </div>
-      {!customer && <DuplicateWatcher check={checkCustomerDuplicates} requireConfirm fields={{ name: "contactName", phone: "contactPhone", address: "address" }} hint="既存の顧客の場合は、上の「既存顧客を選択」で選ぶと履歴がつながります。新しいお客様は、登録と同時に顧客としても登録します" />}
+      {!customer && <DuplicateWatcher check={checkInquiryCustomerCandidates} requireConfirm fields={{ name: "contactName", phone: "contactPhone", address: "address" }} hint="既存の顧客の場合は、上の「既存顧客を選択」で選ぶと履歴がつながります。新しいお客様は、登録と同時に顧客としても登録します" />}
       <Field label="問い合わせ内容 (要約)" required>
         <Input name="summary" required placeholder="例: 和室6畳の畳表替え、概算希望" />
       </Field>

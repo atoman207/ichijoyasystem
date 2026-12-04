@@ -1,6 +1,6 @@
-import type { Customer, Database, Inquiry, MapDocument } from "@/lib/db/types";
+import type { Customer, Database, Inquiry, MapDocument, Order, Quote } from "@/lib/db/types";
 import { isPlaceText } from "./address";
-import { mapIndex, placeOfCustomer, placeOfInquiry, placeOfOrder, placeOfQuote, type MapIndex } from "./resolve";
+import { mapIndex, placeOfCustomer, placeOfInquiry, placeOfOrder, placeOfQuote, type MapIndex, type ResolvedPlace } from "./resolve";
 
 /**
  * 一覧の「住宅地図あり」の印 (お客様のご要望 2026-11-29: 問い合わせ一覧・顧客一覧でゼンリン住宅地図が登録されているかを一目で)
@@ -11,6 +11,7 @@ import { mapIndex, placeOfCustomer, placeOfInquiry, placeOfOrder, placeOfQuote, 
  *   その場所の地図がなく、お客様の住所の地図があれば customer_only (現場がお客様の住所と別の場所でも、地図があることは分かるように)
  * お客様のご連絡 2026-12-01「■1」: 以前は問い合わせで聞いた住所 (「泗水町 豊水 3474」「梶尾」= 市・番地を省いた書き方) を
  * 施工現場として探し、お客様の住所の地図があっても印を出していなかった (問い合わせの画面の地図はお客様の住所を使う)
+ * お客様のご要望 2026-12-04「■4」: 案件の一覧・受注の一覧にも、問い合わせ一覧と同じ住所と印 (`recordPlaceMark`。見積・受注の画面の地図の欄と同じ場所)
  * 画面・API・テストから使う (サーバー専用の import をしない)
  */
 
@@ -39,13 +40,35 @@ export function customerMapMark(db: Database, c: Customer, idx: MapIndex = mapIn
   return mark([...docs.values()].sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt)), "site");
 }
 
-/** 問い合わせの一覧の印 (問い合わせの画面の地図の欄と同じ場所) */
-export function inquiryMapMark(db: Database, i: Inquiry, idx: MapIndex = mapIndex(db)): MapMark | undefined {
-  const place = placeOfInquiry(db, i, idx);
+/** 場所 (問い合わせ・見積・受注の画面の地図の欄と同じ) の印。現場の地図がなく、お客様の住所の地図だけあれば customer_only */
+function placeMark(db: Database, place: ResolvedPlace, customerId: string | undefined, idx: MapIndex): MapMark | undefined {
   const site = mark(place.documents, place.sameAsCustomer ? "customer" : "site");
   if (site) return site;
   // 現場がお客様の住所と別の場所 (か番地のない地区だけ) で、その地図がない: お客様の住所の地図があれば知らせる
-  const c = i.customerId ? db.customers.find((x) => x.id === i.customerId) : undefined;
+  const c = customerId ? db.customers.find((x) => x.id === customerId) : undefined;
   if (!c || place.sameAsCustomer) return undefined;
   return mark(placeOfCustomer(db, c, idx).documents, "customer_only");
+}
+
+/** 問い合わせの一覧の印 (問い合わせの画面の地図の欄と同じ場所) */
+export function inquiryMapMark(db: Database, i: Inquiry, idx: MapIndex = mapIndex(db)): MapMark | undefined {
+  return placeMark(db, placeOfInquiry(db, i, idx), i.customerId, idx);
+}
+
+/** 一覧の 1 行の住所 (現場住所。登録がなければお客様の住所) と住宅地図の印 */
+export interface RecordPlaceMark {
+  address: string;
+  /** 現場住所がお客様の住所と別の場所 */
+  site: boolean;
+  mark?: MapMark;
+}
+
+/** 案件の一覧・受注の一覧の行 (問い合わせ・見積・受注。それぞれの画面の地図の欄と同じ場所) */
+export function recordPlaceMark(
+  db: Database,
+  rec: { kind: "inquiry"; row: Inquiry } | { kind: "quote"; row: Quote } | { kind: "order"; row: Order },
+  idx: MapIndex = mapIndex(db),
+): RecordPlaceMark {
+  const place = rec.kind === "inquiry" ? placeOfInquiry(db, rec.row, idx) : rec.kind === "quote" ? placeOfQuote(db, rec.row, idx) : placeOfOrder(db, rec.row, idx);
+  return { address: place.addressText.trim(), site: !place.sameAsCustomer && Boolean(place.addressText.trim()), mark: placeMark(db, place, rec.row.customerId, idx) };
 }

@@ -40,7 +40,23 @@ export interface CustomerBasicsResult {
 
 const contactLines = (c: Pick<Customer, "contacts">) => (c.contacts ?? []).map(contactLine);
 
-export function applyCustomerBasics(db: Database, user: User, c: Customer, input: CustomerBasicsInput, opts: { reason?: string } = {}): CustomerBasicsResult {
+export function applyCustomerBasics(
+  db: Database,
+  user: User,
+  c: Customer,
+  input: CustomerBasicsInput,
+  opts: {
+    reason?: string;
+    /** 変更履歴の「…のときに顧客情報を更新」の「…」(既定: 見積の登録) */
+    when?: string;
+    /**
+     * 住所の補完 (番地のない住所・空欄に、新しく分かった番地まで入れる。src/lib/address-refine.ts の fill)。
+     * 空の項目への追記と同じに扱い、承認・重要な情報の変更のお知らせを通さない (お客様のご要望 2026-12-04「■6」)
+     */
+    addressFill?: boolean;
+  } = {},
+): CustomerBasicsResult {
+  const filling = (field: string, before: unknown) => isFillingBlank(field, before) || (Boolean(opts.addressFill) && (field === "address" || field === "postalCode"));
   const before: Customer = { ...c, contacts: c.contacts ? [...c.contacts] : undefined };
   const next: Customer = { ...c, contacts: c.contacts ? [...c.contacts] : undefined };
   const notes: string[] = [];
@@ -75,7 +91,7 @@ export function applyCustomerBasics(db: Database, user: User, c: Customer, input
     }
   }
   // 空だった項目に入れる (追記) のは承認を通さない (updateCustomer と同じ)
-  const important = diffChanges(before, next, [...CUSTOMER_IMPORTANT_FIELDS]).filter((x) => !isFillingBlank(x.field, x.before));
+  const important = diffChanges(before, next, [...CUSTOMER_IMPORTANT_FIELDS]).filter((x) => !filling(x.field, x.before));
   let needsApproval = important.length > 0 && approvalSettings(db).customerChange && !canApplyCustomerChange(user, c.storeId);
   if (needsApproval && db.approvals.some((a) => a.type === "customer_change" && a.targetId === c.id && a.status === "pending")) {
     // 承認待ちの変更があるお客様: 重要な情報は変えない (見積の登録は止めない)
@@ -96,8 +112,8 @@ export function applyCustomerBasics(db: Database, user: User, c: Customer, input
   if (changes.length) {
     c.updatedAt = nowIso();
     const labels = changes.map((x) => fieldLabel("customer", x.field)).join("・");
-    addAudit(db, { userId: user.id, action: "update", entity: "customer", entityId: c.id, entityLabel: `${c.code} ${c.name}`, summary: `見積の登録のときに顧客情報を更新 (${labels})`, storeId: c.storeId, changes });
-    out.notice = addCustomerChangeNotice(db, user, c, noticeChanges(changes, isFillingBlank), { reason: opts.reason, now: c.updatedAt });
+    addAudit(db, { userId: user.id, action: "update", entity: "customer", entityId: c.id, entityLabel: `${c.code} ${c.name}`, summary: `${opts.when ?? "見積の登録"}のときに顧客情報を${opts.addressFill ? "補完" : "更新"} (${labels})`, storeId: c.storeId, changes });
+    out.notice = addCustomerChangeNotice(db, user, c, noticeChanges(changes, filling), { reason: opts.reason, now: c.updatedAt });
     notes.unshift(`お客様の情報 (${labels}) を更新しました。`);
   }
   if (needsApproval) {

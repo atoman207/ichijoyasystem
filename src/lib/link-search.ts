@@ -1,7 +1,6 @@
 import type { Customer, Database, Inquiry, User } from "@/lib/db/types";
 import { canEditCaseStore } from "@/lib/auth/permissions";
 import { customerPhoneDigits, customerPhoneIncludes, phoneDigits } from "@/lib/customer-contacts";
-import { normName } from "@/lib/duplicates";
 import { canLinkToCustomer, isPlaceholderCustomer } from "@/lib/customer-link";
 import { addressMatch } from "@/lib/customer-match";
 import { INQUIRY_STATUS } from "@/lib/constants";
@@ -109,17 +108,12 @@ export interface InquiryHit {
   events: number;
 }
 
-const surnameOf = (name: string) => normName(name.split(/[\s　]+/)[0] ?? "");
 
 /** 顧客の画面: このお客様にひも付けられる問い合わせ。q が空なら電話・お名前・地区が合う候補だけ */
 export function linkableInquiries(db: Pick<Database, "inquiries" | "customers" | "stores" | "quotes" | "schedule">, user: User, customer: Customer, q: string, limit = 20): InquiryHit[] {
   const term = compact(q);
   const digits = phoneDigits(q);
   const myPhones = new Set(customerPhoneDigits(customer));
-  const mySei = surnameOf(customer.name);
-  const myKana = compact(customer.kana);
-  const myAddr = compact(customer.address);
-  const myArea = compact(customer.area);
   const customers = new Map(db.customers.map((c) => [c.id, c]));
   const storeName = new Map(db.stores.map((s) => [s.id, s.shortName || s.name]));
   const eventCount = new Map<string, number>();
@@ -133,8 +127,6 @@ export function linkableInquiries(db: Pick<Database, "inquiries" | "customers" |
     if (cur && !isPlaceholderCustomer(cur)) continue;
     if (inq.quoteId && db.quotes.some((q) => q.id === inq.quoteId)) continue;
     const phones = [inq.contactPhone, inq.intake?.phone, inq.intake?.callbackPhone].map(phoneDigits).filter((d) => d.length >= 9);
-    const addr = compact(inq.intake?.address);
-    const area = compact(inq.area) || compact(cur?.area);
     let score = 0;
     let reason: string | undefined;
     if (term) {
@@ -146,10 +138,10 @@ export function linkableInquiries(db: Pick<Database, "inquiries" | "customers" |
     if (phones.some((p) => myPhones.has(p))) {
       score += 50;
       reason = "電話番号が一致";
-    } else if (mySei && (surnameOf(inq.contactName) === mySei || (myKana && compact(inq.intake?.kana).startsWith(myKana.slice(0, 3))))) {
-      const sameArea = Boolean(area && (myAddr.includes(area) || myArea === area)) || Boolean(addr && myAddr && (addr.includes(myAddr.slice(0, 8)) || myAddr.includes(addr.slice(0, 8))));
-      score += sameArea ? 40 : 20;
-      reason = sameArea ? "同じ姓・同じ地区" : "同じ姓";
+    } else if (customer.address && [inq.intake?.address, inq.siteAddress].some((a) => Boolean(a?.trim()) && addressMatch(a, customer.address) === "exact")) {
+      // 候補は電話番号か番地まで同じ住所の一致だけ (お客様のご要望 2026-12-04「■1」。名字・地区だけの一致は出さない。検索の言葉を入れたときは今までどおり)
+      score += 45;
+      reason = "住所 (番地まで) が一致";
     } else if (!term) continue;
     if (OPEN_INQ.has(inq.status)) score += 5;
     out.push({ inq, score, reason });

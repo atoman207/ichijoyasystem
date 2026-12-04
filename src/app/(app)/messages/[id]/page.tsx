@@ -4,6 +4,8 @@ import { CasePlaces } from "@/components/maps/CasePlaces";
 import { requestContext } from "@/lib/request-context";
 import { quickStaff } from "@/lib/quick-staff";
 import { RequestScheduleForm } from "@/components/schedule/RequestSchedule";
+import { NearbyDays } from "@/components/schedule/NearbyDays";
+import { CaseInquiryPhotos } from "@/components/attachments/CaseInquiryPhotos";
 import { MapPin, Navigation, Phone } from "lucide-react";
 import Link from "@/components/ui/Link";
 import { notFound, redirect } from "next/navigation";
@@ -168,6 +170,12 @@ export default async function ThreadPage({ params, searchParams }: { params: Pro
               <p className="text-xs text-ink-3">まだ予定はありません。</p>
             )}
           </div>
+          {/* 近くに予定のある日 (お客様のご要望 2026-12-04「■2」。日付を押すとその日の予定表) */}
+          {ctx.visit && (
+            <div className="mt-3">
+              <NearbyDays db={db} address={ctx.places?.sides.find((s) => s.key === "site")?.address || ctx.visit.address} storeId={ctx.schedule?.storeId ?? t.storeId} today={toDateKey(new Date())} />
+            </div>
+          )}
           {ctx.schedule && (isAssignee || isRequester || canSeeAllStores(user)) && (
             <div className="mt-4 rounded-xl border-2 border-accent/40 bg-accent-soft/20 p-3" id="schedule">
               <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -189,6 +197,8 @@ export default async function ThreadPage({ params, searchParams }: { params: Pro
           )}
         </Card>
       )}
+      {/* 問い合わせで登録した写真・資料 (お客様のご要望 2026-12-04「■3」) */}
+      {ctx && <div className="mb-4"><CaseInquiryPhotos db={db} user={user} recordId={t.relatedId} returnTo={`/messages/${t.id}`} /></div>}
       {isTask && (
         <Card className="mb-4 border-accent/30">
           <CardHeader title="業務依頼" description={`依頼 ${userName(t.createdBy)} → 依頼先 ${(t.assigneeIds ?? []).map((a) => userName(a)).join("・")}${t.dueDate ? ` · 期限 ${fmtDate(t.dueDate)}` : ""}`} />

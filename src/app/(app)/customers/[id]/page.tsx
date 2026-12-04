@@ -280,7 +280,7 @@ export default async function CustomerDetailPage({ params, searchParams }: { par
                 description="お名前・電話だけで受けた問い合わせや、予定表の取込で仮に登録した案件を、このお客様のものにします (予定・資料・やりとりの記録も移ります)。新しい問い合わせは右上の「メモを撮影して問い合わせ」で、手書きのメモを撮るだけで登録できます"
               />
               <details open={linkCandidates.length > 0}>
-                <summary className="cursor-pointer text-xs font-medium text-accent">{linkCandidates.length > 0 ? `候補 ${linkCandidates.length} 件 (電話番号・お名前・地区が合う問い合わせ)` : "問い合わせを探して紐づける"}</summary>
+                <summary className="cursor-pointer text-xs font-medium text-accent">{linkCandidates.length > 0 ? `候補 ${linkCandidates.length} 件 (電話番号・番地まで同じ住所が合う問い合わせ)` : "問い合わせを探して紐づける"}</summary>
                 <div className="mt-2">
                   <InquiryLinkSearch action={linkInquiryFromForm} customerId={c.id} returnTo={returnTo} initial={linkCandidates} />
                 </div>

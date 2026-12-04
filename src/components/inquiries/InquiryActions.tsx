@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { CalendarPlus, CalendarX2, MessageSquareText, Send } from "lucide-react";
 import type { StoreId } from "@/lib/db/types";
@@ -34,6 +34,8 @@ export interface InquiryActionsProps {
   noonPassed: boolean;
   today: string;
   schedule?: ScheduleQuickAddProps;
+  /** 「日程を登録」の下に出すもの (近くに予定のある日。お客様のご要望 2026-12-04「■2」。サーバーで作る) */
+  scheduleExtra?: ReactNode;
   hold?: { reason: string; nextContact?: string };
 }
 
@@ -61,8 +63,12 @@ export function InquiryActions(p: InquiryActionsProps) {
       </div>
       <p className="mt-1.5 mb-3 text-xs text-ink-3">{tabs.find((t) => t.id === tab)?.note}</p>
       {tab === "request" && <RequestForm {...p} />}
-      {tab === "schedule" &&
-        (p.schedule ? <ScheduleQuickAdd {...p.schedule} /> : <p className="rounded-lg bg-subtle px-3 py-2 text-xs text-ink-2">この案件の店舗の予定は登録できません (自店舗の予定を登録できます)。担当の店舗へ「担当へ依頼」で依頼してください。</p>)}
+      {tab === "schedule" && (
+        <div className="space-y-3">
+          {p.scheduleExtra}
+          {p.schedule ? <ScheduleQuickAdd {...p.schedule} /> : <p className="rounded-lg bg-subtle px-3 py-2 text-xs text-ink-2">この案件の店舗の予定は登録できません (自店舗の予定を登録できます)。担当の店舗へ「担当へ依頼」で依頼してください。</p>}
+        </div>
+      )}
       {tab === "hold" && <HoldForm {...p} />}
       {tab === "only" && <OnlyForm {...p} />}
     </div>

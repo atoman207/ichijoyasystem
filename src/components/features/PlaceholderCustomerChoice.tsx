@@ -9,7 +9,7 @@ import { SearchBox, useSearch } from "./LinkSearch";
  * 見積の作成の画面の「お客様の確認」(予定表から取り込んだ案件の仮のお客様のとき。お客様のご要望 2026-11-26
  * 「■ スプレッドシートから移行した予定の顧客・見積・受注登録」)。
  * 撮影した見積書から読み取ったお名前・ふりがな・電話・住所で、
- * - 既存のお客様に紐付ける: 候補は ① 住所の一致 → ② 電話番号の一致 → ③ お名前の一致 (src/lib/reception.ts の matchReception)。電話番号・お名前の検索でも選べる
+ * - 既存のお客様に紐付ける: 候補は ① 番地まで同じ住所 → ② 電話番号 → ③ 会社名の一致だけ (src/lib/reception.ts の matchReception。2026-12-04「■1」)。電話番号・お名前の検索でも選べる
  * - 新しいお客様として登録する: 仮のお客様を、読み取った内容 (直せる) で正式に登録する (新しい顧客は足さない)
  * どちらも今の予定表の予定に顧客・見積・受注がつながる (新しい予定は作らない)。送る値: customerId・placeholderId・placeholderAction (link / promote)・promote*
  */
@@ -19,7 +19,7 @@ export interface PlaceholderCandidate extends CustomerHit {
   reason: string;
 }
 
-const LEVEL_LABEL = { address: "住所が一致", phone: "電話番号が一致", name: "お名前が一致" } as const;
+const LEVEL_LABEL = { address: "住所が一致", phone: "電話番号が一致", name: "会社名が一致" } as const;
 
 export function PlaceholderCustomerChoice({
   placeholder,

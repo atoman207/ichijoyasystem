@@ -50,6 +50,7 @@ import { applyPersonMigrate, personMigrateCsv, type PersonMigrateSpec } from "@/
 import { applySupplierMaster, planSupplierMaster, type SupplierMasterSpec } from "@/lib/payables/supplier-master";
 import { MATERIAL_ITEMS_ID, materialItems, parseMaterialItems } from "@/lib/accountant/material-sheet";
 import { compassCheck, compassCheckSheets, normalizeCompassData } from "@/lib/compass-check";
+import { applyInquiryRehome, planInquiryRehome, type InquiryRehomeSpec } from "@/lib/inquiry-rehome";
 import { readCompassData, saveCompassData } from "@/lib/compass-store";
 import { writeXlsx } from "@/lib/xlsx-write";
 import { SUPPLIER_KIND_LABEL } from "@/lib/constants";
@@ -183,6 +184,7 @@ export async function POST(req: Request) {
   if (task === "supplier-master") return supplierMasterFix(url, req);
   if (task === "material-items") return materialItemsFix(url, req);
   if (task === "compass-check") return compassCheckFix(url, req);
+  if (task === "inquiry-rehome") return inquiryRehomeFix(url, req);
   if (task !== "quote-line-units") return NextResponse.json({ error: "unknown task" }, { status: 400 });
   const from = url.searchParams.get("from") ?? "";
   const to = url.searchParams.get("to") ?? from;
@@ -1307,4 +1309,14 @@ async function compassCheckFix(url: URL, req: Request) {
     addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "data", entityId: "compass_check", entityLabel: "コンパスとの売上の照合", summary: `コンパスの売上のデータを保存 (伝票 ${data.slips.length} 枚・月の集計 ${data.monthly.length} か月${data.source ? ` / ${data.source}` : ""})`, storeId: "hq" });
   });
   return NextResponse.json({ ok: true, applied: true, ...summary, at: now });
+}
+
+/** 誤って別のお客様に紐付けた問い合わせを正しいお客様へ移す (お客様のご連絡 2026-12-04「■7」。本文 = spec。src/lib/inquiry-rehome.ts) */
+async function inquiryRehomeFix(url: URL, req: Request) {
+  const spec = (await req.json().catch(() => null)) as InquiryRehomeSpec | null;
+  if (!spec || typeof spec !== "object" || !spec.from || !Array.isArray(spec.inquiries) || !spec.customer) return NextResponse.json({ error: "本文 (JSON) の from・inquiries・customer を送ってください" }, { status: 400 });
+  const plan = planInquiryRehome(await syncDb(), spec);
+  if (url.searchParams.get("apply") !== "1" || !plan.ok) return NextResponse.json({ ...plan, applied: false });
+  const done = await mutate((db) => applyInquiryRehome(db, spec));
+  return NextResponse.json({ ...done, applied: done.ok, at: nowIso() });
 }
