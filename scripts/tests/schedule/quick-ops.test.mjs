@@ -318,11 +318,12 @@ await store.mutate((x) => {
 });
 const fields = (o) => ({ ...RC.receptionFieldsOf({ extracted: {} }), ...o });
 let mr = RC.matchReception(db(), staffUser, fields({ customerName: "見本", address: "見本町台33", phone: "090-1111-2222" }));
-eq(mr.customers.map((c) => `${c.level}:${c.customer.id}`).filter((x) => x.includes("cm_")), ["address:cm_a", "phone:cm_e", "name:cm_b", "name:cm_d"], "① 住所 → ② 電話 → ③ 名字 (お名前のまま一致・同じ町の方が先)。町名だけ同じほかの名字のお宅は出さない");
-ok(/住所が一致・名字も一致/.test(mr.customers[0].reason) && mr.suggestion.customerId === "cm_a", `住所が一致するお客様を選んだ状態 (${mr.customers[0].reason})`);
+// お客様のご要望 2026-12-04「■1」: 候補は電話番号・住所 (番地まで) の完全一致だけ。名字・町名だけの一致 (cm_b・cm_d) は出さない
+eq(mr.customers.map((c) => `${c.level}:${c.customer.id}`).filter((x) => x.includes("cm_")), ["address:cm_a", "phone:cm_e"], "① 住所 (番地まで) → ② 電話。名字だけ・町名だけの一致のお宅は出さない");
+ok(/住所 \(番地まで\) が一致・名字も一致/.test(mr.customers[0].reason) && mr.suggestion.customerId === "cm_a", `住所が一致するお客様を選んだ状態 (${mr.customers[0].reason})`);
 ok(far.id !== staffUser.storeId, "ほかの店舗のお客様も候補に出る (顧客の一覧で見られるお客様)");
 mr = RC.matchReception(db(), staffUser, fields({ customerName: "ミホン", address: "" }));
-ok(mr.customers.some((c) => c.customer.id === "cm_a" && c.level === "name"), "かなのお名前はふりがなと比べる");
+ok(!mr.customers.some((c) => c.customer.id === "cm_a"), "お名前 (かな・ふりがな) だけの一致は候補に出さない (2026-12-04「■1」)");
 const LS = await imp("lib/link-search.ts");
 eq(LS.searchCustomers(db(), staffUser, "北区見本町台33")[0]?.id ?? LS.searchCustomers(db(), staffUser, "見本町台33")[0]?.id, "cm_a", "検索: 住所 (県・郡の書き方が違っても) でほかの店舗のお客様も探せる");
 const RAct = await imp("lib/actions/reception.ts");

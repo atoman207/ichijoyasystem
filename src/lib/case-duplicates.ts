@@ -11,7 +11,7 @@ import { buildCaseMap } from "@/lib/case-group";
  * 「既存の予定をこの内容に直す」か「別の予定として追加する」を選ばせる (サーバーでも選ぶまで登録しない)。案件は case-group.ts (ほかの案件に追加した問い合わせ・見積も同じ案件)
  */
 
-export const VISIT_GROUP: readonly ScheduleKind[] = ["survey", "site_survey", "onsite_quote", "measure", "visit"];
+export const VISIT_GROUP: readonly ScheduleKind[] = ["survey", "site_survey", "onsite_quote", "measure", "visit", "inspection"];
 const groupOf = (k: ScheduleKind) => (VISIT_GROUP.includes(k) ? "visit" : k);
 
 export interface DuplicateCandidate {

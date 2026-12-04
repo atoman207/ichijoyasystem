@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import type { ComponentType } from "react";
-import { CalendarDays, CalendarOff, ClipboardList, ClipboardPen, Hammer, Handshake, HardHat, Landmark, Megaphone, PackageOpen, PaintRoller, PartyPopper, Ruler, Search, ShoppingCart, TriangleAlert, Truck, Users } from "lucide-react";
+import { CalendarDays, CalendarOff, ClipboardCheck, ClipboardList, ClipboardPen, Hammer, Handshake, HardHat, Landmark, Megaphone, PackageOpen, PaintRoller, PartyPopper, Ruler, Search, ShoppingCart, TriangleAlert, Truck, Users } from "lucide-react";
 import type { ScheduleKind } from "@/lib/db/types";
 import { SCHEDULE_GROUP_LABEL, SCHEDULE_KIND, SCHEDULE_KINDS, type ScheduleGroup } from "@/lib/constants";
 import type { WorkToken } from "@/lib/work-summary";
@@ -35,6 +35,7 @@ export const KIND_STYLE: Record<ScheduleKind, KindStyle> = {
   reform: { icon: PaintRoller, bar: "bg-[#8b5a2b]", border: "border-l-[#8b5a2b]", soft: "bg-[#f6eee4]", ink: "text-[#6b431c]" },
   visit: { icon: Handshake, bar: "bg-[#d9602f]", border: "border-l-[#d9602f]", soft: "bg-[#fdeee6]", ink: "text-[#9a3f16]" },
   site: { icon: HardHat, bar: "bg-[#6d7f12]", border: "border-l-[#6d7f12]", soft: "bg-[#f1f5df]", ink: "text-[#4d5a0b]" },
+  inspection: { icon: ClipboardCheck, bar: "bg-[#0f766e]", border: "border-l-[#0f766e]", soft: "bg-[#e3f4f1]", ink: "text-[#0b5a53]" },
   purchase: { icon: ShoppingCart, bar: "bg-[#b4235a]", border: "border-l-[#b4235a]", soft: "bg-[#fbe9f0]", ink: "text-[#8c1a45]" },
   meeting: { icon: Users, bar: "bg-[#4f6b8a]", border: "border-l-[#4f6b8a]", soft: "bg-[#edf1f6]", ink: "text-[#36506d]" },
   gathering: { icon: Landmark, bar: "bg-[#8a6a4f]", border: "border-l-[#8a6a4f]", soft: "bg-[#f4efea]", ink: "text-[#6b4f37]" },

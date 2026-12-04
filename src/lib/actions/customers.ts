@@ -9,7 +9,7 @@ import { approverRole, canApplyCustomerChange, canDeleteCustomerDirect, canEditC
 import { customerDeleteBlocker, pendingCustomerDelete } from "@/lib/customer-delete";
 import { runCustomerDelete } from "@/lib/customer-delete-run";
 import { canLinkToCustomer } from "@/lib/customer-link";
-import { candidateLabel, findDuplicateCustomers, needsConfirmation, type DuplicateInput, type DuplicateResult } from "@/lib/duplicates";
+import { candidateLabel, findDuplicateCustomers, linkCandidates, needsConfirmation, type DuplicateInput, type DuplicateResult } from "@/lib/duplicates";
 import { userCanCreateCustomer } from "@/lib/ops-settings";
 import { CHANNEL_LABEL } from "@/lib/constants";
 import { approvalSettings, CUSTOMER_IMPORTANT_FIELDS } from "@/lib/approval-rules";
@@ -87,6 +87,18 @@ export async function checkCustomerDuplicates(input: DuplicateInput, excludeId?:
   const clean = (v: unknown) => String(v ?? "").slice(0, 200);
   const r = findDuplicateCustomers(db, { name: clean(input.name), kana: clean(input.kana), phone: clean(input.phone), email: clean(input.email), postalCode: clean(input.postalCode), address: clean(input.address), otherPhones: Array.isArray(input.otherPhones) ? input.otherPhones.slice(0, 20).map(clean) : [] }, excludeId);
   return toReport(db, user, r);
+}
+
+/**
+ * 問い合わせの登録 (手入力) のお客様の候補: 電話番号・番地まで同じ住所・会社名の一致だけ (お客様のご要望 2026-12-04「■1」。
+ * 名字・町名だけの一致は出さない。登録のときの確認 (actions/inquiries.ts の createInquiry) も同じ linkCandidates)
+ */
+export async function checkInquiryCustomerCandidates(input: DuplicateInput, excludeId?: string): Promise<DuplicateReport> {
+  const user = await requireActionUser();
+  const db = getDb();
+  const clean = (v: unknown) => String(v ?? "").slice(0, 200);
+  const r = findDuplicateCustomers(db, { name: clean(input.name), kana: clean(input.kana), phone: clean(input.phone), email: clean(input.email), postalCode: clean(input.postalCode), address: clean(input.address), otherPhones: Array.isArray(input.otherPhones) ? input.otherPhones.slice(0, 20).map(clean) : [] }, excludeId);
+  return toReport(db, user, linkCandidates(r));
 }
 
 export async function createCustomer(formData: FormData) {

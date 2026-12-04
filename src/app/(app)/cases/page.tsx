@@ -9,6 +9,9 @@ import { BILLING_LABEL, CASE_PRESETS, PAYMENT_STATE_LABEL, SCHEDULE_LABEL, SPEC_
 import { fmtDate, toDateKey, yen } from "@/lib/format";
 import { Badge, Card, CardHeader, Flash, PageHeader, Pager, Select, StoreTag, paginate } from "@/components/ui";
 import { buildCaseMap } from "@/lib/case-group";
+import { mapIndex } from "@/lib/maps/resolve";
+import { recordPlaceMark, type RecordPlaceMark } from "@/lib/maps/list-marks";
+import { MapMarkIcon } from "@/components/maps/MapMarkIcon";
 
 const KIND_LABEL = { inquiry: "問い合わせ", quote: "見積", order: "受注" } as const;
 
@@ -44,6 +47,17 @@ export default async function CasesPage({ searchParams }: { searchParams: Promis
   }
   rows.sort((a, b) => b.date.localeCompare(a.date) || b.number.localeCompare(a.number));
   const paged = paginate(rows, sp.page, 50);
+  // 住所と住宅地図の印 (お客様のご要望 2026-12-04「■4」: 問い合わせ一覧と同じ。各記録の画面の地図の欄と同じ場所 = 現場住所、なければお客様の住所)
+  const mapIdx = mapIndex(db);
+  const placeOfRow = (r: (typeof paged.items)[number]): RecordPlaceMark | undefined => {
+    if (r.kind === "inquiry") { const row = db.inquiries.find((x) => x.id === r.id); return row && recordPlaceMark(db, { kind: "inquiry", row }, mapIdx); }
+    if (r.kind === "quote") { const row = db.quotes.find((x) => x.id === r.id); return row && recordPlaceMark(db, { kind: "quote", row }, mapIdx); }
+    const row = db.orders.find((x) => x.id === r.id);
+    return row && recordPlaceMark(db, { kind: "order", row }, mapIdx);
+  };
+  const places = new Map(paged.items.map((r) => [r.key, placeOfRow(r)]));
+  const listQs = new URLSearchParams(Object.entries(sp).filter((e): e is [string, string] => Boolean(e[1]) && e[0] !== "msg" && e[0] !== "err")).toString();
+  const listHref = listQs ? `/cases?${listQs}` : "/cases";
   const open = all.filter((r) => !r.closed);
   const stageCounts = (Object.keys(STAGE_LABEL) as Stage[]).map((s) => [s, open.filter((r) => r.stage === s).length] as const).filter(([, n]) => n > 0);
   const base = (extra: Record<string, string>) => {
@@ -122,11 +136,12 @@ export default async function CasesPage({ searchParams }: { searchParams: Promis
       <Card padded={false}>
         <div className="px-5 pt-5"><CardHeader title={preset ? preset.label : "案件"} description={`${rows.length.toLocaleString("ja-JP")} 件`} /></div>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1180px] text-sm">
+          <table className="w-full min-w-[1340px] text-sm">
             <thead>
               <tr className="bg-subtle text-xs text-ink-2">
                 <th className="px-4 py-2 text-left font-medium">番号</th>
                 <th className="px-2 py-2 text-left font-medium">お客様・件名</th>
+                <th className="px-2 py-2 text-left font-medium">住所</th>
                 <th className="px-2 py-2 text-left font-medium">店舗</th>
                 <th className="px-2 py-2 text-left font-medium">案件進捗</th>
                 <th className="px-2 py-2 text-left font-medium">見積・仕様</th>
@@ -138,7 +153,7 @@ export default async function CasesPage({ searchParams }: { searchParams: Promis
               </tr>
             </thead>
             <tbody>
-              {paged.items.length === 0 && <tr><td colSpan={10} className="px-4 py-10 text-center text-ink-3">該当する案件はありません</td></tr>}
+              {paged.items.length === 0 && <tr><td colSpan={11} className="px-4 py-10 text-center text-ink-3">該当する案件はありません</td></tr>}
               {paged.items.map((r) => (
                 <tr key={r.key} className="border-t border-line align-top hover:bg-subtle/60">
                   <td className="px-4 py-2 text-xs">
@@ -150,6 +165,17 @@ export default async function CasesPage({ searchParams }: { searchParams: Promis
                   <td className="max-w-[18rem] px-2 py-2">
                     <div className="truncate font-medium text-ink">{r.customerName}{r.customerId ? "" : <span className="ml-1 text-[10px] font-normal text-warn-ink">顧客未登録</span>}</div>
                     <div className="truncate text-xs text-ink-2" title={r.title}>{r.title}{r.hasSiteInfo ? <span className="ml-1 text-[10px] text-accent" title="現場情報・引継ぎ事項あり">● 引継ぎ</span> : null}</div>
+                  </td>
+                  <td className="max-w-[14rem] px-2 py-2 text-xs text-ink-2">
+                    {(() => {
+                      const pl = places.get(r.key);
+                      return (
+                        <>
+                          {pl?.address ? <span className="line-clamp-2">{pl.site && <span className="mr-1 text-[10px] text-warn-ink">現場</span>}{pl.address}</span> : <span className="text-ink-3">-</span>}
+                          {pl?.mark && <div className="mt-0.5"><MapMarkIcon mark={pl.mark} returnTo={listHref} /></div>}
+                        </>
+                      );
+                    })()}
                   </td>
                   <td className="px-2 py-2"><StoreTag store={db.stores.find((s) => s.id === r.storeId)} short /></td>
                   <td className="px-2 py-2"><Badge tone={STAGE_TONE[r.stage]}>{STAGE_LABEL[r.stage]}</Badge><div className="mt-0.5 text-[11px] text-ink-2">{r.detail}</div></td>

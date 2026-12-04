@@ -116,28 +116,41 @@ await store.mutate((d) => {
 });
 
 /* ================================================================== */
-section("1. 照合 (placeholder-match.ts)");
+section("1. 照合 (placeholder-match.ts)。2026-12-04「■1」「■9」: 電話番号・番地まで同じ住所の一致だけ");
+await store.mutate((d) => {
+  d.customers.push({ ...base, id: "cust_ph_tel", code: "C-PHT", name: "仮野", area: "みほん台", phone: "096-777-8888", address: "", tags: [TAG] });
+  d.customers.push({ ...base, id: "cust_ph_addr", code: "C-PHA", name: "仮野", area: "みほん台", address: "テスト郡テスト町みほん台9-9", tags: [TAG] });
+});
 {
   const ms = (who) => PM.placeholderMatches(db(), who).map((m) => m.customer.id);
-  eq(ms({ name: "仮野 太郎", addresses: ["熊本県テスト郡テスト町みほん台1-2-3"] }), ["cust_ph1"], "名字と町名が一致 (ほかの町の同じ名字は出さない)");
-  eq(ms({ name: "石野", addresses: ["みほん台"], dates: [future(3)] }), ["cust_ph1"], "名字を読み違えても、町名と予定の日 (納品の日) が合えば候補");
+  eq(ms({ name: "仮野 太郎", addresses: ["熊本県テスト郡テスト町みほん台1-2-3"] }), [], "名字と町名だけの一致は候補にしない (誤った紐付けのもと)");
+  eq(ms({ name: "石野", addresses: ["みほん台"], dates: [future(3)] }), [], "町名と予定の日だけの一致も候補にしない");
   eq(ms({ name: "石野", addresses: ["みほん台"] }), [], "名字が違い、予定の日もなければ候補にしない (同じ町のほかのお宅)");
   eq(ms({ name: "仮野" }), [], "名字だけ (町名なし) は候補にしない");
-  const m = PM.placeholderMatches(db(), { name: "石野", addresses: ["みほん台"], dates: [future(3)] })[0];
-  ok(m.reason.includes("予定表から移行") && m.reason.includes("町名") && m.reason.includes("予定の日") && m.reason.includes("仮野"), `理由: ${m.reason}`);
-  eq([m.upcoming.count, m.upcoming.first], [2, future(3)], "これからの予定の件数と最初の日");
+  eq(ms({ name: "石野", phones: ["0967778888"] }), ["cust_ph_tel"], "電話番号が一致すれば候補 (お名前が違っても)");
+  eq(ms({ name: "", addresses: ["熊本県テスト郡テスト町みほん台9-9"] }), ["cust_ph_addr"], "番地まで同じ住所なら候補");
+  eq(ms({ name: "仮野", addresses: ["熊本県テスト郡テスト町みほん台9-8"] }), [], "番地の違う住所は候補にしない");
+  const m = PM.placeholderMatches(db(), { name: "石野", phones: ["096-777-8888"], dates: [future(3)] })[0];
+  ok(m.reason.includes("予定表から移行") && m.reason.includes("電話番号が一致") && m.reason.includes("仮野"), `理由: ${m.reason}`);
 }
+await store.mutate((d) => (d.customers = d.customers.filter((c) => c.id !== "cust_ph_tel" && c.id !== "cust_ph_addr")));
 
 /* ================================================================== */
 section("2. 問合せ登録の候補 (matchReception)");
 {
   const f = R.normalizeReception({ customerName: "石野", address: "みほん台", phone: "096-111-2222", summary: "2階6畳 敷き合わせ", appointments: [{ kind: "delivery", date: future(3), text: "納品時" }] });
   const m = R.matchReception(db(), koshiStaff, f);
-  const c = m.customers.find((x) => x.customer.id === "cust_ph1");
-  ok(c?.placeholder && /予定の日/.test(c.reason), "仮のお客様が候補に出る (印つき・町名と予定の日)");
-  ok(!m.customers.some((x) => x.customer.id === "cust_ph_other"), "ほかの町の仮のお客様は出さない");
-  ok(m.cases.some((k) => k.id === "inq_ph1"), "予定表の案件も案件の候補に出る");
-  ok(m.warnings.some((w) => w.includes("予定表") && w.includes("仮野")), "注意: 予定表から移行した予定のお客様がいる (新規顧客として登録しない)");
+  ok(!m.customers.some((x) => x.customer.id === "cust_ph1"), "名字・町名・予定の日だけでは、仮のお客様を候補に出さない");
+  ok(!m.cases.some((k) => k.id === "inq_ph1"), "その予定表の案件も案件の候補に出さない");
+  ok(!m.warnings.some((w) => w.includes("予定表") && w.includes("仮野")), "仮のお客様の注意も出さない");
+  await store.mutate((d) => (d.customers.find((c) => c.id === "cust_ph1").phone = "096-111-2222"));
+  const m2 = R.matchReception(db(), koshiStaff, f);
+  const c = m2.customers.find((x) => x.customer.id === "cust_ph1");
+  ok(c?.placeholder && /電話番号が一致/.test(c.reason), "電話番号が合えば仮のお客様が候補に出る (印つき)");
+  ok(!m2.customers.some((x) => x.customer.id === "cust_ph_other"), "ほかの町の仮のお客様は出さない");
+  ok(m2.cases.some((k) => k.id === "inq_ph1"), "予定表の案件も案件の候補に出る");
+  ok(m2.suggestion.customerId === "cust_ph1" || m2.warnings.some((w) => w.includes("予定表") && w.includes("仮野")), "電話番号の合う仮のお客様を登録先として提案する (か、新規顧客として登録しないよう注意する)");
+  await store.mutate((d) => (d.customers.find((c) => c.id === "cust_ph1").phone = ""));
 }
 
 /* ================================================================== */
@@ -150,10 +163,11 @@ const memo = { customerName: "石野", address: "みほん台", phone: "096-111-
 {
   const id = await newReception(koshiStaff, "石野様 みほん台 096-111-2222 2階6畳 敷き合わせ 納品時");
   ok(id, "受付を作る");
-  // 新規顧客として登録しようとすると、仮のお客様がいることを知らせる
-  let r = await act(koshiStaff, () => RA.registerReception(form({ id, quick: "new", ...memo, confirmedUncertain: "on" })));
-  ok(r.err?.includes("予定表から移行した予定のお客様") && !db().customers.some((c) => c.name === "石野"), `新規顧客の登録の前に、仮のお客様を知らせる (二重にしない) (${r.err})`);
-  // 仮のお客様に紐付ける: メモの電話番号を足して正式なお客様に (名字は読み違いなので書き換えない)
+  // 名字・町名だけの仮のお客様は、新規顧客の登録を止めない (2026-12-04「■1」。仮のお客様は検索で選ぶ)
+  const other = await newReception(koshiStaff, "石野様 みほん台 096-111-2299 6畳 表替え");
+  let r = await act(koshiStaff, () => RA.registerReception(form({ id: other, quick: "new", ...memo, phone: "096-111-2299", confirmedUncertain: "on" })));
+  ok(!r.err && db().customers.some((c) => c.name === "石野" && c.phone === "096-111-2299"), `名字・町名だけの仮のお客様では新規顧客の登録を止めない (${r.msg ?? r.err})`);
+  // 仮のお客様に (検索で選んで) 紐付ける: メモの電話番号を足して正式なお客様に (名字は読み違いなので書き換えない)
   r = await act(koshiStaff, () => RA.registerReception(form({ id, quick: "link:cust_ph1", ...memo, confirmedUncertain: "on" })));
   const ph = db().customers.find((c) => c.id === "cust_ph1");
   ok(!r.err && R.receptionMetaOf(db().documents.find((d) => d.id === id)).customerId === "cust_ph1", `仮のお客様に紐付ける (${r.msg ?? r.err})`);
@@ -179,6 +193,8 @@ await store.mutate((d) => {
 {
   const without = CC.caseOptionsForCustomer(db(), koshiStaff, "cust_real", today);
   ok(!without.open.some((c) => c.id === "inq_ph2"), "以前と同じ呼び方 (placeholders なし) では出ない");
+  ok(!CC.caseOptionsForCustomer(db(), koshiStaff, "cust_real", today, { placeholders: true }).open.some((c) => c.id === "inq_ph2"), "名字と町名だけの一致では予定表の案件を出さない (2026-12-04「■1」)");
+  await store.mutate((d) => (d.customers.find((c) => c.id === "cust_ph2").phone = "096-111-3333"));
   const opts = CC.caseOptionsForCustomer(db(), koshiStaff, "cust_real", today, { placeholders: true });
   const c = opts.open.find((x) => x.id === "inq_ph2");
   ok(c?.placeholder?.id === "cust_ph2" && c.canAdd && c.placeholder.next === future(5), "予定表の案件が「予定表から移行」の印つきで出る (次の予定の日)");

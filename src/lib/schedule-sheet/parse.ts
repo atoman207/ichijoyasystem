@@ -243,6 +243,8 @@ export function kindOf(side: SheetSide, raw: string, total: number, customerLike
   if (isSiteSurveyText(s)) return "site_survey";
   if (SURVEY_RE.test(s)) return "survey";
   if (MEASURE_RE.test(s)) return "measure";
+  // 点検 (お客様のご要望 2026-12-04「■5」。枚数のある引き取り・納品の行は除く)
+  if (customerLike && total === 0 && /点検/.test(s)) return "inspection";
   // お客様の現場の工事・取り付けの確認 (枚数のある引き取り・納品の行は除く)
   if (customerLike && total === 0 && SITE_RE.test(s)) return "site";
   if (side === "hagi" || side === "shiki") {

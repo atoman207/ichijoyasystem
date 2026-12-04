@@ -10,6 +10,9 @@ import { receiptWaitIndex } from "@/lib/receipt-wait";
 import { isActiveOrder, isUndatedOrder, orderDates } from "@/lib/order-dates";
 import { flowIndex, inquiryFlow, isUndatedState } from "@/lib/inquiry-flow";
 import { isLiveInquiry } from "@/lib/inquiry-delete";
+import { mapIndex } from "@/lib/maps/resolve";
+import { recordPlaceMark } from "@/lib/maps/list-marks";
+import { MapMarkIcon } from "@/components/maps/MapMarkIcon";
 import { Badge, Button, EmptyRow, Flash, Input, LinkTabs, PageHeader, Select, StatusBadge, StoreTag, Table, Td, Th, Tr, Pager, paginate } from "@/components/ui";
 
 const ACTIVE: OrderStatus[] = ["pending_approval", "returned", "confirmed", "scheduled", "in_progress"];
@@ -42,6 +45,11 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   );
   const paged = paginate(rows, sp.page);
   const storeMap = new Map(db.stores.map((s) => [s.id, s]));
+  // 住所と住宅地図の印 (お客様のご要望 2026-12-04「■4」: 問い合わせ一覧と同じ。受注の画面の地図の欄と同じ場所 = 施工場所、なければお客様の住所)
+  const mapIdx = mapIndex(db);
+  const places = new Map(paged.items.map((o) => [o.id, recordPlaceMark(db, { kind: "order", row: o }, mapIdx)]));
+  const listQs = new URLSearchParams(Object.entries(sp).filter((e): e is [string, string] => Boolean(e[1]) && e[0] !== "msg" && e[0] !== "err")).toString();
+  const listHref = listQs ? `/orders?${listQs}` : "/orders";
   // 入金済のうち、決済会社からの入金などがまだの受注 (お客様のご連絡 2026-12-01「■2」。src/lib/receipt-wait.ts)
   const waits = receiptWaitIndex(db);
   const count = (f: (s: OrderStatus) => boolean) => scoped.filter((o) => f(o.status)).length;
@@ -97,6 +105,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
           <tr>
             <Th>受注番号</Th>
             <Th>お客様 / 件名</Th>
+            <Th>住所</Th>
             <Th>店舗</Th>
             <Th>契約日</Th>
             <Th>施工予定</Th>
@@ -106,7 +115,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
           </tr>
         </thead>
         <tbody>
-          {rows.length === 0 && <EmptyRow colSpan={8} />}
+          {rows.length === 0 && <EmptyRow colSpan={9} />}
           {paged.items.map((o) => {
             // 日程未定の札 (進行中の受注だけ。施工完了・請求済・入金済には出さない)
             const dates = isActiveOrder(o) ? orderDates(o) : undefined;
@@ -117,6 +126,17 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
               <Td>
                 <Link href={`/orders/${o.id}`} className="font-medium text-ink hover:text-accent">{customerName(o.customerId)} 様</Link>
                 <div className="text-xs text-ink-2">{o.title} · {CATEGORY_LABEL[o.category]}</div>
+              </Td>
+              <Td className="max-w-[14rem] text-xs text-ink-2">
+                {(() => {
+                  const pl = places.get(o.id);
+                  return (
+                    <>
+                      {pl?.address ? <span className="line-clamp-2">{pl.site && <span className="mr-1 text-[10px] text-warn-ink">現場</span>}{pl.address}</span> : <span className="text-ink-3">-</span>}
+                      {pl?.mark && <div className="mt-0.5"><MapMarkIcon mark={pl.mark} returnTo={listHref} /></div>}
+                    </>
+                  );
+                })()}
               </Td>
               <Td><StoreTag store={storeMap.get(o.storeId)} short /></Td>
               <Td className="text-xs tnum">{fmtDate(o.contractDate)}</Td>

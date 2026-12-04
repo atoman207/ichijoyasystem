@@ -11,7 +11,7 @@ import { CATEGORY_LABEL, CHANNEL_LABEL, INQUIRY_STATUS } from "@/lib/constants";
 import { approverRole, canAccessStore, canDeleteInquiryDirect, canEditCaseStore, canRequestInquiryDelete, canRestoreInquiry, canSeeAllStores } from "@/lib/auth/permissions";
 import { applyInquiryDelete, inquiryDeleteBlocker, pendingInquiryDelete, restoreInquiry } from "@/lib/inquiry-delete";
 import { notifyNewApprovals } from "@/lib/notify/approvals";
-import { candidateLabel, findDuplicateCustomers, needsConfirmation } from "@/lib/duplicates";
+import { candidateLabel, findDuplicateCustomers, linkCandidates, needsConfirmation } from "@/lib/duplicates";
 import { linkInquiryLogs } from "@/lib/ai-intake";
 import { DUE_CHOICES, REQUEST_PURPOSE, canMarkHandled, dueAtFrom, dueLabel, flowIndex, inquiryFlow, isInquiryHandled, isInquiryOnly, type DueChoice } from "@/lib/inquiry-flow";
 import { closeScheduleRequests, createInquiryRequest } from "@/lib/inquiry-requests";
@@ -19,7 +19,9 @@ import { addInquiryPhone, canLinkToCustomer, detachFromOtherCustomerCase, isPlac
 import { adoptPlaceholderCase } from "@/lib/placeholder-customer";
 import { addChangeNotice, caseTarget, noticeLines } from "@/lib/change-notices";
 import { completedCaseLock, completedLockMessage } from "@/lib/case-access";
-import { taskNotices } from "@/lib/notify/events";
+import { mentionNotices, taskNotices } from "@/lib/notify/events";
+import { addressRefine } from "@/lib/address-refine";
+import { applyCustomerBasics } from "@/lib/customer-basics-update";
 import { sendAndRecord } from "@/lib/notify/send";
 import { storeInquiryNotices, storeRequestNotices } from "@/lib/notify/store-line";
 import { assertCaseStore, choice, fail, isKeyOf, requireActionUser, safeReturn, str, withMsg } from "./guards";
@@ -129,7 +131,8 @@ export async function createInquiry(formData: FormData) {
       const missing = basicsMissingError({ name: typed, phone, address: addr });
       if (missing) fail(back, `${missing} 既存のお客様なら「既存顧客を選択」で選んでください。`);
       const name = nameOrUnknown(typed);
-      const dup = findDuplicateCustomers(db, { name: typed, phone, address: addr });
+      // 確認が要るのは画面の候補と同じ (電話番号・番地まで同じ住所・会社名。お客様のご要望 2026-12-04「■1」)
+      const dup = linkCandidates(findDuplicateCustomers(db, { name: typed, phone, address: addr }));
       if (needsConfirmation(dup) && str(formData, "confirmDuplicate") !== "1") fail(back, `同じお客様の可能性がある顧客があります (${candidateLabel(dup)})。同じお客様なら「既存顧客を選択」で選び、別のお客様なら「確認したうえで新規に登録する」にチェックして登録してください。`);
       const now0 = nowIso();
       const cStore = newCaseStore(db, user, { requested: str(formData, "storeId"), auto: str(formData, "storeAuto") === "1", address: addr, customer: undefined }).storeId;
@@ -328,7 +331,7 @@ export async function registerCustomerFromInquiry(id: string, formData?: FormDat
     // 既存顧客との重複確認 (同じお客様なら「この顧客に紐づける」を使う)
     // AI 受付で受け取った項目 (ふりがな・メール・住所) も登録と重複の確認に使う
     const ik = inq.intake;
-    const dup = findDuplicateCustomers(db, { name: inq.contactName, phone: inq.contactPhone, otherPhones: [ik?.phone, ik?.callbackPhone].filter((x): x is string => Boolean(x)), email: ik?.email, postalCode: ik?.postalCode, address: ik?.address });
+    const dup = linkCandidates(findDuplicateCustomers(db, { name: inq.contactName, phone: inq.contactPhone, otherPhones: [ik?.phone, ik?.callbackPhone].filter((x): x is string => Boolean(x)), email: ik?.email, postalCode: ik?.postalCode, address: ik?.address }));
     if (needsConfirmation(dup) && !confirmed) fail(back, `既存の顧客と重複している可能性があります (${candidateLabel(dup)})。同じお客様なら「この顧客に紐づける」を、別のお客様なら確認のチェックを入れて登録してください。`);
     const now = nowIso();
     customerId = newId("cust");
@@ -446,13 +449,59 @@ export async function linkInquiryToCustomer(id: string, customerId: string, retu
     });
     // 問い合わせで聞いた電話番号が登録にないなら「ほかの電話番号」に足す (次からその番号でも照合できる。お客様のご要望 2026-11-24「②」)
     const added = [inq.contactPhone, inq.intake?.phone, inq.intake?.callbackPhone].map((p) => addInquiryPhone(db, user, c, p, `問い合わせ ${inq.number} で聞いた番号`)).filter(Boolean);
-    message = `問い合わせ ${inq.number} を ${c.name} 様に紐づけました。${added.length ? `電話番号 ${added.join("・")} をお客様の「ほかの電話番号」に追加しました。` : ""}${r.events ? `予定 ${r.events} 件もこのお客様の予定にしました。` : ""}${r.removed ? `予定表の取込で仮に作った顧客 (${r.removed.code}) は記録がなくなったため削除しました。` : ""}これまでの履歴とあわせて表示されます。${detachNote}`;
+    // 住所の補完 (お客様のご要望 2026-12-04「■6」): 登録の住所が空欄・番地なしで、問い合わせで聞いた住所が詳しいときはその場で補う。
+    // 違う住所は変えない (問い合わせの画面の「登録の住所を更新する」で確かめてから)
+    let addrNote = "";
+    const heard = inq.intake?.address;
+    if (!isPlaceholderCustomer(c) && addressRefine(c.address, heard) === "fill") {
+      const addrBefore = c.address;
+      const b = applyCustomerBasics(db, user, c, { address: heard }, { when: `問い合わせ ${inq.number} を紐付けた`, reason: `問い合わせで聞いた住所 (${heard}) で補完`, addressFill: true });
+      if (!b.error && c.address !== addrBefore) addrNote = `お客様の住所を「${c.address}」に補いました (前: ${addrBefore || "空欄"})。`;
+      if (b.approvalId) approvalId = b.approvalId;
+    } else if (!isPlaceholderCustomer(c) && addressRefine(c.address, heard) === "differs") addrNote = `問い合わせで聞いた住所 (${heard}) が登録の住所と違います (問い合わせの画面で確かめてください)。`;
+    message = `問い合わせ ${inq.number} を ${c.name} 様に紐づけました。${addrNote}${added.length ? `電話番号 ${added.join("・")} をお客様の「ほかの電話番号」に追加しました。` : ""}${r.events ? `予定 ${r.events} 件もこのお客様の予定にしました。` : ""}${r.removed ? `予定表の取込で仮に作った顧客 (${r.removed.code}) は記録がなくなったため削除しました。` : ""}これまでの履歴とあわせて表示されます。${detachNote}`;
   });
   if (approvalId) await notifyNewApprovals([approvalId], user.id);
   revalidatePath(`/inquiries/${id}`);
   revalidatePath(`/customers/${customerId}`);
   revalidatePath("/schedule");
   revalidatePath("/inquiries");
+  redirect(withMsg(back, message));
+}
+
+/**
+ * 紐付けたお客様の登録の住所を、問い合わせで聞いた住所に更新する (お客様のご要望 2026-12-04「■6」: 登録と違う住所は確認のうえ更新)。
+ * 番地のない登録の住所への補完は承認・お知らせなし、違う住所への変更は顧客の変更と同じ決まり (変更履歴・お知らせ・承認ルール)
+ */
+export async function updateCustomerAddressFromInquiry(formData: FormData) {
+  const user = await requireActionUser();
+  const id = str(formData, "inquiryId");
+  const back = `/inquiries/${id}`;
+  let message = "";
+  let basics: ReturnType<typeof applyCustomerBasics> | undefined;
+  await mutate((db) => {
+    const inq = db.inquiries.find((x) => x.id === id);
+    if (!inq) fail(back, "問い合わせが見つかりません。");
+    const c = inq.customerId ? db.customers.find((x) => x.id === inq.customerId) : undefined;
+    if (!c) fail(back, "お客様が紐付いていません。");
+    if (!canEditCaseStore(user, c.storeId)) fail(back, "このお客様の情報を変更する権限がありません。");
+    const heard = inq.intake?.address;
+    const refine = addressRefine(c.address, heard);
+    if (!refine || !heard) fail(back, "登録の住所と問い合わせで聞いた住所は同じです (更新することはありません)。");
+    const before = c.address;
+    basics = applyCustomerBasics(db, user, c, { address: heard }, { when: `問い合わせ ${inq.number}`, reason: `問い合わせで聞いた住所 (${heard}) に更新`, addressFill: refine === "fill" });
+    if (basics.error) fail(back, basics.error);
+    message = c.address !== before ? `${c.name} 様の登録の住所を「${c.address}」に更新しました (前: ${before || "空欄"})。` : basics.note || "住所は変わっていません。";
+  });
+  const sent = basics?.notice;
+  if (sent) {
+    const db = getDb();
+    const t = db.threads.find((x) => x.id === sent.thread.id);
+    if (t) await sendAndRecord(mentionNotices(db, t, sent.message, `${user.name} さんが顧客情報を変更しました (お知らせ)。`), user.id);
+  }
+  if (basics?.approvalId) await notifyNewApprovals([basics.approvalId], user.id);
+  revalidatePath(back);
+  revalidatePath("/customers");
   redirect(withMsg(back, message));
 }
 

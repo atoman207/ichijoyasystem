@@ -1,6 +1,7 @@
 import type { Customer, Database, StoreId } from "@/lib/db/types";
 import { notesPhones } from "@/lib/customer-contacts";
 import { companyInAddress, companyMatcher } from "@/lib/company-name";
+import { addressMatch } from "@/lib/customer-match";
 
 /**
  * 既存顧客との重複確認
@@ -34,6 +35,11 @@ export interface DuplicateMatch {
   area?: string;
   address?: string;
   reasons: string[];
+  /**
+   * 紐付けの候補に出す一致 (お客様のご要望 2026-12-04「■1」): 電話番号・メールアドレスの一致 / 番地まで同じ住所 / 会社名 (法人) の一致。
+   * 名字・氏名・町名・地区だけの一致は false (候補に出さない = linkCandidates)
+   */
+  exact?: boolean;
 }
 
 export interface DuplicateResult {
@@ -131,7 +137,10 @@ export function findDuplicateCustomers(db: Pick<Database, "customers">, input: D
         }
       }
     }
-    if (email && email.includes("@") && normText(c.email) === email) reasons.push("メールアドレスが一致");
+    const emailHit = Boolean(email && email.includes("@") && normText(c.email) === email);
+    if (emailHit) reasons.push("メールアドレスが一致");
+    // 番地まで同じ住所 (町名・地区だけの一致は含めない)
+    const addrExact = Boolean(input.address?.trim()) && addressMatch(input.address, c.address) === "exact";
     if (sameFullName && addrHit) reasons.push("氏名と住所が一致");
     else if (addrHit && sei && (cName === sei || sameFullName)) reasons.push(`同じ姓と住所が一致`);
     else if (addrHit && address.length >= 6 && (cAddr.length >= 6 || (c.area && normText(c.area).length >= 2))) {
@@ -143,27 +152,27 @@ export function findDuplicateCustomers(db: Pick<Database, "customers">, input: D
     // 電話: 住所が同じ／未入力なら high。住所が明らかに違うなら check (別住所の同じ番号の可能性)
     if (phoneHit) {
       if (address.length >= 4 && cAddr.length >= 4 && !addressesRelated(address, c.address)) {
-        check.push(view(c, [`${phoneReason} (住所は異なる — 別の住所の可能性。住所で確かめてください)`]));
+        check.push(view(c, [`${phoneReason} (住所は異なる — 別の住所の可能性。住所で確かめてください)`], true));
         continue;
       }
       reasons.push(addrHit ? "電話番号と住所が一致" : phoneReason);
     }
 
     if (reasons.length) {
-      high.push(view(c, reasons));
+      high.push(view(c, reasons, phoneHit || emailHit || addrExact));
       continue;
     }
 
     // 会社 (法人): 同じ会社名・登録済みの会社の名前や事業名を含むお名前・住所の欄に書かれた会社名
     const company = companyByName(c) ?? companyByAddress(c);
     if (company) {
-      check.unshift(view(c, [company.reason]));
+      check.unshift(view(c, [company.reason], true));
       continue;
     }
 
     // 住所のみ (氏名・電話では結びつかない)
     if (addrHit && address.length >= 6) {
-      check.push(view(c, ["住所が一致 (お名前・電話も確かめてください)"]));
+      check.push(view(c, ["住所が一致 (お名前・電話も確かめてください)"], addrExact));
       continue;
     }
 
@@ -181,8 +190,17 @@ export function findDuplicateCustomers(db: Pick<Database, "customers">, input: D
   return { high: high.slice(0, LIMIT), check: check.slice(0, LIMIT), sameName, sameNameTotal };
 }
 
-function view(c: Customer, reasons: string[]): DuplicateMatch {
-  return { id: c.id, code: c.code, name: c.name, storeId: c.storeId, area: c.area, address: c.address, reasons };
+function view(c: Customer, reasons: string[], exact = false): DuplicateMatch {
+  return { id: c.id, code: c.code, name: c.name, storeId: c.storeId, area: c.area, address: c.address, reasons, exact };
+}
+
+/**
+ * 既存のお客様への紐付けの候補だけ (お客様のご要望 2026-12-04「■1」: 名字や町名だけの一致で別のお客様に紐付けてしまうため、
+ * 候補は電話番号か番地まで同じ住所の一致だけ。メールアドレスと会社名 (法人。2026-12-03「■1」同じ会社を重複して登録しない) の一致も残す)。
+ * 問い合わせ・問合せ登録の候補の表示と、新規顧客として登録するときの確認 (needsConfirmation) は、どちらもこの結果を使う (画面とサーバーをそろえる)
+ */
+export function linkCandidates(r: DuplicateResult): DuplicateResult {
+  return { high: r.high.filter((m) => m.exact), check: r.check.filter((m) => m.exact), sameName: [], sameNameTotal: 0 };
 }
 
 /** 確認が必要な重複候補があるか (high または check) */

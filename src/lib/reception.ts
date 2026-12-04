@@ -3,7 +3,7 @@ import { CATEGORY_LABEL, INQUIRY_STATUS, ORDER_STATUS, QUOTE_STATUS } from "@/li
 import { customerHasPhone, phoneDigits } from "@/lib/customer-contacts";
 import { canAccessStore, canEditCaseStore, canReadStoreRecords } from "@/lib/auth/permissions";
 import { policyReader } from "@/lib/access-policy";
-import { addressMatch, areaInAddress, nameMatch } from "@/lib/customer-match";
+import { addressMatch, nameMatch } from "@/lib/customer-match";
 import { isPlaceholderCustomer, placeholderMatches } from "@/lib/placeholder-match";
 import { isMediaKey } from "@/lib/media";
 import { kanaForSave } from "@/lib/kana";
@@ -435,8 +435,9 @@ export function matchReception(db: MatchDb, user: User, f: ReceptionFields, toda
   const byPhone = phones.length ? db.customers.filter((c) => phones.some((d) => customerHasPhone(c, d))) : [];
   const otherStores = [...byPhone.filter((c) => !visible(c)).reduce((m, c) => m.set(c.storeId, (m.get(c.storeId) ?? 0) + 1), new Map<StoreId, number>())].map(([storeId, count]) => ({ storeId, count }));
 
-  // 既存のお客様の候補 (お客様のご要望 2026-11-24「紐付け候補の優先順位」): ① 住所の一致 → ② 電話番号の一致 → ③ 名字の一致。
-  // 町名だけの一致 (移行した顧客の地区「○○」など) は住所の一致に数えない (同じ町のほかのお宅)。名字の候補の並びの手がかりにだけ使う
+  // 既存のお客様の候補 (お客様のご要望 2026-12-04「■1」: 名字や町名だけの一致で別のお客様に紐付けてしまうことがあったため、
+  // 候補は ① 番地まで同じ住所 → ② 電話番号 の一致だけ。部屋番号の違う同じ建物・番地の一部 (号の省略)・町名・名字だけの一致は出さない。
+  // 会社 (法人) の会社名・事業名の一致は残す (2026-12-03「■1」同じ会社を重複して登録しない)。ほかのお客様は「既存のお客様を検索」で探す)
   const scored: (CustomerCandidate & { score: number; phoneOtherAddress?: boolean })[] = [];
   const hasAddress = Boolean(f.address?.trim());
   // 会社 (法人): 会社名・会社の事業名 (お名前・会社名の欄のどちらでも。内容に書かれた事業名も)
@@ -452,21 +453,19 @@ export function matchReception(db: MatchDb, user: User, f: ReceptionFields, toda
   for (const c of db.customers) {
     if (!visible(c)) continue;
     const addr = hasAddress ? addressMatch(f.address, c.address) : undefined;
-    const townHit = addr === "town" || (hasAddress && !c.address && areaInAddress(c.area, f.address));
+    const sameStreet = addr === "exact";
     const phoneHit = phones.some((d) => customerHasPhone(c, d));
     const name = nameMatch({ name: f.customerName, kana: f.kana }, c);
     const nameText = name === "full" ? "お名前" : name === "surname" ? "名字" : "";
     let cand: (typeof scored)[number] | undefined;
-    if (addr === "exact" || addr === "partial" || addr === "building") {
-      const parts = [addr === "exact" ? "住所が一致" : addr === "partial" ? "住所 (番地の一部) が一致" : "同じ建物 (部屋番号が違う)", phoneHit ? "電話番号も一致" : "", nameText ? `${nameText}も一致` : ""].filter(Boolean);
-      cand = { customer: c, level: "address", reason: parts.join("・"), score: (addr === "exact" ? 300 : addr === "partial" ? 250 : 220) + (phoneHit ? 50 : 0) + (name === "full" ? 40 : name ? 20 : 0) };
+    if (sameStreet) {
+      const parts = ["住所 (番地まで) が一致", phoneHit ? "電話番号も一致" : "", nameText ? `${nameText}も一致` : ""].filter(Boolean);
+      cand = { customer: c, level: "address", reason: parts.join("・"), score: 300 + (phoneHit ? 50 : 0) + (name === "full" ? 40 : name ? 20 : 0) };
     } else if (phoneHit) {
-      const other = hasAddress && Boolean(c.address) && !townHit;
-      cand = { customer: c, level: "phone", reason: ["電話番号が一致", nameText ? `${nameText}も一致` : "", townHit ? "同じ町名" : "", other ? "住所は異なる (別の住所の可能性。住所で確かめてください)" : ""].filter(Boolean).join("・"), score: 200 + (name === "full" ? 40 : name ? 20 : 0) + (townHit ? 15 : 0) - (other ? 30 : 0), phoneOtherAddress: other };
+      const other = hasAddress && Boolean(c.address) && addr !== "partial" && addr !== "building";
+      cand = { customer: c, level: "phone", reason: ["電話番号が一致", nameText ? `${nameText}も一致` : "", other ? "住所は異なる (別の住所の可能性。住所で確かめてください)" : ""].filter(Boolean).join("・"), score: 200 + (name === "full" ? 40 : name ? 20 : 0) - (other ? 30 : 0), phoneOtherAddress: other };
     } else if (corpOf(c)) {
       cand = { customer: c, level: "name", reason: corpOf(c), score: 180 };
-    } else if (name) {
-      cand = { customer: c, level: "name", reason: [name === "full" ? "お名前が一致" : "名字が一致", townHit ? "同じ町名" : ""].filter(Boolean).join("・"), score: 100 + (name === "full" ? 20 : 0) + (townHit ? 40 : 0) };
     }
     if (cand) scored.push(cand);
   }
@@ -481,7 +480,6 @@ export function matchReception(db: MatchDb, user: User, f: ReceptionFields, toda
   const phReason = new Map(phMatches.map((m) => [m.customer.id, m.reason]));
   const rank = { address: 0, phone: 1, name: 2 } as const;
   scored.sort((a, b) => rank[a.level] - rank[b.level] || b.score - a.score || (b.customer.updatedAt ?? "").localeCompare(a.customer.updatedAt ?? ""));
-  // 名字だけの候補は多いことがある (同じ名字の方が何十人も) → 同じ町名・最近の取引の順に上位だけ
   const customers: CustomerCandidate[] = [
     ...scored.filter((c) => c.level === "address").slice(0, 8),
     ...scored.filter((c) => c.level === "phone").slice(0, 8),
@@ -491,7 +489,6 @@ export function matchReception(db: MatchDb, user: User, f: ReceptionFields, toda
     if (customers.some((c) => c.customer.id === m.customer.id)) continue;
     customers.push({ customer: m.customer, level: m.phone ? "phone" : "name", reason: m.reason, placeholder: true });
   }
-  const nameTotal = scored.filter((c) => c.level === "name").length;
 
   const suppliers = phones.length || f.companyName
     ? db.suppliers.filter((s) => (phones.length && phones.some((d) => [s.phone, s.fax].some((p) => digitsOf(p ?? "") === d))) || (f.companyName && s.name && normalize(s.name).includes(normalize(f.companyName).slice(0, 8)) && normalize(f.companyName).length >= 2))
@@ -560,8 +557,7 @@ export function matchReception(db: MatchDb, user: User, f: ReceptionFields, toda
   if (scored.some((c) => c.phoneOtherAddress)) {
     warnings.push("電話番号は一致しますが住所が異なる候補があります。別の住所の記録の可能性があるので、住所で選んでください。");
   }
-  if (nameTotal > 8 && !customers.some((c) => c.level !== "name")) warnings.push(`名字が同じお客様が ${nameTotal} 人います (同じ町名・最近の取引の順に 8 人を出しています)。見つからないときは「既存のお客様を検索」で住所・電話番号から探してください。`);
-  if (!f.address?.trim() && (phoneHits.length > 0 || customers.some((c) => c.level === "name"))) {
+  if (!f.address?.trim() && phoneHits.length > 0) {
     warnings.push("住所が読み取れていません。メモの住所を入力すると、既存のお客様と正しく結びつけやすくなります。");
   }
   if (phMatches.length && !pickedCustomer) {
