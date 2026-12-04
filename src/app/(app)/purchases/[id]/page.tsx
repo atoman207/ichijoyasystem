@@ -5,7 +5,7 @@ import { getDb } from "@/lib/db/store";
 import { canPay, canRegisterPurchase, canViewPurchase, skipsApproval } from "@/lib/auth/permissions";
 import { canEditMgmt } from "@/lib/mgmt/access";
 import { userName } from "@/lib/db/queries";
-import { deletePurchase, markPurchasePaid, reschedulePurchase, submitPurchase, updatePurchaseAllocation } from "@/lib/actions/purchases";
+import { deletePurchase, markPurchasePaid, reopenPurchase, reschedulePurchase, submitPurchase, updatePurchaseAllocation } from "@/lib/actions/purchases";
 import { fmtDate, fmtDateTime, toDateKey, yen } from "@/lib/format";
 import { BOOK_AS_LABEL, PURCHASE_ACCOUNTS, PURCHASE_PAY_METHOD_LABEL, PURCHASE_STATUS, SUPPLIER_KIND_LABEL } from "@/lib/constants";
 import { payDateOf, supplierKindOf, termsLabel } from "@/lib/suppliers";
@@ -138,6 +138,16 @@ export default async function PurchaseDetailPage({ params, searchParams }: { par
                 </Field>
                 <Field label="記録 (任意)" className="@xl:col-span-2"><Input name="payReference" placeholder="例: 肥後銀行から振込 / 振込手数料 当方負担" /></Field>
                 <div className="@xl:col-span-4"><Button type="submit">支払完了にする ({yen(p.amount)})</Button></div>
+              </form>
+            </Card>
+          )}
+          {p.status === "approved" && canPay(user) && !transfer && (
+            <Card>
+              <CardHeader title="金額・内容の訂正" description="訂正の請求書が届いたとき・仕入先と話して請求額と違う額を払うときは、支払う前にここで差戻し (照会中) に戻し、「修正する」で直してからもう一度支払依頼をします (請求額のまま支払完了にしない)" />
+              <form action={reopenPurchase.bind(null, p.id)} className="flex flex-wrap items-end gap-2">
+                <NoEnterSubmit />
+                <Field label="訂正する理由" className="min-w-0 flex-1"><Input name="reason" required maxLength={300} placeholder="例: 訂正の請求書 (28,000円) が届いたため" /></Field>
+                <Button type="submit" variant="secondary">差戻し (照会中) に戻す</Button>
               </form>
             </Card>
           )}

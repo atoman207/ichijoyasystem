@@ -658,6 +658,20 @@ section("総合振込 (全銀協の形式のファイル)");
   ok(/すでに総合振込/.test(r.err ?? ""), "同じ請求書を 2 回入れない");
   r = await act(admin, () => A_PUR.markPurchasePaid("b1", form({ paidAt: todayKey, payMethod: "transfer" })));
   ok(/総合振込 FB-/.test(r.err ?? ""), "振込に入っている請求書は、ほかの方法で支払完了にできない");
+  // 承認済みの請求書の訂正 (お客様のご連絡 2026-12-04「■4」: 訂正の請求書・請求額と違う額を払うとき)
+  r = await act(admin, () => A_PUR.reopenPurchase("b1", form({ reason: "訂正の請求書" })));
+  ok(/総合振込 FB-/.test(r.err ?? "") && store.getDb().purchases.find((p) => p.id === "b1").status === "approved", "総合振込に入っている請求書は、先に振込を取り消すまで訂正に戻さない");
+  r = await act(mgr, () => A_PUR.reopenPurchase("b6", form({ reason: "訂正の請求書" })));
+  ok(/本部・管理者/.test(r.err ?? ""), "店長は訂正に戻せない");
+  r = await act(admin, () => A_PUR.reopenPurchase("b6", form({ reason: "" })));
+  ok(/理由/.test(r.err ?? ""), "理由は必須");
+  r = await act(admin, () => A_PUR.reopenPurchase("b6", form({ reason: "訂正の請求書 (8,000円) が届いた" })));
+  const b6 = store.getDb().purchases.find((p) => p.id === "b6");
+  ok(b6.status === "disputed" && /修正する/.test(r.msg ?? "") && store.getDb().auditLogs.some((a) => a.entityId === "b6" && /訂正.*8,000円/.test(a.summary)), "差戻し (照会中) に戻し、理由を変更履歴に残す");
+  r = await act(admin, () => A_PUR.reopenPurchase("b6", form({ reason: "もう一度" })));
+  ok(/支払承認済み/.test(r.err ?? ""), "支払待ちでない請求書は戻さない");
+  r = await act(admin, () => A_PUR.markPurchasePaid("b6", form({ paidAt: todayKey, payMethod: "transfer" })));
+  ok(/支払承認済み/.test(r.err ?? "") && store.getDb().purchases.find((p) => p.id === "b6").status === "disputed", "照会中のあいだは支払完了にできない (直して承認を通してから)");
   // 出力
   const get = async (user, id) => {
     globalThis.__testUser = user;

@@ -327,6 +327,34 @@ export async function reschedulePurchase(id: string, formData: FormData) {
   redirect(withMsg(back, "支払予定日を変更しました。"));
 }
 
+/**
+ * 支払待ち (承認済み) の請求書を、金額・内容を訂正するために「差戻し (照会中)」に戻す (お客様のご連絡 2026-12-04「■4」:
+ * 訂正の請求書が届いた・仕入先と話して請求額と違う額を払うことになった、など)。本部・管理者だけ・理由は必須・変更履歴に残す。
+ * 戻したあとは「修正する」で直して、もう一度支払依頼 (承認) を通す。総合振込に入っている請求書は、先にその振込を取り消す。
+ */
+export async function reopenPurchase(id: string, formData: FormData) {
+  const user = await requireActionUser();
+  const back = `/purchases/${id}`;
+  if (!canPay(user)) fail(back, "支払承認済みの請求書の訂正は本部・管理者が行います。");
+  const reason = str(formData, "reason").slice(0, 300);
+  if (!reason) fail(back, "訂正する理由を入力してください (例: 訂正の請求書が届いた)。");
+  await mutate((db) => {
+    const p = db.purchases.find((x) => x.id === id);
+    if (!p) fail("/purchases", "仕入請求書が見つかりません。");
+    if (!canViewPurchase(user, p)) fail("/purchases", "この仕入請求書を閲覧する権限がありません。");
+    if (p.status !== "approved") fail(back, "支払承認済み (支払待ち) の請求書だけを訂正に戻せます。");
+    const bt = liveTransferOf(db.settings).get(p.id);
+    if (bt) fail(back, `この請求書は総合振込 ${bt.no} に入っています。先に「支払の管理」→「総合振込」でその振込を取り消してください。`);
+    p.status = "disputed";
+    p.updatedAt = nowIso();
+    addAudit(db, { userId: user.id, action: "status", entity: "purchase", entityId: id, entityLabel: p.number, summary: `金額・内容の訂正のため差戻し (照会中) に戻す: ${reason}`, storeId: p.storeId, changes: [{ field: "status", before: "approved", after: "disputed" }] });
+  });
+  revalidatePath("/purchases");
+  revalidatePath("/payables");
+  revalidatePath(back);
+  redirect(withMsg(back, "差戻し (照会中) に戻しました。「修正する」で金額・内容を直してから、もう一度支払依頼をしてください。"));
+}
+
 /** 支払完了 (支払日・方法・振込の記録)。現金で払ったときは店舗の現金出納帳に出金として記帳する */
 export async function markPurchasePaid(id: string, formData: FormData) {
   const user = await requireActionUser();
