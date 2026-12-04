@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canAccessStore, canManageFinance, canPay, canRegisterPurchase, canSeeAllStores, canViewPurchase } from "@/lib/auth/permissions";
+import { canAccessStore, canManageBank, canManageFinance, canPay, canRegisterPurchase, canSeeAllStores, canViewPurchase } from "@/lib/auth/permissions";
 import { toDateKey, yen } from "@/lib/format";
 import type { StoreId } from "@/lib/db/types";
 import { missingBills } from "@/lib/payables/arrival";
@@ -40,7 +40,7 @@ export default async function PayablesPage({ searchParams }: { searchParams: Pro
         title="支払の管理"
         description="仕入・経費・口座振替・カード・店舗の現金の支払を 1 つにまとめ、請求書の未着・支払の漏れ・二重払いを防ぎます"
         back={{ href: "/purchases", label: "仕入・買掛" }}
-        actions={<>{manage && <LinkButton href="/payables/takeover" variant="secondary">仕入先・買掛残高の引き継ぎ</LinkButton>}<LinkButton href="/finance/month" variant="secondary">月末の確認と月次の資料</LinkButton><LinkButton href="/purchases/new">+ 仕入請求書を登録</LinkButton></>}
+        actions={<>{manage && <LinkButton href="/payables/takeover" variant="secondary">仕入先・買掛残高の引き継ぎ</LinkButton>}{canManageBank(user) && <LinkButton href="/finance/bank?tab=out" variant="secondary">銀行の明細と照合</LinkButton>}<LinkButton href="/finance/month" variant="secondary">月末の確認と月次の資料</LinkButton><LinkButton href="/purchases/new">+ 仕入請求書を登録</LinkButton></>}
       />
       <div className="mb-6 grid grid-cols-2 gap-3 @3xl:grid-cols-4">
         <Stat label="未払いの仕入請求書" value={yen(open.reduce((a, p) => a + p.amount, 0))} sub={`${open.length} 件`} href="/payables?tab=ledger&kind=purchase" />

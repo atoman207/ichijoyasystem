@@ -10,7 +10,7 @@ import { EXPENSE_ACCOUNTS, EXPENSE_METHOD_LABEL } from "@/lib/constants";
 import { approverLabel, approverRole, canPay, canViewExpense } from "@/lib/auth/permissions";
 import { relinkDocumentAttachments } from "@/lib/attachments";
 import { approvalSettings, manYen } from "@/lib/approval-rules";
-import { postCash } from "@/lib/cashbook";
+import { payExpense } from "@/lib/payables/pay";
 import { fieldLabel } from "@/lib/field-labels";
 import { isExpenseAccount, mergeCandidates, suggestAccounts, type AccountCandidate } from "@/lib/expense-account";
 import { aiEnabled, generateJson } from "@/lib/ai/provider";
@@ -158,17 +158,11 @@ export async function markExpensePaid(id: string, formData: FormData) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(paidAt)) fail(back, "精算日を正しく入力してください。");
   let cash = false;
   await mutate((db) => {
-    const e = db.expenses.find((x) => x.id === id);
-    if (!e) fail("/expenses", "経費が見つかりません。");
-    if (e.status !== "approved") fail(back, "承認済みの経費のみ精算できます。");
-    e.status = "paid";
-    e.paidAt = paidAt;
-    e.paidBy = user.id;
-    e.updatedAt = nowIso();
-    if (e.paymentMethod === "cash") {
-      cash = Boolean(postCash(db, { storeId: e.storeId, date: paidAt, direction: "out", amount: e.amount, account: e.account, counterparty: db.users.find((u) => u.id === e.submittedBy)?.name, description: `${e.number} ${e.vendor} の精算${e.description ? ` (${e.description})` : ""}`, source: "expense", sourceId: e.id, userId: user.id }));
-    }
-    addAudit(db, { userId: user.id, action: "status", entity: "expense", entityId: id, entityLabel: e.number, summary: `経費を精算済みに変更 (¥${e.amount.toLocaleString("ja-JP")} / 精算日 ${paidAt})`, storeId: e.storeId });
+    if (!db.expenses.some((x) => x.id === id)) fail("/expenses", "経費が見つかりません。");
+    // 決まりは銀行の明細の照合と共通 (src/lib/payables/pay.ts)
+    const r = payExpense(db, user.id, id, paidAt);
+    if (r.error) fail(back, r.error);
+    cash = Boolean(r.cash);
   });
   revalidatePath("/expenses");
   revalidatePath("/cashbook");

@@ -1,0 +1,344 @@
+"use server";
+
+import { createHash } from "node:crypto";
+import { redirect } from "next/navigation";
+import { revalidatePath } from "next/cache";
+import { addAudit, getDb, mutate, newId, nowIso } from "@/lib/db/store";
+import type { PurchasePayMethod, StoreId } from "@/lib/db/types";
+import { canManageBank } from "@/lib/auth/permissions";
+import { toDateKey } from "@/lib/format";
+import { addEvidence, evidenceDocs } from "@/lib/evidence/evidence";
+import { putEvidenceFiles } from "@/lib/evidence/store";
+import { accountMismatch, lineFingerprints, parseBankFile, type ParsedStatement } from "@/lib/bank/parse";
+import {
+  accountLabel,
+  BANK_ACCOUNT_TYPE_LABEL,
+  BANK_ACCOUNTS_ID,
+  BANK_IMPORTS_ID,
+  bankAccounts,
+  bankImports,
+  bankLines,
+  balanceBreaks,
+  linesRow,
+  linesRowId,
+  saveSettingRow,
+  type BankAccount,
+  type BankAccountType,
+  type BankImport,
+  type BankLine,
+  type ManualCategory,
+} from "@/lib/bank/lines";
+import { lineCandidates, matchContext, type BankActionKind } from "@/lib/bank/match";
+import { applyBankAction, undoBankMatch, type BankActionInput } from "@/lib/bank/apply";
+import { fail, numField, requireActionUser, safeReturn, str, withMsg } from "./guards";
+
+/**
+ * 銀行の入出金明細: 口座の登録・明細の取込 (元のファイルは証憑として保存)・取込の取り消し・照合・照合の取り消し。本部スタッフ・管理者 (canManageBank)
+ */
+
+const BASE = "/finance/bank";
+const yen = (n: number) => `¥${n.toLocaleString("ja-JP")}`;
+const MAX_BYTES = 4.2 * 1024 * 1024;
+const FILE_RE = /\.(csv|txt|tsv|xlsx|xls|dat|zen|fb)$/i;
+
+function guard(user: Awaited<ReturnType<typeof requireActionUser>>, back: string) {
+  if (!canManageBank(user)) fail(back, "銀行の入出金明細は本部スタッフ・管理者が扱います。");
+}
+
+const revalidate = () => {
+  for (const p of [BASE, "/finance", "/finance/month", "/payables", "/purchases", "/invoices", "/expenses", "/cashbook"]) revalidatePath(p);
+};
+
+/** 口座の登録・変更 (口座番号は下 4 桁だけ持つ) */
+export async function saveBankAccount(formData: FormData) {
+  const user = await requireActionUser();
+  const back = `${BASE}?tab=accounts`;
+  guard(user, back);
+  const id = str(formData, "id");
+  const bank = str(formData, "bank").slice(0, 40);
+  if (!bank) fail(back, "銀行の名前を入れてください。");
+  const last4 = str(formData, "last4").normalize("NFKC").replace(/\D/g, "");
+  if (last4 && last4.length !== 4) fail(back, "口座番号は下 4 桁だけを入れてください (全部の番号は入れません)。");
+  const bankCode = str(formData, "bankCode").normalize("NFKC").replace(/\D/g, "");
+  if (bankCode && bankCode.length !== 4) fail(back, "銀行コードは 4 桁です。");
+  const branchCode = str(formData, "branchCode").normalize("NFKC").replace(/\D/g, "");
+  if (branchCode && branchCode.length !== 3) fail(back, "支店コードは 3 桁です。");
+  const typeRaw = str(formData, "type");
+  const type: BankAccountType = typeRaw in BANK_ACCOUNT_TYPE_LABEL ? (typeRaw as BankAccountType) : "ordinary";
+  const storeRaw = str(formData, "storeId");
+  let label = "";
+  await mutate((db) => {
+    const list = bankAccounts(db.settings);
+    const storeId = db.stores.some((s) => s.id === storeRaw) ? (storeRaw as StoreId) : undefined;
+    const fields = {
+      bank,
+      branch: str(formData, "branch").slice(0, 40) || undefined,
+      type,
+      last4: last4 || undefined,
+      nickname: str(formData, "nickname").slice(0, 40) || undefined,
+      bankCode: bankCode || undefined,
+      branchCode: branchCode || undefined,
+      storeId,
+      note: str(formData, "note").slice(0, 200) || undefined,
+      active: id ? formData.get("active") === "on" : true,
+    };
+    const same = list.find((a) => a.id !== id && a.bank === fields.bank && (a.branch ?? "") === (fields.branch ?? "") && a.type === fields.type && a.last4 && a.last4 === fields.last4);
+    if (same) fail(back, `同じ口座 (${accountLabel(same)}) がもう登録してあります。`);
+    let next: BankAccount[];
+    let before: BankAccount | undefined;
+    if (id) {
+      before = list.find((a) => a.id === id);
+      if (!before) fail(back, "口座が見つかりません。");
+      next = list.map((a) => (a.id === id ? { ...a, ...fields } : a));
+    } else next = [...list, { id: newId("bka"), ...fields, createdBy: user.id, createdAt: nowIso() }];
+    const clean = JSON.parse(JSON.stringify(next)) as BankAccount[];
+    saveSettingRow(db, BANK_ACCOUNTS_ID, { list: clean }, user.id, nowIso());
+    const after = clean.find((a) => (id ? a.id === id : !list.some((x) => x.id === a.id)))!;
+    label = accountLabel(after);
+    addAudit(db, { userId: user.id, action: id ? "update" : "create", entity: "accounting", entityId: after.id, entityLabel: `口座 ${label}`, summary: id ? `銀行の口座を変更 (${label}${after.active ? "" : " · 使わない"})` : `銀行の口座を登録 (${label})`, storeId: "hq", ...(before ? { changes: [{ field: "口座", before: accountLabel(before), after: label }] } : {}) });
+  });
+  revalidatePath(BASE);
+  redirect(withMsg(back, `口座 ${label} を保存しました。`));
+}
+
+interface FileResult {
+  name: string;
+  added: number;
+  duplicates: number;
+  warnings: string[];
+  error?: string;
+}
+
+/** 明細のファイルを取り込む (複数可。同じ明細は 2 回取り込まない。元のファイルは証憑として保存) */
+export async function importBankFiles(formData: FormData) {
+  const user = await requireActionUser();
+  const back = `${BASE}?tab=import`;
+  guard(user, back);
+  const accountId = str(formData, "accountId");
+  const account = bankAccounts(getDb().settings).find((a) => a.id === accountId && a.active);
+  if (!account) fail(back, "取り込む口座を選んでください (口座のタブで登録します)。");
+  const files: { name: string; bytes: Buffer }[] = [];
+  for (const f of formData.getAll("files")) {
+    if (typeof f !== "object" || !("arrayBuffer" in f) || (f as File).size === 0) continue;
+    const file = f as File;
+    if (!FILE_RE.test(file.name)) fail(back, `${file.name}: 銀行の画面で保存した CSV・Excel・全銀協の形式のファイルを選んでください。`);
+    files.push({ name: file.name, bytes: Buffer.from(await file.arrayBuffer()) });
+  }
+  if (!files.length) fail(back, "取り込むファイルを選んでください。");
+  if (files.reduce((a, f) => a + f.bytes.length, 0) > MAX_BYTES) fail(back, "一度に送れるのは合わせて 4.2 MB までです。期間を分けて保存したファイルを選んでください。");
+  const today = toDateKey(new Date());
+
+  // 読み取り (書く前に)
+  const parsed = files.map((f) => {
+    let parts: ParsedStatement[];
+    try {
+      parts = parseBankFile(f.name, new Uint8Array(f.bytes), { refDate: today });
+    } catch {
+      parts = [{ format: "table", lines: [], errors: ["ファイルを読めませんでした。銀行の画面で保存し直したファイルを選んでください"], warnings: [] }];
+    }
+    const errors = parts.flatMap((p) => p.errors);
+    for (const p of parts) {
+      const why = accountMismatch(p.account, account);
+      if (why) errors.push(`選んだ口座 (${accountLabel(account)}) と違う口座の明細です: ${why}`);
+    }
+    const sha = createHash("sha256").update(f.bytes).digest("hex");
+    return { file: f, parts, errors, sha };
+  });
+
+  // 証憑のファイルを先に保存 (同じファイルを保存済みなら保存しない)
+  const known = new Map<string, string>();
+  for (const d of evidenceDocs(getDb())) if (d.kind === "bank_statement" && !d.deleted) for (const x of d.files) known.set(x.sha256, d.id);
+  const stored = new Map<string, { id: string; month: string; files: Awaited<ReturnType<typeof putEvidenceFiles>>["files"] }>();
+  for (const p of parsed) {
+    if (p.errors.length || known.has(p.sha) || !p.parts.some((x) => x.lines.length)) continue;
+    const id = newId("ev");
+    const month = today.slice(0, 7);
+    const r = await putEvidenceFiles(id, month, [{ name: p.file.name, bytes: p.file.bytes }]);
+    if (r.files.length) stored.set(p.sha, { id, month, files: r.files });
+  }
+
+  const results: FileResult[] = [];
+  await mutate((db) => {
+    const now = nowIso();
+    const existing = bankLines(db.settings, { accountId });
+    const fps = new Set(existing.map((l) => l.fp));
+    let seq = existing.reduce((a, l) => Math.max(a, l.seq), 0);
+    const imports = bankImports(db.settings);
+    for (const p of parsed) {
+      if (p.errors.length) {
+        results.push({ name: p.file.name, added: 0, duplicates: 0, warnings: [], error: p.errors.slice(0, 3).join(" / ") });
+        continue;
+      }
+      const lines = p.parts.flatMap((x) => x.lines);
+      if (!lines.length) {
+        results.push({ name: p.file.name, added: 0, duplicates: 0, warnings: [], error: "明細の行がありません" });
+        continue;
+      }
+      const importId = newId("bki");
+      const marks = lineFingerprints(lines);
+      const added: BankLine[] = [];
+      let duplicates = 0;
+      lines.forEach((l, i) => {
+        if (fps.has(marks[i])) {
+          duplicates += 1;
+          return;
+        }
+        fps.add(marks[i]);
+        seq += 1;
+        const line: BankLine = {
+          id: newId("bkl"),
+          accountId,
+          date: l.date,
+          ...(l.valueDate ? { valueDate: l.valueDate } : {}),
+          dir: l.dir,
+          amount: l.amount,
+          description: l.description.slice(0, 200),
+          ...(l.payer ? { payer: l.payer.slice(0, 120) } : {}),
+          ...(l.kindLabel ? { kindLabel: l.kindLabel } : {}),
+          ...(l.ref ? { ref: l.ref } : {}),
+          ...(l.balance !== undefined ? { balance: l.balance } : {}),
+          seq,
+          fp: marks[i],
+          importId,
+        };
+        linesRow(db, accountId, l.date.slice(0, 7), user.id, now).push(line);
+        added.push(line);
+      });
+      const warnings = p.parts.flatMap((x) => x.warnings);
+      const months = [...new Set(added.map((l) => l.date.slice(0, 7)))];
+      for (const m of months) {
+        const all = bankLines(db.settings, { accountId, month: m });
+        const prev = bankLines(db.settings, { accountId, to: `${m}-00` }).filter((l) => l.balance !== undefined).slice(-1);
+        for (const b of balanceBreaks([...prev, ...all]).filter((x) => x.date.startsWith(m))) warnings.push(`${b.date} の残高が前の行からの計算 (${yen(b.expected)}) と合いません (${yen(b.actual)})。抜けている明細がないか確かめてください`);
+      }
+      const dates = lines.map((l) => l.date).sort();
+      const from = p.parts.map((x) => x.from).filter(Boolean).sort()[0] ?? dates[0];
+      const to = p.parts.map((x) => x.to).filter(Boolean).sort().at(-1) ?? dates.at(-1);
+      // 証憑: 元のファイル (同じファイルなら前の証憑にひも付けを足すだけ)
+      let evidenceId = known.get(p.sha);
+      const st = stored.get(p.sha);
+      if (st) {
+        const r = addEvidence(db, { id: st.id, month: st.month, kind: "bank_statement", title: `入出金明細 ${accountLabel(account)} ${from ?? ""}〜${to ?? ""}`, date: to, counterparty: account.bank, source: "upload", receivedAt: now, files: st.files, refs: [{ type: "bank_import", id: importId, label: p.file.name }], note: `${lines.length} 行 (新しく取り込んだ ${added.length} 行)` }, user.id, now);
+        evidenceId = r.doc.id;
+        known.set(p.sha, r.doc.id);
+      }
+      const rec: BankImport = { id: importId, accountId, fileName: p.file.name.slice(0, 120), format: p.parts[0].format, ...(from ? { from } : {}), ...(to ? { to } : {}), added: added.length, duplicates, warnings: warnings.slice(0, 20), ...(evidenceId ? { evidenceId } : {}), by: user.id, at: now };
+      imports.unshift(rec);
+      results.push({ name: p.file.name, added: added.length, duplicates, warnings });
+      addAudit(db, { userId: user.id, action: "import", entity: "accounting", entityId: importId, entityLabel: `入出金明細 ${accountLabel(account)}`, summary: `銀行の入出金明細を取込 (${p.file.name} · ${from ?? ""}〜${to ?? ""} · 新しい明細 ${added.length} 行${duplicates ? ` · 取込済み ${duplicates} 行` : ""})`, storeId: "hq" });
+    }
+    saveSettingRow(db, BANK_IMPORTS_ID, { list: JSON.parse(JSON.stringify(imports.slice(0, 300))) }, user.id, now);
+  });
+  revalidatePath(BASE);
+  const ok = results.filter((r) => !r.error);
+  const ng = results.filter((r) => r.error);
+  const text = [
+    ...ok.map((r) => `${r.name}: 新しい明細 ${r.added} 行${r.duplicates ? ` (取込済みの ${r.duplicates} 行は除きました)` : ""}${r.warnings.length ? ` · 注意 ${r.warnings.length} 件` : ""}`),
+    ...ng.map((r) => `${r.name}: 取り込めませんでした (${r.error})`),
+  ].join(" / ");
+  const added = ok.reduce((a, r) => a + r.added, 0);
+  if (!ok.length) fail(back, text);
+  redirect(withMsg(added ? `${BASE}?tab=unmatched&account=${accountId}` : back, text));
+}
+
+/** 取り込みを取り消す (その取込の、まだ照合していない明細を消す) */
+export async function undoBankImport(formData: FormData) {
+  const user = await requireActionUser();
+  const back = `${BASE}?tab=import`;
+  guard(user, back);
+  const id = str(formData, "id");
+  const reason = str(formData, "reason").slice(0, 200);
+  if (!reason) fail(back, "取り消す理由を入れてください。");
+  let msg = "";
+  await mutate((db) => {
+    const imports = bankImports(db.settings);
+    const rec = imports.find((x) => x.id === id);
+    if (!rec) fail(back, "取込の記録が見つかりません。");
+    if (rec.undone) fail(back, "この取込はもう取り消してあります。");
+    const lines = bankLines(db.settings, { accountId: rec.accountId }).filter((l) => l.importId === id);
+    const matched = lines.filter((l) => l.match);
+    if (matched.length) fail(back, `この取込の明細のうち ${matched.length} 行は照合済みです。先に照合を取り消してください。`);
+    const now = nowIso();
+    for (const m of new Set(lines.map((l) => l.date.slice(0, 7)))) {
+      const row = db.settings.find((s) => s.id === linesRowId(rec.accountId, m));
+      if (!row) continue;
+      const list = ((row.value as { lines?: BankLine[] }).lines ?? []).filter((l) => l.importId !== id);
+      Object.assign(row, { value: { lines: list }, updatedBy: user.id, updatedAt: now });
+    }
+    rec.undone = { by: user.id, at: now, removed: lines.length };
+    saveSettingRow(db, BANK_IMPORTS_ID, { list: JSON.parse(JSON.stringify(imports)) }, user.id, now);
+    addAudit(db, { userId: user.id, action: "delete", entity: "accounting", entityId: id, entityLabel: `入出金明細 ${rec.fileName}`, summary: `銀行の入出金明細の取込を取り消し (${rec.fileName} · ${lines.length} 行) · 理由: ${reason}`, storeId: "hq" });
+    msg = `${rec.fileName} の取込を取り消しました (${lines.length} 行)。元のファイルは証憑として残っています。`;
+  });
+  revalidatePath(BASE);
+  redirect(withMsg(back, msg));
+}
+
+const ACTIONS: BankActionKind[] = ["payment", "settle", "link", "pay_purchase", "pay_transfer", "pay_recurring", "pay_expense", "classify"];
+const all = (fd: FormData, key: string) => [...new Set(fd.getAll(key).map(String).filter(Boolean))];
+
+/** 照合を記録する: 候補 (cand) を選ぶか、手で選んだ記録 */
+export async function recordBankMatch(formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), `${BASE}?tab=unmatched`);
+  guard(user, back);
+  const lineId = str(formData, "line");
+  const cand = str(formData, "cand");
+  const note = str(formData, "note").slice(0, 200);
+  const today = toDateKey(new Date());
+  let msg = "";
+  await mutate((db) => {
+    let input: BankActionInput;
+    if (cand) {
+      const line = bankLines(db.settings).find((l) => l.id === lineId);
+      if (!line) fail(back, "明細の行が見つかりません。");
+      const c = lineCandidates(matchContext(db), line, 200).find((x) => x.key === cand);
+      if (!c) fail(back, "候補の内容が変わりました (ほかの画面で記録した可能性があります)。画面を開き直してください。");
+      input = { action: c.action, allocs: c.allocs, rest: c.rest, paymentIds: c.paymentIds, links: c.links, purchaseIds: c.purchaseIds, method: c.method, batchId: c.batchId, recurringKey: c.recurringKey, expenseIds: c.expenseIds, category: c.category, note: note || undefined };
+    } else {
+      const actionRaw = str(formData, "action");
+      const action = ACTIONS.includes(actionRaw as BankActionKind) ? (actionRaw as BankActionKind) : undefined;
+      if (!action) fail(back, "照合の種類を選んでください。");
+      const invoices = all(formData, "inv");
+      input = {
+        action,
+        allocs: invoices.map((id) => ({ invoiceId: id, amount: Math.round(numField(formData, `amt:${id}`)) })),
+        rest: Math.round(numField(formData, "rest")),
+        paymentIds: all(formData, "pay"),
+        links: all(formData, "ref").map((x) => {
+          const i = x.indexOf(":");
+          return { type: x.slice(0, i), id: x.slice(i + 1) };
+        }),
+        purchaseIds: all(formData, "purchase"),
+        method: (str(formData, "method") || undefined) as PurchasePayMethod | undefined,
+        batchId: str(formData, "batch") || undefined,
+        recurringKey: str(formData, "recKey") || undefined,
+        expenseIds: all(formData, "expense"),
+        category: (str(formData, "category") || undefined) as ManualCategory | undefined,
+        note: note || undefined,
+      };
+    }
+    const r = applyBankAction(db, user.id, lineId, input, today);
+    if (r.error) fail(back, r.error);
+    msg = `照合しました: ${r.summary}`;
+  });
+  revalidate();
+  redirect(withMsg(back, msg));
+}
+
+/** 照合を取り消す (入金・支払完了・消込は元に戻す) */
+export async function undoBankMatchAction(formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), `${BASE}?tab=unmatched`);
+  guard(user, back);
+  const reason = str(formData, "reason").slice(0, 200);
+  if (!reason) fail(back, "取り消す理由を入れてください。");
+  let msg = "";
+  await mutate((db) => {
+    const r = undoBankMatch(db, user.id, str(formData, "line"), reason, toDateKey(new Date()));
+    if (r.error) fail(back, r.error);
+    msg = `照合を取り消しました: ${r.summary}`;
+  });
+  revalidate();
+  redirect(withMsg(back, msg));
+}
