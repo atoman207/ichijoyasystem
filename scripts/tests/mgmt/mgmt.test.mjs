@@ -181,7 +181,8 @@ section("Test 6: 畳床の仕様 (厚み・規格) で単価が変わる / 仕�
   const none = C.planUsage(d, lines, day(5)).usages.find((u) => u.materialKind === "doko");
   ok(none.needsReview && none.amount === undefined, "仕様を選んでいない畳床は要確認 (推測の金額を入れない)");
   const nob = C.planUsage(d, [{ key: "x", label: "材料構成のない畳", qty: 1, itemCategory: "tatami" }], day(5));
-  eq(nob.unmatched.length, 1, "材料構成のない畳の明細は要確認の一覧に出る");
+  const nobOmote = nob.usages.find((u) => u.lineKey === "x:omote");
+  ok(nobOmote?.needsReview && nobOmote.amount === undefined, "材料構成も銘柄もない畳の明細は畳表が要確認 (銘柄の照合は tatami-auto.test.mjs)");
 }
 
 /* ------------------------------------------------------------------ */

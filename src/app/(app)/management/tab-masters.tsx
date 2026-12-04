@@ -1,8 +1,9 @@
 import { yen } from "@/lib/format";
-import { MATERIAL_KIND_LABEL, SIZE_LABEL, costAt } from "@/lib/mgmt/costing";
+import { MATERIAL_KIND_LABEL, SIZE_LABEL, costAt, unresolvedTatamiWords } from "@/lib/mgmt/costing";
 import { itemCategories } from "@/lib/mgmt/categories";
 import { DEFAULT_VALID_FROM } from "@/lib/mgmt/tatami-cost-sheet";
-import { importMaterialsCsv, importTatamiCostSheet, saveBom, saveMaterial, setMaterialCostAction } from "@/lib/actions/mgmt";
+import { importMaterialsCsv, importTatamiCostSheet, saveBom, saveMaterial, saveTatamiCostDefaults, setMaterialCostAction } from "@/lib/actions/mgmt";
+import { tatamiAliasesText, tatamiCostDefaults } from "@/lib/mgmt/tatami-auto";
 import { Button, Card, CardHeader, Field, Input, Note, Select, Table, Td, Th, Textarea, Tr } from "@/components/ui";
 import { back, userNameOf, type Ctx } from "./parts";
 import type { MaterialKind } from "@/lib/db/types";
@@ -17,6 +18,12 @@ export function MastersTab({ ctx }: { ctx: Ctx }) {
     .filter((m) => (!kindFilter || m.kind === kindFilter) && (!q || m.name.includes(q) || m.code.includes(q)))
     .sort((a, b2) => a.kind.localeCompare(b2.kind) || a.name.localeCompare(b2.name, "ja"));
   const sel = ctx.sp.material ? db.materials.find((m) => m.id === ctx.sp.material) : undefined;
+  const defaults = tatamiCostDefaults(db);
+  const heris = db.materials.filter((m) => m.active && m.kind === "heri").sort((a, b2) => a.name.localeCompare(b2.name, "ja"));
+  const dokos = db.materials.filter((m) => m.active && m.kind === "doko").sort((a, b2) => a.name.localeCompare(b2.name, "ja"));
+  const since = new Date(Date.parse(`${ctx.today}T00:00:00Z`) - 120 * 86400000).toISOString().slice(0, 10);
+  const unresolved = unresolvedTatamiWords(db, since);
+  const nameOf = (id?: string) => (id ? db.materials.find((m) => m.id === id)?.name ?? "(削除された材料)" : "未設定");
   const boms = [...db.boms].sort((a, b2) => a.name.localeCompare(b2.name, "ja") || b2.validFrom.localeCompare(a.validFrom));
   const filterQs = (extra: Record<string, string | undefined>) => {
     const p = new URLSearchParams({ tab: "masters" });
@@ -169,8 +176,81 @@ export function MastersTab({ ctx }: { ctx: Ctx }) {
         </div>
       )}
 
+      <Card id="tatami-defaults">
+        <CardHeader
+          title="畳の材料原価の自動計算"
+          description="受注の見積の明細 (「畳表替え / 銘柄」「畳縁 / 銘柄」「畳新調 / 銘柄＋床」など) の銘柄を上の材料の名前で照合し、表替え = 畳表 + 畳縁 + 副資材・裏返し = 畳縁 + 副資材・新調 = 畳表 + 畳縁 + 畳床 + 副資材 (半畳は畳表・畳床が 0.5 枚分、縁無は畳縁なし、マイトスタットは行の数量) で計算します。材料構成 (BOM) の登録は要りません (登録した BOM は優先します)。明細の銘柄が一覧にないときは要確認になるので、その材料を上の「材料を追加」で登録してください。"
+        />
+        <p className="text-sm">
+          既定の縁: <b>{nameOf(defaults.heriId)}</b> / 既定の畳床: <b>{nameOf(defaults.dokoId)}</b>
+          {defaults.at ? <span className="text-xs text-ink-2"> ({userNameOf(db, defaults.by)}・{defaults.at.slice(0, 10)})</span> : null}
+        </p>
+        <p className="mt-1 text-xs text-ink-2">明細に縁の銘柄がない畳・仕様 (床の種類・厚み・寸法) が分からない新調に使い、受注の原価には「既定の仕様」(暫定) と表示します。未設定なら要確認になります。</p>
+        {ctx.canAdmin && (
+          <form action={saveTatamiCostDefaults} className="mt-3 grid grid-cols-1 gap-2 @3xl:grid-cols-3">
+            {b}
+            <Field label="既定の縁">
+              <Select name="heriId" defaultValue={defaults.heriId ?? ""}>
+                <option value="">未設定 (要確認にする)</option>
+                {heris.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+              </Select>
+            </Field>
+            <Field label="既定の畳床">
+              <Select name="dokoId" defaultValue={defaults.dokoId ?? ""}>
+                <option value="">未設定 (要確認にする)</option>
+                {dokos.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+              </Select>
+            </Field>
+            <Field
+              label="読み替え (1 行に「明細の言葉 = 材料の名前」)"
+              hint="見積の明細の書き方が材料の名前と違うとき (例: 「コンフォート102 = コン10.50」「麻葉 = 麻ノ葉」)。寸法違いの畳表は寸法を外した名前でも書けます。畳床の種類の書き方 (例: 「建材 = 3型」) も書けます。"
+              className="@3xl:col-span-3"
+            >
+              <Textarea name="aliases" rows={5} defaultValue={tatamiAliasesText(defaults.aliases)} placeholder={"コンフォート102 = コン10.50\n倉四季 = 暮四季"} />
+            </Field>
+            <div><Button type="submit" size="sm">保存</Button></div>
+          </form>
+        )}
+        {!ctx.canAdmin && defaults.aliases?.length ? <p className="mt-2 text-xs text-ink-2">読み替え: {defaults.aliases.map((a) => `${a.from} = ${a.to}`).join(" / ")}</p> : null}
+        <div className="mt-4">
+          <p className="text-sm font-medium">明細の書き方で材料が決まらなかったもの (売上日が {since} 以降・まだ売上になっていない受注)</p>
+          {unresolved.length ? (
+            <Table minWidth="min-w-[640px]">
+              <thead>
+                <tr>
+                  <Th>明細</Th>
+                  <Th>決まらない材料</Th>
+                  <Th>件数</Th>
+                  <Th>受注</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {unresolved.map((w) => (
+                  <Tr key={`${w.part}:${w.label}`}>
+                    <Td className="text-xs">{w.label}</Td>
+                    <Td className="text-xs">{w.part}</Td>
+                    <Td className="text-xs">{w.count}</Td>
+                    <Td className="text-xs">
+                      {w.orders.map((o, i) => (
+                        <span key={o.id}>
+                          {i ? "・" : ""}
+                          <a className="text-accent underline" href={`/management?tab=cost&order=${o.id}`}>{o.number}</a>
+                        </span>
+                      ))}
+                    </Td>
+                  </Tr>
+                ))}
+              </tbody>
+            </Table>
+          ) : (
+            <p className="mt-1 text-xs text-ink-2">ありません。</p>
+          )}
+          <p className="mt-1 text-xs text-ink-2">材料がマスタにないときは「材料を追加」で単価と一緒に登録し、書き方が違うだけなら上の「読み替え」に書いてください。受注ごとに材料を選ぶときは受注番号から。</p>
+        </div>
+      </Card>
+
       <Card>
-        <CardHeader title={`材料構成 (BOM・${boms.length} 件)`} description="商品 1 単位 (畳 1 枚) あたりの材料と使用量。半畳は材料ごとの係数 (例: 畳表 0.5・畳床 0.5・副資材 1)。畳床は種類だけを決めておき (doko)、受注ごとに品名・製造の予定 (床・サイズ) から自動で選びます。決まらないときに使う既定の畳床を行の 3 つ目に書けます" />
+        <CardHeader title={`材料構成 (BOM・${boms.length} 件)`} description="(なくても計算できます。決まった組み合わせの商品だけ) 商品 1 単位 (畳 1 枚) あたりの材料と使用量。半畳は材料ごとの係数 (例: 畳表 0.5・畳床 0.5・副資材 1)。畳床は種類だけを決めておき (doko)、受注ごとに品名・製造の予定 (床・サイズ) から自動で選びます。決まらないときに使う既定の畳床を行の 3 つ目に書けます" />
         <Table minWidth="min-w-[760px]">
           <thead>
             <tr>

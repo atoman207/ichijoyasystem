@@ -32,7 +32,7 @@ const N = (s: string) => s.normalize("NFKC").replace(/[\s　]/g, "");
 
 const TYPE_PATTERNS: [RegExp, string][] = [
   [/たたみっこ/, "たたみっこ"],
-  [/オールボード/, "オールボード"],
+  [/オールボード|AB下|AB床|[ぺペ]フ床/i, "オールボード"],
   [/(?:3|三|III)型/i, "3型"],
   [/うす床|薄床|薄畳/, "うす床"],
   [/ポリスチレン|スタイロ/, "ポリスチレン"],
@@ -64,7 +64,7 @@ export function dokoHints(text: string): DokoHints {
       break;
     }
   }
-  const th = t.match(/(?<![A-Za-z])[tT]=?(\d{2})(?!\d)/) ?? t.match(/(?<!\d)(\d{2})(?:mm|ミリ|㎜)/) ?? t.match(/床(\d{2})(?!\d)/) ?? t.match(/型(\d{2})(?!\d)/);
+  const th = t.match(/(?<![A-Za-z])[tT]=?(\d{2})(?!\d)/) ?? t.match(/(?<!\d)(\d{2})(?:mm|ミリ|㎜)/) ?? t.match(/床(\d{2})(?!\d)/) ?? t.match(/型(\d{2})(?!\d)/) ?? t.match(/(?:ボード|[ぺペ]フ)(\d{2})(?!\d)/);
   if (th) {
     const n = Number(th[1]);
     if (n >= 10 && n <= 70) out.thickness = n;
@@ -102,8 +102,13 @@ const sizeClassOf = (size: string | undefined): DokoSizeClass | undefined =>
 
 const describe = (h: DokoHints) => [h.type, h.thickness ? `${h.thickness}mm` : "", h.sizeRaw ? `寸法 ${h.sizeRaw}` : ""].filter(Boolean).join("・");
 
-/** 判定の材料を選ぶ (材料マスタの有効な畳床から。defaultId = 材料構成の既定の畳床) */
-export function pickDoko(db: Pick<Database, "materials">, hints: DokoHints, defaultId?: string): DokoPick {
+/**
+ * 判定の材料を選ぶ (材料マスタの有効な畳床から。defaultId = 材料構成の既定の畳床)。
+ * near = 仕様に合う畳床が 2 つ以上あって既定の畳床がその中にないとき、既定の畳床に一番近いもの (種類・厚み・規格が同じ数の多いもの) を選ぶ
+ * (例: 既定が「3型 六一」で寸法が五八と分かれば「3型 五八」。種類だけ「オールボード」と分かれば、厚みの印のない同じ寸法の畳床があればそれ)。
+ * 明細の銘柄で計算するとき (tatami-auto.ts) に使う
+ */
+export function pickDoko(db: Pick<Database, "materials">, hints: DokoHints, defaultId?: string, opts: { near?: boolean } = {}): DokoPick {
   const all = (db.materials ?? []).filter((m) => m.active && m.kind === "doko");
   const fallback = defaultId ? (db.materials ?? []).find((m) => m.id === defaultId) : undefined;
   const withDefault = (why: string): DokoPick =>
@@ -133,7 +138,20 @@ export function pickDoko(db: Pick<Database, "materials">, hints: DokoHints, defa
   // 読み取った仕様のうち合う畳床がないものがあれば、ほかの条件だけで決めない (例: 15mm と書いてあるのに 55mm を選ばない)
   if (missing.length) return withDefault(`読み取った仕様のうち ${missing.join("・")} に合う畳床が材料マスタにない`);
   if (c.length === 1) return { material: c[0], assumed: false, reason: `品名・製造の予定の ${used.join("・")} から「${c[0].name}」`, candidates: 1 };
+  // 厚みを書いていない「3型 六一」は、厚みの印のない「3型 六一」(その種類の標準。売上台帳の書き方) を選ぶ
+  if (opts.near && !hints.thickness && hints.type) {
+    const base = c.filter((m) => !m.thickness);
+    if (base.length === 1) return { material: base[0], assumed: false, reason: `品名・製造の予定の ${used.join("・")} から「${base[0].name}」(厚みの書いていない標準の畳床)`, candidates: c.length };
+  }
   if (fallback && c.some((m) => m.id === fallback.id)) return { material: fallback, assumed: true, reason: `${used.join("・")} に合う畳床が ${c.length} 件あるため、既定の畳床「${fallback.name}」で計算 (製造仕様で確認してください)`, candidates: c.length };
+  if (fallback && opts.near) {
+    // 厚みの書いていない種類 (「3型」) は、既定の畳床が別の種類なら厚みの印のない畳床 (その種類の標準) を選ぶ
+    const thick = hints.type && hints.type !== dokoTypeOf(fallback) ? undefined : fallback.thickness;
+    const score = (m: Material) => (dokoTypeOf(m) === dokoTypeOf(fallback) ? 4 : 0) + ((m.thickness ?? 0) === (thick ?? 0) ? 2 : 0) + (m.size === fallback.size ? 1 : 0);
+    const best = Math.max(...c.map(score));
+    const top = c.filter((m) => score(m) === best);
+    if (top.length === 1) return { material: top[0], assumed: true, reason: `${used.join("・")} に合う畳床が ${c.length} 件あるため、既定の畳床「${fallback.name}」に近い「${top[0].name}」で計算 (製造仕様で確認してください)`, candidates: c.length };
+  }
   return { assumed: false, reason: `${used.join("・")} に合う畳床が ${c.length} 件あります。畳床の仕様を選んでください`, candidates: c.length };
 }
 

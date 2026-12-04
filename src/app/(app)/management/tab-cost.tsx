@@ -3,6 +3,7 @@ import { fmtDate, yen } from "@/lib/format";
 import { salesFacts } from "@/lib/assistant/facts";
 import { autoUsage, costingLines, countedUsages, planUsage, MATERIAL_KIND_LABEL, STAGE_LABEL, SIZE_LABEL } from "@/lib/mgmt/costing";
 import { productionNoteIndex, productionNotes } from "@/lib/mgmt/doko";
+import { tatamiSpecHint } from "@/lib/mgmt/tatami-auto";
 import { canRecordUsage } from "@/lib/mgmt/access";
 import { recordOrderCost, saveLineCategories } from "@/lib/actions/mgmt";
 import { categoryName, itemCategories, lineItemCategory, orderLineSource } from "@/lib/mgmt/categories";
@@ -47,11 +48,13 @@ export function CostTab({ ctx }: { ctx: Ctx }) {
     <div className="space-y-4">
       <PeriodForm ctx={ctx} />
       <Note>
-        材料原価 = 使用数量 × その日の単価。<strong>売上明細の商品・数量と材料構成 (BOM) から自動で計算</strong>し、原価の行を登録していない受注も店舗別損益に入ります (「自動計算」)。半畳は材料ごとの係数 (畳表などは 2 枚で 1 枚分 = 0.5)、副資材は 1 枚 (半畳も 1 枚) あたりの設定の単価。畳表は仮原価で計上し、実際の仕入との差額は共通経費の案分のタブで粗利益の比率で案分します。
-        <strong>畳床</strong>は品名と製造の予定 (予定表の製造の欄の「床」「サイズ」) から 種類・厚み・寸法 を読み、材料マスタの畳床を選びます (寸法が五八以下なら五八間、それより大きければ本間の畳床)。決まらなければ材料構成の既定の畳床で計算して「既定の仕様」と表示し、既定もなければ「要確認」(金額なし) にします。段階は 予想原価 → 使用予定 → 実績 で、受注ごとに一番進んだ段階だけを原価に数えます。売上台帳から移行した受注は、移行した畳原価をそのまま使います。
+        材料原価 = 使用数量 × 売上計上日 (売上日) の単価。<strong>見積の明細から自動で計算</strong>し、売上計上日に施工店舗の材料費として店舗別損益・税理士に渡す材料移動の「畳原価」に入ります (「自動計算」。入力はいりません)。
+        明細の銘柄 (「畳表替え / きずな」「畳縁 / マス菊」) を材料・単価のタブの材料の名前で照合します: 表替え = 畳表 + 畳縁 + 副資材、裏返し = 畳縁 + 副資材、新調 = 畳表 + 畳縁 + 畳床 + 副資材、マイトスタットの明細はその枚数。半畳は畳表・畳床が 0.5 枚分 (畳縁・副資材は 1 枚)、縁無は畳縁なし。畳縁の明細がある受注は、縁をその明細で数えます。
+        <strong>畳床</strong> (新調) は品名・手書きの見積書のサイズ・畳製造予定で入れた畳の仕様から 種類・厚み・寸法 を読みます。畳縁・畳床が明細から決まらなければ「既定の縁・既定の畳床」(材料・単価のタブ) で計算して「既定の仕様」と表示し、畳表の銘柄がない明細は「要確認」(金額なし) にします。下の「原価を見る・登録」で材料を選び直せます。
+        材料構成 (BOM) を登録した商品は材料構成で計算します。段階は 予想原価 → 使用予定 → 実績 で、受注ごとに一番進んだ段階だけを原価に数えます。月次確定した月の原価は確定のときの金額のまま変わりません。売上台帳から移行した受注は、移行した畳原価をそのまま使います。
       </Note>
       <div className="flex flex-wrap gap-2 text-xs">
-        {[["", `すべて (${rows.length})`], ["auto", `自動計算 (${counts.auto})`], ["none", `材料構成なし (${counts.none})`], ["review", `要確認 (${counts.review})`], ["estimate", `予想 (${counts.estimate})`], ["planned", `使用予定 (${counts.planned})`], ["actual", `実績 (${counts.actual})`], ["legacy", `移行の畳原価 (${counts.legacy})`]].map(([k, l]) => (
+        {[["", `すべて (${rows.length})`], ["auto", `自動計算 (${counts.auto})`], ["none", `計算なし (${counts.none})`], ["review", `要確認 (${counts.review})`], ["estimate", `予想 (${counts.estimate})`], ["planned", `使用予定 (${counts.planned})`], ["actual", `実績 (${counts.actual})`], ["legacy", `移行の畳原価 (${counts.legacy})`]].map(([k, l]) => (
           <Link key={k} href={qs(ctx, { status: k || undefined })} className={`rounded-full border px-2.5 py-1 ${filter === k ? "border-accent bg-accent-soft" : "border-line"}`}>
             {l}
           </Link>
@@ -84,7 +87,7 @@ export function CostTab({ ctx }: { ctx: Ctx }) {
                 <Td>{db.stores.find((s) => s.id === r.o.storeId)?.shortName}</Td>
                 <Td align="right">{yen(r.o.total)}</Td>
                 <Td>
-                  {st === "review" ? <Badge tone="warn">要確認</Badge> : st === "none" ? <Badge tone="neutral">材料構成なし</Badge> : st === "legacy" ? <Badge tone="info">移行の畳原価</Badge> : st === "auto" ? <Badge tone="info">自動計算{r.auto?.usages.some((u) => u.assumed) ? " (既定の仕様)" : ""}</Badge> : <Badge tone={st === "actual" ? "good" : "info"}>{STAGE_LABEL[st as "actual"]}</Badge>}
+                  {st === "review" ? <Badge tone="warn">要確認</Badge> : st === "none" ? <Badge tone="neutral">計算なし</Badge> : st === "legacy" ? <Badge tone="info">移行の畳原価</Badge> : st === "auto" ? <Badge tone="info">自動計算{r.auto?.usages.some((u) => u.assumed) ? " (既定の仕様)" : ""}</Badge> : <Badge tone={st === "actual" ? "good" : "info"}>{STAGE_LABEL[st as "actual"]}</Badge>}
                 </Td>
                 <Td align="right"><Money v={amount} /></Td>
                 <Td>
@@ -107,19 +110,28 @@ function OrderCosting({ ctx, orderId, docoIds }: { ctx: Ctx; orderId: string; do
   const fact = salesFacts(db).byId.get(o.id);
   const lines = costingLines(db, o, fact);
   const date = o.salesDate ?? ctx.today;
-  const hint = productionNotes(db, o.id);
+  const docos = db.materials.filter((m) => docoIds.includes(m.id));
+  const hint = [productionNotes(db, o.id), tatamiSpecHint(db, o)].filter(Boolean).join(" / ");
   const plan = planUsage(db, lines, date, {}, { hintText: hint });
+  const choices = (u: (typeof plan.usages)[number]) => {
+    const part = u.lineKey.slice(u.lineKey.lastIndexOf(":") + 1);
+    if (part === "omote") return db.materials.filter((m) => m.active && (m.kind === "omote" || m.kind === "chem_omote"));
+    if (part === "heri") return db.materials.filter((m) => m.active && m.kind === "heri");
+    if (part === "doko") return docos;
+    // 材料構成の畳床の行 (行番号のキー): 仕様が決まっていない・推定した行だけ選ぶ
+    if (u.materialKind === "doko" && (u.needsReview || u.spec?.inferred)) return docos;
+    return [];
+  };
   const all = db.materialUsages.filter((u) => u.orderId === o.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const counted = new Set(countedUsages(db, o.id).map((u) => u.id));
-  const docos = db.materials.filter((m) => docoIds.includes(m.id));
   const editable = canRecordUsage(ctx.user, o);
   return (
     <Card id="costing">
       <CardHeader title={`材料原価: ${o.number} ${o.title}`} description={`明細 ${lines.length} 行 · ${date} 時点の単価で計算${o.tatamiCost ? ` · 移行の畳原価 ${yen(Math.round(o.tatamiCost))}` : ""}`} />
       {lines.length === 0 && <Note tone="warn">原価を計算できる明細がありません (見積の明細・売上台帳の明細がない受注)。</Note>}
-      {hint && <p className="mb-2 text-xs text-ink-2">製造の予定のメモ (畳床の判定に使用): {hint}</p>}
+      {hint && <p className="mb-2 text-xs text-ink-2">製造の予定・サイズ・畳の仕様 (畳床の判定に使用): {hint}</p>}
       <LineCategories ctx={ctx} orderId={o.id} />
-      {plan.unmatched.length > 0 && <Note tone="warn">材料構成のない畳の明細: {plan.unmatched.map((l) => `${l.label} ×${l.qty}`).join("・")} — 材料・単価・材料構成のタブで材料構成を登録してください。</Note>}
+      {plan.unmatched.length > 0 && <Note tone="warn">材料が分からない畳の明細: {plan.unmatched.map((l) => `${l.label} ×${l.qty}`).join("・")} — 明細の品名に表替え・裏返し・新調・縁などの言葉と銘柄を書くか、材料・単価・材料構成のタブで材料構成を登録してください。</Note>}
       {editable && plan.usages.length > 0 && (
         <form action={recordOrderCost} className="space-y-3">
           {back(ctx, { order: o.id })}
@@ -141,11 +153,12 @@ function OrderCosting({ ctx, orderId, docoIds }: { ctx: Ctx; orderId: string; do
                   <Td className="text-xs">{u.productLabel} ×{u.sheets}</Td>
                   <Td>
                     {MATERIAL_KIND_LABEL[u.materialKind]}
-                    {u.materialKind === "doko" && (u.needsReview || u.spec?.inferred) && (
+                    {!u.needsReview && u.materialId && <span className="text-xs text-ink-2"> {db.materials.find((m) => m.id === u.materialId)?.name}</span>}
+                    {choices(u).length > 0 && (
                       <div className="mt-1">
-                        <Select name={`spec:${u.lineKey}`} defaultValue={u.needsReview || u.assumed ? "" : (u.materialId ?? "")}>
-                          <option value="">畳床の仕様を選ぶ…</option>
-                          {docos.map((m) => (
+                        <Select name={`spec:${u.lineKey}`} defaultValue={u.needsReview || u.assumed ? "" : (u.materialId ?? "")} aria-label={`${u.productLabel ?? ""} の${MATERIAL_KIND_LABEL[u.materialKind]}`}>
+                          <option value="">{u.assumed && u.materialId ? `${db.materials.find((m) => m.id === u.materialId)?.name ?? ""} (既定) のまま` : `${MATERIAL_KIND_LABEL[u.materialKind]}を選ぶ…`}</option>
+                          {choices(u).map((m) => (
                             <option key={m.id} value={m.id}>
                               {m.name} {m.thickness ? `${m.thickness}mm` : ""} {m.size ? SIZE_LABEL[m.size] ?? m.size : ""}
                             </option>
@@ -171,7 +184,7 @@ function OrderCosting({ ctx, orderId, docoIds }: { ctx: Ctx; orderId: string; do
               </Select>
             </Field>
             <Button type="submit">この内容で登録</Button>
-            <span className="text-xs text-ink-2">畳床の仕様を選んだ行は、その材料の単価で計算し直して登録します (判定した畳床のままでよければ、そのまま登録)。登録しなくても、店舗別損益には自動計算の原価が入ります。</span>
+            <span className="text-xs text-ink-2">材料を選んだ行は、その材料の単価で計算し直して登録します (自動で選んだ材料のままでよければ、そのまま登録)。登録しなくても、店舗別損益と材料移動の畳原価には自動計算の原価が入ります。</span>
           </div>
         </form>
       )}

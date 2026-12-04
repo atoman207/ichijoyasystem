@@ -18,6 +18,7 @@ import { AiError, aiStatus, generateJson } from "@/lib/ai/provider";
 import { withAiContext } from "@/lib/ai/usage";
 import { costingLines, planUsage, recordUsages, setMaterialCost, MATERIAL_KIND_LABEL, type SpecChoice } from "@/lib/mgmt/costing";
 import { productionNotes } from "@/lib/mgmt/doko";
+import { tatamiSpecHint, TATAMI_DEFAULTS_ID, type TatamiCostDefaults, aliasTargetOk, parseTatamiAliases } from "@/lib/mgmt/tatami-auto";
 import { averageCost, postMove, reverseMove, validateMove, locStore } from "@/lib/mgmt/stock";
 import { buildLineAllocs, confirmLineAlloc, upsertLineAllocs, COST_TYPE_LABEL } from "@/lib/mgmt/purchase-lines";
 import { confirmAllocation, previewAllocation } from "@/lib/mgmt/allocation";
@@ -279,8 +280,10 @@ export async function recordOrderCost(fd: FormData) {
   const spec: SpecChoice = {};
   for (const [k, v] of fd.entries()) {
     if (!k.startsWith("spec:") || typeof v !== "string" || !v) continue;
-    // 製造仕様で選べるのは畳床の材料だけ
-    if (!getDb().materials.some((m) => m.id === v && m.kind === "doko" && m.active)) fail(back, "畳床の仕様は材料マスタの畳床から選んでください。");
+    // 選べる材料: 畳表の行 (…:omote) は畳表・化学畳表、畳縁の行 (…:heri) は畳縁、マイトスタットの行 (…:mite) は副資材、ほか (畳床) は畳床
+    const part = k.slice(k.lastIndexOf(":") + 1);
+    const kinds: MaterialKind[] = part === "omote" ? ["omote", "chem_omote"] : part === "heri" ? ["heri"] : part === "mite" ? ["sub"] : ["doko"];
+    if (!getDb().materials.some((m) => m.id === v && kinds.includes(m.kind) && m.active)) fail(back, `${kinds.map((x) => MATERIAL_KIND_LABEL[x]).join("・")}は材料マスタの${MATERIAL_KIND_LABEL[kinds[0]]}から選んでください。`);
     spec[k.slice(5)] = { materialId: v };
   }
   let msg = "";
@@ -291,8 +294,8 @@ export async function recordOrderCost(fd: FormData) {
     if (closed) fail(back, closed);
     const fact = salesFacts(db).byId.get(o.id);
     const lines = costingLines(db, o, fact);
-    const plan = planUsage(db, lines, date, spec, { hintText: productionNotes(db, o.id) });
-    if (!plan.usages.length) fail(back, "材料構成に合う明細がありません (材料構成を登録するか、明細の品名を確かめてください)。");
+    const plan = planUsage(db, lines, date, spec, { hintText: [productionNotes(db, o.id), tatamiSpecHint(db, o)].filter(Boolean).join(" / ") });
+    if (!plan.usages.length) fail(back, "材料を計算できる明細がありません (明細の品名・銘柄を確かめるか、材料構成を登録してください)。");
     const att = db.orderAttributions.find((a) => a.orderId === o.id);
     const rows = recordUsages(db, o, att?.workStoreId ?? o.storeId, stage, plan.usages, { userId: user.id, now: nowIso(), date, source: Object.keys(spec).length ? "production" : "bom", makeId: () => newId("mu") });
     const total = rows.reduce((a, r) => a + (r.amount ?? 0), 0);
@@ -382,6 +385,51 @@ export async function setMaterialCostAction(fd: FormData) {
     addAudit(db, { userId: user.id, action: "update", entity: "material_cost", entityId: row.id, entityLabel: m.name, summary: `${m.name} の単価 ${unitCost.toLocaleString("ja-JP")} 円 (${row.kind === "provisional" ? "仮原価" : "原価単価"}) ${validFrom} から` });
   });
   done(back, "単価を登録しました (前の単価は履歴に残ります)。");
+}
+
+/**
+ * 畳の材料原価の自動計算の既定 (明細に銘柄のない畳縁・仕様の分からない畳床)。管理者。
+ * 月次確定していない月の自動計算の原価に効く (確定した月は確定のときの原価のまま)
+ */
+export async function saveTatamiCostDefaults(fd: FormData) {
+  const { user, back } = await start(fd, `${BASE}?tab=masters`, "admin");
+  const heriId = str(fd, "heriId") || undefined;
+  const dokoId = str(fd, "dokoId") || undefined;
+  const aliasInput = fd.has("aliases");
+  const parsed = parseTatamiAliases(String(fd.get("aliases") ?? ""));
+  if (parsed.bad.length) fail(back, `読み替えは 1 行に「明細の言葉 = 材料の名前」で書いてください (${parsed.bad.slice(0, 3).join("・")})。`);
+  let msg = "";
+  await mutate((db) => {
+    const mat = (id: string | undefined, kind: MaterialKind) => (id ? db.materials.find((m) => m.id === id && m.kind === kind && m.active) : undefined);
+    if (heriId && !mat(heriId, "heri")) fail(back, "既定の縁は材料マスタの畳縁から選んでください。");
+    if (dokoId && !mat(dokoId, "doko")) fail(back, "既定の畳床は材料マスタの畳床から選んでください。");
+    const unknown = parsed.aliases.filter((a) => !aliasTargetOk(db, a.to)).map((a) => a.to);
+    if (unknown.length) fail(back, `読み替えの「材料の名前」が材料マスタにありません: ${[...new Set(unknown)].slice(0, 5).join("・")} (先に材料を追加してください)。`);
+    const now = nowIso();
+    const row = db.settings.find((s) => s.id === TATAMI_DEFAULTS_ID);
+    const before = (row?.value ?? {}) as TatamiCostDefaults;
+    const aliases = aliasInput ? parsed.aliases : (before.aliases ?? []);
+    const value: TatamiCostDefaults = { ...(heriId ? { heriId } : {}), ...(dokoId ? { dokoId } : {}), ...(aliases.length ? { aliases } : {}), by: user.id, at: now };
+    if (row) Object.assign(row, { value, updatedBy: user.id, updatedAt: now });
+    else db.settings.push({ id: TATAMI_DEFAULTS_ID, value: value as unknown as Record<string, unknown>, updatedBy: user.id, updatedAt: now });
+    const nameOf = (id: string | undefined) => (id ? (db.materials.find((m) => m.id === id)?.name ?? id) : "なし");
+    msg = `畳の材料原価の既定を保存しました (縁: ${nameOf(heriId)}・畳床: ${nameOf(dokoId)}・読み替え ${aliases.length} 件)。`;
+    const aliasText = (l: TatamiCostDefaults["aliases"]) => (l ?? []).map((a) => `${a.from}=${a.to}`).join(" / ") || "なし";
+    addAudit(db, {
+      userId: user.id,
+      action: "update",
+      entity: "setting",
+      entityId: TATAMI_DEFAULTS_ID,
+      entityLabel: "畳の材料原価の既定",
+      summary: msg,
+      changes: [
+        { field: "heriId", before: nameOf(before.heriId), after: nameOf(heriId) },
+        { field: "dokoId", before: nameOf(before.dokoId), after: nameOf(dokoId) },
+        { field: "aliases", before: aliasText(before.aliases), after: aliasText(aliases) },
+      ].filter((c) => c.before !== c.after),
+    });
+  });
+  done(back, msg);
 }
 
 /** 材料構成 (BOM) の登録 (新しい版。前の版は適用開始日の前日で閉じる) */

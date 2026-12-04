@@ -4,7 +4,7 @@ import { exTax, type Rounding } from "./decimal";
 import { ruleAt } from "./rules";
 import { mainCategory, orderCategorySales } from "./categories";
 import { adjustmentDate, ADJ_KIND_LABEL, orderTaxStatus, ratePct } from "./attribution";
-import { autoUsage, countedUsageIndex, STAGE_LABEL, type CostingLine, type PlannedUsage } from "./costing";
+import { autoUsage, costingReady, countedUsageIndex, STAGE_LABEL, type CostingLine, type PlannedUsage } from "./costing";
 import type { OrderFact } from "@/lib/assistant/facts";
 import { productionNoteIndex } from "./doko";
 import { COST_TYPE_LABEL, linesExTax } from "./purchase-lines";
@@ -24,7 +24,7 @@ import { isOpeningPurchase } from "@/lib/payables/opening";
  *   税抜で表示するとき、免税 (輸出など)・非課税・不課税の受注 (売上の帰属の税区分) は消費税を引かない
  * - 店舗間の調整: 内部受注・本部の特殊配分・手入力 (依頼元 +・施工店舗 −。合計 0)。受注にひも付く行は受注の売上計上日
  * - 材料費: 材料の使用の行 (受注ごとに一番進んだ段階) → なければ移行データの畳原価 (Order.tatamiCost) → なければ材料構成からの自動計算
- *   (costing.ts の autoUsage)。受注の売上計上日に施工店舗で計上
+ *   (costing.ts の autoUsage。材料構成のない畳の明細は明細の銘柄 = tatami-auto.ts)。受注の売上計上日に施工店舗で計上
  *   + 仕入明細の振り分け (材料費) + 手入力の差額調整 (畳表の差額など) + 店舗間の材料移動 (原価の振替。渡した店舗 −・受け取った店舗 +)。
  *   在庫の受入・在庫の店舗間の移動は材料費にしない (使ったときに原価)
  * - 外注費: 仕入明細の振り分け (外注費)
@@ -138,7 +138,7 @@ export interface OrderAutoCost {
  * 仕入で同じ材料を計上した受注は二重に数えない (材料の種類が分かればその種類だけ、分からなければ自動計算をやめて要確認)
  */
 export function orderAutoCost(db: Database, o: Order, fact: OrderFact | undefined, ctx: { notes: Map<string, string>; coverage: Map<string, { kinds: Set<MaterialKind>; any: boolean }> }): OrderAutoCost | null {
-  if (!(db.boms ?? []).length || o.source === "import" || !o.salesDate) return null;
+  if (!costingReady(db) || o.source === "import" || !o.salesDate) return null;
   const storeId = db.orderAttributions?.find((a) => a.orderId === o.id)?.workStoreId ?? o.storeId;
   const auto = autoUsage(db, o, fact, o.salesDate, ctx.notes.get(o.id) ?? "");
   if (!auto.usages.length && !auto.unmatched.length) return null;
@@ -174,6 +174,7 @@ export function baseLedger(db: Database, from: string, to: string): LedgerRow[] 
   const salesBasis = (incl: number, date: string, orderId?: string) => (noTax(orderId) ? incl : basisAmount(db, incl, date));
   let notes: Map<string, string> | undefined;
   let coverage: Map<string, { kinds: Set<MaterialKind>; any: boolean }> | undefined;
+  let ready: boolean | undefined;
   const catCache = new Map<string, Record<string, number>>();
   const salesOf = (o: Order) => {
     let c = catCache.get(o.id);
@@ -215,7 +216,7 @@ export function baseLedger(db: Database, from: string, to: string): LedgerRow[] 
       }
     } else if (o.tatamiCost) {
       push({ date, storeId: o.storeId, metric: "material", itemCategory: "tatami", amount: basisFromExTax(db, Math.round(o.tatamiCost), date), source: { ...src, kind: "tatami_cost", label: `畳原価 (売上台帳から移行) ${o.number}` } });
-    } else if ((db.boms ?? []).length && o.source !== "import" && !isClosed(db, date.slice(0, 7))) {
+    } else if (o.source !== "import" && !isClosed(db, date.slice(0, 7)) && (ready ??= costingReady(db))) {
       // 月次確定した月は自動計算しない (確定のときに行として保存した材料原価だけを数える。freeze.ts)
       // 原価の行を登録していない受注 (新システムで登録した受注): 売上明細の商品・数量と材料構成から自動で計算する (施工店舗に計上)。
       // 販売管理ソフトから移行した受注は、売上台帳の畳原価 (あれば) のまま (今の材料構成・単価で過去の数字を書き換えない)
@@ -234,7 +235,7 @@ export function baseLedger(db: Database, from: string, to: string): LedgerRow[] 
         push({ date, storeId: workStore, metric: "material", itemCategory: u.itemCategory, amount: basisFromExTax(db, u.amount, date), source: autoSrc, provisional: u.assumed ? "畳床などを既定の仕様で計算" : undefined, materialKind: u.materialKind });
       }
       for (const l of auto.unmatched) {
-        rows.push({ date, month: date.slice(0, 7), storeId: workStore, metric: "material", itemCategory: l.itemCategory, amount: 0, source: { kind: "usage_auto", id: `${o.id}:${l.key}`, label: `要確認: 材料構成のない畳の明細 ${o.number} ${l.label} ×${l.qty}`, href: costHref }, provisional: "要確認の材料 (金額なし)" });
+        rows.push({ date, month: date.slice(0, 7), storeId: workStore, metric: "material", itemCategory: l.itemCategory, amount: 0, source: { kind: "usage_auto", id: `${o.id}:${l.key}`, label: `要確認: 材料の分からない畳の明細 ${o.number} ${l.label} ×${l.qty}`, href: costHref }, provisional: "要確認の材料 (金額なし)" });
       }
     }
   }

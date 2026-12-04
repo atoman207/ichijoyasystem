@@ -1,9 +1,11 @@
 import type { Bom, BomLine, Database, Material, MaterialCost, MaterialKind, MaterialUsage, Order } from "@/lib/db/types";
+import { lineKind, miteKindOf } from "@/lib/line-kind";
 import type { OrderFact } from "@/lib/assistant/facts";
 import { qtyTimesCost, round4 } from "./decimal";
 import { ruleAt, prevDay } from "./rules";
 import { AMOUNT_TO_CATEGORY, lineItemCategory } from "./categories";
-import { dokoHints, pickDoko } from "./doko";
+import { dokoHints, pickDoko, productionNoteIndex } from "./doko";
+import { applyDokoAliases, brandIndex, findBrand, heriText, isSheetUnit, tatamiCostDefaults, tatamiLineInfo, tatamiSpecHint, type BrandIndex, type TatamiAlias, type TatamiLineInfo } from "./tatami-auto";
 
 /**
  * 材料原価 (材料マスタ・原価単価の履歴・材料構成 (BOM)・材料の使用)
@@ -13,6 +15,8 @@ import { dokoHints, pickDoko } from "./doko";
  * - 副資材は設定 sub_material.unit_cost (畳 1 枚あたり。半畳も 1 枚) で計算する
  * - 畳床は商品名だけでは決まらない: 製造仕様 (種類・厚み・規格) で材料を選ぶ。選ばれていない行は「要確認」で、原価に推測の金額を入れない
  * - 段階: estimate (見積の予想原価) → planned (施工・製造の使用予定) → actual (使用実績)。受注ごとに一番進んだ段階の行だけを原価に数える
+ * - 材料構成のない畳の明細は、明細の銘柄 (「畳表替え / きずな」「畳縁 / マス菊」) を材料マスタの名前で照合して計算する (tatami-auto.ts)。
+ *   材料構成を登録すれば、その明細は材料構成で計算する
  */
 
 export const MATERIAL_KIND_LABEL: Record<MaterialKind, string> = {
@@ -93,6 +97,10 @@ export interface CostingLine {
   itemCategory: string;
   /** 見積の明細で選んだ畳床 */
   dokoMaterialId?: string;
+  /** 品名・仕様・単位 (見積の明細。材料構成のない畳の明細の銘柄の照合に使う。なければ label) */
+  name?: string;
+  spec?: string;
+  unit?: string;
 }
 
 export function costingLines(db: Pick<Database, "quotes" | "products">, order: Pick<Order, "quoteId" | "category" | "total">, fact: Pick<OrderFact, "items" | "itemSource" | "total"> | undefined): CostingLine[] {
@@ -101,7 +109,7 @@ export function costingLines(db: Pick<Database, "quotes" | "products">, order: P
     const products = new Map(db.products.map((p) => [p.id, p]));
     return q.items
       .filter((i) => i.qty > 0)
-      .map((i) => ({ key: i.id, productId: i.productId, label: [i.name, i.spec].filter(Boolean).join(" "), qty: i.qty, itemCategory: lineItemCategory(i, products.get(i.productId ?? ""), order.category), dokoMaterialId: i.dokoMaterialId }));
+      .map((i) => ({ key: i.id, productId: i.productId, label: [i.name, i.spec].filter(Boolean).join(" "), qty: i.qty, itemCategory: lineItemCategory(i, products.get(i.productId ?? ""), order.category), dokoMaterialId: i.dokoMaterialId, name: i.name, spec: i.spec, unit: i.unit }));
   }
   // 移行した受注 (売上台帳の明細): 雑工事は売上の品目と同じくリフォーム
   return (fact?.items ?? [])
@@ -132,10 +140,16 @@ export function planUsage(db: Database, lines: CostingLine[], date: string, spec
   const usages: PlannedUsage[] = [];
   const unmatched: CostingLine[] = [];
   const sub = ruleAt(db, "sub_material.unit_cost", date);
+  const boms = new Map(lines.map((l) => [l.key, bomFor(db, l.productId, l.label, date, l.itemCategory)]));
+  // 材料構成のない畳の明細は銘柄で計算する (材料マスタに畳の材料があるとき)
+  const brand = brandReady(db) ? brandContext(db, lines, boms) : undefined;
   for (const line of lines) {
-    const bom = bomFor(db, line.productId, line.label, date, line.itemCategory);
+    const bom = boms.get(line.key);
     if (!bom) {
-      if (line.itemCategory === "tatami") unmatched.push(line);
+      if (line.itemCategory !== "tatami") continue;
+      const r = brand ? brandUsages(db, brand, line, date, spec, sub, opts.hintText ?? "") : undefined;
+      if (r) usages.push(...r);
+      else if (r === undefined) unmatched.push(line);
       continue;
     }
     bom.lines.forEach((bl: BomLine, idx: number) => {
@@ -189,16 +203,244 @@ export function planUsage(db: Database, lines: CostingLine[], date: string, spec
   return { usages, unmatched };
 }
 
+/* ---------------- 材料構成のない畳の明細 (銘柄で計算) ---------------- */
+
+const TATAMI_MATERIAL_KINDS: MaterialKind[] = ["omote", "chem_omote", "heri", "doko"];
+
+/** 銘柄で計算できるか (材料マスタに単価のある畳の材料がある) */
+export function brandReady(db: Pick<Database, "materials" | "materialCosts">): boolean {
+  const priced = new Set((db.materialCosts ?? []).map((c) => c.materialId));
+  return (db.materials ?? []).some((m) => m.active && TATAMI_MATERIAL_KINDS.includes(m.kind) && priced.has(m.id));
+}
+
+/** 材料原価を自動で計算できるか (材料構成があるか、銘柄で計算できる) */
+export function costingReady(db: Pick<Database, "boms" | "materials" | "materialCosts">): boolean {
+  return (db.boms ?? []).length > 0 || brandReady(db);
+}
+
+interface BrandCtx {
+  index: BrandIndex;
+  materials: Map<string, Material>;
+  heriDefault?: Material;
+  dokoDefault?: Material;
+  /** 畳縁の明細がある (畳の行では縁を数えない) */
+  heriLines: boolean;
+  /** 材料構成で縁を数えた (畳縁の明細を数えない) */
+  bomHeri: boolean;
+  aliases: TatamiAlias[];
+  /** 受注のほかの畳の行の畳表が 1 種類だけ (銘柄の書いていない「半帖」の行に使う) */
+  orderOmote?: Material;
+}
+
 /**
- * 原価の行を登録していない受注の材料原価を、売上明細の商品・数量と材料構成から自動で計算する (保存はしない。元帳・画面で使う)。
- * 材料構成が 1 件もない間は計算しない (畳のすべての受注が「要確認」にならないように)。
- * hintText = 製造の予定のメモ (doko.ts の productionNoteIndex)
+ * 明細 1 行の畳の材料の数え方。"none" = 材料を使わない行 (加工・値引き・畳でない工事)、"unknown" = 畳表の銘柄だけの行など (要確認)。
+ * 「縁」の言葉がなくても畳縁の銘柄だけの行 (「アラベスク570」) は畳縁の行、仕様にマイトスタットとある加工の行はマイトスタットの行
  */
-export function autoUsage(db: Database, order: Pick<Order, "quoteId" | "category" | "total">, fact: Pick<OrderFact, "items" | "itemSource" | "total"> | undefined, date: string, hintText = ""): { usages: PlannedUsage[]; unmatched: CostingLine[] } {
-  if (!(db.boms ?? []).length) return { usages: [], unmatched: [] };
+function lineInfoOf(index: BrandIndex, line: CostingLine): TatamiLineInfo | "none" | "unknown" {
+  const name = line.name ?? line.label;
+  const specText = line.name ? line.spec : undefined;
+  const qty = Number(line.qty);
+  const info = tatamiLineInfo(name, specText, qty);
+  if (info) return info;
+  if (!(qty > 0)) return "none";
+  const text = `${name} ${specText ?? ""}`;
+  // 「防虫加工 / マイトスタット まきこみ」(品名が加工の言葉で、仕様にマイトスタット)
+  const mite = miteKindOf(text);
+  if (mite) return { kind: "mite", mite, pieces: Number.isInteger(qty) ? qty : Math.ceil(qty), equiv: qty };
+  if (lineKind(name, specText)) return "none";
+  if (findBrand(index, "heri", text).material) return { kind: "heri", pieces: Number.isInteger(qty) ? qty : Math.ceil(qty), equiv: qty };
+  if (findBrand(index, "omote", text).material) return "unknown";
+  return "none";
+}
+
+function brandContext(db: Database, lines: CostingLine[], boms: Map<string, Bom | undefined>): BrandCtx {
+  const materials = new Map((db.materials ?? []).map((m) => [m.id, m]));
+  const d = tatamiCostDefaults(db);
+  const active = (id: string | undefined, kind: MaterialKind) => {
+    const m = id ? materials.get(id) : undefined;
+    return m && m.active && m.kind === kind ? m : undefined;
+  };
+  const index = brandIndex(db);
+  let heriLines = false;
+  let bomHeri = false;
+  const omotes = new Map<string, Material>();
+  for (const l of lines) {
+    const b = boms.get(l.key);
+    if (b) {
+      if (b.lines.some((x) => x.materialKind === "heri")) bomHeri = true;
+      continue;
+    }
+    if (l.itemCategory !== "tatami") continue;
+    const info = lineInfoOf(index, l);
+    if (typeof info !== "object") continue;
+    if (info.kind === "heri") heriLines = true;
+    if (info.kind === "tatami" && info.tatami !== "ura") {
+      const m = findBrand(index, "omote", `${l.name ?? l.label} ${l.name ? (l.spec ?? "") : ""}`).material;
+      if (m) omotes.set(m.id, m);
+    }
+  }
+  return { index, materials, heriDefault: active(d.heriId, "heri"), dokoDefault: active(d.dokoId, "doko"), heriLines, bomHeri, aliases: d.aliases ?? [], orderOmote: omotes.size === 1 ? [...omotes.values()][0] : undefined };
+}
+
+/** 製造仕様・明細で選んだ材料 (種類が合うものだけ) */
+function chosenMaterial(ctx: BrandCtx, id: string | undefined, kinds: MaterialKind[]): Material | undefined {
+  const m = id ? ctx.materials.get(id) : undefined;
+  return m && kinds.includes(m.kind) ? m : undefined;
+}
+
+/**
+ * 材料構成のない畳の明細 1 行の材料 (undefined = 材料が分からない明細 → 要確認の一覧、[] = 材料を使わない明細)
+ */
+function brandUsages(db: Database, ctx: BrandCtx, line: CostingLine, date: string, spec: SpecChoice, sub: ReturnType<typeof ruleAt>, hintText: string): PlannedUsage[] | undefined {
+  const name = line.name ?? line.label;
+  const specText = line.name ? line.spec : undefined;
+  const qty = Number(line.qty);
+  const info = lineInfoOf(ctx.index, line);
+  if (info === "none") return [];
+  if (info === "unknown") return undefined;
+  const text = `${name} ${specText ?? ""}`;
+  const hints = dokoHints(applyDokoAliases(`${text} / ${hintText}`, ctx.aliases));
+  const out: PlannedUsage[] = [];
+  const base = (part: string) => ({ lineKey: `${line.key}:${part}`, bomId: undefined, productLabel: line.label, sheets: line.qty });
+  const pick = (part: string, kinds: MaterialKind[]) => chosenMaterial(ctx, spec[`${line.key}:${part}`]?.materialId, kinds);
+  /** 材料 1 つの行 (材料がなければ要確認) */
+  const push = (part: string, kind: MaterialKind, q: number, m: Material | undefined, why: { assumed?: boolean; inferred?: string; review?: string }) => {
+    const n = round4(q);
+    if (!m) {
+      out.push({ ...base(part), materialKind: kind, qty: n, itemCategory: line.itemCategory, needsReview: true, reviewNote: why.review ?? `${MATERIAL_KIND_LABEL[kind]}を選んでください`, explain: "要確認 (原価に入れていません)" });
+      return;
+    }
+    const c = costAt(db, m.id, date);
+    if (!c) {
+      out.push({ ...base(part), materialKind: m.kind, materialId: m.id, qty: n, itemCategory: m.itemCategory || line.itemCategory, needsReview: true, reviewNote: `${m.name}の ${date} 時点の単価がありません`, explain: "要確認 (単価なし)" });
+      return;
+    }
+    out.push({
+      ...base(part),
+      materialKind: m.kind,
+      materialId: m.id,
+      qty: n,
+      itemCategory: m.itemCategory || line.itemCategory,
+      unitCost: c.unitCost,
+      costId: c.id,
+      amount: qtyTimesCost(n, c.unitCost),
+      ...(m.kind === "doko" ? { spec: { dokoType: m.spec, thickness: m.thickness, size: m.size, ...(why.inferred ? { inferred: why.inferred } : {}) } } : why.inferred ? { spec: { inferred: why.inferred } } : {}),
+      assumed: why.assumed || undefined,
+      explain: `${m.name} ${c.unitCost.toLocaleString("ja-JP")} 円${c.kind === "provisional" ? " (仮原価)" : ""} × ${n}${why.inferred ? ` — ${why.inferred}` : ""}`,
+    });
+  };
+  const subRow = (pieces: number) => {
+    const n = round4(pieces);
+    const unit = Number(sub.value);
+    out.push({ ...base("sub"), materialKind: "sub", qty: n, itemCategory: line.itemCategory, unitCost: unit, costId: sub.ruleId ?? "default:sub_material.unit_cost", amount: qtyTimesCost(n, unit), explain: `副資材 ${unit} 円 × ${n} 枚` });
+  };
+  const mainKind: MaterialKind = info.kind === "heri" ? "heri" : info.kind === "mite" ? "sub" : "omote";
+  if (!isSheetUnit(line.unit, qty)) {
+    out.push({ ...base(mainKind), materialKind: mainKind, qty: round4(qty), itemCategory: line.itemCategory, needsReview: true, reviewNote: `単位が「${line.unit}」のため枚数が分かりません (材料原価の画面で材料と数量を確かめてください)`, explain: "要確認 (原価に入れていません)" });
+    return out;
+  }
+  /** 縁: 選んだ材料 → 文の銘柄 → 既定の縁 */
+  const heriOf = (search: string): { m?: Material; why: { assumed?: boolean; inferred?: string; review?: string } } => {
+    const chosen = pick("heri", ["heri"]);
+    if (chosen) return { m: chosen, why: {} };
+    const hit = findBrand(ctx.index, "heri", search);
+    if (hit.material) return { m: hit.material, why: {} };
+    if (hit.ambiguous) return { why: { review: `畳縁の名前が 2 つ以上の材料に当たります (${hit.ambiguous.map((m) => m.name).join("・")})` } };
+    if (ctx.heriDefault) return { m: ctx.heriDefault, why: { assumed: true, inferred: `明細に畳縁の銘柄がないため、既定の縁「${ctx.heriDefault.name}」で計算` } };
+    return { why: { review: "明細に畳縁の銘柄がありません (材料マスタの畳縁から選んでください)" } };
+  };
+  if (info.kind === "mite") {
+    const m = pick("mite", ["sub", "other"]) ?? findBrand(ctx.index, "mite", "マイトスタット").material;
+    push("mite", "sub", info.pieces, m, { review: "材料マスタにマイトスタットがありません" });
+    return out;
+  }
+  if (info.kind === "heri") {
+    if (ctx.bomHeri) return out;
+    const h = heriOf(text);
+    push("heri", "heri", info.pieces, h.m, h.why);
+    return out;
+  }
+  // 畳の行: 畳表 (表替え・新調)
+  if (info.tatami !== "ura") {
+    const chosen = pick("omote", ["omote", "chem_omote"]);
+    const found = chosen ? { material: chosen } : findBrand(ctx.index, "omote", text, hints.sizeClass);
+    // 銘柄の書いていない行 (「畳表替え 半帖」) は、同じ受注の畳表が 1 種類ならその畳表
+    const same = !found.material && !found.ambiguous ? ctx.orderOmote : undefined;
+    const hit = same ? { material: same } : found;
+    push("omote", hit.material?.kind ?? "omote", info.equiv, hit.material, {
+      ...(same ? { inferred: `同じ受注の畳表「${same.name}」で計算` } : {}),
+      ...("assumedSize" in hit && hit.assumedSize ? { assumed: true, inferred: `寸法が分からないため「${hit.material?.name}」で計算` } : {}),
+      review: "ambiguous" in hit && hit.ambiguous ? `畳表の名前が 2 つ以上の材料に当たります (${hit.ambiguous.map((m) => m.name).join("・")})` : "明細に畳表の銘柄がありません (材料マスタの畳表から選んでください)",
+    });
+  }
+  // 畳縁 (縁無と、畳縁の明細がある受注は数えない)
+  if (!info.herinashi && !ctx.heriLines) {
+    const h = heriOf(heriText(text));
+    push("heri", "heri", info.pieces, h.m, h.why);
+  }
+  // 畳床 (新調): 選んだ材料 → 見積の明細で選んだ畳床 → 品名・手書きのサイズ・畳の仕様から判定 → 既定の畳床
+  if (info.tatami === "new") {
+    const chosen = pick("doko", ["doko"]) ?? chosenMaterial(ctx, line.dokoMaterialId, ["doko"]);
+    if (chosen) push("doko", "doko", info.equiv, chosen, {});
+    else {
+      const p = pickDoko(db, hints, ctx.dokoDefault?.id, { near: true });
+      push("doko", "doko", info.equiv, p.material, { assumed: p.assumed, inferred: p.material ? p.reason : undefined, review: p.reason });
+    }
+  }
+  subRow(info.pieces);
+  return out;
+}
+
+export interface UnresolvedWord {
+  /** 明細の品名・仕様 */
+  label: string;
+  /** 決まらなかった材料 (畳表・畳縁・畳床・材料の分からない明細) */
+  part: string;
+  count: number;
+  /** 例の受注 (最大 3 件) */
+  orders: { id: string; number: string }[];
+}
+
+/**
+ * 明細の書き方で材料が決まらなかったもの (材料マスタの「読み替え」に登録すれば次から自動)。
+ * 新システムの受注 (取消・移行を除く) のうち、売上日が since 以降か、まだ売上になっていないもの
+ */
+export function unresolvedTatamiWords(db: Database, since: string, limit = 30): UnresolvedWord[] {
+  if (!brandReady(db)) return [];
+  const notes = productionNoteIndex(db);
+  const today = new Date().toISOString().slice(0, 10);
+  const out = new Map<string, UnresolvedWord>();
+  const add = (label: string, part: string, o: Order) => {
+    const k = `${part}\u0000${label}`;
+    const w = out.get(k) ?? out.set(k, { label, part, count: 0, orders: [] }).get(k)!;
+    w.count++;
+    if (w.orders.length < 3 && !w.orders.some((x) => x.id === o.id)) w.orders.push({ id: o.id, number: o.number });
+  };
+  for (const o of db.orders) {
+    if (o.source === "import" || o.status === "cancelled" || o.deleted || !o.quoteId) continue;
+    if (o.salesDate && o.salesDate < since) continue;
+    if (!(db.materialUsages ?? []).every((u) => u.orderId !== o.id)) continue;
+    const r = autoUsage(db, o, undefined, o.salesDate ?? today, notes.get(o.id) ?? "");
+    for (const u of r.usages) {
+      if (!(u.needsReview || u.amount === undefined)) continue;
+      if (u.materialKind === "doko" && !/銘柄|2 つ以上/.test(u.reviewNote ?? "")) add(u.productLabel ?? "", "畳床の仕様", o);
+      else if (/銘柄|2 つ以上/.test(u.reviewNote ?? "")) add(u.productLabel ?? "", MATERIAL_KIND_LABEL[u.materialKind] ?? u.materialKind, o);
+    }
+    for (const l of r.unmatched) add(l.label, "材料の分からない明細", o);
+  }
+  return [...out.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, "ja")).slice(0, limit);
+}
+
+/**
+ * 原価の行を登録していない受注の材料原価を、売上明細の商品・数量と材料構成 (なければ明細の銘柄) から自動で計算する (保存はしない。元帳・画面で使う)。
+ * 材料構成も畳の材料の単価もない間は計算しない (畳のすべての受注が「要確認」にならないように)。
+ * hintText = 製造の予定のメモ (doko.ts の productionNoteIndex)。手書きの見積書のサイズと人が入れた畳の仕様 (部屋ごと) も足す
+ */
+export function autoUsage(db: Database, order: Pick<Order, "quoteId" | "category" | "total" | "siteInfo" | "tatamiRooms">, fact: Pick<OrderFact, "items" | "itemSource" | "total"> | undefined, date: string, hintText = ""): { usages: PlannedUsage[]; unmatched: CostingLine[] } {
+  if (!costingReady(db)) return { usages: [], unmatched: [] };
   const lines = costingLines(db, order, fact);
   if (!lines.length) return { usages: [], unmatched: [] };
-  return planUsage(db, lines, date, {}, { hintText });
+  return planUsage(db, lines, date, {}, { hintText: [hintText, tatamiSpecHint(db, order)].filter(Boolean).join(" / ") });
 }
 
 /**
