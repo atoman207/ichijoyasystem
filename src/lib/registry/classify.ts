@@ -105,7 +105,7 @@ export interface SourceFolder {
 export const SOURCE_FOLDERS: SourceFolder[] = [
   { folder: "01_社内ルール・マニュアル", label: "社内ルール・マニュアル", holds: "社内総合マニュアル・顧客対応マニュアル・事務改善シート・書類の保管期限・旅費規程", action: "materials", category: "社内ルール", visibility: "manager" },
   { folder: "02_お客様対応・アンケート", label: "お客様対応・アンケート", holds: "アンケートはがき・アンケートの集計・TEL待ちリスト・点検とテレアポ・電話の着信履歴 (CTI)", action: "materials", category: "お客様対応", visibility: "manager" },
-  { folder: "03_売上・実績", label: "売上・実績", holds: "店舗別の売上台帳・販売管理ソフトの売上明細 (CSV) と月別売上合計・税理士送付の売掛一覧・月別売上集計・税理士送付の通帳 (銀行の入出金明細)・出納帳 (通帳の仕訳)", action: "materials", category: "売上・実績", visibility: "hq" },
+  { folder: "03_売上・実績", label: "売上・実績", holds: "店舗別の売上台帳・販売管理ソフトの売上明細 (CSV) と月別売上合計・税理士送付の売掛一覧・月別売上集計・税理士送付の通帳 (銀行の入出金明細)・出納帳 (通帳の仕訳)・クレジットカード (タイムズペイ) と PayPay の利用明細", action: "materials", category: "売上・実績", visibility: "hq" },
   { folder: "04_予定表・作業日報", label: "予定表・作業日報", holds: "予定スプレッド (月ごと・過去分)・店舗の作業日報・休日カレンダー", action: "materials", category: "予定・作業日報", visibility: "manager" },
   { folder: "05_販促・広告", label: "販促・広告", holds: "チラシ・折込とポスティング・DM・口コミ・パンフレット・SNS・YouTube・イベント・名刺・看板・販促の計画と分析", action: "materials", category: "販促・広告", visibility: "manager" },
   { folder: "06_研修・教育", label: "研修・教育", holds: "研修・教育カリキュラムとその進み具合", action: "materials", category: "研修・教育", visibility: "manager" },
@@ -179,6 +179,8 @@ export const RULES: RegistryRule[] = [
   { id: "monthly-sales-summary", test: /月別売上集計/, action: "materials", category: "売上・実績", visibility: "hq", note: "月別売上集計表 (税理士・社内集計の控え)" },
   { id: "sales-ledger", test: /^03_売上・実績\/.*売上\.xlsx$/, action: "structured", category: "売上・実績", visibility: "hq", importedTo: "orders・customers (売上台帳)", note: "店舗別の売上台帳。受注・顧客として取込済み。シート「新原本」右上の畳材料原価単価表は管理会計 → 材料・単価で取込" },
   { id: "sales-monthly-total", test: /^03_売上・実績\/販売管理ソフトの集計\//, action: "materials", category: "売上・実績", visibility: "hq", note: "以前の販売管理ソフトの集計 (月別の売上合計。全店の数字のため本部以上)。いまの売上は経営ダッシュボード (/reports)・売上の照合 (/data/sales-check)" },
+  // カード・PayPay の決済会社の明細 (2026-12-04 お客様の資料)。売上明細の CSV (sales-csv) より先に見る
+  { id: "settlement-statement", test: /^03_売上・実績\/決済会社の利用明細/, action: "materials", category: "経理・会計", visibility: "hq", note: "決済会社の利用明細 (クレジットカード = タイムズペイ・PayPay)。お客様が決済した日時・店舗・金額 (銀行への入金額・手数料の額・入金日は入っていない。PayPay は手数料の率だけ)。売上・入金の記録との照合に使う。いまの入金待ちは入出金の予定 → 決済会社・商品券の入金待ち (/finance?tab=settlement)" },
   { id: "sales-csv", test: /^03_売上・実績\/(?:[^/]+\/)?[^/]+\.csv$/i, action: "structured", category: "売上・実績", visibility: "hq", importedTo: "orders・customers (販売管理ソフトの売上明細)", note: "販売管理ソフトの売上明細。データ入出力 → 売上明細の取込 で取込済み" },
   { id: "work-report", test: /作業日報\.xlsx$/, action: "structured", category: "予定・作業日報", visibility: "manager", importedTo: "schedule (予定の担当者を補完)", note: "店舗の作業日報。予定表の担当者として取込済み (月次の集計は 作業日報 /work-reports)" },
   {

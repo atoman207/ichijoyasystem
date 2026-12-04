@@ -102,6 +102,7 @@ section("分類: 規則・個人情報の除外・全店の数字は本部以上
   eq(f("04_予定表・作業日報/休日カレンダー.xlsx").slice(1), ["structured", "予定・作業日報", "manager"], "休日カレンダーは取込済み (会社の休業日)");
   eq(f("04_予定表・作業日報/予定表/過去/2022.6.xlsx")[0], "schedule-sheet", "予定表のフォルダー (過去分も)");
   eq(f("03_売上・実績/販売管理ソフトの売上明細/2026.11.13 11時時点.CSV", "spreadsheet").slice(0, 2), ["sales-csv", "structured"], "売上明細の CSV は取込済み");
+  eq(f("03_売上・実績/決済会社の利用明細（カード・PayPay）/PayPay_取引明細_2026.11.csv", "spreadsheet").slice(0, 2), ["settlement-statement", "materials"], "カード・PayPay の利用明細は資料庫 (売上明細の CSV とは別)");
   eq(f("11_取引先・仕入先/発注書・発注管理/リフォーム発注管理票.xlsx")[0], "orders-forms", "リフォーム発注管理票は発注の様式");
   eq(f("09_事務手続き・書式/工事予定・工程表/工事予定日・工程表.xlsx")[0], "work-schedule-form", "工事予定日・工程表は事務の様式");
   eq(f("08_経営・計画/新店舗/近見店　玉名店　新店舗工程表.xlsx")[0], "new-store", "新店舗工程表は経営・計画のまま");
