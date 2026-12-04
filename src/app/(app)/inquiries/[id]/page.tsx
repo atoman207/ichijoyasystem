@@ -17,7 +17,8 @@ import { StaffOptions } from "@/components/features/StaffOptions";
 import { areaStoreOf } from "@/lib/store-area";
 import { canAccessStore, canDeleteInquiryDirect, canEditCaseStore, canRequestInquiryDelete, canRestoreInquiry, canSeeAllStores, canViewAuditEntry } from "@/lib/auth/permissions";
 import { userName } from "@/lib/db/queries";
-import { clearInquiryOnly, clearInquiryScheduleHold, linkInquiryFromForm, mergeInquiryIntoCase, registerCustomerFromInquiry, requestInquiry, restoreDeletedInquiry, setInquiryOnly, setInquiryScheduleHold, setInquiryStatus, updateInquiry } from "@/lib/actions/inquiries";
+import { clearInquiryOnly, clearInquiryScheduleHold, linkInquiryFromForm, mergeInquiryIntoCase, registerCustomerFromInquiry, requestInquiry, restoreDeletedInquiry, setInquiryOnly, setInquiryScheduleHold, setInquiryStatus, updateCustomerAddressFromInquiry, updateInquiry } from "@/lib/actions/inquiries";
+import { addressRefine } from "@/lib/address-refine";
 import { caseOptionsForCustomer, type CaseOption } from "@/lib/case-choice";
 import { caseIdOf } from "@/lib/case-group";
 import { taskStep } from "@/lib/actions/messages";
@@ -25,11 +26,12 @@ import { caseFlow } from "@/lib/case-flow";
 import { CaseFlowBar } from "@/components/features/CaseFlowBar";
 import { CasePlaces } from "@/components/maps/CasePlaces";
 import { casePlacesView } from "@/lib/maps/place-view";
+import { NearbyDays } from "@/components/schedule/NearbyDays";
 import { InquiryActions, type ActionTab } from "@/components/inquiries/InquiryActions";
 import { REQUEST_PURPOSE, dueLabel, isInquiryHandled, isInquiryOnly, isInquiryRequest, isOpenRequest, jstHour, requestTargetLabel, flowIndex } from "@/lib/inquiry-flow";
 import { formStores, formUsers } from "@/components/schedule/form-data";
 import type { ScheduleKind } from "@/lib/db/types";
-import { findDuplicateCustomers, needsConfirmation } from "@/lib/duplicates";
+import { findDuplicateCustomers, linkCandidates, needsConfirmation } from "@/lib/duplicates";
 import { addCommLog } from "@/lib/actions/customers";
 import { CustomerLinkSearch } from "@/components/features/LinkSearch";
 import { isPlaceholderCustomer, relinkBlocker } from "@/lib/customer-link";
@@ -88,18 +90,22 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
   const events = caseEvents(db, { inquiryId: inq.id, quoteId: quote?.id, orderId: order?.id });
   const caseParam = order ? `orderId=${order.id}` : quote ? `quoteId=${quote.id}` : `inquiryId=${inq.id}`;
   const open = !["lost", "closed"].includes(inq.status);
-  // 顧客未登録のとき: 既存の顧客 (全店舗) と照合した候補
+  // 顧客未登録のとき: 既存の顧客 (全店舗) と照合した候補。電話番号・番地まで同じ住所・会社名の一致だけ (お客様のご要望 2026-12-04「■1」)
   const ik = inq.intake;
-  const dup = customer ? null : findDuplicateCustomers(db, { name: inq.contactName, phone: inq.contactPhone, otherPhones: [ik?.phone, ik?.callbackPhone].filter((x): x is string => Boolean(x)), email: ik?.email, postalCode: ik?.postalCode, address: ik?.address });
+  const dup = customer ? null : linkCandidates(findDuplicateCustomers(db, { name: inq.contactName, phone: inq.contactPhone, otherPhones: [ik?.phone, ik?.callbackPhone].filter((x): x is string => Boolean(x)), email: ik?.email, postalCode: ik?.postalCode, address: ik?.address }));
   const candidates = dup ? [...dup.high.map((m) => ({ ...m, level: "high" as const })), ...dup.check.map((m) => ({ ...m, level: "check" as const })), ...dup.sameName.slice(0, 5).map((m) => ({ ...m, level: "name" as const }))] : [];
   // 紐づけ・付け替え (お客様のご要望 2026-11-24「■5」): 入力するたびに既存の顧客の候補を出し、「紐づける」を押すだけ
   // 付け替えは見積の前の案件だけ (src/lib/customer-link.ts)。予定表の取込で仮に作った顧客 (電話・住所なし) は付け替えを勧める
   const placeholder = isPlaceholderCustomer(customer);
   const relinkBlocked = customer ? relinkBlocker(db, inq) : undefined;
+  // 紐付けたお客様の登録の住所と、問い合わせで聞いた住所 (お客様のご要望 2026-12-04「■6」: 補う・違えば確認のうえ更新)
+  const addressUpdate = customer && !placeholder && !viewOnly && canEditCaseStore(user, customer.storeId) ? addressRefine(customer.address, inq.intake?.address) : undefined;
   const canLink = !viewOnly && canEditCaseStore(user, inq.storeId);
   const contact = inquiryContact(inq, customer);
   const here = `/inquiries/${inq.id}`;
   const placesView = deleted ? undefined : casePlacesView(db, user, inq.id);
+  // 訪問先 (現場住所 → 顧客住所 → 聞いた住所・地区)。近くに予定のある日の基準 (お客様のご要望 2026-12-04「■2」)
+  const visitAddress = placesView?.sides.find((s) => s.key === "site")?.address || placesView?.sides.find((s) => s.key === "customer")?.address || inq.siteAddress || contact.address || inq.area || "";
   // 登録のあとの内容の修正 (お客様のご要望 2026-12-01「■1」)
   const contentEdit = viewOnly ? undefined : inquiryContentEdit(db, user, inq);
   const storeName = (sid: string) => db.stores.find((s) => s.id === sid)?.name ?? sid;
@@ -156,7 +162,7 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
   const caseOpts = customer && canLink && !quote && !inq.caseId ? caseOptionsForCustomer(db, user, customer.id, toDateKey(new Date()), { excludeCaseId: caseIdOf(db, inq.id), placeholders: true }) : undefined;
   const otherCases = caseOpts?.open ?? [];
   const pastCases = caseOpts?.past ?? [];
-  const scheduleKinds: ScheduleKind[] = order ? ["pickup", "delivery", "install", "reform", "site", "visit", "measure", "purchase"] : ["survey", "onsite_quote", "site_survey", "measure", "visit", "pickup", "delivery", "install", "reform", "site", "purchase"];
+  const scheduleKinds: ScheduleKind[] = order ? ["pickup", "delivery", "install", "reform", "site", "visit", "inspection", "measure", "purchase"] : ["survey", "onsite_quote", "site_survey", "measure", "visit", "inspection", "pickup", "delivery", "install", "reform", "site", "purchase"];
 
   return (
     <div>
@@ -362,6 +368,7 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
                   noonPassed={jstHour(now) >= 12}
                   today={toDateKey(now)}
                   hold={inq.scheduleHold ? { reason: inq.scheduleHold.reason, nextContact: inq.scheduleHold.nextContact } : undefined}
+                  scheduleExtra={<NearbyDays db={db} address={visitAddress} storeId={inq.storeId} today={toDateKey(now)} />}
                   schedule={
                     canSchedule
                       ? {
@@ -531,6 +538,15 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
                 <Link href={`/customers/${customer.id}`} className="font-medium text-accent hover:underline">{customer.name}</Link>
                 <div className="mt-1 text-xs text-ink-2">{customer.code} · {customer.phone || "電話未登録"}</div>
                 <div className="text-xs text-ink-2">{customer.address || "住所未登録"}</div>
+                {addressUpdate && inq.intake?.address && (
+                  <form action={updateCustomerAddressFromInquiry} className="mt-2 rounded-lg border border-warn/50 bg-warn-soft/40 p-2 text-xs" data-testid="inquiry-address-update">
+                    <input type="hidden" name="inquiryId" value={inq.id} />
+                    <p className="font-medium text-warn-ink">{addressUpdate === "fill" ? "問い合わせで聞いた住所のほうが詳しく書かれています" : "登録の住所と問い合わせで聞いた住所が違います"}</p>
+                    <p className="mt-0.5 text-ink-2">登録: {customer.address || "空欄"} / 問い合わせ: <span className="font-medium text-ink">{inq.intake.address}</span></p>
+                    <p className="mt-0.5 text-[11px] text-ink-3">{addressUpdate === "fill" ? "同じお客様なら、登録の住所に番地まで補います。" : "同じお客様の住所が変わった場合だけ更新してください (別の場所の工事なら施工現場の住所に)。"}</p>
+                    <Button type="submit" size="sm" variant="secondary" className="mt-1">登録の住所を更新する</Button>
+                  </form>
+                )}
                 <div className="mt-2 flex flex-wrap gap-1">{customer.tags.map((t) => <Badge key={t} dot={false}>{t}</Badge>)}</div>
                 {canLink && !relinkBlocked && (
                   <details className="mt-3 rounded-xl border border-line bg-subtle/50 p-3" open={placeholder}>

@@ -51,6 +51,10 @@ export interface ChosenCustomer {
   created: boolean;
   /** 顧客の画面から取り込んだ受付 */
   fromCustomer: boolean;
+  /**
+   * 登録の住所とメモの住所 (お客様のご要望 2026-12-04「■6」): fill = 登録の住所が空欄・番地なし (補う) / differs = 違う (確認のうえ更新)
+   */
+  addressUpdate?: { kind: "fill" | "differs"; memo: string };
 }
 
 /** 「登録先 (詳しく選ぶ)」の「既存の案件に問い合わせを追加する」の候補 (お客様を決める前。記録ごと) */
@@ -406,7 +410,7 @@ export function ReceptionReview({
             <span className="label">お客様 (案件の候補を絞る)</span>
             <select value={customerId} onChange={(e) => setCustomerId(e.target.value)} className="field">
               <option value="">(すべての候補の案件を表示)</option>
-              {customers.map((c) => <option key={c.id} value={c.id}>{c.placeholder ? "【予定表】" : c.level === "address" ? "【住所】" : c.level === "phone" ? "【電話】" : "【名前】"} {c.label} — {c.reason}</option>)}
+              {customers.map((c) => <option key={c.id} value={c.id}>{c.placeholder ? "【予定表】" : c.level === "address" ? "【住所】" : c.level === "phone" ? "【電話】" : "【会社名】"} {c.label} — {c.reason}</option>)}
             </select>
           </label>
         )}
@@ -481,7 +485,7 @@ export function ReceptionReview({
  * 問い合わせの登録は、お客様が決まってから (actions/reception.ts の registerReception)
  */
 function MatchPanel({ customers, confirmRequired, fields, chosen }: { customers: ReviewCustomer[]; confirmRequired: boolean; canCreateCustomer: boolean; fields: ReceptionFields; chosen?: ChosenCustomer }) {
-  // 候補の順 (お客様のご要望 2026-11-24): ① 住所の一致 → ② 電話番号の一致 → ③ 名字の一致。
+  // 候補 (お客様のご要望 2026-12-04「■1」): ① 番地まで同じ住所 → ② 電話番号 → ③ 会社名 (法人) の一致だけ。名字・町名だけの一致は出さない。
   // 予定表 (スプレッドシート) から移行した予定の仮のお客様は、いちばん上に分けて出す (お客様のご連絡 2026-11-27)
   const fromSheet = customers.filter((c) => c.placeholder);
   const byAddress = customers.filter((c) => c.level === "address" && !c.placeholder);
@@ -495,7 +499,7 @@ function MatchPanel({ customers, confirmRequired, fields, chosen }: { customers:
     preset: { label: "このお客様", cls: "bg-accent text-white" },
     address: { label: "住所が一致", cls: "bg-good-soft text-good-ink" },
     phone: { label: "電話番号が一致", cls: "bg-info-soft text-info-ink" },
-    name: { label: "名字が一致", cls: "bg-subtle text-ink-2" },
+    name: { label: "会社名が一致", cls: "bg-subtle text-ink-2" },
     check: { label: "確認が必要", cls: "bg-warn-soft text-warn-ink" },
   };
   const card = (c: ReviewCustomer, primary: boolean) => (
@@ -527,6 +531,21 @@ function MatchPanel({ customers, confirmRequired, fields, chosen }: { customers:
           </div>
           <div className="mt-1 text-sm text-ink">{chosen.address || <span className="text-ink-3">住所未登録</span>}</div>
           {chosen.phone && <div className="text-xs text-ink-2 tnum">{chosen.phone}</div>}
+          {chosen.addressUpdate && (
+            <div className="mt-2 rounded-lg border border-warn/50 bg-warn-soft/40 p-2 text-sm" data-testid="reception-address-update">
+              <p className="font-medium text-warn-ink">{chosen.addressUpdate.kind === "fill" ? "メモの住所のほうが詳しく書かれています" : "登録の住所とメモの住所が違います"}</p>
+              <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-2 text-xs">
+                <dt className="text-ink-3">登録の住所</dt>
+                <dd className="text-ink">{chosen.address || "空欄"}</dd>
+                <dt className="text-ink-3">メモの住所</dt>
+                <dd className="font-medium text-ink">{chosen.addressUpdate.memo}</dd>
+              </dl>
+              <p className="mt-1 text-[11px] text-ink-2">{chosen.addressUpdate.kind === "fill" ? "同じお客様なら、登録の住所にメモの住所 (番地まで) を補います。" : "同じお客様の住所が変わった場合だけ更新してください (別の場所の工事なら、施工現場の住所に入れてください)。"}</p>
+              <PendingButton type="submit" name="quick" value="addr" formNoValidate className="mt-1 inline-flex min-h-9 items-center rounded-lg border border-accent/50 bg-panel px-3 text-sm font-medium text-accent-ink hover:bg-accent-soft">
+                登録の住所を更新する
+              </PendingButton>
+            </div>
+          )}
           <button type="submit" name="quick" value="unlink" formNoValidate className="mt-2 text-xs text-ink-2 hover:underline">
             別のお客様にする (紐付けをやめる)
           </button>
@@ -544,20 +563,20 @@ function MatchPanel({ customers, confirmRequired, fields, chosen }: { customers:
       ) : byPhone.length ? (
         <p className="text-sm font-medium text-ink">電話番号が一致するお客様がいます。このお客様に紐付けますか？ (住所を確かめてください)</p>
       ) : byName.length ? (
-        <p className="text-sm text-ink">住所・電話番号が一致するお客様は見つかりませんでした。名字が同じお客様がいます (住所を確かめて、同じお客様なら紐付けてください){fields.address ? "" : "。住所が読み取れていません。住所を直して「修正を保存」すると探し直します"}。</p>
+        <p className="text-sm text-ink">住所・電話番号が一致するお客様は見つかりませんでした。会社名が同じお客様がいます (同じ会社なら紐付けてください)。</p>
       ) : byCheck.length ? (
         <p className="text-sm font-medium text-ink">同じお客様の可能性があるお客様がいます (下の「④ 確認が必要なお客様」)。同じお客様なら紐付け、別のお客様なら「別のお客様です」にチェックしてから新規顧客として登録してください。</p>
       ) : fromSheet.length ? (
         <p className="text-sm font-medium text-ink">予定表 (スプレッドシート) から移行した予定のお客様が見つかりました。同じお客様なら紐付けてください (新規顧客として登録すると、同じお客様が二重になります)。</p>
       ) : (
-        <p className="text-sm text-ink">既存のお客様は見つかりませんでした{fields.address ? "" : " (住所が読み取れていません。住所を直して「修正を保存」すると探し直します)"}。新しいお客様なら「新規顧客として登録」を押してください。</p>
+        <p className="text-sm text-ink">電話番号・住所 (番地まで) が一致するお客様は見つかりませんでした{fields.address ? "" : " (住所が読み取れていません。住所を直して「修正を保存」すると探し直します)"}。以前のお客様なら下の「既存のお客様を検索」で探し、新しいお客様なら「新規顧客として登録」を押してください。</p>
       )}
       <p className="text-[11px] text-ink-3">お客様を決めると、そのお客様の進行中の案件・完了した案件が出ます。新しいご依頼か、すでにある案件のご連絡 (日程の変更・クレーム・手直しなど) かを、そこで選びます。</p>
       {fromSheet.length > 0 && (
         <div className="rounded-lg border border-warn/50 bg-warn-soft/30 p-3" data-testid="reception-sheet-candidates">
           <p className="text-xs font-semibold text-warn-ink">予定表 (スプレッドシート) から移行した予定のお客様</p>
           <p className="mb-2 mt-0.5 text-[11px] text-ink-2">
-            予定表には名字と地区しかないため、仮に登録したお客様です (予定と案件はこのお客様についています)。同じお客様なら「このお客様に紐付ける」を押してください。メモの電話番号・住所を足して正式なお客様にし、予定表の案件をそのまま選べます。名字は手書きの読み違いのことがあるので、町名と予定の日で確かめてください。
+            予定表には名字と地区しかないため、仮に登録したお客様です (予定と案件はこのお客様についています)。電話番号・住所が一致しています。同じお客様なら「このお客様に紐付ける」を押してください。メモの電話番号・住所を足して正式なお客様にし、予定表の案件をそのまま選べます。
           </p>
           <ul className="grid grid-cols-1 gap-2 @xl:grid-cols-2">{fromSheet.slice(0, 4).map((c, i) => card(c, !byAddress.length && !byPhone.length && i === 0))}</ul>
         </div>
@@ -577,12 +596,12 @@ function MatchPanel({ customers, confirmRequired, fields, chosen }: { customers:
       {byName.length > 0 &&
         (strong.length ? (
           <details>
-            <summary className="cursor-pointer text-xs font-semibold text-ink-2">③ 名字が一致するお客様 {byName.length} 件 (住所が違う可能性があります)</summary>
+            <summary className="cursor-pointer text-xs font-semibold text-ink-2">③ 会社名が一致するお客様 {byName.length} 件</summary>
             <ul className="mt-2 grid grid-cols-1 gap-2 @xl:grid-cols-2">{byName.slice(0, 8).map((c) => card(c, false))}</ul>
           </details>
         ) : (
           <div>
-            <p className="mb-1 text-xs font-semibold text-ink-2">③ 名字が一致 (同じ町名・最近の取引の順)</p>
+            <p className="mb-1 text-xs font-semibold text-ink-2">③ 会社名が一致</p>
             <ul className="grid grid-cols-1 gap-2 @xl:grid-cols-2">{byName.slice(0, 4).map((c) => card(c, false))}</ul>
             {byName.length > 4 && (
               <details className="mt-2">
@@ -599,7 +618,7 @@ function MatchPanel({ customers, confirmRequired, fields, chosen }: { customers:
         </div>
       )}
       <details className="rounded-lg border border-line bg-panel/70 p-3" open={!strong.length}>
-        <summary className="cursor-pointer text-sm font-medium text-ink">候補にないときは: 既存のお客様を検索して紐付ける</summary>
+        <summary className="cursor-pointer text-sm font-medium text-ink">候補にないときは: 既存のお客様を検索して紐付ける (名字・町名だけでは候補に出ません。住所・電話番号を確かめて選んでください)</summary>
         <div className="mt-2">
           <ReceptionCustomerSearch initialQuery={strong.length ? "" : memoName} />
         </div>

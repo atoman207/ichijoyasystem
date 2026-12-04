@@ -72,7 +72,9 @@ export function townMatches(ph: Pick<Customer, "area" | "address">, who: Pick<Pl
 }
 
 /**
- * 同じ人らしい仮のお客様 (点数の高い順)。候補にするのは 電話番号の一致 / お名前 (氏名) の一致 / 名字と町名の一致 / 町名と予定の日の一致。
+ * 同じ人らしい仮のお客様 (点数の高い順)。候補にするのは 電話番号の一致 / 番地まで同じ住所の一致 だけ
+ * (お客様のご要望 2026-12-04「■1」「■9」: 名字・町名・予定の日だけの一致で別のお客様の案件につないでしまうため。
+ * 2026-11-27 からの 名字と町名・町名と予定の日 の候補はやめた。仮のお客様は「既存のお客様を検索」で名字から探して選べる)。
  * excludeId = 選んだお客様自身、visible = 見られるお客様だけ
  */
 export function placeholderMatches(
@@ -102,15 +104,17 @@ export function placeholderMatches(
     const town = townMatches(c, who);
     const evDates = datesOf.get(c.id) ?? [];
     const dates = [...new Set(evDates.filter((d) => wanted.has(d)))].sort();
-    if (!(phone || name === "full" || (name && town) || (town && dates.length))) continue;
+    const sameStreet = Boolean(c.address) && (who.addresses ?? []).some((a) => Boolean(a?.trim()) && addressMatch(a, c.address) === "exact");
+    if (!(phone || sameStreet)) continue;
     const coming = evDates.filter((d) => d >= today).sort();
     const score = (phone ? 300 : 0) + (name === "full" ? 150 : name ? 80 : 0) + (town ? 60 : 0) + Math.min(dates.length, 2) * 50 + (coming.length ? 10 : 0);
     const place = placeholderPlace(c);
     const reason = [
       "予定表から移行した仮の登録",
       phone ? "電話番号が一致" : "",
+      sameStreet ? "住所 (番地まで) が一致" : "",
       name === "full" ? "お名前が一致" : name ? "名字が一致" : "",
-      town ? `町名${place ? ` (${place.slice(0, 20)})` : ""}が一致` : "",
+      town && !sameStreet ? `町名${place ? ` (${place.slice(0, 20)})` : ""}が一致` : "",
       dates.length ? `予定の日 (${dates.map(md).join("・")}) が一致` : "",
       !name && who.name ? `お名前は「${c.name}」(メモ: ${who.name.slice(0, 20)})` : "",
     ]

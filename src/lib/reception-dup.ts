@@ -1,6 +1,5 @@
 import type { Database, User } from "@/lib/db/types";
-import { findDuplicateCustomers, type DuplicateMatch } from "@/lib/duplicates";
-import { addressMatch } from "@/lib/customer-match";
+import { findDuplicateCustomers, linkCandidates, type DuplicateMatch } from "@/lib/duplicates";
 import { canLinkToCustomer } from "@/lib/customer-link";
 import { companyMatcher } from "@/lib/company-name";
 import { placeholderMatches, type PlaceholderMatch } from "@/lib/placeholder-match";
@@ -13,13 +12,15 @@ import type { ReceptionFields } from "@/lib/reception";
  * 同じこの関数を使う。お客様のご連絡 2026-11-30「■1」: サーバーは同じ町名のほかのお宅 (例: 町名だけが同じ 3 軒) を「住所が一致」として
  * 確認を求めたが、画面はそれを候補に出さず (お客様のご要望 2026-11-24: 町名だけの一致は住所の一致に数えない)、チェックボックスも出なかったため、
  * 何度押しても登録できなかった。
- * - matches: 同じお客様の可能性 (電話番号・メールアドレス・氏名と住所・番地までの住所の一致)。町名だけの住所の一致は除く
+ * - matches: 同じお客様の可能性 (電話番号・メールアドレス・番地まで同じ住所・会社名の一致 = duplicates.ts の linkCandidates。
+ *   お客様のご要望 2026-12-04「■1」: 名字・氏名・町名だけの一致は候補にも確認にも出さない)
  * - sheet: 予定表 (スプレッドシート) から移行した仮のお客様で、同じ人らしいもの
  */
 export function receptionNewCustomerChecks(db: Database, user: User, f: ReceptionFields, today?: string): { matches: DuplicateMatch[]; sheet: PlaceholderMatch[] } {
   const typedName = f.customerName || f.companyName;
   const dup = findDuplicateCustomers(db, { name: typedName, phone: f.phone, otherPhones: [f.otherPhone].filter(Boolean), email: f.email, postalCode: f.postalCode, address: f.address });
-  const matches = [...dup.high, ...dup.check].filter((m) => !townOnly(m, f.address));
+  const link = linkCandidates(dup);
+  const matches = [...link.high, ...link.check];
   // メモの会社名 (お名前の欄が現場のお名前のとき) が登録済みの会社に当たる (お客様のご要望 2026-12-03「■1」: 同じ会社を案件ごとに登録しない)
   if (f.companyName && f.companyName !== typedName) {
     const hit = companyMatcher(f.companyName);
@@ -36,13 +37,6 @@ export function receptionNewCustomerChecks(db: Database, user: User, f: Receptio
     { visible: (c) => canLinkToCustomer(db, user, c), ...(today ? { today } : {}) },
   );
   return { matches, sheet };
-}
-
-/** 住所だけで結びついた候補で、町名までしか合わない (同じ町のほかのお宅。番地まで同じ・番地の一部・同じ建物なら残す) */
-function townOnly(m: DuplicateMatch, address: string): boolean {
-  if (!m.reasons.every((r) => r.startsWith("住所が一致"))) return false;
-  const level = addressMatch(address, m.address || m.area);
-  return level !== "exact" && level !== "partial" && level !== "building";
 }
 
 /** 変更履歴・メッセージ用の候補の一覧 (例: C-00012 山田, C-00034 山田) */

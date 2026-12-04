@@ -166,7 +166,7 @@ section("2. 照合と登録先の提案");
 {
   const f = (o) => R.normalizeReception({ callType: "new_inquiry", ...o });
   const m1 = R.matchReception(db(), koshiStaff, f({ phone: "09081010001", customerName: "受付 一郎" }));
-  eq(m1.customers.map((c) => [c.customer.id, c.level]), [["cust_rc1", "phone"], ["cust_rc2", "name"]], "電話番号 (ハイフンなし) でお客様を見つける (電話の一致が先、名字の一致はそのあと)");
+  eq(m1.customers.map((c) => [c.customer.id, c.level]), [["cust_rc1", "phone"]], "電話番号 (ハイフンなし) でお客様を見つける。名字だけの一致は候補に出さない (2026-12-04「■1」)");
   eq(m1.suggestion.action, "inquiry", "新しい問い合わせ → 問い合わせとして登録");
   eq(m1.suggestion.customerId, "cust_rc1", "登録済みのお客様を選ぶ");
   ok(m1.cases.some((c) => c.id === "o_rc1" && c.open) && !m1.cases.some((c) => c.id === "o_rc2"), "進行中の受注は候補、半年より前に終わった受注は出さない");
@@ -199,7 +199,7 @@ section("2. 照合と登録先の提案");
 
   ok(R.matchReception(db(), koshiStaff, f({ phone: "090-8103-0003" })).warnings.some((w) => w.includes("取引停止")), "取引停止のお客様は知らせる");
   const m7 = R.matchReception(db(), koshiStaff, f({ customerName: "受付 一郎", phone: "" }));
-  eq(m7.customers.map((c) => [c.customer.id, c.level]), [["cust_rc1", "name"], ["cust_rc2", "name"]], "電話番号がなければお名前・名字で候補を出す (お名前のままの一致が先。自動では選ばない)");
+  eq(m7.customers.map((c) => [c.customer.id, c.level]), [], "電話番号・住所がなければ、お名前・名字だけでは候補を出さない (2026-12-04「■1」: 検索で探して選ぶ)");
   eq(m7.suggestion.customerId, undefined, "お名前だけの一致はお客様を選ばない");
 
   const m8 = R.matchReception(db(), koshiStaff, f({ customerName: "受付 一郎", phone: "", address: "合志市須屋 1-1" }));

@@ -23,11 +23,14 @@ import { checksLabel, receptionNewCustomerChecks } from "@/lib/reception-dup";
 import { newCaseStore } from "@/lib/store-area";
 import { addInquiryPhone, canLinkToCustomer, isPlaceholderCustomer } from "@/lib/customer-link";
 import { adoptPlaceholderCase, fillPlaceholderFromFields } from "@/lib/placeholder-customer";
+import { addressRefine } from "@/lib/address-refine";
+import { applyCustomerBasics, type CustomerBasicsResult } from "@/lib/customer-basics-update";
 import { withPostal } from "@/lib/postal/lookup";
 import { addressForSave } from "@/lib/address-save";
 import { isCommonStaff } from "@/lib/staff-choices";
 import { dueAtFrom } from "@/lib/inquiry-flow";
-import { taskNotices } from "@/lib/notify/events";
+import { mentionNotices, taskNotices } from "@/lib/notify/events";
+import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { sendAndRecord } from "@/lib/notify/send";
 import { storeInquiryNotices } from "@/lib/notify/store-line";
 import { MEDIA_LABEL, isMediaKey, mapMediaText, readMediaRules } from "@/lib/media";
@@ -395,6 +398,7 @@ function registerAppointments(d: Database, user: User, inq: Inquiry, list: Recep
 async function chooseReceptionCustomer(user: User, id: string, formData: FormData, f: ReceptionFields, channel: Channel, what: "new" | "unlink" | string): Promise<never> {
   const back = receptionHref(id);
   let message = "";
+  let basics: CustomerBasicsResult | undefined;
   await mutate((d) => {
     const doc = findReception(d, user, id);
     assertOpen(doc, back);
@@ -420,7 +424,19 @@ async function chooseReceptionCustomer(user: User, id: string, formData: FormDat
       // 予定表 (スプレッドシート) から移行した仮のお客様 (名字と地区だけ): メモの電話番号・住所などを足して正式なお客様にする (お客様のご連絡 2026-11-27)
       const filled = isPlaceholderCustomer(c) ? fillPlaceholderFromFields(d, user, c, { name: f.customerName, kana: f.kana, phone: f.phone, address: f.address }) : undefined;
       addAudit(d, { userId: user.id, action: "update", entity: "document", entityId: id, entityLabel: doc.fileName, summary: `受付を既存の顧客 ${c.code} ${c.name} に紐付け`, storeId: doc.storeId });
-      message = `${c.name} 様 (${c.code}) に紐付けました。${filled ? `${filled} ` : ""}新しいご依頼か、すでにある案件のご連絡かを選んで、内容を確かめてから登録してください。`;
+      // 住所の補完 (お客様のご要望 2026-12-04「■6」): 登録の住所が空欄・番地なしで、メモの住所が詳しいときは、その場で補う。
+      // 登録の住所と違うときは変えずに、確認の画面の「登録の住所を更新する」で確かめてから更新する
+      let addrNote = "";
+      if (!filled) {
+        const refine = addressRefine(c.address, f.address);
+        if (refine === "fill") {
+          const before = c.address;
+          basics = applyCustomerBasics(d, user, c, { address: f.address }, { when: "問合せ登録で紐付けた", reason: `問合せ登録の住所 (${f.address}) で補完`, addressFill: true });
+          if (basics.error) basics = undefined;
+          else if (c.address !== before) addrNote = `登録の住所を「${c.address}」に補いました (前: ${before || "空欄"})。`;
+        } else if (refine === "differs") addrNote = `登録の住所 (${c.address}) とメモの住所 (${f.address}) が違います。住所が変わった場合は「登録の住所を更新する」を押してください。`;
+      }
+      message = `${c.name} 様 (${c.code}) に紐付けました。${filled ? `${filled} ` : ""}${addrNote}新しいご依頼か、すでにある案件のご連絡かを選んで、内容を確かめてから登録してください。`;
       return;
     }
     // 新規顧客として登録 (この時点で顧客を保存する)。
@@ -474,9 +490,49 @@ async function chooseReceptionCustomer(user: User, id: string, formData: FormDat
     addAudit(d, { userId: user.id, action: "create", entity: "customer", entityId: c.id, entityLabel: `${c.code} ${c.name}`, summary: `問合せ登録 (受付) から顧客を登録${dupMatches.length ? ` · 重複候補 ${checksLabel(dupMatches)} を確認済み` : ""}`, storeId });
     message = `新しいお客様 ${c.name} 様 (${c.code}) を顧客として登録しました。内容を確かめて「問い合わせとして登録する」を押してください。`;
   });
+  await notifyNewApprovals(basics?.approvalId ? [basics.approvalId] : [], user.id);
   revalidatePath(back);
   revalidatePath("/customers");
   redirect(withMsg(back, message));
+}
+
+/**
+ * 紐付けたお客様の登録の住所を、メモの住所に更新する (お客様のご要望 2026-12-04「■6」: 登録と違う住所は確認のうえ更新)。
+ * 決まりは顧客の変更と同じ (変更履歴・重要な情報の変更のお知らせ・承認ルールの「顧客の重要情報の変更に承認」)
+ */
+async function updateChosenCustomerAddress(user: User, id: string, formData: FormData, f: ReceptionFields, channel: Channel): Promise<never> {
+  const back = receptionHref(id);
+  let message = "";
+  let basics: CustomerBasicsResult | undefined;
+  await mutate((d) => {
+    const doc = findReception(d, user, id);
+    assertOpen(doc, back);
+    applyFields(doc, f, user, channel, formData);
+    const x = doc.extracted as Record<string, unknown>;
+    const c = typeof x._customerId === "string" ? d.customers.find((y) => y.id === x._customerId) : undefined;
+    if (!c) fail(back, "お客様が紐付いていません。先にお客様を選んでください。");
+    if (!canEditCaseStore(user, c.storeId)) fail(back, "このお客様の情報を変更する権限がありません。");
+    const refine = addressRefine(c.address, f.address);
+    if (!refine) fail(back, "登録の住所とメモの住所は同じです (更新することはありません)。");
+    const before = c.address;
+    basics = applyCustomerBasics(d, user, c, { address: f.address }, { when: "問合せ登録", reason: `問合せ登録のメモの住所 (${f.address}) に更新`, addressFill: refine === "fill" });
+    if (basics.error) fail(back, basics.error);
+    message = c.address !== before ? `${c.name} 様の登録の住所を「${c.address}」に更新しました (前: ${before || "空欄"})。` : basics.note || "住所は変わっていません。";
+  });
+  await sendBasicsNotice(basics, user);
+  await notifyNewApprovals(basics?.approvalId ? [basics.approvalId] : [], user.id);
+  revalidatePath(back);
+  revalidatePath("/customers");
+  redirect(withMsg(back, message));
+}
+
+/** 顧客の重要な情報の変更のお知らせ (顧客の変更の画面と同じ社内連絡のメンション) */
+async function sendBasicsNotice(basics: CustomerBasicsResult | undefined, user: User) {
+  const sent = basics?.notice;
+  if (!sent) return;
+  const db = getDb();
+  const t = db.threads.find((x) => x.id === sent.thread.id);
+  if (t) await sendAndRecord(mentionNotices(db, t, sent.message, `${user.name} さんが顧客情報を変更しました (お知らせ)。`), user.id);
 }
 
 /**
@@ -501,6 +557,7 @@ export async function registerReception(formData: FormData) {
   const meta0 = receptionMetaOf(doc0);
   const channel = channelOf(formData, meta0.channel);
   const confirmed = formData.get("confirmedUncertain") === "on";
+  if (quick === "addr") return updateChosenCustomerAddress(user, id, formData, f, channel);
   if (linkTo !== undefined || quick === "new" || quick === "unlink") return chooseReceptionCustomer(user, id, formData, f, channel, quick === "new" ? "new" : quick === "unlink" ? "unlink" : linkTo!);
   const intent = quickCase ? "case" : choice(formData, "intent", ["save", "inquiry", "case", "record", "dismiss"] as const, "save");
 

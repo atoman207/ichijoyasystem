@@ -14,6 +14,8 @@ import { Flash, PageHeader } from "@/components/ui";
 import { EventForm } from "@/components/schedule/EventForm";
 import { formCases, formCustomers, formStores, formUsers, toFormCase } from "@/components/schedule/form-data";
 import { isSitePath } from "@/lib/site-path";
+import { NearbyDays } from "@/components/schedule/NearbyDays";
+import { CaseInquiryPhotos } from "@/components/attachments/CaseInquiryPhotos";
 
 export const metadata: Metadata = { title: "予定を追加" };
 
@@ -61,6 +63,12 @@ export default async function NewEventPage({ searchParams }: { searchParams: Pro
         description={fixed ? `${fixed.stage} ${fixed.number} の予定として登録します` : undefined}
         back={{ href: returnTo ?? "/schedule", label: returnTo?.startsWith("/schedule") || !returnTo ? "予定表" : "元の画面" }}
       />
+      {/* 案件の予定: 近くに予定のある日 (お客様のご要望 2026-12-04「■2」。日付を押すとその日の予定表) */}
+      {fixed?.location && (
+        <div className="mb-4">
+          <NearbyDays db={db} address={fixed.location} storeId={fixed.storeId} today={today} />
+        </div>
+      )}
       <EventForm
         mode="create"
         action={createScheduleEvent}
@@ -95,6 +103,8 @@ export default async function NewEventPage({ searchParams }: { searchParams: Pro
         returnTo={returnTo}
         cancelHref={returnTo ?? "/schedule"}
       />
+      {/* 問い合わせで登録した写真・資料 (お客様のご要望 2026-12-04「■3」) */}
+      {fixed && <div className="mt-4"><CaseInquiryPhotos db={db} user={user} recordId={fixed.id} returnTo={back} /></div>}
     </div>
   );
 }

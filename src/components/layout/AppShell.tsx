@@ -30,6 +30,7 @@ import { Avatar, Badge } from "@/components/ui";
 import { IchijoyaLogo } from "@/components/brand/Logo";
 import { ChatbotWidget } from "@/components/chatbot/ChatbotWidget";
 import { ChatIconButton, ChatLive, ChatPinnedButton } from "@/components/chat/ChatBadge";
+import { BackBar } from "./BackBar";
 import { Toaster } from "@/components/ui/Toaster";
 import { toast } from "@/components/ui/toast";
 import { noticeStyle, noticeStyleKey, type NoticeChannel, type NoticeKind } from "@/components/ui/notice-style";
@@ -883,7 +884,11 @@ export function AppShell({
       )}
 
       <main id="main-content" className={MAIN_PAD}>
-        <div className={MAIN_INNER}>{children}</div>
+        <div className={MAIN_INNER}>
+          {/* スマートフォン・タブレット: 前の画面に戻る (お客様のご要望 2026-12-04「■3」) */}
+          <BackBar />
+          {children}
+        </div>
       </main>
       {/* 開いた画面の記録を確認済みにする (表示なし) */}
       <Suspense fallback={null}>
