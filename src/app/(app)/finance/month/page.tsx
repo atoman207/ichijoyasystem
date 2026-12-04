@@ -2,7 +2,7 @@ import { redirect } from "next/navigation";
 import Link from "@/components/ui/Link";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canAccessStore, canExportAccounting, canManageFinance, canSeeAllStores, canViewReceivables } from "@/lib/auth/permissions";
+import { canAccessStore, canExportAccounting, canManageBank, canManageFinance, canSeeAllStores, canViewReceivables } from "@/lib/auth/permissions";
 import { arMonthly } from "@/lib/ar-monthly";
 import { RECEIPT_KIND_LABEL, arBasisOf, arLedger, receiptKinds } from "@/lib/ar-ledger";
 import { arOpeningOf, openingBalance, openingLabel, openingWaiting } from "@/lib/ar-opening";
@@ -47,7 +47,7 @@ export default async function MonthPage({ searchParams }: { searchParams: Promis
   return (
     <div>
       <Flash msg={sp.msg} err={sp.err} />
-      <PageHeader title="月末の確認と月次の資料" description="日々の記録から、税理士事務所へ渡す資料 (売掛一覧・月別売上集計表・買掛一覧・現金出納帳など) を自動で作ります。月末の確認で問題を直してから、一式を出力してください" back={{ href: "/finance", label: "入出金の予定" }} actions={<LinkButton href="/payables" variant="secondary">支払の管理</LinkButton>} />
+      <PageHeader title="月末の確認と月次の資料" description="日々の記録から、税理士事務所へ渡す資料 (売掛一覧・月別売上集計表・買掛一覧・現金出納帳など) を自動で作ります。月末の確認で問題を直してから、一式を出力してください" back={{ href: "/finance", label: "入出金の予定" }} actions={<>{canManageBank(user) && <LinkButton href="/finance/bank" variant="secondary">銀行の入出金明細</LinkButton>}<LinkButton href="/payables" variant="secondary">支払の管理</LinkButton></>} />
       <AutoApplyForm action="/finance/month" key={`${month}:${store ?? ""}:${view}`} className="mb-4 flex flex-wrap items-end gap-2" label="月次の資料の月と店舗" testId="month-filter">
         <input type="hidden" name="view" value={view} />
         <Field label="月"><Input type="month" name="month" defaultValue={month} /></Field>

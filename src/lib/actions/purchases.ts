@@ -10,13 +10,13 @@ import { toDateKey } from "@/lib/format";
 import { cleanSplits } from "@/lib/payables/book";
 import { similarPurchases } from "@/lib/payables/match";
 import { liveTransferOf } from "@/lib/payables/transfer";
+import { payPurchase } from "@/lib/payables/pay";
 import { BOOK_AS_LABEL, PURCHASE_ACCOUNTS, PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
 import { canEditSuppliers, canPay, canRegisterPurchase, canSeeAllStores, canViewPurchase } from "@/lib/auth/permissions";
 import { relinkDocumentAttachments } from "@/lib/attachments";
 import { onBillRegistered } from "@/lib/bills/register";
 import { isBillInboxDoc } from "@/lib/bills/inbox";
 import { dueDateFor, supplierTerms } from "@/lib/suppliers";
-import { postCash } from "@/lib/cashbook";
 import { fieldLabel } from "@/lib/field-labels";
 import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { assertStore, choice, fail, numField, requireActionUser, safeReturn, str, withMsg } from "./guards";
@@ -373,22 +373,11 @@ export async function markPurchasePaid(id: string, formData: FormData) {
   const method = choice(formData, "payMethod", PURCHASE_PAY_METHOD_LABEL, "transfer");
   let cash = false;
   await mutate((db) => {
-    const p = db.purchases.find((x) => x.id === id);
-    if (!p) fail("/purchases", "仕入請求書が見つかりません。");
-    if (p.status !== "approved") fail(back, "支払承認済み (支払待ち) の請求書のみ支払完了にできます。");
-    const bt = liveTransferOf(db.settings).get(p.id);
-    if (bt) fail(back, `この請求書は総合振込 ${bt.no} に入っています (二重払いを防ぐため、ここでは支払完了にできません)。「支払の管理」→「総合振込」でまとめて支払完了にするか、その振込を取り消してください。`);
-    p.status = "paid";
-    p.paidAt = paidAt;
-    p.payMethod = method;
-    p.payReference = str(formData, "payReference").slice(0, 100) || undefined;
-    p.paidBy = user.id;
-    p.updatedAt = nowIso();
-    const supplier = db.suppliers.find((s) => s.id === p.supplierId)?.name;
-    if (method === "cash") {
-      cash = Boolean(postCash(db, { storeId: p.storeId, date: paidAt, direction: "out", amount: p.amount, account: "仕入 (現金払い)", counterparty: supplier, description: `${p.number} の支払${p.description ? ` (${p.description})` : ""}`, source: "purchase", sourceId: p.id, userId: user.id }));
-    }
-    addAudit(db, { userId: user.id, action: "status", entity: "purchase", entityId: id, entityLabel: p.number, summary: `支払完了 (¥${p.amount.toLocaleString("ja-JP")} / ${paidAt} / ${PURCHASE_PAY_METHOD_LABEL[method]}${p.payReference ? ` / ${p.payReference}` : ""})`, storeId: p.storeId });
+    if (!db.purchases.some((x) => x.id === id)) fail("/purchases", "仕入請求書が見つかりません。");
+    // 決まり (支払承認済みだけ・総合振込に入っている請求書は払わない) は銀行の明細の照合と共通 (src/lib/payables/pay.ts)
+    const r = payPurchase(db, user.id, id, { paidAt, method, reference: str(formData, "payReference") });
+    if (r.error) fail(back, r.error);
+    cash = Boolean(r.cash);
   });
   revalidatePath("/purchases");
   revalidatePath("/finance");

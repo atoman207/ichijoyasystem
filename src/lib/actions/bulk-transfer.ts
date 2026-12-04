@@ -6,8 +6,9 @@ import { addAudit, mutate, newId, nowIso } from "@/lib/db/store";
 import type { Database } from "@/lib/db/types";
 import { canPay } from "@/lib/auth/permissions";
 import { toDateKey, yen } from "@/lib/format";
-import { bankClosed, buildTransferRows, isLiveBatch, nextTransferNo, TRANSFER_PREFIX, TRANSFER_SENDER_ID, transferBatches, transferDrift, transferSender, type TransferBatch } from "@/lib/payables/transfer";
+import { bankClosed, buildTransferRows, isLiveBatch, nextTransferNo, TRANSFER_PREFIX, TRANSFER_SENDER_ID, transferBatches, transferSender, type TransferBatch } from "@/lib/payables/transfer";
 import { cleanBank, senderProblems, toZenginText, type TransferSender } from "@/lib/payables/zengin";
+import { payTransferBatch } from "@/lib/payables/pay";
 import { fail, numField, requireActionUser, safeReturn, str, withMsg } from "./guards";
 
 /** 総合振込 (全銀協の形式のファイル): 振込元の設定・振込の作成・支払完了・取り消し。本部スタッフ・管理者 */
@@ -94,27 +95,10 @@ export async function markTransferPaid(formData: FormData) {
   if (date > toDateKey(new Date())) fail(back, "支払日は今日までの日付にしてください (振込が済んでから登録します)。");
   let msg = "";
   await mutate((db) => {
-    const row = db.settings.find((s) => s.id === `${TRANSFER_PREFIX}${id}`);
-    const b = row && transferBatches([row])[0];
-    if (!row || !b) fail(back, "総合振込が見つかりません。");
-    if (!isLiveBatch(b)) fail(back, b.paid ? "この振込はすでに支払完了です。" : "取り消した振込です。");
-    const drift = transferDrift(db, b, { bank: false });
-    if (drift) fail(back, drift);
-    const now = nowIso();
-    const ids = new Set(b.rows.flatMap((r) => r.purchaseIds));
-    for (const p of db.purchases) {
-      if (!ids.has(p.id)) continue;
-      p.status = "paid";
-      p.paidAt = date;
-      p.payMethod = "bulk_transfer";
-      p.payReference = `総合振込 ${b.no}`;
-      p.paidBy = user.id;
-      p.updatedAt = now;
-      addAudit(db, { userId: user.id, action: "status", entity: "purchase", entityId: p.id, entityLabel: p.number, summary: `支払完了 (${yen(p.amount)} / ${date} / 総合振込 ${b.no})`, storeId: p.storeId });
-    }
-    saveSetting(db, row.id, { ...b, paid: { date, by: user.id, at: now } }, user.id);
-    addAudit(db, { userId: user.id, action: "status", entity: "accounting", entityId: b.id, entityLabel: `総合振込 ${b.no}`, summary: `総合振込を支払完了 (${b.no} / ${date} / ${b.count} 件 ${yen(b.total)} / 請求書 ${ids.size} 枚)`, storeId: "hq" });
-    msg = `総合振込 ${b.no} の請求書 ${ids.size} 枚を支払完了にしました (${date})。`;
+    // 決まりは銀行の明細の照合と共通 (src/lib/payables/pay.ts)
+    const r = payTransferBatch(db, user.id, id, date);
+    if (r.error) fail(back, r.error);
+    msg = `総合振込 ${r.no} の請求書 ${r.count} 枚を支払完了にしました (${date})。`;
   });
   revalidatePath("/payables");
   revalidatePath("/purchases");
