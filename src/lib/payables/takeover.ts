@@ -4,11 +4,17 @@ import { monthEnd } from "@/lib/payables/ap-monthly";
 import { dueDateFor, supplierTerms } from "@/lib/suppliers";
 
 /**
- * 仕入先と以前の買掛残高の引き継ぎ (いまの「買掛支払管理」の .xlsx から。経理の第 1 段階)
+ * 仕入先と以前の買掛残高の引き継ぎ (経理の第 1 段階)
  * ------------------------------------------------------------
- * - 仕入先: 「取引先マスター」(コード・取引先・支払サイト(月)・手数料負担・手数料・非インボイス)。登録済み (同じコード・同じ名前) は空の項目だけ入れる
- * - 以前の買掛残高: 「月別買掛入力」の 店舗 × 科目 × 月の仕入のうち、選んだ月末にまだ払っていない月の分を、仕入先 × 請求の月 × 区分ごとに
- *   1 枚の仕入請求書 (支払待ち) にする。支払サイト 1 か月 = その月の仕入 / 2 か月 = 前の月とその月の仕入
+ * 読めるファイルは 2 とおり (お客様のご連絡 2026-12-04「■5」: 従来の「支払予定表」と「買掛一覧」が正しい。「買掛支払管理」は 2 つをまとめた試作で、
+ * 数値が引き継がれていない可能性がある):
+ * ① 従来の「買掛一覧」(kind = ledger。シート「8.9」= 令和8年9月時点の 店舗 × 科目 の行と「9月仕入・9月支払・9月残」の列) + 「支払予定表」(シート「2026.10」。
+ *   右の「振込手数料一覧」= 仕入先ごとの 手数料・負担・支払サイト)。買掛一覧はシートが月ごとの写しなので、一番新しい月のシートだけを読む。
+ *   以前の買掛残高は「残」の列が正しい値: 残を新しい月の仕入から順に割り当て、仕入先 × 請求の月 × 区分ごとに 1 枚の仕入請求書 (支払待ち) にする
+ *   (請求の月より遅れて払うもの・一部だけ払ったものも、残っている額のまま引き継ぐ)
+ * ② 「買掛支払管理」(kind = manage。「取引先マスター」+「月別買掛入力」)。選んだ月末にまだ払っていない月の分 = 支払サイト 1 か月 = その月の仕入 /
+ *   2 か月 = 前の月とその月の仕入
+ * - 仕入先: 登録済み (同じコード・同じ名前) は空の項目だけ入れる
  * - 支払予定表 (.xlsx) を一緒に読むと、支払予定表の欄と並びも入れる
  * 読み取り (readTakeover) と計画 (planTakeover) は何も書かない。書くのは applySuppliers・applyOpenings (どちらも、もう一度実行しても増えない)
  */
@@ -37,6 +43,10 @@ export interface TkLine {
 }
 
 export interface TakeoverFile {
+  /** ledger = 従来の買掛一覧 + 支払予定表 / manage = 買掛支払管理 (なし = 以前に読み込んだ表 = manage) */
+  kind?: "ledger" | "manage";
+  /** 買掛一覧の読んだシート (一番新しい月) */
+  ledgerSheet?: string;
   suppliers: TkSupplier[];
   lines: TkLine[];
   /** 月別買掛入力にある月 (古い順) */
@@ -98,9 +108,90 @@ function planNames(rows: string[][]): TakeoverFile["plan"] {
   return out;
 }
 
+/** 表の名前 (「買掛一覧R8年度.xlsx / 8.9」「… / 2026.9」) の年月。令和の年は 2018 を足す */
+function sheetMonthOf(name: string): { year: number; month: number } | undefined {
+  const sheet = nfkc(name.split(" / ").at(-1));
+  const m = sheet.match(/^(?:R|令和)?\s*(\d{1,4})\.(\d{1,2})(?!\d)/);
+  if (!m) return undefined;
+  const y = Number(m[1]);
+  const month = Number(m[2]);
+  if (month < 1 || month > 12) return undefined;
+  return { year: y < 100 ? 2018 + y : y, month };
+}
+const ymKey = (y: number, m: number) => `${y}-${String(m).padStart(2, "0")}`;
+
+/** 従来の買掛一覧の 1 枚 (コード・仕入れ先・店舗・科目 + 「9月仕入」「9月支払」「9月残」の列)。年は表の名前の年月から決める */
+function readLedgerSheet(t: TakeoverTable): { at: { year: number; month: number }; lines: TkLine[]; months: string[] } | undefined {
+  let head = -1;
+  for (let i = 0; i < Math.min(t.rows.length, 10); i++) {
+    const cells = t.rows[i].map(flat);
+    if (cells.some((c) => c === "コード") && cells.some((c) => /^仕入れ?先$/.test(c)) && cells.some((c) => c === "店舗") && cells.some((c) => c === "科目") && cells.some((c) => /^\d{1,2}月(仕入|支払|残)$/.test(c))) {
+      head = i;
+      break;
+    }
+  }
+  const at = sheetMonthOf(t.name);
+  if (head < 0 || !at) return undefined;
+  const cells = t.rows[head].map(flat);
+  const colOf = (re: RegExp) => cells.findIndex((c) => re.test(c));
+  const cols = cells.map((c, i) => ({ i, m: c.match(/^(\d{1,2})月(仕入|支払|残)$/) })).filter((x) => x.m);
+  // 左から順に月が進む (12 月の次は翌年の 1 月)。表の名前の月を最初に見つけた列をその年にする
+  const seq = cols.map((x) => Number(x.m![1]));
+  const anchor = seq.indexOf(at.month);
+  if (anchor < 0) return undefined;
+  const years: number[] = new Array(seq.length);
+  years[anchor] = at.year;
+  for (let k = anchor + 1; k < seq.length; k++) years[k] = years[k - 1] + (seq[k] < seq[k - 1] ? 1 : 0);
+  for (let k = anchor - 1; k >= 0; k--) years[k] = years[k + 1] - (seq[k] > seq[k + 1] ? 1 : 0);
+  const c = { code: colOf(/^コード$/), name: colOf(/^仕入れ?先$/), store: colOf(/^店舗$/), account: colOf(/^科目$/) };
+  const lines: TkLine[] = [];
+  t.rows.slice(head + 1).forEach((r, n) => {
+    const code = flat(r[c.code]);
+    if (!/^\d+$/.test(code)) return;
+    // 名前の後ろのふりがな (「トビイチ（足場）アシバ」) は外す
+    const line: TkLine = { row: head + 2 + n, code, name: nfkc(r[c.name]).replace(/\)[ァ-ヶー]+$/, ")"), storeRaw: flat(r[c.store]), account: flat(r[c.account]).replace(/\)[ァ-ヶー]+$/, ")"), months: {} };
+    cols.forEach((x, k) => {
+      const m = ymKey(years[k], seq[k]);
+      const cell = (line.months[m] ??= { bill: 0, pay: 0, balance: 0 });
+      const v = num(r[x.i]);
+      if (x.m![2] === "仕入") cell.bill = v;
+      else if (x.m![2] === "支払") cell.pay = v;
+      else cell.balance = v;
+    });
+    lines.push(line);
+  });
+  return { at, lines, months: [...new Set(cols.map((_, k) => ymKey(years[k], seq[k])))].sort() };
+}
+
+/** 支払予定表の右の「振込手数料一覧」(取引先・手数料・負担・支払サイト（月）) */
+function readFeeList(t: TakeoverTable): { name: string; fee?: number; feeBearer?: "ours" | "theirs"; site?: number }[] {
+  const out: { name: string; fee?: number; feeBearer?: "ours" | "theirs"; site?: number }[] = [];
+  for (let i = 0; i < Math.min(t.rows.length, 10); i++) {
+    const cells = t.rows[i].map(flat);
+    const c = cells.findIndex((x) => x === "振込手数料一覧");
+    if (c < 0) continue;
+    const bearerAt = cells.findIndex((x, k) => k > c && x === "負担");
+    const siteAt = cells.findIndex((x, k) => k > c && /^支払サイト/.test(x));
+    for (const r of t.rows.slice(i + 1)) {
+      const name = nfkc(r[c]);
+      if (!name || /計$|合計/.test(flat(name))) continue;
+      const fee = flat(r[c + 1]);
+      const bearer = bearerAt >= 0 ? flat(r[bearerAt]) : "";
+      const site = siteAt >= 0 ? flat(r[siteAt]) : "";
+      out.push({ name, fee: /^\d+$/.test(fee) ? Number(fee) : undefined, feeBearer: bearer === "先方" ? "theirs" : bearer === "当方" ? "ours" : undefined, site: /^[0-3]$/.test(site) ? Number(site) : undefined });
+    }
+    break;
+  }
+  return out;
+}
+
 export function readTakeover(tables: TakeoverTable[]): TakeoverFile {
   const file: TakeoverFile = { suppliers: [], lines: [], months: [], plan: [], problems: [] };
+  // ① 従来の買掛一覧 (月ごとの写しのシートのうち一番新しい月だけ)
+  const ledgers = tables.map((t) => ({ t, r: readLedgerSheet(t) })).filter((x) => x.r && x.r.lines.length);
+  const newest = ledgers.sort((a, b) => b.r!.at.year * 12 + b.r!.at.month - (a.r!.at.year * 12 + a.r!.at.month))[0];
   for (const t of tables) {
+    if (ledgers.some((x) => x.t === t)) continue;
     const led = headerOf(t.rows, ["コード", "取引先", "店舗", "科目"]);
     if (led) {
       const cols = [...led.col].map(([k, i]) => ({ i, m: k.match(/^(\d{4})-(\d{2})(仕入|支払|残高)$/) })).filter((x) => x.m);
@@ -142,6 +233,12 @@ export function readTakeover(tables: TakeoverTable[]): TakeoverFile {
       }
     }
   }
+  if (newest && !file.lines.length) {
+    file.kind = "ledger";
+    file.ledgerSheet = newest.t.name.split(" / ").at(-1);
+    file.lines = newest.r!.lines;
+    file.months = newest.r!.months;
+  } else if (file.lines.length) file.kind = "manage";
   // 支払予定表 (シートの名前「2026.10」) の一番新しい月で、名前の並びのあるもの
   const plans = tables
     .map((t) => ({ t, m: t.name.match(/(\d{4})\.(\d{1,2})\s*$/) }))
@@ -154,10 +251,31 @@ export function readTakeover(tables: TakeoverTable[]): TakeoverFile {
     file.plan = best.list;
     file.planSheet = best.name;
   }
-  if (!file.suppliers.length) file.problems.push("「取引先マスター」(コード・取引先・支払サイト) の表が見つかりません");
-  if (!file.lines.length) file.problems.push("「月別買掛入力」(コード・取引先・店舗・科目と、月ごとの仕入・支払・残高) の表が見つかりません");
+  if (file.kind === "ledger" && !file.suppliers.length) {
+    // 仕入先 = 買掛一覧のコードと名前。手数料・負担・支払サイトは支払予定表の「振込手数料一覧」(一番新しい月) から名前で当てる
+    const fees = tables
+      .map((t) => ({ m: sheetMonthOf(t.name), list: readFeeList(t) }))
+      .filter((x) => x.m && x.list.length)
+      .sort((a, b) => b.m!.year * 12 + b.m!.month - (a.m!.year * 12 + a.m!.month))[0]?.list ?? [];
+    // 名前は同じコードの行のうち一番長いもの (「協同」と「協同プランニング」の行があるため)
+    const names = new Map<string, string>();
+    for (const l of file.lines) if (l.name.length > (names.get(l.code)?.length ?? 0)) names.set(l.code, l.name);
+    for (const [code, name] of names) {
+      const l = { code, name };
+      const k = supplierKey(l.name);
+      const exact = fees.filter((f) => supplierKey(f.name) === k);
+      const loose = exact.length ? exact : fees.filter((f) => supplierKey(f.name).length >= 2 && k.length >= 2 && (supplierKey(f.name).includes(k) || k.includes(supplierKey(f.name))));
+      const f = loose.length === 1 ? loose[0] : undefined;
+      file.suppliers.push({ code: l.code, name: l.name, site: f?.site, feeBearer: f?.feeBearer, fee: f?.fee, nonInvoice: false });
+    }
+    if (!fees.length) file.problems.push("支払予定表の「振込手数料一覧」(手数料・負担・支払サイト) が見つかりません。支払予定表の Excel も一緒に選ぶと、仕入先の手数料と支払サイトが入ります");
+    file.problems.push("非インボイスの仕入先は、表の色で分けているため読み取れません。取り込んだあと、仕入先の画面で入れてください");
+  }
+  if (!file.suppliers.length) file.problems.push("仕入先の表が見つかりません (従来の「買掛一覧」か、「買掛支払管理」の「取引先マスター」)");
+  if (!file.lines.length) file.problems.push("月ごとの仕入・支払・残の表が見つかりません (従来の「買掛一覧」の月のシートか、「買掛支払管理」の「月別買掛入力」)");
   const known = new Set(file.suppliers.map((s) => s.code));
-  for (const l of file.lines) if (!known.has(l.code)) file.problems.push(`月別買掛入力 ${l.row} 行目: コード ${l.code} (${l.name}) が取引先マスターにありません`);
+  const where = file.kind === "ledger" ? `買掛一覧「${file.ledgerSheet}」` : "月別買掛入力";
+  for (const l of file.lines) if (!known.has(l.code)) file.problems.push(`${where} ${l.row} 行目: コード ${l.code} (${l.name}) が取引先マスターにありません`);
   return file;
 }
 
@@ -200,6 +318,8 @@ export interface TkCheck {
 
 export interface TakeoverPlan {
   month: string;
+  /** 読んだ表の種類 (TakeoverFile.kind) */
+  source?: "ledger" | "manage";
   suppliers: TkSupplierPlan[];
   openings: TkOpening[];
   checks: TkCheck[];
@@ -245,7 +365,7 @@ export function planTakeover(db: Pick<Database, "suppliers" | "purchases" | "sto
     const exact = file.suppliers.filter((s) => supplierKey(s.name) === k);
     const loose = exact.length ? exact : file.suppliers.filter((s) => supplierKey(s.name).length >= 2 && (supplierKey(s.name).includes(k) || k.includes(supplierKey(s.name))));
     if (loose.length === 1 && !planOf.has(loose[0].code)) planOf.set(loose[0].code, { group: p.group, order: p.order });
-    else if (!loose.length) problems.push(`支払予定表の「${p.name}」は、取引先マスターのどの仕入先か分かりません (欄と並びは入れません)`);
+    else if (!loose.length) problems.push(`支払予定表の「${p.name}」は、${file.kind === "ledger" ? "買掛一覧" : "取引先マスター"}のどの仕入先か分かりません (欄と並びは入れません)`);
   }
 
   const suppliers: TkSupplierPlan[] = file.suppliers.map((s) => {
@@ -280,18 +400,67 @@ export function planTakeover(db: Pick<Database, "suppliers" | "purchases" | "sto
   const checks: TkCheck[] = [];
   const existing = new Set(db.purchases.map((p) => p.id));
   const anyBill = file.lines.some((l) => l.months[month]?.bill);
+  // 翌月 (引き継ぐ月の次の月) と、買掛一覧にその月の支払が入っているか (支払予定表を作った月)
+  const next = prevMonthOf(month, -1);
+  const planned = file.kind === "ledger" && file.lines.some((l) => l.months[next]?.pay);
   for (const [code, lines] of linesOf) {
     const s = byCode.get(code);
     const name = s?.name ?? lines[0].name;
     const site = s?.site ?? 1;
-    if (s && s.site === undefined && lines.some((l) => l.months[month]?.balance)) problems.push(`${name}: 支払サイトが空のため、1 か月として計算しています`);
+    if (s && s.site === undefined && lines.some((l) => l.months[month]?.balance)) problems.push(file.kind === "ledger" ? `${name}: 支払予定表の振込手数料一覧にないため、支払サイトを 1 か月にしています` : `${name}: 支払サイトが空のため、1 か月として計算しています`);
     const workbook = lines.reduce((a, l) => a + (l.months[month]?.balance ?? 0), 0);
     let opening = 0;
-    for (let back = Math.max(1, site) - 1; back >= 0; back--) {
+    // 請求の月ごとの額 (行 → 月 → 額)。買掛一覧 = 「残」を新しい月の仕入から順に割り当てる / 買掛支払管理 = 支払サイトの月の仕入
+    const owed = new Map<TkLine, Map<string, number>>();
+    let oldest = Math.max(1, site) - 1;
+    if (file.kind === "ledger") {
+      for (const l of lines) {
+        const bal = l.months[month]?.balance ?? 0;
+        if (bal < 0) problems.push(`${name} (${l.storeRaw}・${l.account}): ${month} の残がマイナス (${bal.toLocaleString("ja-JP")} 円) のため、請求書にしていません。支払予定表の「相殺」で入れてください`);
+        if (bal <= 0) continue;
+        const per = new Map<string, number>();
+        let rest = bal;
+        for (let back = 0; back < 12 && rest > 0; back++) {
+          const m = prevMonthOf(month, back);
+          const bill = l.months[m]?.bill ?? 0;
+          if (!file.months.includes(m)) break;
+          if (bill <= 0) continue;
+          const take = Math.min(bill, rest);
+          per.set(m, take);
+          rest -= take;
+          oldest = Math.max(oldest, back);
+        }
+        if (rest > 0) {
+          // 仕入の記録より残が多い (表の始まりより前の残など): 一番古い月に足して知らせる
+          const m = [...per.keys()].sort()[0] ?? month;
+          per.set(m, (per.get(m) ?? 0) + rest);
+          problems.push(`${name} (${l.storeRaw}・${l.account}): ${month} の残 ${bal.toLocaleString("ja-JP")} 円が、表にある仕入より ${rest.toLocaleString("ja-JP")} 円多いため、${Number(m.slice(5))}月分に入れています。請求書で確かめてください`);
+        }
+        owed.set(l, per);
+      }
+    }
+    const owedOf = (l: TkLine, m: string): number => (file.kind === "ledger" ? (owed.get(l)?.get(m) ?? 0) : (l.months[m]?.bill ?? 0));
+    // 買掛一覧の翌月の「支払」(支払予定表を作ったときに入れる額) があれば、古い請求の月から順にその額までを翌月末の支払にする
+    const nextPayDue = new Map<string, string>();
+    if (file.kind === "ledger" && planned) {
+      let pay = lines.reduce((a, l) => a + (l.months[next]?.pay ?? 0), 0);
+      const months = [...new Set(lines.flatMap((l) => [...(owed.get(l)?.keys() ?? [])]))].sort();
+      for (const m of months) {
+        const amt = lines.reduce((a, l) => a + owedOf(l, m), 0);
+        if (pay <= 0) nextPayDue.set(m, monthEnd(prevMonthOf(next, -1)));
+        else {
+          nextPayDue.set(m, monthEnd(next));
+          if (pay < amt) problems.push(`${name} ${Number(m.slice(5))}月分: 買掛一覧の${Number(next.slice(5))}月の支払 (${pay.toLocaleString("ja-JP")} 円) は請求の一部です。残りも${Number(next.slice(5))}月末の支払にしています`);
+        }
+        pay -= amt;
+      }
+      if (pay > 0) problems.push(`${name}: 買掛一覧の${Number(next.slice(5))}月の支払が、${month} の残より ${pay.toLocaleString("ja-JP")} 円多くなっています`);
+    }
+    for (let back = oldest; back >= 0; back--) {
       const m = prevMonthOf(month, back);
       const groups = new Map<BookAs, Map<string, PurchaseAccountSplit>>();
       for (const l of lines) {
-        const bill = l.months[m]?.bill ?? 0;
+        const bill = owedOf(l, m);
         if (!bill) continue;
         let storeId = storeIdOf(db, l.storeRaw);
         if (!storeId) {
@@ -316,7 +485,10 @@ export function planTakeover(db: Pick<Database, "suppliers" | "purchases" | "sto
         }
         const invoiceDate = monthEnd(m);
         const id = `${OPENING_PURCHASE_PREFIX}${code}_${m.replace("-", "")}${book === "accrued" ? "a" : ""}`;
-        openings.push({ id, code, name, billed: m, invoiceDate, dueDate: dueDateFor(invoiceDate, supplierTerms({ closingDay: 31, payMonthOffset: site, payDay: 31, paymentTerms: "" })), book, splits, amount, exists: existing.has(id) });
+        // 支払日: 支払サイトどおり。買掛一覧から引き継ぐ遅れた請求 (支払日を過ぎた分) は、引き継ぐ月の翌月末に払う予定にする
+        let dueDate = nextPayDue.get(m) ?? dueDateFor(invoiceDate, supplierTerms({ closingDay: 31, payMonthOffset: site, payDay: 31, paymentTerms: "" }));
+        if (file.kind === "ledger" && dueDate <= monthEnd(month)) dueDate = monthEnd(next);
+        openings.push({ id, code, name, billed: m, invoiceDate, dueDate, book, splits, amount, exists: existing.has(id) });
         opening += amount;
       }
     }
@@ -327,7 +499,12 @@ export function planTakeover(db: Pick<Database, "suppliers" | "purchases" | "sto
   let blocked: string | undefined;
   if (!anyBill) blocked = `${month} の仕入がまだ入っていません。仕入を入れたファイルを読み込むか、月を選び直してください`;
   else if (monthEnd(month) >= today) blocked = `${month} はまだ終わっていません。終わった月を選んでください`;
-  else if (supplierMissing) blocked = "取引先マスターにないコードの残高があります";
+  else if (supplierMissing) blocked = file.kind === "ledger" ? "仕入先の分からないコードの残高があります" : "取引先マスターにないコードの残高があります";
+  if (file.kind === "ledger") {
+    const late = openings.filter((o) => dueDateFor(o.invoiceDate, supplierTerms({ closingDay: 31, payMonthOffset: byCode.get(o.code)?.site ?? 1, payDay: 31, paymentTerms: "" })) <= monthEnd(month));
+    if (late.length) problems.push(`支払サイトより遅れて残っている請求 ${late.length} 件 (${late.reduce((a, o) => a + o.amount, 0).toLocaleString("ja-JP")} 円): ${[...new Set(late.map((o) => `${o.name} ${Number(o.billed.slice(5))}月分`))].slice(0, 8).join("・")}${late.length > 8 ? " ほか" : ""}。請求書・振込の明細と合っているか確かめてください`);
+    if (!planned) problems.push(`買掛一覧に${Number(next.slice(5))}月の支払がまだ入っていないため、支払予定日は支払サイトから決めています`);
+  }
   const overdue = openings.filter((o) => o.dueDate < today);
   if (!blocked && overdue.length) problems.push(`支払日を過ぎた請求 ${overdue.length} 件 (${overdue.reduce((a, o) => a + o.amount, 0).toLocaleString("ja-JP")} 円) も未払いとして入ります。すでに支払った分がないか確かめてください`);
   // 同じ仕入先・同じ月の請求書が、引き継ぎとは別に登録されている
@@ -336,7 +513,7 @@ export function planTakeover(db: Pick<Database, "suppliers" | "purchases" | "sto
     const dup = sid ? db.purchases.filter((p) => p.supplierId === sid && !isOpeningPurchase(p) && p.status !== "rejected" && p.invoiceDate.startsWith(o.billed)) : [];
     if (dup.length) problems.push(`${o.name} ${o.billed}: 同じ月の仕入請求書が ${dup.length} 件 (${dup.reduce((a, p) => a + p.amount, 0).toLocaleString("ja-JP")} 円) 登録されています。二重にならないか確かめてください`);
   }
-  return { month, suppliers, openings, checks, totals: { workbook: sum("workbook"), opening: sum("opening"), diff: sum("diff") }, blocked, problems: [...new Set(problems)] };
+  return { month, source: file.kind, suppliers, openings, checks, totals: { workbook: sum("workbook"), opening: sum("opening"), diff: sum("diff") }, blocked, problems: [...new Set(problems)] };
 }
 
 /* ---------------- 書き込み (mutate の中で呼ぶ) ---------------- */
@@ -393,7 +570,7 @@ export function applyOpenings(db: Pick<Database, "suppliers" | "purchases">, pla
       amount: o.amount,
       taxAmount: 0,
       account: main.account,
-      description: `以前の買掛残高の引き継ぎ (${Number(o.billed.slice(5))}月分・買掛支払管理の表から)`,
+      description: `以前の買掛残高の引き継ぎ (${Number(o.billed.slice(5))}月分・${plan.source === "ledger" ? "買掛一覧" : "買掛支払管理"}の表から)`,
       bookAs: o.book,
       splits: o.splits,
       status: "received",

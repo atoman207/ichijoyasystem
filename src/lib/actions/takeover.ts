@@ -24,18 +24,19 @@ export async function readTakeoverFiles(formData: FormData) {
   for (const f of formData.getAll("files")) {
     if (typeof f !== "object" || !("arrayBuffer" in f) || (f as File).size === 0) continue;
     const file = f as File;
-    if (file.size > 3.5 * 1024 * 1024) fail(BACK, `${file.name}: ファイルは 3.5 MB までにしてください。`);
+    if (file.size > 4.2 * 1024 * 1024) fail(BACK, `${file.name}: ファイルは 4.2 MB までにしてください (古い月のシートを消した写しなど)。`);
     if (!/\.xlsx$/i.test(file.name)) fail(BACK, `${file.name}: Excel (.xlsx) のファイルを選んでください。`);
     files.push({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) });
   }
-  if (!files.length) fail(BACK, "「買掛支払管理」の Excel (.xlsx) を選んでください。");
+  if (!files.length) fail(BACK, "従来の「買掛一覧」と「支払予定表」の Excel (.xlsx) を選んでください。");
+  if (files.reduce((a, f) => a + f.bytes.length, 0) > 4.3 * 1024 * 1024) fail(BACK, "一度に送れるのは合わせて 4.3 MB までです。古い月のシートを消した写しを選んでください。");
   let parsed: ReturnType<typeof readTakeoverXlsx>;
   try {
     parsed = readTakeoverXlsx(files);
   } catch {
     fail(BACK, "ファイルを読めませんでした。Excel (.xlsx) で保存し直して、もう一度選んでください。");
   }
-  if (!parsed.suppliers.length) fail(BACK, "「取引先マスター」(コード・取引先・支払サイト) の表が見つかりません。「買掛支払管理」の Excel を選んでください。");
+  if (!parsed.suppliers.length) fail(BACK, "仕入先の表が見つかりません。従来の「買掛一覧」(月のシート「8.11」など) か、「買掛支払管理」の Excel を選んでください。");
   const id = await saveTakeoverBatch(user.id, files.map((f) => f.name), parsed);
   redirect(withMsg(`${BACK}?batch=${id}`, `${files.map((f) => f.name).join("・")} を読み込みました (仕入先 ${parsed.suppliers.length} 社)。内容を確かめてから取り込んでください。`));
 }
@@ -66,8 +67,8 @@ export async function applyTakeover(formData: FormData) {
     if (openings && plan.blocked) fail(back, plan.blocked);
     const now = nowIso();
     const w = applySuppliers(db, plan, () => newId("sup"), now);
-    for (const s of w.created) addAudit(db, { userId: user.id, action: "create", entity: "supplier", entityId: s.id, entityLabel: s.name, summary: `${SUPPLIER_KIND_LABEL[s.kind ?? "supplier"]}を登録 (${s.name} / 取引先コード ${s.payProfile?.code} / 買掛支払管理の表から)`, storeId: "hq" });
-    for (const f of w.filled) addAudit(db, { userId: user.id, action: "update", entity: "supplier", entityId: f.supplier.id, entityLabel: f.supplier.name, summary: `買掛支払管理の表から空の項目を入れました (${f.fills.join("・")})`, storeId: "hq" });
+    for (const s of w.created) addAudit(db, { userId: user.id, action: "create", entity: "supplier", entityId: s.id, entityLabel: s.name, summary: `${SUPPLIER_KIND_LABEL[s.kind ?? "supplier"]}を登録 (${s.name} / 取引先コード ${s.payProfile?.code} / ${plan.source === "ledger" ? "買掛一覧・支払予定表" : "買掛支払管理"}の表から)`, storeId: "hq" });
+    for (const f of w.filled) addAudit(db, { userId: user.id, action: "update", entity: "supplier", entityId: f.supplier.id, entityLabel: f.supplier.name, summary: `${plan.source === "ledger" ? "買掛一覧・支払予定表" : "買掛支払管理"}の表から空の項目を入れました (${f.fills.join("・")})`, storeId: "hq" });
     let amount = 0;
     let count = 0;
     if (openings) {

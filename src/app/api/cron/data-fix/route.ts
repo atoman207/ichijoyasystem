@@ -45,6 +45,7 @@ import { applyCutover, cutoverCsv, planCutover, type CutoverInput } from "@/lib/
 import { applySlipTax, planSlipTax, slipTaxCsv } from "@/lib/slip-tax";
 import { applyFaxMobile, planFaxMobile, type FaxMobileHint } from "@/lib/fax-mobile";
 import { applyCashLink, planCashLink, type CashLinkInput } from "@/lib/cash-link";
+import { applyLedgerCorrections, planLedgerCorrections, type LedgerCorrectionSpec } from "@/lib/ledger-corrections";
 import { applyPersonMigrate, personMigrateCsv, type PersonMigrateSpec } from "@/lib/person-migrate";
 
 export const runtime = "nodejs";
@@ -117,6 +118,8 @@ export const maxDuration = 60;
  *     本文 (JSON) = { hints?: { 顧客コード: { relation?, name?, note? } } } で受け取る。既定は確認だけ、apply=1 で書き込み、お客様ごとに変更履歴
  *   task = cash-link: 手で記帳した現金の入金の行を、入金の記録につなぐ (「■1」。src/lib/cash-link.ts)。invoice = 請求書の番号・cash = 現金出納帳の行の番号。
  *     番号・日付・金額・残高は変えない。既定は確認だけ、apply=1 で書き込み、変更履歴
+ *   task = ledger-corrections: お客様に確かめた売上日・入金の訂正 (お客様のご回答 2026-12-04。src/lib/ledger-corrections.ts)。本文 (JSON) = { salesDates, payments }。
+ *     売上日は画面の「売上日を保存」と同じ処理、入金は請求書の「入金を登録」と同じ処理 (現金は現金出納帳を始める前の入金だけ)。既定は確認だけ、apply=1 で書き込み。何度実行しても同じ
  *   task = customer-persons: 過去の顧客情報・案件履歴の担当者名・携帯電話番号・メールアドレスを、法人の顧客の「先方の担当者」に移す
  *     (お客様のご要望 2026-12-03。src/lib/person-migrate.ts)。本文 (JSON) = { persons: [{ code, name, phone, email, title, cases, evidence }], representatives, skipNotes }
  *     (名前はコードに書かない)。既定は確認だけ、csv=1 で一覧、apply=1 で書き込み (顧客・案件ごとに変更履歴)。何度実行しても同じ
@@ -159,6 +162,7 @@ export async function POST(req: Request) {
   if (task === "slip-tax") return slipTaxFix(url, req);
   if (task === "fax-mobile") return faxMobileFix(url, req);
   if (task === "cash-link") return cashLinkFix(url);
+  if (task === "ledger-corrections") return ledgerCorrectionsFix(url, req);
   if (task === "customer-persons") return customerPersonsFix(url, req);
   if (task !== "quote-line-units") return NextResponse.json({ error: "unknown task" }, { status: 400 });
   const from = url.searchParams.get("from") ?? "";
@@ -1055,6 +1059,20 @@ async function voucherRepairFix(url: URL) {
   const today = toDateKey(new Date());
   const done = await mutate((db) => applyVoucherRepair(db, SYSTEM_USER, input, today));
   return NextResponse.json({ ...done, applied: done.ok, at: nowIso() });
+}
+
+/**
+ * お客様に確かめた売上日・入金の訂正 (お客様のご回答 2026-12-04「■2」「■3」。src/lib/ledger-corrections.ts)。
+ * 本文 = { salesDates: [{ order, date, reason }], payments: [{ invoice, date, amount, method, reason, memo?, replace? }] }。確認だけ → apply=1
+ */
+async function ledgerCorrectionsFix(url: URL, req: Request) {
+  const spec = (await req.json().catch(() => null)) as LedgerCorrectionSpec | null;
+  if (!spec || typeof spec !== "object") return NextResponse.json({ error: "本文 (JSON) を送ってください" }, { status: 400 });
+  const plan = planLedgerCorrections(await syncDb(), spec);
+  if (url.searchParams.get("apply") !== "1" || plan.problems.length) return NextResponse.json({ ok: !plan.problems.length, applied: false, ...plan });
+  const today = toDateKey(new Date());
+  const done = await mutate((db) => applyLedgerCorrections(db, SYSTEM_USER, spec, today));
+  return NextResponse.json({ ok: true, applied: true, ...done, at: nowIso() });
 }
 
 /** 法人の顧客の重複の統合 (お客様のご要望 2026-12-03「■1」) */

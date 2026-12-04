@@ -15,7 +15,7 @@ import { Badge, Button, Card, CardHeader, EmptyRow, Field, Flash, LinkButton, No
 
 const ACTION = { create: { label: "新しく登録", tone: "accent" }, fill: { label: "空の項目を入れる", tone: "warn" }, same: { label: "登録済み", tone: "neutral" } } as const;
 
-/** 仕入先と以前の買掛残高の引き継ぎ (いまの「買掛支払管理」の Excel から。確かめてから取り込む) */
+/** 仕入先と以前の買掛残高の引き継ぎ (従来の「買掛一覧」+「支払予定表」、または「買掛支払管理」の Excel から。確かめてから取り込む) */
 export default async function TakeoverPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
   const user = await requireUser();
@@ -38,19 +38,19 @@ export default async function TakeoverPage({ searchParams }: { searchParams: Pro
   return (
     <div className="space-y-4">
       <Flash msg={sp.msg} err={sp.err} />
-      <PageHeader title="仕入先と以前の買掛残高の引き継ぎ" description="いまお使いの「買掛支払管理」の Excel から、仕入先 (支払条件・手数料・非インボイス) と、まだ払っていない請求の残高を取り込みます。読み込んだだけでは何も登録しません" back={{ href: "/payables", label: "支払の管理" }} actions={<LinkButton href="/suppliers" variant="secondary">仕入先の一覧</LinkButton>} />
+      <PageHeader title="仕入先と以前の買掛残高の引き継ぎ" description="従来の「買掛一覧」と「支払予定表」の Excel から、仕入先 (支払条件・手数料) と、まだ払っていない請求の残高を取り込みます。読み込んだだけでは何も登録しません" back={{ href: "/payables", label: "支払の管理" }} actions={<LinkButton href="/suppliers" variant="secondary">仕入先の一覧</LinkButton>} />
 
       <Card>
-        <CardHeader title="① Excel を読み込む" description="「取引先マスター」と「月別買掛入力」のシートがある Excel (買掛支払管理)。支払予定表の Excel も一緒に選ぶと、支払予定表の欄と並びも入ります" />
+        <CardHeader title="① Excel を読み込む" description="従来の「買掛一覧」(月のシート「8.11」など。一番新しい月のシートを読みます) と「支払予定表」(月のシート「2026.12」など。振込手数料一覧と欄の並び) を一緒に選んでください。「買掛支払管理」(取引先マスター・月別買掛入力) も読めます" />
         {batch ? (
           <div className="flex flex-wrap items-center gap-3 text-sm">
-            <span className="min-w-0 flex-1">{batch.files.join("・")} <span className="text-xs text-ink-3">(仕入先 {batch.file.suppliers.length} 社・月別の行 {batch.file.lines.length} 行{batch.file.planSheet ? `・支払予定表 ${batch.file.planSheet} の名前 ${batch.file.plan.length} 件` : ""})</span></span>
+            <span className="min-w-0 flex-1">{batch.files.join("・")} <span className="text-xs text-ink-3">({batch.file.kind === "ledger" ? `買掛一覧「${batch.file.ledgerSheet}」のシート・` : ""}仕入先 {batch.file.suppliers.length} 社・月別の行 {batch.file.lines.length} 行{batch.file.planSheet ? `・支払予定表 ${batch.file.planSheet} の名前 ${batch.file.plan.length} 件` : ""})</span></span>
             <form action={discardTakeover}><input type="hidden" name="batch" value={batch.id} /><Button type="submit" size="sm" variant="ghost">読み込んだ表を消す</Button></form>
           </div>
         ) : (
           <form action={readTakeoverFiles} className="flex flex-wrap items-end gap-2" data-testid="takeover-upload">
             <NoEnterSubmit />
-            <Field label="Excel (.xlsx。1 つ 3.5 MB まで・合わせて 4 MB まで)"><input type="file" name="files" accept=".xlsx" multiple required className="field" /></Field>
+            <Field label="Excel (.xlsx。1 つ 4.2 MB まで・合わせて 4.3 MB まで)"><input type="file" name="files" accept=".xlsx" multiple required className="field" /></Field>
             <Button type="submit" size="sm">読み込んで確かめる</Button>
           </form>
         )}
@@ -60,7 +60,7 @@ export default async function TakeoverPage({ searchParams }: { searchParams: Pro
         <>
           <AutoApplyForm action="/payables/takeover" key={month} className="flex flex-wrap items-end gap-2" label="引き継ぐ月" testId="takeover-month">
             <input type="hidden" name="batch" value={batch.id} />
-            <Field label="以前の買掛残高の月末" hint="この月末にまだ払っていない請求を引き継ぎます">
+            <Field label="以前の買掛残高の月末" hint={batch.file.kind === "ledger" ? "買掛一覧のこの月の「残」を、請求の月ごとの支払待ちの請求書にします" : "この月末にまだ払っていない請求を引き継ぎます"}>
               <Select name="month" defaultValue={month}>{[...new Set([...months, month])].filter(Boolean).sort().map((m) => <option key={m} value={m}>{fmtMonth(m)}末</option>)}</Select>
             </Field>
             <button type="submit" className="sr-only">表示</button>

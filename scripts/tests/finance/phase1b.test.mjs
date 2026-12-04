@@ -334,6 +334,68 @@ let file;
   eq([d2.suppliers[0].name, d2.suppliers[0].payDay, d2.suppliers[0].payMethod, d2.suppliers[0].payProfile.fee, d2.suppliers[0].payProfile.code, d2.suppliers[1].payMethod, d2.suppliers[1].payMonthOffset], ["株式会社みなと材料", 25, "transfer", 440, "1", "bulk_transfer", 2], "登録済みの値は変えず、空の項目だけ入れる");
 }
 
+section("5b. 従来の買掛一覧 + 支払予定表から引き継ぐ (お客様のご連絡 2026-12-04「■5」)");
+{
+  // 買掛一覧の月の写しのシート (「13.9」= 令和13年9月 = 2031-09)。左から 5月残 → 6月仕入・支払・残 … (12 月の次は翌年)
+  const months = ["6", "7", "8", "9", "10", "11", "12", "1"];
+  const head = ["コード", "仕入れ先", "店舗", "科目", "5月残", ...months.flatMap((m) => [`${m}月仕入`, `${m}月支払`, `${m}月残`])];
+  const row = (code, name, store, account, cells) => [code, name, store, account, "0", ...months.flatMap((m) => cells[m] ?? ["", "", "0"])];
+  const LEDGER2 = [
+    ["", "1ヶ月サイト：色なし"],
+    ["【税込】", "2ヶ月サイト：色あり"],
+    head,
+    // 1 か月サイト: 9 月の仕入を 10 月に払う (10 月の支払は予定として入っている)
+    row("1", "みなと材料", "合志", "畳材料", { 8: ["10,000", "", "10,000"], 9: ["20,000", "10,000", "20,000"], 10: ["", "20,000", "0"] }),
+    // 2 か月サイト: 8 月・9 月の仕入が残る。10 月の支払は 8 月分だけ
+    row("2", "やま", "玉名", "畳材料", { 8: ["7,000", "", "7,000"], 9: ["8,000", "", "15,000"], 10: ["", "7,000", "8,000"] }),
+    row("2", "やま畳床", "玉名", "販売促進費", {}),
+    // 支払が遅れた請求 (8 月分を 9 月に払わず、10 月に払う予定)
+    row("3", "おくれ内装（工事）コウジ", "本部", "リフォーム外注", { 8: ["30,800", "", "30,800"], 9: ["", "", "30,800"], 10: ["", "30,800", "0"] }),
+    // 残が仕入より多い (表の始まりより前の残)
+    row("4", "まえの商店", "中央", "未払金", { 9: ["1,000", "", "5,000"], 10: ["", "5,000", "0"] }),
+  ];
+  const OLD = row("1", "みなと材料", "合志", "畳材料", { 8: ["99,999", "", "99,999"] });
+  const PLAN2 = [
+    ["", "", "令和13年10月 支払予定表", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "振込手数料一覧", "", "負担", "支払サイト（月）"],
+    [],
+    ["", "前月残", "9月仕入", "今月支払"],
+    ["みなと材料", "", "20,000", "165", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "畳", "みなと材料", "165", "先方", "1"],
+    ["やま畳床", "7,000", "8,000", "165", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "やま畳床", "495", "当方", "2"],
+    ["畳 計"],
+  ];
+  const f2 = TK.readTakeover([
+    { name: "買掛一覧R13年度.xlsx / 13.8", rows: [LEDGER2[0], LEDGER2[1], head, OLD] },
+    { name: "買掛一覧R13年度.xlsx / 13.9", rows: LEDGER2 },
+    { name: "買掛一覧R13年度.xlsx / 13.9買掛一覧", rows: [["行ラベル", "合計 / 10月支払"], ["1"], ["みなと材料", "20,000"]] },
+    { name: "支払予定表.xlsx / 2031.10", rows: PLAN2 },
+  ]);
+  eq([f2.kind, f2.ledgerSheet, f2.lines.length, f2.months.slice(0, 2), f2.months.at(-1)], ["ledger", "13.9", 5, ["2031-05", "2031-06"], "2032-01"], "一番新しい月のシートだけを読む・年は表の名前 (令和) から・12 月の次は翌年");
+  eq(f2.suppliers.map((x) => [x.code, x.name, x.site, x.fee, x.feeBearer]), [["1", "みなと材料", 1, 165, "theirs"], ["2", "やま畳床", 2, 495, "ours"], ["3", "おくれ内装(工事)", undefined, undefined, undefined], ["4", "まえの商店", undefined, undefined, undefined]], "仕入先 = 買掛一覧のコードと一番長い名前 (ふりがなは外す)・手数料と支払サイトは振込手数料一覧から");
+  ok(f2.problems.some((p) => /非インボイス/.test(p)), "非インボイス (色) は読めないと知らせる");
+  const db = makeDb();
+  const p = TK.planTakeover(db, f2, "2031-09", TODAY);
+  eq([p.source, p.totals, p.blocked], ["ledger", { workbook: 70800, opening: 70800, diff: 0 }, undefined], "表の「残」と引き継ぐ請求が一致");
+  eq(p.openings.map((o) => [o.code, o.billed, o.amount, o.book, o.dueDate]), [
+    ["1", "2031-09", 20000, "payable", "2031-10-31"],
+    ["2", "2031-08", 7000, "payable", "2031-10-31"],
+    ["2", "2031-09", 8000, "payable", "2031-11-30"],
+    ["3", "2031-08", 30800, "payable", "2031-10-31"],
+    ["4", "2031-09", 5000, "accrued", "2031-10-31"],
+  ], "残を新しい月の仕入から順に割り当てる・支払予定日は買掛一覧の翌月の支払 (古い請求から) → なければ翌々月");
+  ok(p.problems.some((x) => /まえの商店.*4,000 円多い/.test(x)), "残が仕入より多いときは知らせる (一番古い月に入れる)");
+  ok(p.problems.some((x) => /支払サイトより遅れて残っている請求 .*おくれ内装\(工事\) 8月分/.test(x)), "支払サイトより遅れて残っている請求を知らせる");
+  // 翌月の支払がまだ入っていない買掛一覧: 支払サイトから
+  const f3 = structuredClone(f2);
+  for (const l of f3.lines) delete l.months["2031-10"];
+  f3.months = f3.months.filter((m) => m !== "2031-10");
+  const p3 = TK.planTakeover(db, f3, "2031-09", TODAY);
+  eq(p3.openings.filter((o) => o.code === "2").map((o) => o.dueDate), ["2031-10-31", "2031-11-30"], "翌月の支払がなければ支払サイト (2 か月) から");
+  ok(p3.problems.some((x) => /支払がまだ入っていない/.test(x)), "そのことを知らせる");
+  TK.applySuppliers(db, p, () => `s${db.suppliers.length}`, at);
+  const list = TK.applyOpenings(db, p, "u_admin", at, () => "AP-x");
+  eq([list.length, list[0].description], [5, "以前の買掛残高の引き継ぎ (9月分・買掛一覧の表から)"], "支払待ちの請求書にする (買掛一覧の表から)");
+}
+
 section("6. 引き継ぎの操作 (読み込む → 確かめる → 取り込む → 取り消す)");
 {
   await store.mutate((x) => {
@@ -362,7 +424,7 @@ section("6. 引き継ぎの操作 (読み込む → 確かめる → 取り込�
   r = await act(office, () => A_TK.readTakeoverFiles(upload([["壊れた.xlsx", Buffer.from("PK壊れた")]])));
   ok(r.err && !/Error|undefined/.test(r.err), `壊れたファイルは分かる言葉で断る (${r.err})`);
   r = await act(office, () => A_TK.readTakeoverFiles(upload([["支払.xlsx", planX]])));
-  ok(/取引先マスター/.test(r.err ?? ""), "取引先マスターのないファイルは断る");
+  ok(/仕入先の表が見つかりません.*買掛一覧/.test(r.err ?? ""), "仕入先の表 (買掛一覧・取引先マスター) のないファイルは断る");
   eq(store.getDb().suppliers.length, 0, "断ったときは何も登録しない");
   r = await act(office, () => A_TK.readTakeoverFiles(upload([["買掛.xlsx", xlsx], ["支払.xlsx", planX]])));
   const batch = r.sp?.get("batch");
