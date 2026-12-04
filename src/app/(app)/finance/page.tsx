@@ -1,7 +1,7 @@
 import Link from "@/components/ui/Link";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canSettlePayments, canPay, canRegisterPurchase, canViewExpense, canViewPayables, canViewPurchase, canViewReceivables, scopeByStore } from "@/lib/auth/permissions";
+import { canManageCashless, canSettlePayments, canPay, canRegisterPurchase, canViewExpense, canViewPayables, canViewPurchase, canViewReceivables, scopeByStore } from "@/lib/auth/permissions";
 import { ReceivablesTab } from "./tab-ar";
 import { MonthlyTab } from "./tab-monthly";
 import { SettleBulk } from "@/components/finance/SettleBulk";
@@ -121,6 +121,12 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
       {tab === "settlement" && (
         <>
           <p className="mb-3 text-xs text-ink-2">お客様の支払いは済み、あとで銀行口座に入金されるもの (未収入金) です。決済会社 (カード・電子決済) からの振込・商品券の換金・商品券のプレミアム分の入金を、通帳の 1 回の入金ごとにまとめて消し込みます。支払明細の対象の入金を選び、実際に通帳に入った金額を入れると、差額を支払手数料などとして記録します。消し込むまでは「入金待ち」のままで、入金済みにはなりません。</p>
+          {canManageCashless(user) && (
+            <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-accent/30 bg-accent-soft/40 px-3 py-2 text-xs text-ink-2">
+              <span className="min-w-0 flex-1">PayPay・カード (タイムズペイ) の明細を取り込むと、決済と入金の記録を照合し、銀行への入金ごとに手数料を確かめて消し込めます。</span>
+              <LinkButton href="/finance/cashless" size="sm">PayPay・カードの照合</LinkButton>
+            </div>
+          )}
           <div className="mb-4 grid grid-cols-2 gap-3 @3xl:grid-cols-5" data-testid="uncollected-stats">
             <Stat label="未収入金の残高" value={yen(uncollected.total)} sub={`${uncollected.items.length} 件`} />
             {(Object.keys(UNCOLLECTED_LABEL) as UncollectedKind[]).map((k) => (

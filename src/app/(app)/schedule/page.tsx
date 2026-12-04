@@ -33,6 +33,7 @@ import { isClosedDay } from "@/lib/schedule-capacity";
 import { scheduleCaseIndex, unorderedHandovers } from "@/lib/case-panel";
 import { paymentShort } from "@/lib/site-info";
 import { scheduleHref } from "@/lib/schedule-find";
+import { caseCashlessIndex } from "@/lib/cashless/match";
 import { AutoApplyForm } from "@/components/schedule/AutoApplyForm";
 import { ScrollToMark } from "@/components/schedule/ScrollToMark";
 
@@ -183,6 +184,8 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
   const loadCache = new Map<string, DayLoad | undefined>();
   // 案件の支払方法 (チップの「現・カ・商」) と受注の有無 (引取・納品の「未受注」。お客様のご要望 2026-11-28「■3」「■7」。src/lib/case-panel.ts)
   const caseIx = scheduleCaseIndex(db);
+  // カード・PayPay の決済を決済会社の明細・お知らせで確かめた受注 (チップの「決済✓」)
+  const cashlessIx = caseCashlessIndex(db);
   const unordered = unorderedHandovers(db, { from: today, to: toDateKey(new Date(Date.parse(`${today}T00:00:00Z`) + 60 * 86400000)), storeId: storeFilter, index: caseIx });
   const ctx: CalendarContext = {
     paymentOf: (e) => {
@@ -190,6 +193,7 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
       return p?.length ? paymentShort(p) : undefined;
     },
     unorderedOf: (e) => (e.kind === "pickup" || e.kind === "delivery") && Boolean(e.orderId || e.quoteId || e.inquiryId || e.customerId) && !caseIx(e)?.ordered,
+    cashlessOf: (e) => cashlessIx(e.orderId)?.state === "confirmed",
     highlightId,
     today,
     nowMinutes: now.getHours() * 60 + now.getMinutes(),

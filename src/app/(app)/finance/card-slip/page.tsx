@@ -1,0 +1,164 @@
+import { redirect } from "next/navigation";
+import Link from "@/components/ui/Link";
+import { requireUser } from "@/lib/auth/session";
+import { getDb } from "@/lib/db/store";
+import { canManageFinance, canRecordCardSlip } from "@/lib/auth/permissions";
+import { aiEnabled } from "@/lib/ai/provider";
+import { discardCardSlip, recordCardSlipAction } from "@/lib/actions/cashless";
+import { readSlipDraft } from "@/lib/cashless/slip-store";
+import { customerName } from "@/lib/db/queries";
+import { isSitePath } from "@/lib/site-path";
+import { fmtDate, toDateKey, yen } from "@/lib/format";
+import type { Invoice } from "@/lib/db/types";
+import { Button, Card, CardHeader, Field, Input, LinkButton, Note, PageHeader } from "@/components/ui";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
+import { CardSlipCapture } from "@/components/finance/CardSlipCapture";
+
+/** AI の読み取りのため */
+export const maxDuration = 60;
+export const dynamic = "force-dynamic";
+
+const OPEN = new Set(["issued", "partially_paid", "overdue"]);
+
+/**
+ * カードの加盟店控えの撮影 → AI の読み取り → 確かめて入金 (カード・決済会社からの入金待ち) として記録。控えの写真は証憑として保存する。
+ * 請求書の画面・受注の画面・予定表の小さな画面から開く (?invoice= / ?order=)
+ */
+export default async function CardSlipPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
+  const sp = await searchParams;
+  const user = await requireUser();
+  const db = getDb();
+  const returnTo = sp.returnTo && isSitePath(sp.returnTo) ? sp.returnTo : undefined;
+  const draft = sp.slip ? await readSlipDraft(sp.slip) : null;
+  let inv: Invoice | undefined = db.invoices.find((i) => i.id === (draft?.invoiceId ?? sp.invoice));
+  const orderInvoices = !inv && sp.order ? db.invoices.filter((i) => OPEN.has(i.status) && (i.orderId === sp.order || (i.orderIds ?? []).includes(sp.order!)) && i.total > i.paidAmount) : [];
+  if (!inv && orderInvoices.length === 1) inv = orderInvoices[0];
+  if (inv && !canRecordCardSlip(user, inv.storeId)) redirect(`/invoices/${inv.id}?err=` + encodeURIComponent("この店舗の入金を記録する権限がありません。"));
+  if (draft && draft.by !== user.id && !canManageFinance(user) && !(inv && canRecordCardSlip(user, inv.storeId))) redirect("/finance?err=" + encodeURIComponent("撮影した控えが見つかりません。"));
+  const back = returnTo ?? (inv ? `/invoices/${inv.id}#payment` : sp.order ? `/orders/${sp.order}` : "/finance");
+  const remaining = inv ? inv.total - inv.paidAmount : 0;
+  const read = draft?.read;
+  const today = toDateKey(new Date());
+
+  return (
+    <div className="mx-auto max-w-3xl">
+      <PageHeader title="カードの加盟店控えから入金を記録" description="お客様にお渡しした控えとは別の、加盟店控え (売上票) を撮影してください。読み取った内容を確かめて、カードの入金 (決済会社からの入金待ち) として記録します。控えの写真は証憑として保存します" back={{ href: back, label: "元の画面に戻る" }} />
+
+      {!inv && (
+        <Card>
+          {orderInvoices.length > 1 ? (
+            <>
+              <CardHeader title="どの請求書の入金ですか" />
+              <ul className="space-y-2">
+                {orderInvoices.map((i) => (
+                  <li key={i.id}>
+                    <Link href={`/finance/card-slip?invoice=${i.id}${returnTo ? `&returnTo=${encodeURIComponent(returnTo)}` : ""}`} className="text-accent hover:underline">
+                      {i.number} {customerName(i.customerId)} · 残り {yen(i.total - i.paidAmount)}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <Note tone="warn">
+              入金を記録する請求書がありません。先に売上確定・請求書の発行をしてから、請求書の画面の「カードの控えを撮影」から開いてください。
+              {sp.order && (
+                <>
+                  {" "}
+                  <Link href={`/orders/${sp.order}/sales`} className="text-accent hover:underline">売上確定・請求書の発行へ</Link>
+                </>
+              )}
+            </Note>
+          )}
+        </Card>
+      )}
+
+      {inv && (
+        <Card className="mb-4">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+            <div>
+              <Link href={`/invoices/${inv.id}`} className="font-mono text-accent hover:underline">{inv.number}</Link> {customerName(inv.customerId)}
+            </div>
+            <div className="tnum">
+              請求 {yen(inv.total)} · 入金済み {yen(inv.paidAmount)} · <span className="font-semibold">残り {yen(remaining)}</span>
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {inv && !draft && (
+        <Card>
+          <CardHeader title="控えを撮影する" description={aiEnabled() ? "金額・日時・承認番号・カードの下 4 桁を AI で読み取ります。読み取った内容はこのあと確かめて直せます" : "控えの写真を保存して、内容は控えを見ながら入力します"} />
+          {remaining > 0 ? <CardSlipCapture invoiceId={inv.id} returnTo={returnTo} ai={aiEnabled()} /> : <Note>この請求書は入金済みです。</Note>}
+        </Card>
+      )}
+
+      {inv && draft && (
+        <Card>
+          <CardHeader title="読み取った内容を確かめる" description="控えの写真と見比べて、違っていれば直してください" />
+          <div className="grid grid-cols-1 gap-4 @3xl:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
+            <div>
+              <a href={`/api/cashless/slip/${draft.id}`} target="_blank" rel="noreferrer">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={`/api/cashless/slip/${draft.id}`} alt="撮影した加盟店控え" className="max-h-[480px] w-full rounded-xl border border-line object-contain" />
+              </a>
+              {draft.readError && <p className="mt-2 text-xs text-warn-ink">{draft.readError}</p>}
+              {read?.note && <p className="mt-2 text-xs text-warn-ink">読み取りの注意: {read.note}</p>}
+            </div>
+            <form action={recordCardSlipAction} className="space-y-3" data-testid="card-slip-form">
+              <NoEnterSubmit />
+              <input type="hidden" name="slip" value={draft.id} />
+              <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
+                <Field label="金額 (円)" required>
+                  <Input name="amount" inputMode="numeric" required defaultValue={read?.amount !== undefined ? String(read.amount) : ""} placeholder={`残り ${remaining.toLocaleString("ja-JP")}`} />
+                </Field>
+                <Field label="決済の日付" required>
+                  <Input type="date" name="date" required defaultValue={read?.date ?? today} max={today} />
+                </Field>
+                <Field label="時刻">
+                  <Input name="time" defaultValue={read?.time ?? ""} placeholder="例: 14:05" />
+                </Field>
+                <Field label="承認番号">
+                  <Input name="approvalNo" defaultValue={read?.approvalNo ?? ""} />
+                </Field>
+                <Field label="カードの種類">
+                  <Input name="brand" defaultValue={read?.brand ?? ""} placeholder="例: VISA" />
+                </Field>
+                <Field label="カード番号の下 4 桁">
+                  <Input name="cardLast4" inputMode="numeric" maxLength={4} defaultValue={read?.cardLast4 ?? ""} />
+                </Field>
+                <Field label="端末番号">
+                  <Input name="terminal" defaultValue={read?.terminal ?? ""} />
+                </Field>
+                <Field label="加盟店名">
+                  <Input name="merchant" defaultValue={read?.merchant ?? ""} />
+                </Field>
+              </div>
+              {read?.amount !== undefined && read.amount !== remaining && !read.cancel && <p className="text-xs text-warn-ink">読み取った金額 ({yen(read.amount)}) が請求の残り ({yen(remaining)}) と違います。一部だけカードでお支払いの場合はそのままで構いません。</p>}
+              {read?.date && read.date !== today && <p className="text-xs text-ink-3">控えの日付: {fmtDate(read.date)}</p>}
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" name="cancel" defaultChecked={read?.cancel === true} className="mt-0.5 h-4 w-4" />
+                <span>取消・返品の控え (入金は記録せず、控えを保存するだけ)</span>
+              </label>
+              <label className="flex items-start gap-2 text-sm font-medium">
+                <input type="checkbox" name="confirm" required className="mt-0.5 h-4 w-4" />
+                <span>控えと見比べて確かめました</span>
+              </label>
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button type="submit">入金として記録する</Button>
+              </div>
+            </form>
+          </div>
+          <form action={discardCardSlip} className="mt-3 flex justify-end">
+            <input type="hidden" name="slip" value={draft.id} />
+            <Button type="submit" variant="ghost" size="sm">撮り直す (この写真を消す)</Button>
+          </form>
+        </Card>
+      )}
+
+      <div className="mt-4 flex justify-end">
+        <LinkButton href={back} variant="secondary">元の画面に戻る</LinkButton>
+      </div>
+    </div>
+  );
+}

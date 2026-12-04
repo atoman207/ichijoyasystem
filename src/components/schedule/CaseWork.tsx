@@ -3,7 +3,7 @@
 import { useRef, useState, useTransition, type ReactNode } from "react";
 import clsx from "clsx";
 import Link from "@/components/ui/Link";
-import { Camera, CircleAlert, CircleCheck, ClipboardCheck, FileImage, FileText, ImagePlus, Keyboard, LoaderCircle, Newspaper, Printer, Receipt as ReceiptIcon } from "lucide-react";
+import { Camera, CircleAlert, CircleCheck, ClipboardCheck, CreditCard, FileImage, FileText, ImagePlus, Keyboard, LoaderCircle, Newspaper, Printer, Receipt as ReceiptIcon } from "lucide-react";
 import { buttonClass } from "@/components/ui";
 import { captureCaseQuote } from "@/lib/actions/capture";
 import { setReceiptWanted } from "@/lib/actions/receipts";
@@ -272,6 +272,25 @@ export function CaseWorkSection({ work, order, eventId, returnTo: listReturn, on
               出力の回数: {[docs.quote?.outputs ? `見積書 ${docs.quote.outputs}` : "", docs.delivery?.outputs ? `納品書 ${docs.delivery.outputs}` : "", docs.invoice?.outputs ? `請求書 ${docs.invoice.outputs}` : ""].filter(Boolean).join("・")} 回
             </p>
           ) : null}
+        </div>
+      )}
+
+      {/* カード・PayPay の決済の確認 (決済会社の明細・お知らせで確かめた入金か) と、カードの加盟店控えの撮影 (src/lib/cashless/match.ts) */}
+      {work.cashless && (
+        <div className="border-b border-line px-3 py-2" data-testid="case-cashless">
+          {work.cashless.label && (
+            <p className={clsx("flex items-center gap-1.5 text-xs font-bold", work.cashless.state === "confirmed" ? "text-good-ink" : "text-warn-ink")}>
+              {work.cashless.state === "confirmed" ? <CircleCheck className="h-4 w-4" aria-hidden /> : <CreditCard className="h-4 w-4" aria-hidden />}
+              {work.cashless.label}
+            </p>
+          )}
+          {work.cashless.detail && <p className="mt-0.5 text-[11px] text-ink-3">{work.cashless.detail}</p>}
+          {work.cashless.slipInvoiceId && (
+            <Link href={`/finance/card-slip?invoice=${work.cashless.slipInvoiceId}&returnTo=${encodeURIComponent(returnTo)}`} className={clsx(buttonClass("secondary", "sm"), "mt-1.5")} data-testid="case-card-slip">
+              <Camera />
+              カードの控えを撮影して記録
+            </Link>
+          )}
         </div>
       )}
 

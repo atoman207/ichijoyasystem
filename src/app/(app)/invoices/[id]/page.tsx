@@ -6,7 +6,8 @@ import { logRecordView } from "@/lib/record-views";
 import { notFound, redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canCorrectPayment, canManageFinance, canSettlePayments, isManagerOrAbove } from "@/lib/auth/permissions";
+import { canCorrectPayment, canManageFinance, canRecordCardSlip, canSettlePayments, isManagerOrAbove } from "@/lib/auth/permissions";
+import { confirmedPayments } from "@/lib/cashless/match";
 import { customerName, userName } from "@/lib/db/queries";
 import { ReceiptsCard } from "@/components/finance/ReceiptsCard";
 import { logInvoiceContact, recordPayment, unmarkInvoiceSent, updateExpectedPayment, updateInvoiceInfo, voidInvoice } from "@/lib/actions/invoices";
@@ -51,6 +52,8 @@ export default async function InvoiceDetailPage({ params, searchParams }: { para
   const batchAlloc = batch ? allocatePaid(inv, inv.paidAmount) : undefined;
   const quote = order && !batch ? db.quotes.find((q) => q.id === order.quoteId) : undefined;
   const payments = db.payments.filter((p) => p.invoiceId === inv.id).sort((a, b) => b.date.localeCompare(a.date));
+  // カード・PayPay の入金を決済会社の明細・お知らせで確かめたか (src/lib/cashless/match.ts)
+  const cashlessConfirmed = payments.some((p) => p.method === "card" || p.method === "paypay") ? confirmedPayments(db) : new Set<string>();
   const remaining = inv.total - inv.paidAmount;
   const comms = db.commLogs.filter((c) => c.relatedType === "invoice" && c.relatedId === inv.id);
   const returnTo = `/invoices/${inv.id}`;
@@ -106,7 +109,7 @@ export default async function InvoiceDetailPage({ params, searchParams }: { para
 
           {remaining > 0 && inv.status !== "void" && (
             <Card id="payment">
-              <CardHeader title="入金を登録" description="現金・振込・カード・PayPay・商品券など。支払方法を併用したときは方法ごとに登録します。登録すると売掛残高と案件の状態に反映されます。現金は登録と同時に店舗の現金出納帳に記帳し、入金が確定します (現金出納帳の「現金の入金予定」からも記帳できます)" />
+              <CardHeader title="入金を登録" description="現金・振込・カード・PayPay・商品券など。支払方法を併用したときは方法ごとに登録します。登録すると売掛残高と案件の状態に反映されます。現金は登録と同時に店舗の現金出納帳に記帳し、入金が確定します (現金出納帳の「現金の入金予定」からも記帳できます)" action={canRecordCardSlip(user, inv.storeId) ? <LinkButton href={`/finance/card-slip?invoice=${inv.id}&returnTo=${encodeURIComponent(`/invoices/${inv.id}#payment`)}`} variant="secondary" size="sm">カードの控えを撮影して記録</LinkButton> : undefined} />
               <form action={recordPayment.bind(null, inv.id)} className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @5xl:grid-cols-4">
                 <NoEnterSubmit />
                 <Field label="入金日"><Input type="date" name="date" defaultValue={today} /></Field>
@@ -146,6 +149,7 @@ export default async function InvoiceDetailPage({ params, searchParams }: { para
                       {p.settledOn ? ` ${fmtDate(p.settledOn)}` : ""}
                       {p.heldBy ? ` · 受領 ${userName(p.heldBy)}${p.depositedAt ? ` → 店舗で確認 ${fmtDate(p.depositedAt.slice(0, 10))} (${userName(p.depositedBy)})` : ""}` : ""}
                     </span>
+                    {(p.method === "card" || p.method === "paypay") && (cashlessConfirmed.has(p.id) ? <span className="ml-1 text-xs text-good-ink" data-testid="cashless-confirmed">· 決済を確認しました</span> : !p.settledOn ? <span className="ml-1 text-xs text-ink-3">· 決済会社の明細では未確認</span> : null)}
                     {p.settleNote && <span className="block text-[11px] text-ink-3">{p.settleNote}</span>}
                   </span>
                   <span className="flex items-center gap-2">

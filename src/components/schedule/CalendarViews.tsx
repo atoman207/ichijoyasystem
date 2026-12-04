@@ -97,6 +97,8 @@ export interface CalendarContext {
   paymentOf?: (e: ScheduleEvent) => string | undefined;
   /** 受注のない案件の引取・納品の予定 (「未受注」の印。お客様のご要望 2026-11-28「■7」) */
   unorderedOf?: (e: ScheduleEvent) => boolean;
+  /** カード・PayPay の決済を決済会社の明細・お知らせで確かめた案件 (「決済✓」の印。src/lib/cashless/match.ts の caseCashlessIndex) */
+  cashlessOf?: (e: ScheduleEvent) => boolean;
   /** 目印を付ける予定 (ほかの画面の「予定を見る」「予定表で確認」から開いたとき = URL の hl。src/lib/msg-link.ts の scheduleWeekHref) */
   highlightId?: string;
 }
@@ -207,10 +209,11 @@ function describe(ctx: CalendarContext, e: ScheduleEvent, day: string | undefine
 }
 
 /** 案件の支払方法 (現・カ・商) と「未受注」の印 (お客様のご要望 2026-11-28「■3」「■7」) */
-export function CaseMarks({ e, ctx }: { e: ScheduleEvent; ctx: Pick<CalendarContext, "paymentOf" | "unorderedOf"> }) {
+export function CaseMarks({ e, ctx }: { e: ScheduleEvent; ctx: Pick<CalendarContext, "paymentOf" | "unorderedOf" | "cashlessOf"> }) {
   const pay = ctx.paymentOf?.(e);
   const un = ctx.unorderedOf?.(e);
-  if (!pay && !un) return null;
+  const paid = ctx.cashlessOf?.(e);
+  if (!pay && !un && !paid) return null;
   return (
     <>
       {un && (
@@ -221,6 +224,11 @@ export function CaseMarks({ e, ctx }: { e: ScheduleEvent; ctx: Pick<CalendarCont
       {pay && (
         <span className="shrink-0 rounded border border-accent/40 bg-panel px-1 text-[10px] font-semibold leading-tight text-accent-ink" title={`支払方法: ${pay}`}>
           {pay}
+        </span>
+      )}
+      {paid && (
+        <span className="shrink-0 rounded border border-good/40 bg-panel px-1 text-[10px] font-semibold leading-tight text-good-ink" title="決済を確認しました (決済会社の明細・お知らせ)" data-testid="chip-cashless">
+          決済✓
         </span>
       )}
     </>
@@ -296,7 +304,7 @@ export function EventChip({ e, ctx, day, variant, personId }: { e: ScheduleEvent
       <span className="mt-0.5 block font-medium">
         <span className="line-clamp-2">{titleOf(ctx, e)}</span>
         {tokens?.length ? <WorkTokens tokens={tokens} className="mt-0.5 flex-wrap text-[12px]" multiline /> : null}
-        {ctx.paymentOf?.(e) || ctx.unorderedOf?.(e) ? (
+        {ctx.paymentOf?.(e) || ctx.unorderedOf?.(e) || ctx.cashlessOf?.(e) ? (
           <span className="mt-0.5 flex flex-wrap items-center gap-1">
             <CaseMarks e={e} ctx={ctx} />
           </span>
