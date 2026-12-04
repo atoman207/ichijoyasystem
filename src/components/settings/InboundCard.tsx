@@ -1,8 +1,8 @@
 import type { Database } from "@/lib/db/types";
-import { inboundItems, inboundMailState, inboundSettings, quoteMailOn, slackSeenChannels } from "@/lib/inbound/feed";
+import { financeMailOn, inboundItems, inboundMailState, inboundSettings, quoteMailOn, slackSeenChannels } from "@/lib/inbound/feed";
 import { inboundMailConfig } from "@/lib/inbound/mail";
 import { slackBotToken, slackSigningSecret } from "@/lib/inbound/slack";
-import { checkInboundMailNow, setInboundMail, setQuoteMail, setSlackChannelStore } from "@/lib/actions/inbound";
+import { checkInboundMailNow, setFinanceMail, setInboundMail, setQuoteMail, setSlackChannelStore } from "@/lib/actions/inbound";
 import { lineSecret, chatworkWebhookTokens } from "@/lib/notify/config";
 import { fmtDateTime } from "@/lib/format";
 import { Badge, Button, Card, CardHeader, LinkButton, Select } from "@/components/ui";
@@ -56,7 +56,10 @@ export function InboundCard({ db, admin, base }: { db: Database; admin: boolean;
               <p className="mt-0.5 text-ink-2" data-testid="inbound-quote-mail">
                 協力業者様の見積書の取り込み: <span className="font-medium">{quoteMailOn(set) ? "オン" : "オフ"}</span> (PDF・写真の添付があり、件名・本文・ファイル名・PDF に「見積」「内訳」のあるメールを、原価・粗利の計算の「届いた見積書」に取り込みます。通知をオフにしていても動き、ほかのメールは記録しません)
               </p>
-              {(set.mailEnabled || quoteMailOn(set)) && (
+              <p className="mt-0.5 text-ink-2" data-testid="inbound-finance-mail">
+                経理のメールの取り込み: <span className="font-medium">{financeMailOn(set) ? "オン" : "オフ"}</span> (PayPay の決済・入金のお知らせを決済の照合に、仕入先・業者の請求書 (PDF・写真) と Web で受け取る請求書の発行のお知らせを請求書の受信箱に取り込み、証憑として保存します。通知をオフにしていても動きます)
+              </p>
+              {(set.mailEnabled || quoteMailOn(set) || financeMailOn(set)) && (
                 <p className="mt-1 text-ink-2">
                   最後の確認: {mail.lastRunAt ? fmtDateTime(mail.lastRunAt) : "まだ"} · これまで {mail.received ?? 0} 通
                   {mail.lastError && <span className="ml-1 text-critical-ink">· {mail.lastError}</span>}
@@ -81,7 +84,14 @@ export function InboundCard({ db, admin, base }: { db: Database; admin: boolean;
                   {quoteMailOn(set) ? "見積書の取り込みをオフにする" : "見積書の取り込みをオンにする"}
                 </Button>
               </form>
-              {(set.mailEnabled || quoteMailOn(set)) && mailCfg && (
+              <form action={setFinanceMail}>
+                {back}
+                <input type="hidden" name="enabled" value={financeMailOn(set) ? "0" : "1"} />
+                <Button type="submit" size="sm" variant="secondary" data-testid="inbound-finance-mail-toggle">
+                  {financeMailOn(set) ? "経理のメールの取り込みをオフにする" : "経理のメールの取り込みをオンにする"}
+                </Button>
+              </form>
+              {(set.mailEnabled || quoteMailOn(set) || financeMailOn(set)) && mailCfg && (
                 <form action={checkInboundMailNow}>
                   {back}
                   <Button type="submit" size="sm" variant="secondary">今すぐ確認</Button>

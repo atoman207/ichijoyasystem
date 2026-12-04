@@ -86,6 +86,11 @@ export interface InboundSettings {
    * 既定はオン (false で止める)。メールの受信の通知 (mailEnabled) がオフでも、見積書のメールだけを読み取り専用で確かめる
    */
   quoteMail?: boolean;
+  /**
+   * 会社のメールに届いた経理のメール (PayPay の決済・入金のお知らせ・仕入先の請求書・Web で受け取る請求書の発行のお知らせ) を取り込む
+   * (経理の第 2・第 3 段階のご契約 2026-12-01)。既定はオン (false で止める)。通知 (mailEnabled) がオフでも動く。src/lib/finance-mail.ts
+   */
+  financeMail?: boolean;
   /** Slack のチャンネル → 知らせる店舗 (決めていないチャンネルは本部・管理者だけ) */
   slackStores?: Record<string, StoreId>;
 }
@@ -130,6 +135,7 @@ export function slackSeenChannels(db: Pick<Database, "settings">): Record<string
 
 /** 届いた見積書のメールの取り込みが動いているか (既定はオン) */
 export const quoteMailOn = (set: InboundSettings): boolean => set.quoteMail !== false;
+export const financeMailOn = (set: InboundSettings): boolean => set.financeMail !== false;
 
 export function inboundSettings(db: Pick<Database, "settings">): InboundSettings {
   const v = (db.settings ?? []).find((s) => s.id === INBOUND_SETTINGS_ID)?.value;

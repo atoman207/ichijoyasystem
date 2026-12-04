@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { addAudit, getDb, mutate } from "@/lib/db/store";
 import type { StoreId } from "@/lib/db/types";
 import { canManageIntegrations } from "@/lib/auth/permissions";
-import { INBOUND_SETTINGS_ID, inboundSettings, quoteMailOn, type InboundSettings } from "@/lib/inbound/feed";
+import { INBOUND_SETTINGS_ID, inboundSettings, financeMailOn, quoteMailOn, type InboundSettings } from "@/lib/inbound/feed";
 import { inboundMailConfig, pollInboundMail } from "@/lib/inbound/mail";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
 
@@ -69,13 +69,29 @@ export async function setQuoteMail(formData: FormData) {
   redirect(withMsg(back, on ? "メールに届いた協力業者様の見積書の取り込みをオンにしました。" : "メールに届いた協力業者様の見積書の取り込みをオフにしました。"));
 }
 
+/** 経理のメール (PayPay の決済・入金のお知らせ・仕入先の請求書・Web の請求書のお知らせ) の取り込みのオン・オフ */
+export async function setFinanceMail(formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), BACK);
+  if (!canManageIntegrations(user)) fail(back, "経理のメールの取り込みを変えられるのは管理者です。");
+  const on = str(formData, "enabled") === "1";
+  await mutate((db) => {
+    const before = financeMailOn(inboundSettings(db));
+    if (before === on) fail(back, on ? "すでにオンです。" : "すでにオフです。");
+    saveSettings(db, user.id, { financeMail: on });
+    addAudit(db, { userId: user.id, action: "update", entity: "settings", entityId: INBOUND_SETTINGS_ID, entityLabel: "外部から届いたメッセージの通知", summary: on ? "メールに届いた経理のメール (PayPay・請求書) の取り込みをオンにしました" : "メールに届いた経理のメール (PayPay・請求書) の取り込みをオフにしました", changes: [{ field: "financeMail", before, after: on }] });
+  });
+  revalidatePath("/", "layout");
+  redirect(withMsg(back, on ? "メールに届いた PayPay のお知らせ・請求書の取り込みをオンにしました。" : "メールに届いた PayPay のお知らせ・請求書の取り込みをオフにしました。"));
+}
+
 /** 今すぐメールを確認する */
 export async function checkInboundMailNow(formData: FormData) {
   const user = await requireActionUser();
   const back = safeReturn(str(formData, "returnTo"), BACK);
   if (!canManageIntegrations(user)) fail(back, "メールの受信を確認できるのは管理者です。");
   const r = await pollInboundMail({ force: true });
-  if (r.skipped === "disabled") fail(back, "メールの受信の通知と見積書の取り込みがどちらもオフです。");
+  if (r.skipped === "disabled") fail(back, "メールの受信の通知と、見積書・経理のメールの取り込みがすべてオフです。");
   if (r.skipped === "not_configured") fail(back, "メールサーバーの設定 (INBOUND_MAIL_* か SMTP_*) がありません。");
   if (r.skipped === "running") fail(back, "ほかの確認が実行中です。少し待ってからもう一度押してください。");
   if (!r.ok) fail(back, r.error ?? "メールの受信に失敗しました。");

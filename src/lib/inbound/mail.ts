@@ -2,10 +2,13 @@ import "server-only";
 import { ImapFlow, type MessageStructureObject } from "imapflow";
 import { simpleParser, type ParsedMail } from "mailparser";
 import { getDb, mutate, syncDb } from "@/lib/db/store";
-import { inboundMailState, inboundSettings, quoteMailOn, setInboundMailState } from "@/lib/inbound/feed";
+import { financeMailOn, inboundMailState, inboundSettings, quoteMailOn, setInboundMailState } from "@/lib/inbound/feed";
 import { isBulkMail, recordMail, type MailLike } from "@/lib/inbound/mail-record";
-import { isQuoteMail } from "@/lib/costing/inbox";
-import { intakeQuote, INBOX_FILE_MAX, type IncomingQuote } from "@/lib/costing/inbox-intake";
+import { hasQuoteWords, isQuoteMail } from "@/lib/costing/inbox";
+import { intakeQuote, INBOX_FILE_MAX, pdfToText, type IncomingQuote } from "@/lib/costing/inbox-intake";
+import { htmlLinks, type FinanceMailJob, type FinanceMailKind } from "@/lib/finance-mail";
+import { intakePayPayMail, isPayPayMail } from "@/lib/cashless/mail";
+import { billMailKind, hasBillWords, intakeBillMail } from "@/lib/bills/mail";
 
 /**
  * 会社のメールボックス (例: Xserver の info@ichijoya.co.jp) に届いたメールを通知にする (お客様のご要望 2026-11-26)
@@ -23,6 +26,9 @@ import { intakeQuote, INBOX_FILE_MAX, type IncomingQuote } from "@/lib/costing/i
  * - 協力業者様の見積書のメール (PDF・写真の添付があり、件名・本文・ファイル名に「見積」「内訳」がある・協力業者のアドレスからの PDF) は、
  *   そのメールだけ 1 通まるごと (30 MB まで) を読み直し、添付ファイルを「届いた見積書」にする (src/lib/costing/inbox.ts。1 回 5 通まで)。
  *   言葉のない PDF のメール (お客様・自動送信・自分からを除く) も読み直し、PDF の文字に「見積」「内訳」があれば取り込む
+ * - 経理のメール (src/lib/finance-mail.ts。inbound_settings.financeMail = 既定オン): PayPay の決済・入金のお知らせ・仕入先の請求書・
+ *   Web で受け取る請求書の発行のお知らせ (1 回 10 通まで)。請求書のメールは 1 通まるごと読み直して添付ファイルを取り出す。
+ *   言葉のない PDF のメールは、PDF の文字に請求書の言葉があれば (見積の言葉がなければ) 請求書として取り込む
  */
 
 const env = (name: string) => (process.env[name] ?? "").trim().replace(/^["']|["']$/g, "");
@@ -32,6 +38,7 @@ const FIRST_RUN_MAX = 20;
 const SOURCE_MAX = 512 * 1024;
 const QUOTE_SOURCE_MAX = 30 * 1024 * 1024;
 const QUOTE_PER_RUN = 5;
+const FINANCE_PER_RUN = 10;
 
 /** メールの添付ファイル (の名前と種類) を bodyStructure から集める */
 export function attachmentNames(node: MessageStructureObject | undefined, out: string[] = []): string[] {
@@ -113,6 +120,8 @@ export interface MailPollResult {
   baseline?: boolean;
   /** 届いた見積書として取り込んだメール */
   quotes?: number;
+  /** 経理のメール (PayPay・請求書) として取り込んだメール */
+  finance?: number;
   error?: string;
 }
 
@@ -144,7 +153,8 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
   /** メールを記録して通知する (オフなら見積書の取り込みだけ) */
   const notify = Boolean(set0.mailEnabled);
   const quotesOn = quoteMailOn(set0);
-  if (!notify && !quotesOn) return { ok: true, skipped: "disabled" };
+  const financeOn = financeMailOn(set0);
+  if (!notify && !quotesOn && !financeOn) return { ok: true, skipped: "disabled" };
   if (state.running) return { ok: true, skipped: "running" };
   const st = inboundMailState(db0);
   const now = Date.now();
@@ -163,6 +173,7 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
     let recorded = 0;
     let baseline = false;
     const quoteJobs: IncomingQuote[] = [];
+    const financeJobs: FinanceMailJob[] = [];
     try {
       const box = client.mailbox;
       if (!box) throw new Error("メールボックスを開けませんでした");
@@ -187,6 +198,7 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
       }
       const parsed: { uid: number; at: string; mail: MailLike }[] = [];
       const quoteMails: { uid: number; at: string; mail: MailLike; needsWords?: boolean }[] = [];
+      const financeMails: { uid: number; at: string; mail: MailLike; kind: FinanceMailKind; links: string[] }[] = [];
       const customerAddrs = new Set(db0.customers.map((c) => (c.email ?? "").trim().toLowerCase()).filter(Boolean));
       if (uids.length) {
         for await (const m of client.fetch(uids.join(","), { uid: true, internalDate: true, bodyStructure: true, source: { maxLength: SOURCE_MAX } }, { uid: true })) {
@@ -199,9 +211,16 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
             parsed.push({ uid: m.uid, at, mail });
             const fileNames = attachmentNames(m.bodyStructure);
             const fromSelf = selfAddresses(cfg).some((a) => a.toLowerCase() === (mail.fromAddress ?? "").trim().toLowerCase());
-            if (quotesOn && !baseline && !fromSelf && quoteMails.length < QUOTE_PER_RUN) {
+            // 経理のメール (PayPay の決済・入金のお知らせ・仕入先の請求書・Web の請求書のお知らせ)。見積書より先に見分ける
+            let fin: FinanceMailKind | undefined;
+            if (financeOn && !baseline && !fromSelf && financeMails.length < FINANCE_PER_RUN) {
+              const like = { ...mail, fileNames, bulk: isBulkMail(mail) };
+              fin = isPayPayMail(like) ? "paypay" : billMailKind(like, db0.suppliers);
+              if (fin) financeMails.push({ uid: m.uid, at, mail, kind: fin, links: htmlLinks(typeof p.html === "string" ? p.html : undefined) });
+            }
+            if (!fin && (quotesOn || financeOn) && !baseline && !fromSelf && quoteMails.length < QUOTE_PER_RUN) {
               const bulk = isBulkMail(mail);
-              if (isQuoteMail({ ...mail, fileNames, bulk }, db0.suppliers)) quoteMails.push({ uid: m.uid, at, mail });
+              if (quotesOn && isQuoteMail({ ...mail, fileNames, bulk }, db0.suppliers)) quoteMails.push({ uid: m.uid, at, mail });
               // 件名・本文・ファイル名に言葉のない PDF (協力業者様がスキャナーの名前のまま送ったなど): PDF の文字で確かめる。お客様からのメールは除く
               else if (!bulk && fileNames.some((n) => /\.pdf$/i.test(n)) && !customerAddrs.has((mail.fromAddress ?? "").trim().toLowerCase())) quoteMails.push({ uid: m.uid, at, mail, needsWords: true });
             }
@@ -225,6 +244,25 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
           console.warn("[inbound-mail] quote attachments failed:", q.uid, (err as Error).message);
         }
       }
+      // 経理のメール: 請求書は 1 通まるごと読み直して添付ファイルを取り出す。PayPay の知らせ・Web の請求書のお知らせは本文だけ
+      for (const f of financeMails) {
+        const addr = (f.mail.fromAddress ?? "").trim().toLowerCase();
+        const supplier = addr ? db0.suppliers.find((x) => (x.email ?? "").trim().toLowerCase() === addr) : undefined;
+        const job: FinanceMailJob = { kind: f.kind, sourceKey: `mail_${uidValidity}_${f.uid}`, receivedAt: f.at, fromAddress: addr || undefined, fromName: f.mail.fromName, subject: f.mail.subject, text: (f.mail.text ?? "").slice(0, 20000), links: f.links, files: [], ...(supplier ? { supplierId: supplier.id } : {}) };
+        if (f.kind === "bill") {
+          try {
+            const full = await client.fetchOne(String(f.uid), { uid: true, source: { maxLength: QUOTE_SOURCE_MAX } }, { uid: true });
+            if (!full || !full.source) continue;
+            const p = await simpleParser(full.source);
+            job.files = (p.attachments ?? []).filter((a) => a.content && a.size <= INBOX_FILE_MAX).map((a) => ({ name: a.filename || "attachment", bytes: Buffer.from(a.content) }));
+            if (!job.links.length) job.links = htmlLinks(typeof p.html === "string" ? p.html : undefined);
+          } catch (err) {
+            console.warn("[inbound-mail] bill attachments failed:", f.uid, (err as Error).message);
+            continue;
+          }
+        }
+        financeJobs.push(job);
+      }
       // 読んだところまで進める (読めなかったメールで止まらないように)。最初の 1 回は今の最後まで
       const nextLast = baseline ? top : Math.max(st.lastUid ?? 0, ...uids);
       const self = selfAddresses(cfg);
@@ -239,8 +277,23 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
       lock.release();
     }
     await client.logout().catch(() => undefined);
-    for (const job of quoteJobs) await intakeQuote(job).catch((err) => console.warn("[inbound-mail] quote intake failed:", job.sourceKey, (err as Error).message));
-    return { ok: true, recorded, baseline, quotes: quoteJobs.length || undefined };
+    let quotes = 0;
+    for (const job of quoteJobs) {
+      // 言葉のない PDF のメール: PDF の文字に請求書の言葉があり、見積の言葉がなければ請求書として取り込む
+      if (job.needsWords && financeOn) {
+        let text = "";
+        for (const f of job.files.filter((x) => x.bytes.subarray(0, 1024).toString("latin1").includes("%PDF-")).slice(0, 3)) text += `${await pdfToText(f.bytes)}\n`;
+        if (hasBillWords(text) && !hasQuoteWords(text)) {
+          financeJobs.push({ kind: "bill", sourceKey: job.sourceKey, receivedAt: job.receivedAt, fromAddress: job.fromDetail, fromName: job.from, subject: job.subject, text: job.body ?? "", links: [], files: job.files, ...(job.supplierId ? { supplierId: job.supplierId } : {}) });
+          continue;
+        }
+      }
+      if (!quotesOn) continue;
+      quotes++;
+      await intakeQuote(job).catch((err) => console.warn("[inbound-mail] quote intake failed:", job.sourceKey, (err as Error).message));
+    }
+    for (const job of financeJobs) await intakeFinanceMail(job).catch((err) => console.warn("[inbound-mail] finance intake failed:", job.kind, job.sourceKey, (err as Error).message));
+    return { ok: true, recorded, baseline, quotes: quotes || undefined, finance: financeJobs.length || undefined };
   } catch (err) {
     const msg = mailError(err);
     console.warn("[inbound-mail]", msg);
@@ -252,12 +305,18 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
   }
 }
 
+/** 経理のメールをそれぞれの取り込みに渡す */
+async function intakeFinanceMail(job: FinanceMailJob): Promise<void> {
+  if (job.kind === "paypay") await intakePayPayMail(job);
+  else await intakeBillMail(job);
+}
+
 /** 画面の読み込みから (2 分に 1 回まで。応答は待たない) */
 export function triggerInboundMail(): void {
   const t = Date.now();
   if (state.running || t - state.last < THROTTLE_MS) return;
   const set = inboundSettings(getDb());
-  if (!inboundMailConfig() || !(set.mailEnabled || quoteMailOn(set))) return;
+  if (!inboundMailConfig() || !(set.mailEnabled || quoteMailOn(set) || financeMailOn(set))) return;
   state.last = t;
   pollInboundMail().catch((err) => console.warn("[inbound-mail] failed:", (err as Error).message));
 }

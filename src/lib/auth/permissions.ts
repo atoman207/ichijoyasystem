@@ -684,6 +684,50 @@ export function canViewPayables(user: User): boolean {
   return canRegisterPurchase(user);
 }
 
+/* ---------------- 経理の第 2・第 3 段階 (決済会社・銀行の明細・請求書の受信箱・会社のカード・証憑。2026-12-04〜) ---------------- */
+
+/** PayPay・カードの取引・入金の明細の取込と照合・まとめての消込: 本部・管理者と店長 (店長は自店舗の取引。canSettlePayments と同じ) */
+export function canManageCashless(user: User, storeId?: StoreId): boolean {
+  return canSettlePayments(user, storeId);
+}
+
+/** カードの加盟店控えの撮影と入金待ちの記録: その店舗の社員・本部・管理者 (請求書の「入金を登録」と同じ) */
+export function canRecordCardSlip(user: User, storeId: StoreId): boolean {
+  return user.active && canAccessStore(user, storeId);
+}
+
+/** 銀行の入出金明細の取込と照合 (入金の登録・支払済み・決済会社の入金の消込): 本部スタッフ・管理者 */
+export function canManageBank(user: User): boolean {
+  return user.active && canManageFinance(user);
+}
+
+/** 仕入先の請求書の受信箱 (取込・読み取り・仕入請求書の登録): 仕入請求書を登録できる人 (本部・管理者は全店舗、店長は自店舗) */
+export function canUseBillInbox(user: User): boolean {
+  return user.active && canRegisterPurchase(user);
+}
+
+/** 会社のカードの利用明細の取込と、1 行ごとの店舗・科目の振り分け: 本部スタッフ・管理者 */
+export function canManageCompanyCard(user: User): boolean {
+  return user.active && canManageFinance(user);
+}
+
+/** 証憑の一覧を開ける (店長は自店舗の証憑だけが見える) */
+export function canOpenEvidence(user: User): boolean {
+  return user.active && (canManageFinance(user) || user.role === "store_manager");
+}
+
+/** 証憑を見る: 本部・管理者は全件、店長は自店舗の証憑 (店舗の決まっていない証憑は本部・管理者だけ) */
+export function canViewEvidence(user: User, storeId?: StoreId): boolean {
+  if (!user.active) return false;
+  if (canManageFinance(user)) return true;
+  return user.role === "store_manager" && storeId !== undefined && storeId === user.storeId;
+}
+
+/** 証憑の登録・訂正・削除 (理由と履歴つき。ファイルは消さない): 本部スタッフ・管理者 */
+export function canEditEvidence(user: User): boolean {
+  return user.active && canManageFinance(user);
+}
+
 /** 店舗スタッフが自店舗の履歴を見られる対象 (案件・顧客・予定・請求など。経費・承認・設定などは見ない) */
 /** 店舗スタッフが見られる変更履歴の対象 (所属店舗のもの)。AI の SQL の範囲 (model.ts の scopeStatements) も同じものを使う */
 export const STAFF_AUDIT_ENTITIES = new Set(["customer", "inquiry", "quote", "order", "invoice", "payment", "schedule", "document", "attachment", "survey", "quality", "review", "comm", "cash", "thread", "purchase_order", "fax", "map_location", "map_document", "work_report", "doc_draft"]);
