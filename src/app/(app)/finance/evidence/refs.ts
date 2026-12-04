@@ -33,6 +33,10 @@ export function evidenceRefLink(db: Pick<Database, "payments" | "invoices" | "pu
       return { href: "/finance?tab=settlement", label: r.label ?? "決済会社からの入金の消込" };
     case "bank_line":
       return { href: "/finance/bank", label: r.label ?? "銀行の入出金明細の行" };
+    case "bank_import":
+      return { href: "/finance/bank?tab=import", label: `銀行の入出金明細の取込${r.label ? ` (${r.label})` : ""}` };
+    case "bill_notice":
+      return { href: "/payables/inbox?tab=notices", label: `Web で受け取る請求書のお知らせ${r.label ? ` (${r.label})` : ""}` };
     default:
       return { label: r.label ?? r.type };
   }

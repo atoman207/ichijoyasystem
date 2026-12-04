@@ -44,7 +44,7 @@ export function ImportTab({ db, accounts, accountId }: { db: Database; accounts:
               <Tr key={r.id}>
                 <Td className="whitespace-nowrap text-xs">{fmtDateTime(r.at)}<span className="block text-ink-3">{userName(r.by)}</span></Td>
                 <Td className="text-xs">{label.get(r.accountId) ?? "-"}</Td>
-                <Td className="text-xs">{r.fileName}{r.evidenceId && <span className="ml-1 text-ink-3">(証憑に保存)</span>}</Td>
+                <Td className="text-xs">{r.fileName}{r.evidenceId && <Link href={`/finance/evidence/${r.evidenceId}`} className="ml-1 text-xs underline">(証憑)</Link>}</Td>
                 <Td className="whitespace-nowrap text-xs">{r.from ? `${fmtDate(r.from)}〜${fmtDate(r.to ?? r.from)}` : "-"}</Td>
                 <Td align="right">{r.added}</Td>
                 <Td align="right">{r.duplicates}</Td>
