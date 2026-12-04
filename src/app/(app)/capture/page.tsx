@@ -1,6 +1,7 @@
 import Link from "@/components/ui/Link";
 import { redirect } from "next/navigation";
 import { receptionHref } from "@/lib/reception";
+import { isBillInboxDoc } from "@/lib/bills/inbox";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canSeeAllStores, scopeByStore } from "@/lib/auth/permissions";
@@ -63,7 +64,9 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
   const allStores = canSeeAllStores(user);
   // 受付メモ (問い合わせの受付) は受付の画面で扱う
   if (sp.doc && db.documents.some((d) => d.id === sp.doc && d.kind === "reception")) redirect(receptionHref(sp.doc));
-  const docs = scopeByStore(user, db.documents).filter((d) => d.kind !== "reception").sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
+  // 請求書の受信箱の請求書は受信箱の画面で扱う (src/lib/bills/)
+  if (sp.doc && db.documents.some((d) => d.id === sp.doc && isBillInboxDoc(d))) redirect(`/payables/inbox?doc=${encodeURIComponent(sp.doc)}${sp.err ? `&err=${encodeURIComponent(sp.err)}` : ""}`);
+  const docs = scopeByStore(user, db.documents).filter((d) => d.kind !== "reception" && !isBillInboxDoc(d)).sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
   const selected = docs.find((d) => d.id === sp.doc) ?? (sp.doc ? undefined : docs.find((d) => d.status === "extracted" || d.status === "failed"));
   const kind = (sp.kind && DOCUMENT_KIND_LABEL[sp.kind as DocumentKind] ? sp.kind : "handwritten_quote") as DocumentKind;
   const paged = paginate(docs, sp.page, 50);

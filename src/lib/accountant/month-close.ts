@@ -113,8 +113,8 @@ export function monthClose(db: Database, user: User, month: string, today: strin
   const canView = (p: Parameters<typeof canViewPurchase>[1]) => canViewPurchase(user, p) && (!storeId || p.storeId === storeId);
   if (!storeId) {
     const arrival = arrivalRows(db, month, today);
-    const missing = arrival.filter((r) => r.state === "missing" || r.state === "waiting");
-    push({ id: "bills", group: "payable", label: "毎月届く請求書の未着・到着前", count: missing.length, detail: arrival.length ? (missing.length ? "登録するか、「取引なし」「確認済み」にしてください" : `${arrival.length} 社すべて確認できています`) : "毎月届く仕入先が未登録です (仕入先の「いつもの請求の時期」)", href: `/payables?tab=arrival&month=${month}`, items: missing.map((r) => ({ label: `${r.supplier.name} (${r.state === "missing" ? "未着" : "到着前"})`, href: `/suppliers/${r.supplier.id}` })) });
+    const missing = arrival.filter((r) => r.state === "missing" || r.state === "waiting" || r.state === "arrived");
+    push({ id: "bills", group: "payable", label: "毎月届く請求書の未着・到着前", count: missing.length, detail: arrival.length ? (missing.length ? "登録するか、「取引なし」「確認済み」にしてください" : `${arrival.length} 社すべて確認できています`) : "毎月届く仕入先が未登録です (仕入先の「いつもの請求の時期」)", href: `/payables?tab=arrival&month=${month}`, items: missing.map((r) => ({ label: `${r.supplier.name} (${r.state === "missing" ? "未着" : r.state === "arrived" ? "届いた・未登録" : "到着前"})`, href: r.state === "arrived" ? r.arrived![0].href : `/suppliers/${r.supplier.id}` })) });
   }
   const pending = db.purchases.filter((p) => canView(p) && p.invoiceDate <= to && ["received", "disputed"].includes(p.status));
   push({ id: "purchase_pending", group: "payable", label: "支払依頼をしていない仕入請求書", count: pending.length, amount: pending.reduce((a, p) => a + p.amount, 0), detail: pending.length ? "内容を確かめて支払依頼をしてください" : "ありません", href: "/purchases?view=list&status=received", items: pending.map((p) => ({ label: `${p.number} ${db.suppliers.find((x) => x.id === p.supplierId)?.name ?? ""} ${yen(p.amount)}`, href: `/purchases/${p.id}` })) });

@@ -6,6 +6,8 @@ import { createPurchase } from "@/lib/actions/purchases";
 import { toDateKey } from "@/lib/format";
 import { Card, Flash, Note, PageHeader } from "@/components/ui";
 import { PurchaseForm } from "@/components/features/PurchaseForm";
+import { billDuplicates, billFields, billMeta, canSeeBillDoc, matchSupplier, normRegistration } from "@/lib/bills/inbox";
+import { suggestFor } from "@/lib/bills/learn";
 
 export default async function NewPurchasePage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
@@ -14,28 +16,47 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
   const db = getDb();
   const doc = db.documents.find((d) => d.id === sp.documentId && !d.linkedId);
   const ex = (doc?.extracted ?? {}) as { supplier?: string; invoiceNumber?: string; invoiceDate?: string; dueDate?: string; amount?: number; taxAmount?: number; note?: string; items?: { name: string; spec?: string; qty?: number; unit?: string; unitPrice?: number; amount?: number }[] };
-  const matched = ex.supplier ? db.suppliers.find((s) => s.name.includes(ex.supplier!) || ex.supplier!.includes(s.name)) : undefined;
+  // 請求書の受信箱の請求書 (src/lib/bills/): 照合した仕入先・前回と同じ振り分け・二重の注意
+  const inbox = doc && billMeta(doc) && doc.status !== "discarded" && canSeeBillDoc(user, doc) ? billMeta(doc) : undefined;
+  const bill = inbox && doc ? billFields(doc) : undefined;
+  const inboxSupplier = inbox ? inbox.supplierId ?? matchSupplier(db, { registration: bill?.registration, text: inbox.text, fromAddress: inbox.fromAddress, senderKey: inbox.senderKey, supplierName: ex.supplier }).supplierId : undefined;
+  const matched = inboxSupplier ? db.suppliers.find((s) => s.id === inboxSupplier) : ex.supplier ? db.suppliers.find((s) => s.name.includes(ex.supplier!) || ex.supplier!.includes(s.name)) : undefined;
   const supplierId = sp.supplierId ?? matched?.id;
+  const sug = inbox ? suggestFor(db, supplierId, bill?.items, bill?.amount) : undefined;
+  const dups = inbox && doc ? billDuplicates(db, doc, supplierId) : [];
+  const regDiff = bill?.registration && matched?.registrationNumber && normRegistration(matched.registrationNumber) !== bill.registration;
+  const original = inbox?.attachmentId;
 
   return (
     <div className="max-w-4xl">
       <Flash err={sp.err} />
       <PageHeader title="仕入請求書を登録" back={{ href: "/purchases", label: "仕入・買掛" }} />
       <Note tone="accent">
-        {doc ? <>取込書類「{doc.fileName}」の読取結果を初期値にしています。内容を確認してください。</> : <>紙・PDF の請求書は <a href="/capture?kind=supplier_invoice" className="underline">撮影・取込</a> で AI が読み取れます。</>}{" "}
+        {inbox ? <>請求書の受信箱の「{doc!.fileName}」の読取結果を初期値にしています。{original && <> <a href={`/api/attachments/${original}`} target="_blank" rel="noopener noreferrer" className="underline">元の請求書を開く</a> ·</>} <a href="/payables/inbox" className="underline">受信箱に戻る</a>。</> : doc ? <>取込書類「{doc.fileName}」の読取結果を初期値にしています。内容を確認してください。</> : <>紙・PDF の請求書は <a href="/capture?kind=supplier_invoice" className="underline">撮影・取込</a> で AI が読み取れます。</>}{" "}
         「登録して支払依頼」で管理者へ支払の承認を申請します。承認後は「支払待ち」になり、本部が支払うと「支払完了」になります。
       </Note>
+      {sug && <div className="mt-3"><Note>{sug.reason}。違っていれば店舗・科目・内訳を直してください (直した振り分けが次の初期値になります)。</Note></div>}
+      {regDiff && <div className="mt-3"><Note tone="warn">請求書の登録番号 ({bill!.registration}) が、仕入先「{matched!.name}」の登録番号と違います。仕入先が正しいか確かめてください。</Note></div>}
+      {dups.length > 0 && (
+        <div className="mt-3" data-testid="bill-duplicates">
+          <Note tone="warn">
+            二重に登録していないか確かめてください:{" "}
+            {dups.map((x, i) => <span key={x.type + x.id}>{i > 0 && " / "}<a href={x.href} className="underline">{x.label}</a> ({x.kind === "number" ? "同じ請求書番号" : "同じ金額・近い請求日"})</span>)}
+          </Note>
+        </div>
+      )}
       <Card className="mt-4">
         <PurchaseForm
           db={db}
           user={user}
           mode="create"
-          back="/purchases/new"
+          back={doc ? `/purchases/new?documentId=${doc.id}` : "/purchases/new"}
           action={createPurchase}
           cancelHref="/purchases"
           initial={{
             documentId: doc?.id,
             supplierId,
+            ...(sug ? { storeId: sug.storeId, account: sug.account, bookAs: sug.bookAs, splits: sug.splits } : inbox && doc ? { storeId: doc.storeId } : {}),
             newSupplierName: !matched && ex.supplier ? ex.supplier : undefined,
             invoiceDate: ex.invoiceDate ?? toDateKey(new Date()),
             dueDate: ex.dueDate,

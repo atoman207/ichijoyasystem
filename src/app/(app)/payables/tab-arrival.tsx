@@ -37,7 +37,7 @@ export function ArrivalTab({ db, month, today }: { db: Database; month?: string;
               <Td><Link href={`/suppliers/${r.supplier.id}`} className="font-medium hover:text-accent">{r.supplier.name}</Link><div className="text-[11px] text-ink-3">{r.supplier.payProfile?.cycle ? BILL_CYCLE_LABEL[r.supplier.payProfile.cycle] : ""}</div></Td>
               <Td className="text-xs">{r.supplier.payProfile?.via ? BILL_VIA_LABEL[r.supplier.payProfile.via] : "-"}{r.supplier.payProfile?.viaNote && <div className="text-[11px] text-ink-3">{r.supplier.payProfile.viaNote}</div>}</Td>
               <Td className="text-xs tnum">{fmtDate(r.expected)}ごろ</Td>
-              <Td className="text-xs">{r.purchases.map((p) => <div key={p.id}><Link href={`/purchases/${p.id}`} className="font-mono text-accent hover:underline">{p.number}</Link> {fmtDate(p.invoiceDate)} {yen(p.amount)}</div>)}{!r.purchases.length && <Link href={`/purchases/new?supplierId=${r.supplier.id}`} className="text-accent hover:underline">請求書を登録</Link>}</Td>
+              <Td className="text-xs">{r.purchases.map((p) => <div key={p.id}><Link href={`/purchases/${p.id}`} className="font-mono text-accent hover:underline">{p.number}</Link> {fmtDate(p.invoiceDate)} {yen(p.amount)}</div>)}{r.arrived?.map((a) => <div key={a.id}><Link href={a.href} className="text-accent hover:underline">{a.label}</Link></div>)}{!r.purchases.length && !r.arrived?.length && <Link href={`/purchases/new?supplierId=${r.supplier.id}`} className="text-accent hover:underline">請求書を登録</Link>}</Td>
               <Td align="right" className="text-xs text-ink-2">{r.lastAmount !== undefined ? yen(r.lastAmount) : "-"}</Td>
               <Td className="text-xs">
                 {r.mark && <div className="text-ink-2">{r.mark.note ?? ""} ({userName(r.mark.by)} {fmtDate(r.mark.at.slice(0, 10))})</div>}
@@ -65,7 +65,7 @@ export function ArrivalTab({ db, month, today }: { db: Database; month?: string;
           <p className="text-sm">{suggest.slice(0, 30).map((s) => <Link key={s.id} href={`/suppliers/${s.id}`} className="mr-3 text-accent hover:underline">{s.name}</Link>)}</p>
         </Card>
       )}
-      <Note>請求日が 1〜10 日の請求書は、前の月の分として数えます (月末締めの請求書が翌月の初めの日付で届くため)。「取引なし」= その月に取引がなかった、「確認済み」= 請求書とは別の形で確かめた、の印です。</Note>
+      <Note>請求日が 1〜10 日の請求書は、前の月の分として数えます (月末締めの請求書が翌月の初めの日付で届くため)。「届いた (未登録)」= 請求書の受信箱に届いて、まだ仕入請求書に登録していない (Web の請求書で取得が必要なものも)。「取引なし」= その月に取引がなかった、「確認済み」= 請求書とは別の形で確かめた、の印です。</Note>
     </div>
   );
 }

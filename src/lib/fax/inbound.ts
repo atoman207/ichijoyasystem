@@ -1,5 +1,7 @@
 import "server-only";
 import { intakeQuote } from "@/lib/costing/inbox-intake";
+import { intakeBill, readBillsLater } from "@/lib/bills/intake";
+import { isFaxBill } from "@/lib/bills/mail-kind";
 import type { Database, FaxEvent, FaxMessage, StoreId } from "@/lib/db/types";
 import { addAudit, getDb, mutate, newId, nextNumber, nowIso, syncDb } from "@/lib/db/store";
 import { putObject, readObject, removeObjects } from "@/lib/storage";
@@ -200,6 +202,12 @@ export async function analyzeAndLink(faxId: string, userId = "system"): Promise<
   // AI が見積書と判定した業務の FAX は「届いた見積書」にも入れる (協力業者様の見積書を原価・粗利の計算に読み取るため。ファイルは FAX のものを使う)
   if (res && res.fileKey && isFaxQuote(res.ai)) {
     await intakeQuote({ via: "fax", sourceKey: `fax_${res.id}`, receivedAt: res.createdAt ?? nowIso(), from: res.remoteName || fmtFax(res.remoteNumber) || "FAX", fromDetail: `FAX ${res.number}`, supplierId: res.supplierId, ...(normFax(res.remoteNumber ?? "") ? { senderKey: `f:${normFax(res.remoteNumber ?? "")}` } : {}), caseHint: res.orderIds[0], storeId: res.storeId, subject: res.ai?.documentType, body: res.ai?.summary, files: [], stored: [{ name: res.fileName, key: res.fileKey, contentType: res.contentType, size: res.size ?? bytes.length }] }).catch((err) => console.warn("[fax] quote intake failed:", res.id, (err as Error).message));
+  }
+  // AI が請求書と判定した業務の FAX は「請求書の受信箱」にも入れる (経理の第 3 段階。FAX ごとに 1 回。src/lib/bills/intake.ts)
+  if (res && res.fileKey && isFaxBill(res.ai)) {
+    await intakeBill({ via: "fax", sourceKey: `fax_${res.id}`, receivedAt: res.createdAt ?? nowIso(), from: res.remoteName || fmtFax(res.remoteNumber) || "FAX", faxNumber: normFax(res.remoteNumber ?? "") || undefined, subject: res.ai?.documentType, body: res.ai?.summary, supplierId: res.supplierId, supplierBy: res.supplierId ? "fax" : undefined, files: [{ name: res.fileName, bytes }] })
+      .then((r) => readBillsLater(r.ids))
+      .catch((err) => console.warn("[fax] bill intake failed:", res.id, (err as Error).message));
   }
   return res;
 }
