@@ -66,19 +66,27 @@ export function payTransferBatch(db: Database, userId: string, batchId: string, 
   if (drift) return { error: drift };
   const now = nowIso();
   const ids = new Set(b.rows.flatMap((r) => r.purchaseIds));
+  markPaidByTransfer(db, userId, ids, date, b.no, now);
+  Object.assign(row, { value: { ...b, paid: { date, by: userId, at: now } }, updatedBy: userId, updatedAt: now });
+  addAudit(db, { userId, action: "status", entity: "accounting", entityId: b.id, entityLabel: `総合振込 ${b.no}`, summary: `総合振込を支払完了 (${b.no} / ${date} / ${b.count} 件 ${yen(b.total)} / 請求書 ${ids.size} 枚)`, storeId: "hq" });
+  return { no: b.no, count: ids.size };
+}
+
+/** 総合振込に入れた請求書を支払完了にする (総合振込の支払完了と、銀行の総合振込の明細からの記録で共通) */
+export function markPaidByTransfer(db: Database, userId: string, ids: Set<string>, date: string, no: string, now = nowIso(), note = ""): number {
+  let n = 0;
   for (const p of db.purchases) {
     if (!ids.has(p.id)) continue;
     p.status = "paid";
     p.paidAt = date;
     p.payMethod = "bulk_transfer";
-    p.payReference = `総合振込 ${b.no}`;
+    p.payReference = `総合振込 ${no}`;
     p.paidBy = userId;
     p.updatedAt = now;
-    addAudit(db, { userId, action: "status", entity: "purchase", entityId: p.id, entityLabel: p.number, summary: `支払完了 (${yen(p.amount)} / ${date} / 総合振込 ${b.no})`, storeId: p.storeId });
+    addAudit(db, { userId, action: "status", entity: "purchase", entityId: p.id, entityLabel: p.number, summary: `支払完了 (${yen(p.amount)} / ${date} / 総合振込 ${no}${note})`, storeId: p.storeId });
+    n += 1;
   }
-  Object.assign(row, { value: { ...b, paid: { date, by: userId, at: now } }, updatedBy: userId, updatedAt: now });
-  addAudit(db, { userId, action: "status", entity: "accounting", entityId: b.id, entityLabel: `総合振込 ${b.no}`, summary: `総合振込を支払完了 (${b.no} / ${date} / ${b.count} 件 ${yen(b.total)} / 請求書 ${ids.size} 枚)`, storeId: "hq" });
-  return { no: b.no, count: ids.size };
+  return n;
 }
 
 /** 総合振込の支払完了を取り消す (請求書を支払待ちに戻す。照合の取り消し) */

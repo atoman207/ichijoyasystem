@@ -148,7 +148,7 @@ export async function recordBankMatch(formData: FormData) {
       if (!line) fail(back, "明細の行が見つかりません。");
       const c = lineCandidates(matchContext(db), line, 200).find((x) => x.key === cand);
       if (!c) fail(back, "候補の内容が変わりました (ほかの画面で記録した可能性があります)。画面を開き直してください。");
-      input = { action: c.action, allocs: c.allocs, rest: c.rest, paymentIds: c.paymentIds, legacyTxnIds: c.legacyTxnIds, links: c.links, purchaseIds: c.purchaseIds, method: c.method, mode: c.mode, supplierId: c.supplierId, storeId: c.storeId, batchId: c.batchId, recurringKey: c.recurringKey, expenseIds: c.expenseIds, category: c.category, note: note || undefined };
+      input = { action: c.action, allocs: c.allocs, rest: c.rest, paymentIds: c.paymentIds, legacyTxnIds: c.legacyTxnIds, links: c.links, purchaseIds: c.purchaseIds, method: c.method, mode: c.mode, supplierId: c.supplierId, storeId: c.storeId, batchId: c.batchId, recurringKey: c.recurringKey, expenseIds: c.expenseIds, category: c.category, note: note || c.note || undefined };
     } else {
       const actionRaw = str(formData, "action");
       const action = ACTIONS.includes(actionRaw as BankActionKind) ? (actionRaw as BankActionKind) : undefined;
@@ -219,7 +219,7 @@ export async function recordBankBulk(formData: FormData) {
     });
     let total = 0;
     for (const { lineId, c } of plan) {
-      const r = applyBankAction(db, user.id, lineId, { action: c.action, allocs: c.allocs, rest: c.rest, paymentIds: c.paymentIds, legacyTxnIds: c.legacyTxnIds, links: c.links, purchaseIds: c.purchaseIds, method: c.method, batchId: c.batchId, recurringKey: c.recurringKey, expenseIds: c.expenseIds, category: c.category, note: "まとめて照合 (候補どおり)" }, today);
+      const r = applyBankAction(db, user.id, lineId, { action: c.action, allocs: c.allocs, rest: c.rest, paymentIds: c.paymentIds, legacyTxnIds: c.legacyTxnIds, links: c.links, purchaseIds: c.purchaseIds, method: c.method, mode: c.mode, supplierId: c.supplierId, storeId: c.storeId, batchId: c.batchId, recurringKey: c.recurringKey, expenseIds: c.expenseIds, category: c.category, note: c.note ? `${c.note} (まとめて照合)` : "まとめて照合 (候補どおり)" }, today);
       if (r.error) fail(back, `${r.line?.date ?? ""} ${c.title}: ${r.error} (何も記録していません)`);
       total += r.line?.amount ?? 0;
     }

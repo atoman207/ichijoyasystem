@@ -55,6 +55,7 @@ import { applyCashLink, planCashLink, type CashLinkInput } from "@/lib/cash-link
 import { applyLedgerCorrections, planLedgerCorrections, type LedgerCorrectionSpec } from "@/lib/ledger-corrections";
 import { applyPersonMigrate, personMigrateCsv, type PersonMigrateSpec } from "@/lib/person-migrate";
 import { applySupplierMaster, planSupplierMaster, type SupplierMasterSpec } from "@/lib/payables/supplier-master";
+import { payablesDataFix } from "@/lib/payables/ap-data-fix";
 import { applyCashlessSetup, planCashlessSetup, type CashlessSetupSpec } from "@/lib/cashless/setup";
 import { applyBankSetup, BankSetupError, planBankSetup, type BankSetupSpec } from "@/lib/bank/setup";
 import { MATERIAL_ITEMS_ID, materialItems, parseMaterialItems } from "@/lib/accountant/material-sheet";
@@ -143,6 +144,8 @@ export const maxDuration = 60;
  *     本文 (JSON) = { file (従来の買掛一覧・支払予定表・買掛支払管理を読んだ内容 = takeover.ts の TakeoverFile), aliases: { 支払予定表の名前: 取引先コード },
  *     exclude: [登録しない名前], book: { 取引先コード: payable | accrued }, extra: [表にない支払先] }。仕入先の名前・条件はコードに書かない。
  *     以前の買掛残高 (請求書) は入れない。既定は確認だけ、apply=1 で書き込み (仕入先ごとに変更履歴)。何度実行しても同じ
+ *   task = payables-takeover / purchase-import / transfer-statement: 仕入先と以前の買掛残高の引き継ぎ (残高の手直し overrides)・月の仕入の一括登録 (外す行 exclude)・
+ *     銀行の総合振込の明細 (src/lib/payables/ap-data-fix.ts に本文の形)。画面 /payables/takeover と同じ処理。既定は確認だけ、apply=1 で書き込み
  *   task = material-items: 材料移動の品目と単価 (お客様のご回答 2026-12-04「材料移動の11月分の品目・単価は登録していただいて結構」)。
  *     本文 (JSON) = { text } (1 行 1 品目: 欄・品目・単価・備考のタブ区切り = 画面の「品目と単価の一覧」と同じ)。既定は確認だけ、apply=1 で書き込み、変更履歴
  *   task = tatami-defaults: 畳の材料原価の自動計算の設定 (管理会計 → 材料・単価の「畳の材料原価の自動計算」と同じ確かめ・保存。src/lib/mgmt/tatami-defaults.ts)。
@@ -205,6 +208,7 @@ export async function POST(req: Request) {
   if (task === "tatami-defaults") return tatamiDefaultsFix(url, req);
   if (task === "payee-master") return payeeMasterFix(url, req);
   if (task === "payables-setup") return payablesSetupFix(url, req);
+  if (task === "payables-takeover" || task === "purchase-import" || task === "transfer-statement") return payablesDataFix(task, url, req);
   if (task !== "quote-line-units") return NextResponse.json({ error: "unknown task" }, { status: 400 });
   const from = url.searchParams.get("from") ?? "";
   const to = url.searchParams.get("to") ?? from;

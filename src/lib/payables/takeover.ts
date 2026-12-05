@@ -306,6 +306,8 @@ export interface TkOpening {
   amount: number;
   /** 登録済み (前に引き継いだ請求書) */
   exists: boolean;
+  /** 残高を手直しした仕入先 (表の残高と理由) */
+  fixed?: { table: number; reason: string };
 }
 
 export interface TkCheck {
@@ -313,7 +315,59 @@ export interface TkCheck {
   name: string;
   workbook: number;
   opening: number;
+  /** 引き継ぐ残高 − 正しい残高 (手直しがあれば手直しの額、なければ表の残高) */
   diff: number;
+  /** 手直しした残高と理由 */
+  fixed?: { amount: number; reason: string };
+}
+
+/**
+ * 引き継ぐ残高の手直し (仕入先ごと。表の月末の残高が誤っていて、お客様が正しい額を確かめたとき。理由は必須で、確認の画面・変更履歴に残す)。
+ * supplier = 取引先コードか名前 / amount = その仕入先の月末の残高 (円。0 = 引き継がない) / store・account = 店舗・科目の行が 2 つ以上あるとき直す行
+ */
+export interface TakeoverOverride {
+  supplier: string;
+  amount: number;
+  reason: string;
+  store?: string;
+  account?: string;
+}
+
+/**
+ * 1 行の入力 (コンマ・タブ区切り) を分ける。金額の桁区切り「28,000」「1,234,567」は 1 つの欄にまとめる
+ * (2 つ目の欄から: 1〜3 桁の数字の後ろに 3 桁の数字の欄が続けば同じ金額)
+ */
+export function splitFixLine(line: string): string[] {
+  const parts = line.split(/[,，\t]/).map((x) => x.trim());
+  const out: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    const last = out.length - 1;
+    if (last >= 1 && /^[-▲△]?\d{1,3}(,\d{3})*$/.test(out[last]) && /^\d{3}(円)?$/.test(nfkc(p)) && !/\d{4}/.test(out[last])) {
+      out[last] = `${out[last]},${p}`;
+      continue;
+    }
+    out.push(p);
+  }
+  return out;
+}
+
+/** 手直しの入力 (1 行「コードか名前, 金額, 理由[, 店舗, 科目]」) を読む */
+export function parseTakeoverOverrides(text: string): { overrides: TakeoverOverride[]; errors: string[] } {
+  const overrides: TakeoverOverride[] = [];
+  const errors: string[] = [];
+  text.split(/\r?\n/).forEach((line, i) => {
+    const t = line.trim();
+    if (!t) return;
+    const parts = splitFixLine(t);
+    const [supplier, amountRaw, reason, store, account] = parts;
+    const amount = Number(nfkc(amountRaw).replace(/[,円¥\s]/g, ""));
+    if (parts.length > 5) errors.push(`${i + 1} 行目: 項目が多すぎます。理由にはコンマを使わずに入れてください`);
+    else if (!supplier || !amountRaw || !Number.isInteger(amount) || amount < 0) errors.push(`${i + 1} 行目: 「コードか名前, 金額, 理由」の形で入れてください`);
+    else if (!reason) errors.push(`${i + 1} 行目: 理由を入れてください`);
+    else overrides.push({ supplier, amount, reason: reason.slice(0, 200), ...(store ? { store } : {}), ...(account ? { account } : {}) });
+  });
+  return { overrides, errors };
 }
 
 export interface TakeoverPlan {
@@ -351,11 +405,53 @@ function termsText(site: number | undefined): string {
   return site === undefined ? "" : `月末締め ${["当月", "翌月", "翌々月", "3か月後"][site]}末払い`;
 }
 
-export function planTakeover(db: Pick<Database, "suppliers" | "purchases" | "stores">, file: TakeoverFile, month: string, today: string): TakeoverPlan {
+export function planTakeover(db: Pick<Database, "suppliers" | "purchases" | "stores">, file: TakeoverFile, month: string, today: string, overrides: TakeoverOverride[] = []): TakeoverPlan {
   const problems = [...file.problems];
   const byCode = new Map(file.suppliers.map((s) => [s.code, s]));
   const linesOf = new Map<string, TkLine[]>();
   for (const l of file.lines) linesOf.set(l.code, [...(linesOf.get(l.code) ?? []), l]);
+
+  // 残高の手直し: 直す行の残高 (行 → 額) と、仕入先ごとの手直し (コード → 額・理由)
+  const fixedBal = new Map<TkLine, number>();
+  const fixedOf = new Map<string, { amount: number; reason: string; table: number }>();
+  let fixBlocked: string | undefined;
+  for (const o of overrides) {
+    const key = supplierKey(o.supplier);
+    const raw = nfkc(o.supplier);
+    const code = /^\d+$/.test(raw) ? String(Number(raw)) : raw;
+    const hits = file.suppliers.filter((s) => s.code === raw || s.code === code || (/^\d+$/.test(s.code) && String(Number(s.code)) === code) || supplierKey(s.name) === key);
+    const label = `残高の手直し「${o.supplier}」`;
+    if (hits.length !== 1) {
+      fixBlocked = `${label}: ${hits.length ? "仕入先が 2 社以上に当たります。取引先コードで指定してください" : "表にない仕入先です"}`;
+      continue;
+    }
+    const sup = hits[0];
+    if (!o.reason?.trim()) fixBlocked = `${label}: 理由を入れてください`;
+    if (!Number.isInteger(o.amount) || o.amount < 0) fixBlocked = `${label}: 金額は 0 円以上の整数で入れてください`;
+    if (file.kind !== "ledger") fixBlocked = `${label}: 残高の手直しは、従来の「買掛一覧」の表から引き継ぐときだけできます`;
+    if (fixedOf.has(sup.code)) fixBlocked = `${label}: 同じ仕入先の手直しが 2 つあります`;
+    const lines = linesOf.get(sup.code) ?? [];
+    const bal = (l: TkLine) => l.months[month]?.balance ?? 0;
+    const table = lines.reduce((a, l) => a + bal(l), 0);
+    let target: TkLine[];
+    if (o.store || o.account) target = lines.filter((l) => (!o.store || storeIdOf(db, l.storeRaw) === storeIdOf(db, nfkc(o.store)) || l.storeRaw === o.store) && (!o.account || nfkc(l.account) === nfkc(o.account)));
+    else {
+      const withBal = lines.filter((l) => bal(l) !== 0);
+      target = withBal.length ? withBal : lines.length === 1 ? lines : [];
+    }
+    if (target.length !== 1) {
+      fixBlocked = `${label}: ${sup.name} の店舗・科目の行が ${target.length ? `${target.length} つ` : "見つかりません"}。直す行の店舗と科目も入れてください`;
+      continue;
+    }
+    const others = table - bal(target[0]);
+    if (o.amount - others < 0) {
+      fixBlocked = `${label}: ほかの店舗・科目の行の残高 (${others.toLocaleString("ja-JP")} 円) より少なくはできません`;
+      continue;
+    }
+    fixedBal.set(target[0], o.amount - others);
+    fixedOf.set(sup.code, { amount: o.amount, reason: o.reason.trim(), table });
+    problems.push(`${sup.name}: ${month} 末の残高を、表の ${table.toLocaleString("ja-JP")} 円から ${o.amount.toLocaleString("ja-JP")} 円に直して引き継ぎます (理由: ${o.reason.trim()})`);
+  }
 
   // 支払予定表の名前 → 仕入先 (どちらかが含む。1 社に決まるときだけ)
   const planOf = new Map<string, { group: PayPlanSection; order: number }>();
@@ -415,7 +511,7 @@ export function planTakeover(db: Pick<Database, "suppliers" | "purchases" | "sto
     let oldest = Math.max(1, site) - 1;
     if (file.kind === "ledger") {
       for (const l of lines) {
-        const bal = l.months[month]?.balance ?? 0;
+        const bal = fixedBal.get(l) ?? l.months[month]?.balance ?? 0;
         if (bal < 0) problems.push(`${name} (${l.storeRaw}・${l.account}): ${month} の残がマイナス (${bal.toLocaleString("ja-JP")} 円) のため、請求書にしていません。支払予定表の「相殺」で入れてください`);
         if (bal <= 0) continue;
         const per = new Map<string, number>();
@@ -488,16 +584,19 @@ export function planTakeover(db: Pick<Database, "suppliers" | "purchases" | "sto
         // 支払日: 支払サイトどおり。買掛一覧から引き継ぐ遅れた請求 (支払日を過ぎた分) は、引き継ぐ月の翌月末に払う予定にする
         let dueDate = nextPayDue.get(m) ?? dueDateFor(invoiceDate, supplierTerms({ closingDay: 31, payMonthOffset: site, payDay: 31, paymentTerms: "" }));
         if (file.kind === "ledger" && dueDate <= monthEnd(month)) dueDate = monthEnd(next);
-        openings.push({ id, code, name, billed: m, invoiceDate, dueDate, book, splits, amount, exists: existing.has(id) });
+        const fx = fixedOf.get(code);
+        openings.push({ id, code, name, billed: m, invoiceDate, dueDate, book, splits, amount, exists: existing.has(id), ...(fx ? { fixed: { table: fx.table, reason: fx.reason } } : {}) });
         opening += amount;
       }
     }
-    if (workbook || opening) checks.push({ code, name, workbook, opening, diff: opening - workbook });
+    const fx = fixedOf.get(code);
+    if (workbook || opening || fx) checks.push({ code, name, workbook, opening, diff: opening - (fx ? fx.amount : workbook), ...(fx ? { fixed: { amount: fx.amount, reason: fx.reason } } : {}) });
   }
   const sum = (k: "workbook" | "opening" | "diff") => checks.reduce((a, c) => a + c[k], 0);
   const supplierMissing = openings.some((o) => !byCode.has(o.code));
   let blocked: string | undefined;
-  if (!anyBill) blocked = `${month} の仕入がまだ入っていません。仕入を入れたファイルを読み込むか、月を選び直してください`;
+  if (fixBlocked) blocked = fixBlocked;
+  else if (!anyBill) blocked = `${month} の仕入がまだ入っていません。仕入を入れたファイルを読み込むか、月を選び直してください`;
   else if (monthEnd(month) >= today) blocked = `${month} はまだ終わっていません。終わった月を選んでください`;
   else if (supplierMissing) blocked = file.kind === "ledger" ? "仕入先の分からないコードの残高があります" : "取引先マスターにないコードの残高があります";
   if (file.kind === "ledger") {
@@ -550,7 +649,7 @@ export function applySuppliers(db: Pick<Database, "suppliers">, plan: TakeoverPl
   return out;
 }
 
-/** 以前の買掛残高を仕入請求書にする (登録済みの分は作らない)。仕入先が先に登録されていること */
+/** 以前の買掛残高を仕入請求書 (支払承認済み = 支払待ち) にする (登録済みの分は作らない)。仕入先が先に登録されていること */
 export function applyOpenings(db: Pick<Database, "suppliers" | "purchases">, plan: TakeoverPlan, userId: string, now: string, numberOf: (invoiceDate: string) => string): PurchaseInvoice[] {
   const out: PurchaseInvoice[] = [];
   if (plan.blocked) return out;
@@ -570,10 +669,12 @@ export function applyOpenings(db: Pick<Database, "suppliers" | "purchases">, pla
       amount: o.amount,
       taxAmount: 0,
       account: main.account,
-      description: `以前の買掛残高の引き継ぎ (${Number(o.billed.slice(5))}月分・${plan.source === "ledger" ? "買掛一覧" : "買掛支払管理"}の表から)`,
+      description: `以前の買掛残高の引き継ぎ (${Number(o.billed.slice(5))}月分・${plan.source === "ledger" ? "買掛一覧" : "買掛支払管理"}の表から${o.fixed ? `・残高を手直し: ${o.fixed.reason}` : ""})`.slice(0, 300),
       bookAs: o.book,
       splits: o.splits,
-      status: "received",
+      // 確定した以前の買掛残高のため、支払承認済み (支払待ち) で登録する (承認の記録は呼び出し側で残す)
+      status: "approved",
+      approvedBy: userId,
       source: "manual",
       registeredBy: userId,
       createdAt: now,

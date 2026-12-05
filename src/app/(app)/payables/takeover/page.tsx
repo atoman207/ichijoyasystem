@@ -2,16 +2,18 @@ import { redirect } from "next/navigation";
 import Link from "@/components/ui/Link";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canEditSuppliers, canTakeOverPayables } from "@/lib/auth/permissions";
-import { applyTakeover, discardTakeover, readTakeoverFiles, undoTakeover } from "@/lib/actions/takeover";
+import { canEditSuppliers, canPay, canTakeOverPayables } from "@/lib/auth/permissions";
+import { applyTakeover, discardTakeover, readTakeoverFiles, saveTakeoverFixes, undoTakeover } from "@/lib/actions/takeover";
 import { BOOK_AS_LABEL, PAY_PLAN_SECTION_LABEL, PURCHASE_STATUS } from "@/lib/constants";
 import { isOpeningPurchase } from "@/lib/payables/opening";
 import { latestBilledMonth, planTakeover } from "@/lib/payables/takeover";
 import { readTakeoverBatch } from "@/lib/payables/takeover-batch";
+import { readPurchaseImport, readStatementImport } from "@/lib/payables/import-store";
 import { fmtDate, fmtMonth, toDateKey, yen } from "@/lib/format";
 import { AutoApplyForm } from "@/components/schedule/AutoApplyForm";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
-import { Badge, Button, Card, CardHeader, EmptyRow, Field, Flash, LinkButton, Note, PageHeader, Select, Stat, Table, Td, Th, Tr } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, EmptyRow, Field, Flash, LinkButton, Note, PageHeader, Select, Stat, Table, Td, Textarea, Th, Tr } from "@/components/ui";
+import { PurchaseImportSection, StatementSection } from "./november";
 
 const ACTION = { create: { label: "新しく登録", tone: "accent" }, fill: { label: "空の項目を入れる", tone: "warn" }, same: { label: "登録済み", tone: "neutral" } } as const;
 
@@ -27,7 +29,10 @@ export default async function TakeoverPage({ searchParams }: { searchParams: Pro
   const latest = batch ? latestBilledMonth(batch.file) : undefined;
   const months = batch ? batch.file.months.filter((m) => batch.file.lines.some((l) => l.months[m]?.bill || l.months[m]?.balance) && m < today.slice(0, 7)).slice(-6) : [];
   const month = batch && sp.month && batch.file.months.includes(sp.month) ? sp.month : (latest && latest < today.slice(0, 7) ? latest : months.at(-1)) ?? "";
-  const plan = batch && month ? planTakeover(db, batch.file, month, today) : undefined;
+  const plan = batch && month ? planTakeover(db, batch.file, month, today, batch.overrides ?? []) : undefined;
+  const [purchaseBatch, statementBatch] = await Promise.all([readPurchaseImport(sp.pi), readStatementImport(sp.st)]);
+  const fixes = plan?.checks.filter((c) => c.fixed) ?? [];
+  const fixText = (batch?.overrides ?? []).map((o) => [o.supplier, o.amount, o.reason, o.store, o.account].filter((v) => v != null && v !== "").join(", ")).join("\n");
   const stores = new Map(db.stores.map((s) => [s.id, s.kind === "hq" ? "本部" : s.shortName || s.name]));
   const taken = db.purchases.filter(isOpeningPurchase).sort((a, b) => a.invoiceDate.localeCompare(b.invoiceDate) || a.number.localeCompare(b.number));
   const supplierName = new Map(db.suppliers.map((s) => [s.id, s.name]));
@@ -38,7 +43,7 @@ export default async function TakeoverPage({ searchParams }: { searchParams: Pro
   return (
     <div className="space-y-4">
       <Flash msg={sp.msg} err={sp.err} />
-      <PageHeader title="仕入先と以前の買掛残高の引き継ぎ" description="従来の「買掛一覧」と「支払予定表」の Excel から、仕入先 (支払条件・手数料) と、まだ払っていない請求の残高を取り込みます。読み込んだだけでは何も登録しません" back={{ href: "/payables", label: "支払の管理" }} actions={<LinkButton href="/suppliers" variant="secondary">仕入先の一覧</LinkButton>} />
+      <PageHeader title="仕入先と以前の買掛残高の引き継ぎ" description="従来の「買掛一覧」と「支払予定表」の Excel から、仕入先 (支払条件・手数料) と、まだ払っていない請求の残高を取り込みます。続けて、その翌月の仕入の一覧と、銀行の総合振込の明細も取り込めます。読み込んだだけでは何も登録しません" back={{ href: "/payables", label: "支払の管理" }} actions={<LinkButton href="/suppliers" variant="secondary">仕入先の一覧</LinkButton>} />
 
       <Card>
         <CardHeader title="① Excel を読み込む" description="従来の「買掛一覧」(月のシート「8.11」など。一番新しい月のシートを読みます) と「支払予定表」(月のシート「2026.12」など。振込手数料一覧と欄の並び) を一緒に選んでください。「買掛支払管理」(取引先マスター・月別買掛入力) も読めます" />
@@ -81,7 +86,13 @@ export default async function TakeoverPage({ searchParams }: { searchParams: Pro
           {diffs.length > 0 && (
             <Table minWidth="min-w-[560px]">
               <thead><tr><Th>コード</Th><Th>残高の違う仕入先</Th><Th align="right">表の残高</Th><Th align="right">引き継ぐ請求</Th><Th align="right">差</Th></tr></thead>
-              <tbody>{diffs.map((c) => <Tr key={c.code}><Td>{c.code}</Td><Td>{c.name}</Td><Td align="right">{yen(c.workbook)}</Td><Td align="right">{yen(c.opening)}</Td><Td align="right" className="text-critical">{yen(c.diff)}</Td></Tr>)}</tbody>
+              <tbody>{diffs.map((c) => <Tr key={c.code}><Td>{c.code}</Td><Td>{c.name}</Td><Td align="right">{yen(c.fixed?.amount ?? c.workbook)}</Td><Td align="right">{yen(c.opening)}</Td><Td align="right" className="text-critical">{yen(c.diff)}</Td></Tr>)}</tbody>
+            </Table>
+          )}
+          {fixes.length > 0 && (
+            <Table minWidth="min-w-[640px]">
+              <thead><tr><Th>コード</Th><Th>残高を手直しする仕入先</Th><Th align="right">表の残高</Th><Th align="right">引き継ぐ残高</Th><Th>理由</Th></tr></thead>
+              <tbody>{fixes.map((c) => <Tr key={c.code}><Td>{c.code}</Td><Td>{c.name}</Td><Td align="right">{yen(c.workbook)}</Td><Td align="right" className="font-medium">{yen(c.fixed?.amount ?? 0)}</Td><Td className="text-xs text-ink-2">{c.fixed?.reason}</Td></Tr>)}</tbody>
             </Table>
           )}
           <Card>
@@ -113,17 +124,29 @@ export default async function TakeoverPage({ searchParams }: { searchParams: Pro
               <Button type="submit" variant="secondary">仕入先だけを登録する</Button>
             </form>
           </Card>
-          <Card>
-            <CardHeader title={`③ ${fmtMonth(month)}末の買掛残高 (${plan.openings.length} 件・${yen(plan.totals.opening)})`} description="仕入先 × 請求の月 × 区分ごとに、支払待ちの仕入請求書にします。買掛一覧・支払予定表・総合振込に入り、仕入・経費の計上 (会計データ・経営ダッシュボード・管理会計) には数えません" />
+          <Card id="openings">
+            <CardHeader title={`③ ${fmtMonth(month)}末の買掛残高 (${plan.openings.length} 件・${yen(plan.totals.opening)})`} description="仕入先 × 請求の月 × 区分ごとに、支払承認済み (支払待ち) の仕入請求書にします。買掛一覧・支払予定表・総合振込に入り、仕入・経費の計上 (会計データ・経営ダッシュボード・管理会計) には数えません" />
             <div className="max-h-[28rem] overflow-y-auto">
               <Table minWidth="min-w-[860px]">
                 <thead><tr><Th>コード</Th><Th>仕入先</Th><Th>請求の月</Th><Th>支払予定日</Th><Th>区分</Th><Th>店舗・科目</Th><Th align="right">金額</Th></tr></thead>
                 <tbody>
                   {plan.openings.length === 0 && <EmptyRow colSpan={7}>この月末に残っている請求はありません</EmptyRow>}
-                  {plan.openings.map((o) => <Tr key={o.id}><Td>{o.code}</Td><Td>{o.name}{o.exists && <span className="ml-1 text-xs text-ink-3">(登録済み)</span>}</Td><Td>{fmtMonth(o.billed)}</Td><Td className={o.dueDate < today ? "text-critical" : ""}>{fmtDate(o.dueDate)}</Td><Td>{BOOK_AS_LABEL[o.book]}</Td><Td className="text-xs text-ink-2">{o.splits.map((x) => `${stores.get(x.storeId) ?? x.storeId} ${x.account} ${yen(x.amount)}`).join(" / ")}</Td><Td align="right" className="font-medium">{yen(o.amount)}</Td></Tr>)}
+                  {plan.openings.map((o) => <Tr key={o.id}><Td>{o.code}</Td><Td>{o.name}{o.exists && <span className="ml-1 text-xs text-ink-3">(登録済み)</span>}</Td><Td>{fmtMonth(o.billed)}</Td><Td className={o.dueDate < today ? "text-critical" : ""}>{fmtDate(o.dueDate)}</Td><Td>{BOOK_AS_LABEL[o.book]}</Td><Td className="text-xs text-ink-2">{o.splits.map((x) => `${stores.get(x.storeId) ?? x.storeId} ${x.account} ${yen(x.amount)}`).join(" / ")}</Td><Td align="right" className="font-medium">{yen(o.amount)}{o.fixed && <span className="block text-[11px] font-normal text-warn-ink">表 {yen(o.fixed.table)} から手直し</span>}</Td></Tr>)}
                 </tbody>
               </Table>
             </div>
+            {admin && (
+              <details className="mt-3" open={fixes.length > 0 || undefined}>
+                <summary className="cursor-pointer text-xs text-accent">表の残高を手直しする{fixes.length ? ` (${fixes.length} 件)` : ""}</summary>
+                <form action={saveTakeoverFixes} className="mt-2 space-y-2" data-testid="takeover-fixes">
+                  <NoEnterSubmit />
+                  <input type="hidden" name="batch" value={batch.id} />
+                  <input type="hidden" name="month" value={month} />
+                  <Field label="手直しする仕入先" hint="1 行に「取引先コードか名前, 正しい月末の残高, 理由」。行が 2 つ以上ある仕入先は「, 店舗, 科目」も。理由は変更履歴と請求書の摘要に残ります。空にすると手直しを外します"><Textarea name="fixes" rows={3} defaultValue={fixText} /></Field>
+                  <Button type="submit" size="sm" variant="secondary">手直しを入れて確かめ直す</Button>
+                </form>
+              </details>
+            )}
             {admin ? (
               <form action={applyTakeover} className="mt-3 flex flex-wrap items-center gap-3" data-testid="takeover-openings">
                 <NoEnterSubmit />
@@ -137,6 +160,9 @@ export default async function TakeoverPage({ searchParams }: { searchParams: Pro
           </Card>
         </>
       )}
+
+      <PurchaseImportSection db={db} admin={admin} batch={purchaseBatch} today={today} />
+      <StatementSection db={db} can={canPay(user) && canEditSuppliers(user)} batch={statementBatch} />
 
       {taken.length > 0 && (
         <Card>
