@@ -2,10 +2,12 @@
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { addAudit, diffChanges, mutate, newId, nowIso } from "@/lib/db/store";
+import { addAudit, diffChanges, getDb, mutate, newId, nowIso } from "@/lib/db/store";
 import type { BookAs, Database, PayPlanSection, Supplier, SupplierPayProfile } from "@/lib/db/types";
 import { canEditSuppliers } from "@/lib/auth/permissions";
-import { BILL_CYCLE_LABEL, BILL_VIA_LABEL, BOOK_AS_LABEL, PAY_PLAN_SECTION_LABEL, PURCHASE_PAY_METHOD_LABEL, SUPPLIER_KIND_LABEL } from "@/lib/constants";
+import { BILL_CYCLE_LABEL, BILL_VIA_LABEL, BOOK_AS_LABEL, PAY_PLAN_SECTION_LABEL, PURCHASE_ACCOUNTS, PURCHASE_PAY_METHOD_LABEL, SUPPLIER_KIND_LABEL } from "@/lib/constants";
+import { fixedLinesText, parseFixedLines } from "@/lib/payables/fixed-lines";
+import { cleanBillUrl, parseSenders } from "@/lib/bills/senders";
 import { fieldLabel } from "@/lib/field-labels";
 import { choice, fail, numField, requireActionUser, str, withMsg } from "./guards";
 import { kanaForSave } from "@/lib/kana";
@@ -13,10 +15,10 @@ import { bankLabel, bankProblems, cleanBank } from "@/lib/payables/zengin";
 
 const FIELDS: (keyof Supplier)[] = ["name", "kana", "kind", "category", "contactName", "phone", "fax", "email", "postalCode", "address", "paymentTerms", "closingDay", "payMonthOffset", "payDay", "bankInfo", "registrationNumber", "lineId", "chatworkRoomId", "notes", "active", "payMethod"];
 
-const PROFILE_KEYS: Exclude<keyof SupplierPayProfile, "bank">[] = ["code", "cycle", "arriveDay", "baseMonth", "via", "viaNote", "feeBearer", "fee", "nonInvoice", "bookAs", "planGroup", "planOrder"];
+const PROFILE_KEYS: Exclude<keyof SupplierPayProfile, "bank" | "fixedLines" | "bankFeeBearer" | "billSenders">[] = ["code", "cycle", "arriveDay", "baseMonth", "via", "viaNote", "billUrl", "feeBearer", "fee", "nonInvoice", "bookAs", "planGroup", "planOrder"];
 
 /** フォームの取引先の項目 */
-function readSupplier(formData: FormData, back: string): Omit<Supplier, "id" | "createdAt" | "updatedAt"> {
+function readSupplier(formData: FormData, back: string, stores: Database["stores"] = getDb().stores): Omit<Supplier, "id" | "createdAt" | "updatedAt"> {
   const name = str(formData, "name");
   if (!name) fail(back, "名前を入力してください。");
   const day = (key: string): number | undefined => {
@@ -46,6 +48,15 @@ function readSupplier(formData: FormData, back: string): Omit<Supplier, "id" | "
     if (n < min || n > max) fail(back, `${label}は ${min}〜${max} で入力してください。`);
     return n;
   };
+  // 毎月定額の支払 (請求書なし。src/lib/payables/fixed-lines.ts)
+  const fixed = parseFixedLines(str(formData, "fixedLines"), PURCHASE_ACCOUNTS, stores);
+  if (fixed.bad.length) fail(back, `毎月定額の支払の行を確かめてください (「名前, 金額, 勘定科目[, 店舗]」。勘定科目は仕入請求書の科目から): ${fixed.bad.slice(0, 3).join(" / ")}`);
+  // 請求書・領収書を送ってくるアドレスと取得するページ (src/lib/bills/senders.ts)
+  const senders = parseSenders(str(formData, "billSenders"));
+  if (senders.bad.length) fail(back, `請求書を送ってくるメールアドレスを確かめてください (1 行 1 件。ドメインだけなら「@example.co.jp」): ${senders.bad.slice(0, 3).join(" / ")}`);
+  const billUrlRaw = str(formData, "billUrl");
+  const billUrl = cleanBillUrl(billUrlRaw);
+  if (billUrlRaw.trim() && !billUrl) fail(back, "請求書を取得するページは https:// で始まる URL を入れてください (ログイン ID・パスワードは入れないでください)。");
   const profile: SupplierPayProfile = {
     code: str(formData, "supplierCode").normalize("NFKC").trim().slice(0, 10) || undefined,
     cycle: pick<NonNullable<SupplierPayProfile["cycle"]>>("cycle", BILL_CYCLE_LABEL),
@@ -53,12 +64,15 @@ function readSupplier(formData: FormData, back: string): Omit<Supplier, "id" | "
     baseMonth: int("baseMonth", 1, 12, "基準の月"),
     via: pick<NonNullable<SupplierPayProfile["via"]>>("via", BILL_VIA_LABEL),
     viaNote: str(formData, "viaNote").slice(0, 200) || undefined,
+    billSenders: senders.senders.length ? senders.senders : undefined,
+    billUrl,
     feeBearer: pick<"ours" | "theirs">("feeBearer", { ours: 1, theirs: 1 }),
     fee: int("fee", 0, 10000, "振込手数料"),
     nonInvoice: formData.get("nonInvoice") === "on" || undefined,
     bookAs: pick<BookAs>("bookAs", BOOK_AS_LABEL),
     planGroup: pick<PayPlanSection>("planGroup", PAY_PLAN_SECTION_LABEL),
     planOrder: int("planOrder", 1, 999, "支払予定表の並び"),
+    fixedLines: fixed.lines.length ? fixed.lines : undefined,
     bank: cleanBank({ bankCode: str(formData, "bankCode"), bankName: str(formData, "bankName"), branchCode: str(formData, "branchCode"), branchName: str(formData, "branchName"), type: str(formData, "accountType"), number: str(formData, "accountNumber"), holder: str(formData, "accountHolder") }),
   };
   // 総合振込のファイルに使う口座: 入れるなら全部 (銀行・支店のコード・口座番号・名義のカナ) を確かめる
@@ -130,8 +144,12 @@ export async function updateSupplier(id: string, formData: FormData) {
     codeTaken(db, id, next.payProfile?.code, back);
     const before = { ...s };
     Object.assign(s, next);
+    // 画面にない項目 (銀行の受取人マスタの手数料区分の写し) は残す
+    if (before.payProfile?.bankFeeBearer) s.payProfile = { ...(s.payProfile ?? {}), bankFeeBearer: before.payProfile.bankFeeBearer };
     const changes = diffChanges(before, s, FIELDS);
     for (const k of PROFILE_KEYS) if ((before.payProfile?.[k] ?? "") !== (s.payProfile?.[k] ?? "")) changes.push({ field: `payProfile.${k}`, before: before.payProfile?.[k], after: s.payProfile?.[k] });
+    if ((before.payProfile?.billSenders ?? []).join("\n") !== (s.payProfile?.billSenders ?? []).join("\n")) changes.push({ field: "payProfile.billSenders", before: (before.payProfile?.billSenders ?? []).join("・") || "(なし)", after: (s.payProfile?.billSenders ?? []).join("・") || "(なし)" });
+    if (fixedLinesText(before.payProfile?.fixedLines) !== fixedLinesText(s.payProfile?.fixedLines)) changes.push({ field: "payProfile.fixedLines", before: fixedLinesText(before.payProfile?.fixedLines) || "(なし)", after: fixedLinesText(s.payProfile?.fixedLines) || "(なし)" });
     const bankText = (p: SupplierPayProfile | undefined) => (p?.bank ? bankLabel(p.bank) : "");
     if (bankText(before.payProfile) !== bankText(s.payProfile)) changes.push({ field: "payProfile.bank", before: bankText(before.payProfile), after: bankText(s.payProfile) });
     if (!changes.length) fail(back, "変更はありませんでした。");

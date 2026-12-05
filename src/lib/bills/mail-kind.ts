@@ -1,10 +1,11 @@
 import type { FaxAiResult, Supplier } from "@/lib/db/types";
 import type { FinanceMailLike } from "@/lib/finance-mail";
+import { supplierBySender } from "./senders";
 
 /**
  * 仕入先の請求書のメール・Web で受け取る請求書の発行のお知らせ・FAX の請求書の見分け方 (経理の第 3 段階・請求書の受信箱)
  * ------------------------------------------------------------
- * import は型だけ (サーバー・テストで共通)。取り込みは src/lib/bills/intake.ts
+ * import は型と senders.ts (import なし) だけ (サーバー・テストで共通)。取り込みは src/lib/bills/intake.ts
  * - bill (請求書のメール): PDF・写真の添付があり、次のどれか
  *   1. 添付のファイル名に請求の言葉 (請求書・御請求・ご請求・請求明細・請求金額 …)
  *   2. 件名に請求の言葉があり、見積の言葉がない (ファイル名が「見積」なら見積書)
@@ -50,7 +51,7 @@ export function billService(m: Pick<FinanceMailLike, "fromAddress" | "fromName" 
 }
 
 /** 請求書のメール (bill) か、Web の請求書の発行のお知らせ (bill_notice) か。どちらでもなければ undefined */
-export function billMailKind(m: FinanceMailLike, suppliers: (Pick<Supplier, "email"> & Partial<Pick<Supplier, "kind" | "active">>)[]): "bill" | "bill_notice" | undefined {
+export function billMailKind(m: FinanceMailLike, suppliers: (Pick<Supplier, "email"> & Partial<Pick<Supplier, "kind" | "active" | "id" | "payProfile">>)[]): "bill" | "bill_notice" | undefined {
   const subject = nfkc(m.subject);
   const body = nfkc((m.text ?? "").slice(0, 4000));
   const files = m.fileNames.filter((n) => FILE_RE.test(n));
@@ -62,8 +63,7 @@ export function billMailKind(m: FinanceMailLike, suppliers: (Pick<Supplier, "ema
     if (BILL_RE.test(subject) && !QUOTE_RE.test(subject)) return m.bulk && newsletter ? undefined : "bill";
     if (QUOTE_RE.test(subject) || m.bulk) return undefined;
     if (BILL_RE.test(body) && !QUOTE_RE.test(body)) return "bill";
-    const addr = (m.fromAddress ?? "").trim().toLowerCase();
-    const supplier = addr ? suppliers.find((s) => (s.email ?? "").trim().toLowerCase() === addr && s.active !== false) : undefined;
+    const supplier = supplierBySender(suppliers, m.fromAddress)?.supplier;
     // 登録済みの仕入先からの言葉のない PDF: 協力業者 (見積書も送ってくる) は見積書の確かめ (PDF の文字) に任せる
     if (supplier && supplier.kind !== "partner" && files.some((n) => /\.pdf$/i.test(n)) && !QUOTE_RE.test(body)) return "bill";
     return undefined;

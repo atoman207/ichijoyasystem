@@ -12,7 +12,7 @@ import type { Database, StoreId } from "@/lib/db/types";
  * import は型だけ (画面・サーバー・テストで共通)。ファイルの保存は store.ts (サーバーだけ)
  */
 
-export type EvidenceKind = "paypay_mail" | "card_slip" | "settlement_statement" | "bank_statement" | "supplier_invoice" | "bill_notice" | "card_statement" | "receipt" | "other";
+export type EvidenceKind = "paypay_mail" | "card_slip" | "settlement_statement" | "bank_statement" | "supplier_invoice" | "bill_notice" | "card_statement" | "purchase_history" | "receipt" | "other";
 
 export const EVIDENCE_KIND_LABEL: Record<EvidenceKind, string> = {
   paypay_mail: "PayPay の決済・入金のメール",
@@ -22,6 +22,7 @@ export const EVIDENCE_KIND_LABEL: Record<EvidenceKind, string> = {
   supplier_invoice: "仕入先・業者の請求書",
   bill_notice: "請求書の発行のお知らせ (Web で受け取る請求書)",
   card_statement: "会社のカードの利用明細",
+  purchase_history: "ネット通販の購入データ (Amazon など)",
   receipt: "領収書・レシート",
   other: "そのほかの証憑",
 };

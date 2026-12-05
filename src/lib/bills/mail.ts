@@ -11,7 +11,7 @@ import { billMailKind as kindOf, hasBillWords as billWords } from "./mail-kind";
  */
 
 /** 請求書のメール (bill) か、Web の請求書の発行のお知らせ (bill_notice) か。どちらでもなければ undefined */
-export function billMailKind(m: FinanceMailLike, suppliers: Pick<Supplier, "email">[]): "bill" | "bill_notice" | undefined {
+export function billMailKind(m: FinanceMailLike, suppliers: (Pick<Supplier, "email"> & Partial<Pick<Supplier, "kind" | "active" | "id" | "payProfile">>)[]): "bill" | "bill_notice" | undefined {
   return kindOf(m, suppliers);
 }
 

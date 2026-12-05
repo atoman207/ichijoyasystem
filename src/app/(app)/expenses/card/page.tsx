@@ -8,9 +8,11 @@ import { fmtDate, yen } from "@/lib/format";
 import { CARD_LINE_STATUS, cardConfig, cardLines, cardMonths, hasReceipt, matchingExpenses, suggestCardLine, takenExpenseIds } from "@/lib/company-card/card";
 import { addCardReceipt, ignoreCardLine, importCardStatement, linkCardLine, registerCardLines, registerCardLineSplit, reopenCardLine, saveCardSettings } from "@/lib/actions/company-card";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
+import { isAmazonMerchant } from "@/lib/company-card/amazon";
+import { AmazonTab } from "./tab-amazon";
 import { Badge, Button, Card, CardHeader, EmptyRow, Field, Flash, Input, LinkButton, LinkTabs, Note, PageHeader, Select, Stat, Table, Td, Textarea, Th, Tr } from "@/components/ui";
 
-type Tab = "open" | "done" | "months" | "import" | "settings";
+type Tab = "open" | "amazon" | "done" | "months" | "import" | "settings";
 
 /** 会社のカードの利用明細の取込と、1 行ごとの店舗・科目の振り分け (src/lib/company-card/card.ts) */
 export default async function CompanyCardPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
@@ -18,7 +20,7 @@ export default async function CompanyCardPage({ searchParams }: { searchParams: 
   const user = await requireUser();
   if (!canManageCompanyCard(user)) redirect("/expenses?err=" + encodeURIComponent("会社のカードの利用明細は本部スタッフ・管理者が扱います。"));
   const db = getDb();
-  const tab: Tab = (["open", "done", "months", "import", "settings"] as const).includes(sp.tab as Tab) ? (sp.tab as Tab) : "open";
+  const tab: Tab = (["open", "amazon", "done", "months", "import", "settings"] as const).includes(sp.tab as Tab) ? (sp.tab as Tab) : "open";
   const all = cardLines(db);
   const month = sp.month && /^\d{4}-\d{2}$/.test(sp.month) ? sp.month : "";
   const lines = month ? all.filter((l) => l.date.startsWith(month)) : all;
@@ -53,13 +55,14 @@ export default async function CompanyCardPage({ searchParams }: { searchParams: 
         current={q(tab)}
         items={[
           { href: q("open"), label: "振り分け待ち", count: open.length },
+          { href: q("amazon"), label: "Amazon の照合", count: open.filter((l) => isAmazonMerchant(l.merchant) && l.amount > 0).length },
           { href: q("done"), label: "登録済み・対象外", count: done.length },
           { href: q("months"), label: "月ごとの確認" },
           { href: q("import"), label: "明細の取込" },
           { href: q("settings"), label: "カードの設定" },
         ]}
       />
-      {months.length > 0 && tab !== "import" && tab !== "settings" && (
+      {months.length > 0 && tab !== "import" && tab !== "settings" && tab !== "amazon" && (
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <span className="text-ink-2">利用した月:</span>
           <Link href={`${base}?tab=${tab}`} className={month ? "underline" : "font-semibold"}>すべて</Link>
@@ -299,6 +302,8 @@ export default async function CompanyCardPage({ searchParams }: { searchParams: 
           </Table>
         </Card>
       )}
+
+      {tab === "amazon" && <AmazonTab db={db} lineId={sp.line} base={base} />}
 
       {tab === "import" && (
         <Card>

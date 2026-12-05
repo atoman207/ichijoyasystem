@@ -29,7 +29,7 @@ export async function GET(req: Request) {
   const bundle = doc === "bundle";
   if (!bundle && !isMonthDoc(doc)) return NextResponse.json({ error: "unknown doc" }, { status: 400 });
   const payable = doc === "ap_monthly" || doc === "ap_all" || doc === "pay_plan" || doc === "transfer_detail";
-  if (bundle || doc === "transfer_slips" ? !canExportAccounting(user) : payable ? !canViewPayables(user) : !canViewReceivables(user)) return NextResponse.json({ error: "forbidden" }, { status: 403 });
+  if (bundle || doc === "transfer_slips" || doc === "card_purchases" ? !canExportAccounting(user) : payable ? !canViewPayables(user) : !canViewReceivables(user)) return NextResponse.json({ error: "forbidden" }, { status: 403 });
   const db = await syncDb();
   const storeParam = p.get("store");
   const store = !bundle && canSeeAllStores(user) && storeParam && db.stores.some((s) => s.id === storeParam) ? (storeParam as StoreId) : undefined;

@@ -11,7 +11,8 @@ import { readStatementFile } from "@/lib/statements/read";
 import { addEvidence, monthOf } from "@/lib/evidence/evidence";
 import { putEvidenceFiles } from "@/lib/evidence/store";
 import { closedReason } from "@/lib/mgmt/close";
-import { CARD_SETTINGS_ID, cardConfig, cardLines, cardLinesRow, findCardLine, matchingExpenses, parseCardStatement, partsProblem, takenExpenseIds, taxOf, touchCardLine, type CardLine, type CardPart } from "@/lib/company-card/card";
+import { CARD_SETTINGS_ID, cardConfig, cardLines, cardLinesRow, findCardLine, matchingExpenses, parseCardStatement, partsProblem, suggestCardLine, takenExpenseIds, taxOf, touchCardLine, type CardItem, type CardLine, type CardPart } from "@/lib/company-card/card";
+import { amazonProposals, groupItems, parseAmazonOrders, putAmazonOrders, type AmazonOrder, type LineProposal } from "@/lib/company-card/amazon";
 
 /**
  * 会社のカードの利用明細 (src/lib/company-card/card.ts) の操作。どれも本部スタッフ・管理者 (canManageCompanyCard)
@@ -116,7 +117,7 @@ function makeExpense(db: Database, userId: string, line: CardLine, part: CardPar
     taxAmount: part.taxAmount,
     account: part.account,
     paymentMethod: "card",
-    description: `会社のカードの利用明細から${line.card ? ` (${line.card})` : ""}${count > 1 ? ` · ${index + 1}/${count}` : ""}${part.reduced ? " · 軽減税率 8%" : ""}`,
+    description: `会社のカードの利用明細から${line.card ? ` (${line.card})` : ""}${count > 1 ? ` · ${index + 1}/${count}` : ""}${part.label ? ` · ${part.label.slice(0, 120)}` : ""}${part.reduced ? " · 軽減税率 8%" : ""}${part.nonInvoice ? " · 非インボイス" : ""}`,
     status: "paid",
     source: "manual",
     approvedBy: userId,
@@ -130,10 +131,10 @@ function makeExpense(db: Database, userId: string, line: CardLine, part: CardPar
   return e;
 }
 
-function registerLine(db: Database, userId: string, line: CardLine, parts: CardPart[], now: string, back: string) {
+function registerLine(db: Database, userId: string, line: CardLine, parts: CardPart[], now: string, back: string, max = 4) {
   const stores = new Set(db.stores.map((s) => s.id));
   const accounts = new Set<string>(EXPENSE_ACCOUNTS);
-  const problem = partsProblem(line, parts, stores, accounts);
+  const problem = partsProblem(line, parts, stores, accounts, max);
   if (problem) fail(back, `${line.date} ${line.merchant}: ${problem}`);
   const closed = closedReason(db, line.date, "会社のカードの経費の登録");
   if (closed) fail(back, closed);
@@ -273,6 +274,9 @@ export async function reopenCardLine(lineId: string, formData: FormData) {
     delete line.parts;
     delete line.expenseIds;
     delete line.ignoreNote;
+    delete line.items;
+    delete line.amazonOrderIds;
+    delete line.amazonCovers;
     line.handledBy = user.id;
     line.handledAt = now;
     touchCardLine(db, line, user.id, now);
@@ -338,4 +342,145 @@ export async function saveCardSettings(formData: FormData) {
   });
   revalidatePath(BACK);
   redirect(withMsg(back, "カードの設定を保存しました。"));
+}
+
+/* ---------------- Amazon の購入データ (src/lib/company-card/amazon.ts。お客様のご要望 2026-12-05) ---------------- */
+
+const AMAZON_BACK = "/expenses/card?tab=amazon";
+const MAX_ITEMS = 40;
+const MAX_GROUPS = 12;
+
+/** 行の既定の店舗 (カードの設定のふだんの店舗 → 本部) */
+function defaultStoreOf(db: Database, l: CardLine): StoreId {
+  const s = suggestCardLine(db, l);
+  return (s.storeId && db.stores.some((x) => x.id === s.storeId) ? s.storeId : db.stores.find((x) => x.kind === "hq")?.id ?? db.stores[0]?.id ?? "hq") as StoreId;
+}
+
+/** Amazon の購入データ (CSV・Excel) を取り込む。元のファイルは証憑。取り込んだあとに利用明細の行と照合する (登録は人が確かめてから) */
+export async function importAmazonOrders(formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), AMAZON_BACK);
+  guard(user, back);
+  const files = formData.getAll("files").filter((f): f is File => f instanceof File && f.size > 0);
+  if (!files.length) fail(back, "Amazon の購入データのファイル (CSV・Excel) を選んでください。");
+  const parsed: { name: string; bytes: Buffer; orders: ReturnType<typeof parseAmazonOrders>["orders"]; errors: string[] }[] = [];
+  for (const f of files.slice(0, 12)) {
+    if (f.size > FILE_MAX) fail(back, `${f.name}: ファイルは 10 MB までです。`);
+    const bytes = Buffer.from(await f.arrayBuffer());
+    const r = parseAmazonOrders(readStatementFile(f.name, bytes));
+    if (!r.orders.length) fail(back, `${f.name}: ${r.errors[0] ?? "注文が見つかりませんでした。"}`);
+    parsed.push({ name: f.name.slice(0, 200), bytes, orders: r.orders, errors: r.errors });
+  }
+  const now = nowIso();
+  const month = monthOf(now);
+  const stored: { evidenceId: string; files: Awaited<ReturnType<typeof putEvidenceFiles>>["files"] }[] = [];
+  for (const p of parsed) {
+    const evidenceId = newId("evd");
+    stored.push({ evidenceId, files: (await putEvidenceFiles(evidenceId, month, [{ name: p.name, bytes: p.bytes }])).files });
+  }
+  let added = 0;
+  let replaced = 0;
+  let same = 0;
+  let matched = 0;
+  await mutate((db) => {
+    parsed.forEach((p, i) => {
+      const { doc } = addEvidence(db, { id: stored[i].evidenceId, month, kind: "purchase_history", title: `Amazon の購入データ (${p.name})`, date: p.orders.map((o) => o.date).sort().at(-1), amount: p.orders.reduce((a, o) => a + o.total, 0), counterparty: "Amazon", source: "upload", receivedAt: now, files: stored[i].files }, user.id, now);
+      const orders: AmazonOrder[] = p.orders.map((o) => ({ ...o, fileName: p.name, evidenceId: doc.id, importedAt: now, importedBy: user.id }));
+      const r = putAmazonOrders(db, orders, user.id, now);
+      added += r.added;
+      replaced += r.replaced;
+      same += r.same;
+    });
+    matched = amazonProposals(db, (l) => ({ storeId: defaultStoreOf(db, l) })).proposals.length;
+    addAudit(db, { userId: user.id, action: "import", entity: "card_statement", entityId: stored[0].evidenceId, entityLabel: parsed.map((p) => p.name).join("・").slice(0, 120), summary: `Amazon の購入データを取込 (新しい注文 ${added} 件・内容が変わった注文 ${replaced} 件・同じ注文 ${same} 件。照合できた利用明細の行 ${matched} 行)`, storeId: "hq" });
+  });
+  revalidatePath(BACK);
+  const notes = parsed.flatMap((p) => p.errors);
+  redirect(withMsg(back, `Amazon の購入データを取り込みました (新しい注文 ${added} 件${replaced ? `・置き換え ${replaced} 件` : ""}${same ? `・取込済み ${same} 件` : ""})。利用明細の ${matched} 行と照合できました。品目ごとの科目・税率・インボイスの有無を確かめて登録してください。${notes.join(" ")}`));
+}
+
+/** 品目を経費にする (mutate の中。品目は 店舗 × 科目 × 税率 × インボイス でまとめて経費 1 件ずつ) */
+function registerAmazon(db: Database, userId: string, line: CardLine, items: CardItem[], p: LineProposal, now: string, back: string) {
+  if (!items.length) fail(back, "品目がありません。");
+  if (items.length > MAX_ITEMS) fail(back, `品目は ${MAX_ITEMS} までです。`);
+  const accounts = new Set<string>(EXPENSE_ACCOUNTS);
+  const stores = new Set(db.stores.map((s) => s.id));
+  for (const i of items) {
+    if (!accounts.has(i.account)) fail(back, `「${i.name.slice(0, 30)}」の勘定科目を選んでください。`);
+    if (!stores.has(i.storeId)) fail(back, `「${i.name.slice(0, 30)}」の店舗を選んでください。`);
+    if (!Number.isInteger(i.amount)) fail(back, `「${i.name.slice(0, 30)}」の金額を確かめてください。`);
+  }
+  const sum = items.reduce((a, i) => a + i.amount, 0);
+  if (sum !== line.amount) fail(back, `品目の金額の合計 (${yen(sum)}) が利用金額 (${yen(line.amount)}) と合いません。`);
+  const groups = groupItems(items);
+  const parts: CardPart[] = groups.map((g) => ({ storeId: g.storeId, account: g.account, amount: g.amount, taxAmount: taxOf(g.amount, g.reduced), ...(g.reduced ? { reduced: true } : {}), ...(g.nonInvoice ? { nonInvoice: true } : {}), label: `Amazon ${g.names.length > 1 ? `${g.names[0].slice(0, 40)} ほか ${g.names.length - 1} 点` : g.names[0].slice(0, 60)}` }));
+  registerLine(db, userId, line, parts, now, back, MAX_GROUPS);
+  line.items = items.map((i) => JSON.parse(JSON.stringify(i)) as CardItem);
+  line.amazonOrderIds = p.orders.map((o) => o.id);
+  const covers = new Map<string, number>();
+  for (const i of items) if (i.orderId) covers.set(i.orderId, (covers.get(i.orderId) ?? 0) + i.amount);
+  line.amazonCovers = [...covers].map(([orderId, amount]) => ({ orderId, amount }));
+}
+
+/** 照合の結果が画面を開いたときと同じか (注文の組み合わせ) */
+function freshProposal(db: Database, lineId: string, orders: string, back: string): LineProposal {
+  const p = amazonProposals(db, (l) => ({ storeId: defaultStoreOf(db, l) })).proposals.find((x) => x.lineId === lineId);
+  if (!p) fail(back, "この行は Amazon の注文と照合できなくなりました (ほかの行で登録した可能性があります)。画面を開き直してください。");
+  if (orders && p.orders.map((o) => o.id).join(",") !== orders) fail(back, "照合した注文が画面を開いたときと変わりました。画面を開き直してください。");
+  return p;
+}
+
+/** 1 行を品目ごとに確かめて登録する (科目・店舗・税率・インボイスの有無・金額を直せる。合計 = 利用金額) */
+export async function registerAmazonLine(lineId: string, formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), AMAZON_BACK);
+  guard(user, back);
+  const n = Math.min(MAX_ITEMS, Math.max(0, Math.round(Number(str(formData, "count")) || 0)));
+  let label = "";
+  await mutate((db) => {
+    const line = findCardLine(db, lineId);
+    if (!line || line.status !== "open") fail(back, "振り分け待ちの行が見つかりません。");
+    const p = freshProposal(db, lineId, str(formData, "orders"), back);
+    const items: CardItem[] = [];
+    for (let k = 0; k < n; k++) {
+      const name = str(formData, `i${k}_name`).slice(0, 160);
+      const amount = Math.round(Number(str(formData, `i${k}_amount`).normalize("NFKC").replace(/[,円¥\s]/g, "")));
+      if (!name && !amount) continue;
+      const orderId = str(formData, `i${k}_order`);
+      const asin = str(formData, `i${k}_asin`);
+      items.push({ name: name || "(品名なし)", ...(asin ? { asin } : {}), ...(orderId && p.orders.some((o) => o.id === orderId) ? { orderId } : {}), amount, account: str(formData, `i${k}_account`), storeId: str(formData, `i${k}_store`) as StoreId, ...(str(formData, `i${k}_rate`) === "8" ? { reduced: true } : {}), ...(formData.get(`i${k}_non`) === "on" ? { nonInvoice: true } : {}) });
+    }
+    registerAmazon(db, user.id, line, items, p, nowIso(), back);
+    label = `${line.date} ${line.merchant} ${yen(line.amount)}`;
+  });
+  revalidatePath(BACK);
+  revalidatePath("/expenses");
+  redirect(withMsg(back, `${label} を品目ごとに経費として登録しました。`));
+}
+
+/** 選んだ行を案のとおりにまとめて登録する (画面で確かめた行だけ) */
+export async function registerAmazonLines(formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), AMAZON_BACK);
+  guard(user, back);
+  const ids = formData.getAll("line").map(String).filter(Boolean);
+  if (!ids.length) fail(back, "登録する行を選んでください。");
+  let count = 0;
+  let total = 0;
+  await mutate((db) => {
+    const now = nowIso();
+    for (const id of ids) {
+      const line = findCardLine(db, id);
+      if (!line || line.status !== "open") continue;
+      const p = freshProposal(db, id, str(formData, `orders_${id}`), back);
+      const items: CardItem[] = p.items.map((i) => ({ name: i.name, ...(i.asin ? { asin: i.asin } : {}), ...(i.orderId ? { orderId: i.orderId } : {}), amount: i.amount, account: i.account, storeId: i.storeId, ...(i.reduced ? { reduced: true } : {}), ...(i.nonInvoice ? { nonInvoice: true } : {}) }));
+      registerAmazon(db, user.id, line, items, p, now, back);
+      count++;
+      total += line.amount;
+    }
+    if (!count) fail(back, "振り分け待ちの行がありません (ほかの人が先に登録した可能性があります。画面を開き直してください)。");
+  });
+  revalidatePath(BACK);
+  revalidatePath("/expenses");
+  redirect(withMsg(back, `${count} 行 (${yen(total)}) を品目ごとに経費として登録しました (支払方法: 法人カード)。`));
 }
