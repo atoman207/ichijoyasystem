@@ -3,6 +3,7 @@ import { receivablesAsOf } from "@/lib/ar-ap";
 import { awaitsCompletion, invoiceOrderIds, isRecognizedSale } from "@/lib/billing";
 import { cashlessMatch } from "@/lib/cashless/match";
 import { uncollectedAsOf } from "@/lib/settlements";
+import { uncollectedAmount } from "@/lib/payment-status";
 import { UNMATCHED, compassCustomerResolver, type CompassMatchBy } from "@/lib/ar-opening-match";
 import type { ArOpening, ArOpeningRow, CompassArRow } from "@/lib/ar-opening";
 
@@ -47,9 +48,10 @@ export interface PlanRow {
   /** 新システムの売上 (月末まで・月内) */
   systemSales: number;
   systemMonthSales: number;
-  /** 月末の新システムの売掛金 (決済の日の数え方) と未収入金 (この行に使った分) */
+  /** 月末の新システムの売掛金 (決済の日の数え方)・未収入金・その月の入金でコンパスが処理していないとみなした分 (この行に使った分) */
   systemOpen: number;
   systemWaiting: number;
+  systemUnprocessed: number;
   /** 当残のうち新システムで管理している額 (差し引く額) */
   systemShare: number;
   /** 引き継ぐ額 (当残 − systemShare) */
@@ -122,18 +124,76 @@ function storeIndex(db: Pick<Database, "orders" | "customers">, monthEnd: string
   return (cid) => latest.get(cid)?.storeId ?? customers.get(cid)?.storeId;
 }
 
+/**
+ * お客様ごとの新システムの数字 (コンパスと同じ銀行の入金日の数え方に直すための材料):
+ * open = 月末の売掛金 (決済の日の数え方) / waiting = 月末の未収入金 (銀行への入金待ち) /
+ * received = その月の入金 (現金・振込などは入金の日、カード・PayPay・商品券の換金などは銀行に入った日 = 消込の日)
+ */
+export interface SystemBalance {
+  open: number;
+  waiting: number;
+  received: number;
+}
+
+export function systemBankBalances(db: Pick<Database, "orders" | "invoices" | "payments" | "customers">, month: string): Map<string, SystemBalance> {
+  const monthEnd = monthEndOf(month);
+  const monthStart = `${month}-01`;
+  const inMonth = (d: string | undefined) => Boolean(d && d >= monthStart && d <= monthEnd);
+  const out = new Map<string, SystemBalance>();
+  const get = (cid: string) => out.get(cid) ?? (out.set(cid, { open: 0, waiting: 0, received: 0 }), out.get(cid)!);
+  for (const c of receivablesAsOf(db, monthEnd).customers) get(c.customerId).open += c.balance;
+  for (const x of uncollectedAsOf(db, monthEnd).items) get(x.customerId).waiting += x.amount;
+  const inv = new Map(db.invoices.map((i) => [i.id, i]));
+  for (const p of db.payments) {
+    const i = inv.get(p.invoiceId);
+    if (!i || i.status === "void" || p.date > monthEnd) continue;
+    const deferred = uncollectedAmount(p);
+    let r = 0;
+    if (inMonth(p.date)) r += p.amount - deferred;
+    if (deferred && inMonth(p.settledOn)) r += deferred;
+    if (r) get(i.customerId).received += r;
+  }
+  return out;
+}
+
+/**
+ * 当残のうち新システムで管理している額。売掛金 → 未収入金 → (新システムのその月の入金のうち、コンパスの当月入金で説明できない分 = unprocessed) の順に、当残まで。
+ * 新システムで入金を記録した売上がコンパスで入金の処理をされずに当残に残っていると、引き継ぐと二重になるため。left は使った分を減らす
+ */
+function takeShare(left: Map<string, { open: number; waiting: number; unprocessed: number }>, cid: string, balance: number): { open: number; waiting: number; unprocessed: number; share: number; bank: number } {
+  const b = left.get(cid) ?? { open: 0, waiting: 0, unprocessed: 0 };
+  const bank = Math.max(0, b.open) + Math.max(0, b.waiting);
+  let rest = Math.max(0, balance);
+  const open = Math.min(Math.max(0, b.open), rest);
+  rest -= open;
+  const waiting = Math.min(Math.max(0, b.waiting), rest);
+  rest -= waiting;
+  const unprocessed = Math.min(Math.max(0, b.unprocessed), rest);
+  left.set(cid, { open: b.open - open, waiting: b.waiting - waiting, unprocessed: b.unprocessed - unprocessed });
+  return { open, waiting, unprocessed, share: open + waiting + unprocessed, bank };
+}
+
+/** お客様ごとの残り (コンパスの当月入金を引いた、コンパスで処理していないとみなす入金) */
+function leftBalances(sys: Map<string, SystemBalance>, compassReceipts: Map<string, number>): Map<string, { open: number; waiting: number; unprocessed: number }> {
+  const out = new Map<string, { open: number; waiting: number; unprocessed: number }>();
+  for (const [cid, b] of sys) out.set(cid, { open: b.open, waiting: b.waiting, unprocessed: Math.max(0, b.received - (compassReceipts.get(cid) ?? 0)) });
+  return out;
+}
+
 export function planArOpening(db: PlanDb, parsed: { month?: string; rows: CompassArRow[]; total: number; fileTotal?: number; settled?: CompassArRow[] }, month: string, prev?: ArOpening): ArOpeningPlan {
   const monthEnd = monthEndOf(month);
   const monthStart = `${month}-01`;
   const resolve = compassCustomerResolver(db);
   const sales = systemSalesByCustomer(db, monthStart, monthEnd);
   const storeOf = storeIndex(db, monthEnd);
-  const open = new Map(receivablesAsOf(db, monthEnd).customers.map((c) => [c.customerId, c.balance]));
-  const waitingSys = new Map<string, number>();
-  for (const x of uncollectedAsOf(db, monthEnd).items) waitingSys.set(x.customerId, (waitingSys.get(x.customerId) ?? 0) + x.amount);
+  const sys = systemBankBalances(db, month);
+  const resolved = parsed.rows.map((r) => resolve(r));
+  const compassReceipts = new Map<string, number>();
+  resolved.forEach((m, i) => {
+    if (m !== UNMATCHED) compassReceipts.set(m.customer.id, (compassReceipts.get(m.customer.id) ?? 0) + (parsed.rows[i].receipts ?? 0));
+  });
   // お客様ごとに、まだ行に割り当てていない新システムの残高 (同じお客様の行が 2 つあれば前の行から使う)
-  const leftOpen = new Map(open);
-  const leftWaiting = new Map(waitingSys);
+  const left = leftBalances(sys, compassReceipts);
   const problems: string[] = [];
   if (parsed.month && parsed.month !== month) problems.push(`CSV の対象年月 (${parsed.month}) と選んだ月 (${month}) が違います。`);
   if (prev && prev.month !== month && prev.rows.some((r) => r.receipts.some((x) => !x.settleId))) problems.push(`${prev.month} 末の残高に回収の記録があります。別の月の残高に置き換えると記録の時点が合わなくなるため、取り込めません。`);
@@ -141,10 +201,10 @@ export function planArOpening(db: PlanDb, parsed: { month?: string; rows: Compas
   const rows: PlanRow[] = [];
   const byCustomer = new Map<string, PlanRow[]>();
   let linked = 0;
-  for (const r of parsed.rows) {
-    const m = resolve(r);
+  for (const [i, r] of parsed.rows.entries()) {
+    const m = resolved[i];
     const checks: string[] = [];
-    const row: PlanRow = { key: compassKey(r), compass: r, systemSales: 0, systemMonthSales: 0, systemOpen: 0, systemWaiting: 0, systemShare: 0, opening: r.amount, receivable: r.amount, waiting: [], checks };
+    const row: PlanRow = { key: compassKey(r), compass: r, systemSales: 0, systemMonthSales: 0, systemOpen: 0, systemWaiting: 0, systemUnprocessed: 0, systemShare: 0, opening: r.amount, receivable: r.amount, waiting: [], checks };
     if (m === UNMATCHED) {
       checks.push("新システムのお客様が見つかりません。売掛一覧ではコンパスの名前で出します。");
     } else {
@@ -157,20 +217,15 @@ export function planArOpening(db: PlanDb, parsed: { month?: string; rows: Compas
       const s = sales.get(cid);
       row.systemSales = s?.total ?? 0;
       row.systemMonthSales = s?.month ?? 0;
-      const o = leftOpen.get(cid) ?? 0;
-      const w = leftWaiting.get(cid) ?? 0;
-      const bank = o + w;
-      if (bank > 0 && r.amount > 0) {
-        const share = Math.min(bank, r.amount);
-        // 売掛金から先に使う
-        row.systemOpen = Math.min(o, share);
-        row.systemWaiting = share - row.systemOpen;
-        row.systemShare = share;
-        leftOpen.set(cid, o - row.systemOpen);
-        leftWaiting.set(cid, w - row.systemWaiting);
-        if (bank > r.amount) checks.push(`新システムでは月末に ${(bank).toLocaleString("ja-JP")} 円が未入金ですが、コンパスの当残は ${r.amount.toLocaleString("ja-JP")} 円です。新システムに入金の記録漏れがないか確かめてください。`);
-      } else if (bank > 0) {
-        checks.push(`コンパスの当残がマイナスですが、新システムでは月末に ${bank.toLocaleString("ja-JP")} 円が未入金です。入金の記録を確かめてください。`);
+      const t = takeShare(left, cid, r.amount);
+      row.systemOpen = t.open;
+      row.systemWaiting = t.waiting;
+      row.systemUnprocessed = t.unprocessed;
+      row.systemShare = t.share;
+      if (t.bank > Math.max(0, r.amount)) checks.push(r.amount > 0 ? `新システムでは月末に ${t.bank.toLocaleString("ja-JP")} 円が未入金ですが、コンパスの当残は ${r.amount.toLocaleString("ja-JP")} 円です。新システムに入金の記録漏れがないか確かめてください。` : `コンパスの当残がマイナスですが、新システムでは月末に ${t.bank.toLocaleString("ja-JP")} 円が未入金です。入金の記録を確かめてください。`);
+      if (t.unprocessed > 0) {
+        const mm = month.slice(5).replace(/^0/, "");
+        checks.push(`新システムでは ${mm} 月に ${(sys.get(cid)?.received ?? 0).toLocaleString("ja-JP")} 円の入金 (カード・PayPay などは銀行に入った日) を記録していますが、コンパスの当月入金は ${(compassReceipts.get(cid) ?? 0).toLocaleString("ja-JP")} 円です。差の ${t.unprocessed.toLocaleString("ja-JP")} 円は、コンパスで入金の処理がされずに当残に残っているとみなして差し引きました。`);
       }
       row.opening = r.amount - row.systemShare;
       row.receivable = row.opening;
@@ -182,10 +237,11 @@ export function planArOpening(db: PlanDb, parsed: { month?: string; rows: Compas
   }
   for (const [, list] of byCustomer) if (list.length > 1) for (const x of list) x.checks.push(`同じお客様の行がほかにもあります (${list.filter((y) => y !== x).map((y) => y.compass.code || y.compass.name).join("・")})。`);
 
-  // 以前の売上 (12/1 より前のカード・PayPay の決済) で、月末にまだ銀行に入金されていないもの
+  // 以前の売上 (12/1 より前のカード・PayPay の決済)。コンパスの残高に入っている分を未収入金の行に分ける。
+  // 月末までに銀行に入った (このシステムで消し込んだ) 決済も、コンパスが入金を処理していなければ残高に入っているので行に分け、消込の日の回収で 0 になる (arOpeningOf)
   const unassigned: ArOpeningPlan["unassigned"] = [];
   const views = cashlessMatch(db)
-    .views.filter((v) => v.state === "legacy" && v.txn.kind === "sale" && v.effective > 0 && v.txn.date <= monthEnd && !(v.legacySettle && v.legacySettle.date <= monthEnd))
+    .views.filter((v) => v.state === "legacy" && v.txn.kind === "sale" && v.effective > 0 && v.txn.date <= monthEnd)
     .sort((a, b) => a.txn.date.localeCompare(b.txn.date) || a.txn.id.localeCompare(b.txn.id));
   const takeWaiting = (row: PlanRow, t: PlanTxn, provider: "card" | "paypay", by: PlanWaiting["by"]) => {
     const amount = Math.min(t.amount, row.receivable);
@@ -224,10 +280,10 @@ export function planArOpening(db: PlanDb, parsed: { month?: string; rows: Compas
     const m = resolve(r);
     if (m !== UNMATCHED && !settledOf.has(m.customer.id)) settledOf.set(m.customer.id, r);
   }
-  for (const cid of new Set([...leftOpen.keys(), ...leftWaiting.keys()])) {
+  for (const [cid, b] of left) {
     if (byCustomer.has(cid)) continue;
-    const o = leftOpen.get(cid) ?? 0;
-    const w = leftWaiting.get(cid) ?? 0;
+    const o = b.open;
+    const w = b.waiting;
     const c = settledOf.get(cid);
     if (o || w) systemOnly.push({ customerId: cid, name: customers.get(cid)?.name ?? "(顧客不明)", open: o, waiting: w, ...(c ? { compass: { code: c.code, sales: c.sales ?? 0, receipts: c.receipts ?? 0 } } : {}) });
   }
@@ -299,13 +355,13 @@ export function rowsFromPlan(plan: ArOpeningPlan, prev: ArOpening | undefined, n
 
 /** 計画の一覧 (CSV。お客様への報告用) */
 export function planCsvRows(plan: ArOpeningPlan, storeName: (id: StoreId | undefined) => string): (string | number)[][] {
-  const head = ["得意先コード", "得意先名", "新システムのお客様", "店舗", "コンパスの前残", "当月入金", "当月売上", "コンパスの当残", "新システムの売上 (月末まで)", "新システムの残高 (売掛金)", "新システムの残高 (未収入金)", "引き継ぐ額", "うち売掛金", "うち未収入金 (カード)", "うち未収入金 (PayPay)", "メモ", "確かめること"];
+  const head = ["得意先コード", "得意先名", "新システムのお客様", "店舗", "コンパスの前残", "当月入金", "当月売上", "コンパスの当残", "新システムの売上 (月末まで)", "新システムの残高 (売掛金)", "新システムの残高 (未収入金)", "新システムだけで記録した月内の入金", "引き継ぐ額", "うち売掛金", "うち未収入金 (カード)", "うち未収入金 (PayPay)", "メモ", "確かめること"];
   const out: (string | number)[][] = [head];
   for (const r of plan.rows) {
     const k = (kind: "card" | "paypay") => r.waiting.filter((w) => w.kind === kind).reduce((a, w) => a + w.amount, 0);
-    out.push([r.compass.code, r.compass.name, r.customerName ?? "", storeName(r.storeId), r.compass.prev ?? "", r.compass.receipts ?? "", r.compass.sales ?? "", r.compass.amount, r.systemSales, r.systemOpen, r.systemWaiting, r.opening, r.receivable, k("card"), k("paypay"), r.compass.note ?? "", r.checks.join(" / ")]);
+    out.push([r.compass.code, r.compass.name, r.customerName ?? "", storeName(r.storeId), r.compass.prev ?? "", r.compass.receipts ?? "", r.compass.sales ?? "", r.compass.amount, r.systemSales, r.systemOpen, r.systemWaiting, r.systemUnprocessed, r.opening, r.receivable, k("card"), k("paypay"), r.compass.note ?? "", r.checks.join(" / ")]);
   }
-  out.push(["", "合計", "", "", "", "", "", plan.totals.compass, "", "", "", plan.totals.opening, plan.totals.receivable, plan.totals.card, plan.totals.paypay, "", ""]);
+  out.push(["", "合計", "", "", "", "", "", plan.totals.compass, "", "", "", "", plan.totals.opening, plan.totals.receivable, plan.totals.card, plan.totals.paypay, "", ""]);
   if (plan.unassigned.length) {
     out.push([], ["未収入金に分けなかった以前の売上の決済"], ["日付", "種類", "店舗", "金額", "理由"]);
     for (const t of plan.unassigned) out.push([t.date, t.provider === "paypay" ? "PayPay" : "カード", storeName(t.storeId), t.amount, t.reason]);
@@ -327,9 +383,9 @@ export function openingChecks(db: PlanDb, o: ArOpening): {
   totals: { compass: number; systemShare: number; opening: number };
 } {
   const monthEnd = monthEndOf(o.month);
-  const leftOpen = new Map(receivablesAsOf(db, monthEnd).customers.map((c) => [c.customerId, c.balance]));
-  const leftWaiting = new Map<string, number>();
-  for (const x of uncollectedAsOf(db, monthEnd).items) leftWaiting.set(x.customerId, (leftWaiting.get(x.customerId) ?? 0) + x.amount);
+  const compassReceipts = new Map<string, number>();
+  for (const r of o.rows) if (r.customerId && r.compass) compassReceipts.set(r.customerId, (compassReceipts.get(r.customerId) ?? 0) + r.compass.receipts);
+  const left = leftBalances(systemBankBalances(db, o.month), compassReceipts);
   const changed: { row: ArOpeningRow; saved: number; now: number }[] = [];
   const totals = { compass: 0, systemShare: 0, opening: 0 };
   for (const r of o.rows) {
@@ -338,12 +394,7 @@ export function openingChecks(db: PlanDb, o: ArOpening): {
     totals.compass += r.compass.balance;
     totals.systemShare += r.systemShare ?? 0;
     if (!r.customerId) continue;
-    const ob = leftOpen.get(r.customerId) ?? 0;
-    const wb = leftWaiting.get(r.customerId) ?? 0;
-    const now = r.compass.balance > 0 ? Math.max(0, Math.min(ob + wb, r.compass.balance)) : 0;
-    const useOpen = Math.min(ob, now);
-    leftOpen.set(r.customerId, ob - useOpen);
-    leftWaiting.set(r.customerId, wb - (now - useOpen));
+    const now = takeShare(left, r.customerId, r.compass.balance).share;
     if (now !== (r.systemShare ?? 0)) changed.push({ row: r, saved: r.systemShare ?? 0, now });
   }
   const taken = new Set(o.rows.flatMap((r) => (r.txns ?? []).map((t) => t.id)));

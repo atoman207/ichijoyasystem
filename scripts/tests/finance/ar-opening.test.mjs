@@ -236,6 +236,23 @@ section("5. 決済会社からの入金の消込で未収入金の行が自動�
   eq(ARO.openingBalance(ARO.arOpeningOf(db().settings).rows.find((x) => x.id === w.id)), 27500, "消込を取り消すと戻る");
 }
 
+section("5b. 月末までに銀行に入った決済 (コンパスが入金を処理していない)");
+{
+  await store.mutate((x) => {
+    x.settings.push({ id: "payment_settlements", value: { list: [{ id: "sb0", date: "2026-11-28", kinds: ["paypay"], gross: 0, deposit: 43000, fee: 1000, paymentIds: [], storeIds: ["nishi"], legacy: { gross: 44000, count: 1, parts: [{ storeId: "nishi", kind: "paypay", amount: 44000, count: 1 }], txnIds: ["tx108"] }, by: "u_admin", at }] }, updatedBy: "u_admin", updatedAt: at });
+  });
+  const p = PLAN.planArOpening(db(), IMP.readCompassCsv(bytes(makeCsv(rowsCsv))), "2026-11", ARO.arOpeningOf(db().settings));
+  eq(p.rows.find((r) => r.compass.code === "108").waiting.map((w) => w.amount), [44000], "コンパスの残高に入っていれば未収入金の行に分ける");
+  await IMP.importCompassAr(bytes(makeCsv(rowsCsv)), { userId: "u_admin", apply: true });
+  const o = ARO.arOpeningOf(db().settings);
+  const w = o.rows.find((x) => x.code === "108" && x.txns?.length);
+  eq([w.amount, ARO.openingBalance(w), ARO.openingInMonth(o, "2026-12", () => true).some((x) => x.row.id === w.id)], [44000, 0, false], "11 月の消込の回収で 0 になり、12 月の前残に入らない");
+  eq(PLAN.openingChecks(db(), o).unassigned.map((t) => t.id), ["tx110"], "月末までに入った決済は確かめることに出さない");
+  await store.mutate((x) => {
+    x.settings = x.settings.filter((s) => s.id !== "payment_settlements");
+  });
+}
+
 section("6. 取込のあとの確かめ");
 {
   let ck = PLAN.openingChecks(db(), ARO.arOpeningOf(db().settings));
@@ -244,10 +261,45 @@ section("6. 取込のあとの確かめ");
     x.payments.push({ id: "p101", invoiceId: "i101", method: "transfer", amount: 31900, date: "2026-11-29", recordedBy: "u_admin", createdAt: at });
   });
   ck = PLAN.openingChecks(db(), ARO.arOpeningOf(db().settings));
-  eq(ck.changed.map((c) => [c.row.code, c.saved, c.now]), [["101", 31900, 0]], "取込のあとに 11 月の入金を記録すると、差し引いた額が変わったことを知らせる");
+  eq(ck.changed.length, 0, "新システムで 11 月の入金を記録しても、コンパスの当月入金にない入金はコンパスで未処理とみなすので、差し引く額は変わらない (二重に引き継がない)");
+  let p = PLAN.planArOpening(db(), IMP.readCompassCsv(bytes(makeCsv(rowsCsv))), "2026-11", ARO.arOpeningOf(db().settings));
+  const r101 = p.rows.find((r) => r.compass.code === "101");
+  eq([r101.systemOpen, r101.systemUnprocessed, r101.opening], [0, 31900, 0], "入金を記録した売上: 売掛金 0・コンパスで未処理の入金 31,900 円を差し引く");
+  ok(r101.checks.some((c) => /コンパスで入金の処理がされずに/.test(c)), "コンパスで未処理とみなしたことを確かめることに");
+  // コンパスの当月入金で説明できる入金は差し引かない (当月入金 10,000 円 = 新システムの入金 10,000 円)
+  await store.mutate((x) => {
+    x.invoices.push(inv("i109", "c_s109", "o109", 30000, "2026-11-12"));
+    x.payments.push({ id: "p109", invoiceId: "i109", method: "transfer", amount: 10000, date: "2026-11-15", recordedBy: "u_admin", createdAt: at });
+  });
+  p = PLAN.planArOpening(db(), IMP.readCompassCsv(bytes(makeCsv(rowsCsv))), "2026-11", ARO.arOpeningOf(db().settings));
+  const r109 = p.rows.find((r) => r.compass.code === "109");
+  eq([r109.systemOpen, r109.systemUnprocessed, r109.systemShare, r109.opening, r109.checks.some((c) => /記録漏れ/.test(c))], [20000, 0, 20000, 0, false], "コンパスも同じ入金を処理していれば、新システムの売掛金だけを差し引く (記録の違いもなくなる)");
+  // 取込のあとに新システムの売上が増えると知らせる
+  await store.mutate((x) => {
+    x.orders.push(order("o105", "cust_z", 3000, "2026-11-30"));
+  });
+  ck = PLAN.openingChecks(db(), ARO.arOpeningOf(db().settings));
+  eq(ck.changed.map((c) => [c.row.code, c.saved, c.now]), [["105", 0, 3000]], "取込のあとに 11 月の売上を登録すると、差し引いた額が変わったことを知らせる");
   const r = await IMP.importCompassAr(bytes(makeCsv(rowsCsv)), { userId: "u_admin", apply: true });
   const o = ARO.arOpeningOf(db().settings);
-  eq([r.applied, o.rows.find((x) => x.code === "101" && !x.txns?.length).amount, PLAN.openingChecks(db(), o).changed.length], [true, 31900, 0], "取り込み直すと計算し直す (コンパスに残っている分を引き継ぐ)");
+  eq([r.applied, o.rows.find((x) => x.code === "105" && !x.txns?.length).amount, o.rows.find((x) => x.code === "101" && !x.txns?.length).amount, PLAN.openingChecks(db(), o).changed.length], [true, 4000, 0, 0], "取り込み直すと計算し直す (コンパスだけの売上の残りを引き継ぐ)");
+}
+
+section("6b. 月内に銀行に入ったカードの入金 (新システムで消込済み)");
+{
+  const before = ARO.arOpeningOf(db().settings);
+  await store.mutate((x) => {
+    x.payments.find((y) => y.id === "p102").settledOn = "2026-11-28";
+  });
+  const p = PLAN.planArOpening(db(), IMP.readCompassCsv(bytes(makeCsv(rowsCsv))), "2026-11", before);
+  const r102 = p.rows.find((r) => r.compass.code === "102");
+  eq([r102.systemWaiting, r102.systemUnprocessed, r102.systemShare, r102.opening], [0, 22000, 22000, 27500], "コンパスの当月入金になければ、消込済みのカードの入金も差し引く (二重にしない)");
+  eq(PLAN.openingChecks(db(), before).changed.length, 0, "取込のあとに消込をしても差し引く額は変わらない");
+  const csv = PLAN.planCsvRows(p, (id) => id ?? "");
+  ok(csv[0].includes("新システムだけで記録した月内の入金"), "報告の一覧に列");
+  await store.mutate((x) => {
+    delete x.payments.find((y) => y.id === "p102").settledOn;
+  });
 }
 
 section("7. 画面の取込 (Server Action)");
