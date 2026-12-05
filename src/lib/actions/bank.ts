@@ -3,7 +3,7 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { addAudit, getDb, mutate, nowIso } from "@/lib/db/store";
-import type { PurchasePayMethod } from "@/lib/db/types";
+import type { PurchasePayMethod, StoreId } from "@/lib/db/types";
 import { canManageBank } from "@/lib/auth/permissions";
 import { toDateKey } from "@/lib/format";
 import { BANK_IMPORTS_ID, bankAccounts, bankImports, bankLines, linesRowId, saveSettingRow, type BankLine, type ManualCategory } from "@/lib/bank/lines";
