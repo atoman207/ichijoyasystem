@@ -11,6 +11,7 @@ import { dayDiff, nameKey, nameScore } from "@/lib/statements/read";
 import { BANK_FEES } from "./parse";
 import { cashlessSettings, feeRateOf, feeTaxOf, FEE_TAX_RATE, PROVIDER_LABEL } from "@/lib/cashless/model";
 import { openLegacyLines } from "@/lib/cashless/match";
+import { prepaidUseIndex } from "@/lib/payables/prepaid";
 import { bankPayers, isLinked, linkedRefs, MANUAL_CATEGORY_LABEL, type BankLine, type BankMatchKind, type BankRef, type ManualCategory } from "./lines";
 
 /**
@@ -24,9 +25,13 @@ import { bankPayers, isLinked, linkedRefs, MANUAL_CATEGORY_LABEL, type BankLine,
  * 出金: ① もう記録してある支払 (支払完了の仕入・総合振込・精算済みの経費・定期の支払・店舗の現金の引き出し) に結び付ける
  *       ② 支払承認済みの仕入請求書 (仕入先の名前・フリガナ・口座名義 × 金額 (当方・先方負担の手数料も)・支払予定表の振込額)
  *       ③ 総合振込 (1 回分の合計。当方負担の手数料込みも) ④ 定期の支払 ⑤ 振込で精算する経費 ⑥ 振込手数料などは分類
+ *       ⑦ 名前の合う仕入先で金額が合わないとき: 一部支払 (請求額より少ない) / 多い分を前払金 / 請求書のない前払金 (どれも「参考」・まとめての照合に入れない)
  */
 
-export type BankActionKind = "payment" | "settle" | "link" | "pay_purchase" | "pay_transfer" | "pay_recurring" | "pay_expense" | "classify";
+export type BankActionKind = "payment" | "settle" | "link" | "pay_purchase" | "pay_transfer" | "pay_recurring" | "pay_expense" | "prepay" | "classify";
+
+/** 仕入の支払で請求額と通帳の金額が合わないとき: partial = 一部支払 (最後の請求書を分け、残りは支払待ち) / over = 多い分を前払金に */
+export type PurchasePayMode = "partial" | "over";
 
 export interface Candidate {
   /** 行の中で一意 */
@@ -52,6 +57,11 @@ export interface Candidate {
   links?: { type: string; id: string }[];
   purchaseIds?: string[];
   method?: PurchasePayMethod;
+  /** 仕入の支払: 一部支払・多い分を前払金 */
+  mode?: PurchasePayMode;
+  /** 前払金: 仕入先と店舗 (会計データの部門) */
+  supplierId?: string;
+  storeId?: StoreId;
   batchId?: string;
   recurringKey?: string;
   expenseIds?: string[];
@@ -134,6 +144,8 @@ export interface MatchContext {
   planOf: (month: string) => ReturnType<typeof payPlan>;
   /** 決済の手数料の目安の率 (PayPay・カードの照合の設定。消費税を足す設定なら税込の率) */
   feeRate: Record<UncollectedKind, number>;
+  /** 前払金の充当で支払完了にした仕入請求書 */
+  prepaidPaid: Set<string>;
 }
 
 function feeRates(db: Database): Record<UncollectedKind, number> {
@@ -167,6 +179,7 @@ export function matchContext(db: Database): MatchContext {
   return {
     db,
     feeRate: feeRates(db),
+    prepaidPaid: new Set(prepaidUseIndex(db.settings).keys()),
     linked: linkedRefs(db.settings),
     payers: bankPayers(db.settings),
     openByCustomer,
@@ -449,6 +462,7 @@ function purchaseCandidates(ctx: MatchContext, l: BankLine): Candidate[] {
         refs: ps.map((p) => purchaseRef(ctx, p)),
         purchaseIds: ps.map((p) => p.id),
         method,
+        supplierId,
       });
     };
     const vals = list.map((p) => p.amount);
@@ -477,6 +491,49 @@ function purchaseCandidates(ctx: MatchContext, l: BankLine): Candidate[] {
         }
       }
     }
+    // 名前は合うが金額が合わない: 支払予定日の古い順に払い、払いきれない請求書を一部支払に / 全部払って多い分を前払金に (どちらも参考)
+    if (strong && !out.some((c) => c.supplierId === supplierId)) {
+      const total = vals.reduce((a, b) => a + b, 0);
+      const base = { action: "pay_purchase" as const, matchKind: "purchase" as const, supplierId, method };
+      if (amt < total - FEE_SLACK) {
+        const take: PurchaseInvoice[] = [];
+        let left = amt;
+        for (const p of list) {
+          if (left <= 0) break;
+          take.push(p);
+          left -= Math.min(left, p.amount);
+        }
+        const last = take.at(-1)!;
+        const paid = amt - take.slice(0, -1).reduce((a, p) => a + p.amount, 0);
+        if (paid > 0 && paid < last.amount) {
+          out.push({ ...base, key: `pur:${take.map((p) => p.id).join("+")}:part`, mode: "partial", title: `${s.name} の仕入請求書を一部支払 (${last.number} は ${yen(paid)} を支払い、残り ${yen(last.amount - paid)} は支払待ち)`, score: Math.round(nm.score * 55 + 4), reasons: [...(nm.why ? [nm.why] : []), `支払待ちの請求額の合計 ${yen(total)} より ${yen(total - amt)} 少ない`], warn: "一部支払: 請求書を「支払った分」と「残り」に分けます (残りは支払待ちのまま)。訂正の請求書が届く・請求額の誤りのときは、先に仕入請求書の「金額・内容の訂正」で直してください", refs: take.map((p) => purchaseRef(ctx, p)), purchaseIds: take.map((p) => p.id) });
+        }
+      } else if (amt > total + FEE_SLACK) {
+        out.push({ ...base, key: `pur:${list.map((p) => p.id).join("+")}:over`, mode: "over", title: `${s.name} の仕入請求書 ${list.length} 枚を支払完了し、多い ${yen(amt - total)} を前払金に`, score: Math.round(nm.score * 55 + 2), reasons: [...(nm.why ? [nm.why] : []), `支払待ちの請求額の合計 ${yen(total)} より ${yen(amt - total)} 多い`], warn: `多い分 ${yen(amt - total)} は前払金 (仕入先への過払い) として残し、あとで届いた請求書に充当します。振込手数料・相殺のときは「支払の管理」の支払予定表で相殺・調整を入れてください`, refs: list.map((p) => purchaseRef(ctx, p)), purchaseIds: list.map((p) => p.id) });
+      }
+    }
+  }
+  return out;
+}
+
+/** 請求書のない仕入先への出金 → 前払金として記録 (名前が合い、支払待ちの請求書で照合の候補がない仕入先。参考) */
+function prepaidCandidates(ctx: MatchContext, l: BankLine, taken: Set<string>): Candidate[] {
+  const { db } = ctx;
+  const payee = payeeOf(l);
+  const key = nameKey(payee);
+  if (key.length < 2) return [];
+  const learnedId = ctx.payers.suppliers[key];
+  const debit = DEBIT_WORDS.test(textOf(l));
+  const out: Candidate[] = [];
+  for (const s of db.suppliers) {
+    if (s.active === false || taken.has(s.id)) continue;
+    const nm = nameMatch(payee, [s.kana, s.name, s.payProfile?.bank?.holder], learnedId === s.id);
+    if (nm.score < 0.6) continue;
+    const usual = s.payMethod;
+    const method: PurchasePayMethod = usual && usual !== "bulk_transfer" && usual !== "cash" ? usual : debit ? "debit" : "transfer";
+    const last = db.purchases.filter((p) => p.supplierId === s.id).sort((a, b) => b.invoiceDate.localeCompare(a.invoiceDate))[0];
+    const storeId = last?.storeId ?? db.stores.find((x) => x.kind === "hq")?.id ?? "hq";
+    out.push({ key: `pre:${s.id}`, action: "prepay", matchKind: "prepaid", title: `${s.name} への前払金として記録`, score: Math.round(nm.score * 55), reasons: [...(nm.why ? [nm.why] : []), ctx.approvedBySupplier.has(s.id) ? "支払待ちの請求書に金額の合うものがない" : "支払待ちの請求書がない"], warn: "請求書が届く前に払ったお金として記録します。請求書が届いたら、仕入先の画面の「前払金」で請求書に充当します", refs: [{ type: "supplier", id: s.id, label: s.name, amount: l.amount }], supplierId: s.id, storeId, method });
   }
   return out;
 }
@@ -557,7 +614,8 @@ function withdrawalLinks(ctx: MatchContext, l: BankLine): Candidate[] {
   const out: Candidate[] = [];
   const payee = payeeOf(l);
   // 支払完了にしてある仕入 (同じ仕入先・同じ支払日の合計 + 手数料まで)
-  const paid = db.purchases.filter((p) => p.status === "paid" && p.payMethod !== "cash" && p.payMethod !== "bulk_transfer" && p.paidAt && within(l.date, p.paidAt, 5, 5) && !isLinked(ctx.linked, "purchase", p.id, l.id));
+  // 前払金の充当で支払完了にした請求書は、お金が出たのは前払金の日なので結び付けない
+  const paid = db.purchases.filter((p) => p.status === "paid" && p.payMethod !== "cash" && p.payMethod !== "bulk_transfer" && p.paidAt && within(l.date, p.paidAt, 5, 5) && !isLinked(ctx.linked, "purchase", p.id, l.id) && !ctx.prepaidPaid.has(p.id));
   const groups = new Map<string, PurchaseInvoice[]>();
   for (const p of paid) groups.set(`${p.supplierId}|${p.paidAt}`, [...(groups.get(`${p.supplierId}|${p.paidAt}`) ?? []), p]);
   for (const ps of groups.values()) {
@@ -602,7 +660,13 @@ function classifySuggestions(l: BankLine): Candidate[] {
 
 /** 1 行の照合の候補 (点数の高い順。max 件まで) */
 export function lineCandidates(ctx: MatchContext, l: BankLine, max = 6): Candidate[] {
-  const list = l.dir === "in" ? [...depositLinks(ctx, l), ...settlementCandidates(ctx, l), ...customerCandidates(ctx, l), ...classifySuggestions(l)] : [...withdrawalLinks(ctx, l), ...transferCandidates(ctx, l), ...purchaseCandidates(ctx, l), ...recurringCandidates(ctx, l), ...expenseCandidates(ctx, l), ...classifySuggestions(l)];
+  let list: Candidate[];
+  if (l.dir === "in") list = [...depositLinks(ctx, l), ...settlementCandidates(ctx, l), ...customerCandidates(ctx, l), ...classifySuggestions(l)];
+  else {
+    const purchases = purchaseCandidates(ctx, l);
+    const taken = new Set(purchases.map((c) => c.supplierId).filter((x): x is string => Boolean(x)));
+    list = [...withdrawalLinks(ctx, l), ...transferCandidates(ctx, l), ...purchases, ...prepaidCandidates(ctx, l, taken), ...recurringCandidates(ctx, l), ...expenseCandidates(ctx, l), ...classifySuggestions(l)];
+  }
   return list.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key)).slice(0, max);
 }
 

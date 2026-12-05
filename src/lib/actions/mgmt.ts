@@ -34,6 +34,7 @@ import { applyMaterialMoveImport, planHash, planMaterialMoveImport, type MoveImp
 import { applyTatamiCostPlan, parseTatamiCostSheet } from "@/lib/mgmt/tatami-cost-sheet";
 import { putObject, readObject, removeObjects } from "@/lib/storage";
 import { isOpeningPurchase } from "@/lib/payables/opening";
+import { mgmtPurchases } from "@/lib/payables/partial";
 
 /**
  * 管理会計の操作 (src/lib/mgmt の計算を使う)
@@ -629,12 +630,13 @@ export async function reverseStockMoveAction(fd: FormData) {
 /** 仕入の明細を自動で判定する (確定した明細はそのまま) */
 export async function analyzePurchase(fd: FormData) {
   const { user, back } = await start(fd, `${BASE}?tab=purchases`, "edit");
-  const ids = str(fd, "purchaseId") ? [str(fd, "purchaseId")] : str(fd, "all") === "1" ? getDb().purchases.filter((p) => p.status !== "rejected" && !isOpeningPurchase(p) && !getDb().purchaseLineAllocs.some((a) => a.purchaseId === p.id)).map((p) => p.id).slice(0, 200) : [];
+  const ids = str(fd, "purchaseId") ? [str(fd, "purchaseId")] : str(fd, "all") === "1" ? mgmtPurchases(getDb()).filter((p) => p.status !== "rejected" && !isOpeningPurchase(p) && !getDb().purchaseLineAllocs.some((a) => a.purchaseId === p.id)).map((p) => p.id).slice(0, 200) : [];
   if (!ids.length) fail(back, "判定する仕入がありません。");
   let n = 0;
   await mutate((db) => {
+    const mp = mgmtPurchases(db);
     for (const id of ids) {
-      const p = db.purchases.find((x) => x.id === id);
+      const p = mp.find((x) => x.id === id);
       if (!p) continue;
       const rows = buildLineAllocs(db, p, nowIso());
       upsertLineAllocs(db, rows.filter((r) => r.status !== "confirmed" || !db.purchaseLineAllocs.some((a) => a.id === r.id)));

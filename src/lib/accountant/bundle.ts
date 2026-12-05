@@ -2,7 +2,7 @@ import "server-only";
 import type { Database, StoreId, User } from "@/lib/db/types";
 import { canAccessStore, canViewPurchase } from "@/lib/auth/permissions";
 import { accountantFiles, isPayrollLedger } from "@/lib/accountant/files";
-import { apMonthlySheet, arLedgerSheet, arMonthlySheet, depositsSheet, payMethodSheet, receiptKindsSheet, transferDetailSheet, uncollectedSheet, type SheetCtx } from "@/lib/accountant/sheets";
+import { apMonthlySheet, apPrepaidSheet, arLedgerSheet, arMonthlySheet, depositsSheet, payMethodSheet, receiptKindsSheet, transferDetailSheet, uncollectedSheet, type SheetCtx } from "@/lib/accountant/sheets";
 import { apFormSheets } from "@/lib/accountant/ap-sheet";
 import { salesSummarySheet } from "@/lib/accountant/sales-sheet";
 import { cashbookSheets } from "@/lib/accountant/cash-sheet";
@@ -63,8 +63,11 @@ export function monthDocSheets(db: Database, c: SheetCtx, doc: MonthDoc): XSheet
       return [receiptKindsSheet(db, c)];
     case "deposits":
       return [depositsSheet(db, c)];
-    case "ap_monthly":
-      return [...apFormSheets(db, c), apMonthlySheet(db, c, "bulk")];
+    case "ap_monthly": {
+      // 前払金の動きがある月は、お客様の様式のシートと区分・科目ごとのシートの間に「前払金」のシート (CSV は今までどおり最後のシート)
+      const pre = apPrepaidSheet(db, c);
+      return [...apFormSheets(db, c), ...(pre ? [pre] : []), apMonthlySheet(db, c, "bulk")];
+    }
     case "ap_all":
       return [apMonthlySheet(db, c, "payable"), apMonthlySheet(db, c, "accrued")];
     case "pay_plan":

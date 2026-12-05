@@ -61,6 +61,8 @@ export type BankMatchKind =
   | "recurring"
   /** 経費の精算 */
   | "expense"
+  /** 仕入先への前払金 (請求書の前に払った・請求額より多く払った分。src/lib/payables/prepaid.ts) */
+  | "prepaid"
   /** 手で分類した (利息・口座間の振替・振込手数料・その他) */
   | "manual";
 
@@ -72,6 +74,7 @@ export const BANK_MATCH_LABEL: Record<BankMatchKind, string> = {
   transfer_batch: "総合振込",
   recurring: "定期の支払",
   expense: "経費の精算",
+  prepaid: "仕入先への前払金",
   manual: "分類",
 };
 
@@ -90,7 +93,8 @@ export type ManualCategory = keyof typeof MANUAL_CATEGORY_LABEL;
 export const MANUAL_CATEGORIES: Record<BankDir, ManualCategory[]> = { in: ["interest", "internal", "loan", "other"], out: ["fee", "internal", "loan", "tax", "salary", "other"] };
 
 export interface BankRef {
-  /** payment / invoice / settlement / cash / purchase / transfer_batch / recurring / expense / cashless_txn (以前の売上の決済) */
+  /** payment / invoice / settlement / cash / purchase / transfer_batch / recurring / expense / cashless_txn (以前の売上の決済) /
+   * purchase_rest (一部支払の残りの請求書) / prepaid (前払金) */
   type: string;
   id: string;
   label: string;

@@ -2,9 +2,9 @@ import Link from "@/components/ui/Link";
 import { notFound, redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canEditSuppliers, canManagePurchaseOrders, canViewPurchase, canViewSuppliers } from "@/lib/auth/permissions";
+import { canEditSuppliers, canManagePurchaseOrders, canPay, canViewPurchase, canViewSuppliers } from "@/lib/auth/permissions";
 import { updateSupplier } from "@/lib/actions/suppliers";
-import { fmtDate, yen } from "@/lib/format";
+import { fmtDate, toDateKey, yen } from "@/lib/format";
 import { BILL_CYCLE_LABEL, BILL_VIA_LABEL, PURCHASE_PAY_METHOD_LABEL, PURCHASE_STATUS, SUPPLIER_KIND_LABEL } from "@/lib/constants";
 import { bankLabel } from "@/lib/payables/zengin";
 import { isOpenPurchase, payDateOf, supplierKindOf, termsLabel } from "@/lib/suppliers";
@@ -13,6 +13,7 @@ import { SupplierFields } from "@/components/features/SupplierFields";
 import { ContactList, ContactLogForm } from "@/components/features/Contacts";
 import { HistoryCard } from "@/components/features/History";
 import { FaxHistoryCard, PurchaseOrderTable } from "@/components/fax/FaxParts";
+import { SupplierPrepaidCard } from "@/components/finance/ApAdjustCards";
 
 export default async function SupplierDetailPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ msg?: string; err?: string }> }) {
   const { id } = await params;
@@ -64,6 +65,7 @@ export default async function SupplierDetailPage({ params, searchParams }: { par
               </tbody>
             </Table>
           </Card>
+          <SupplierPrepaidCard db={db} s={s} canEdit={canPay(user)} today={toDateKey(new Date())} />
           <Card padded={false}>
             <div className="p-5 pb-0"><CardHeader title="発注書" description={`${pos.length} 件 · 複数の案件をまとめた発注書を含みます`} action={<LinkButton href={`/purchase-orders?status=all&supplier=${s.id}`} variant="ghost" size="sm">一覧で見る</LinkButton>} /></div>
             <div className="px-2 pb-2"><PurchaseOrderTable db={db} user={user} rows={pos.slice(0, 20)} /></div>

@@ -6,6 +6,7 @@ import { arOpeningOf, openingLabel, openingWaiting } from "@/lib/ar-opening";
 import { BOOK_AS_LABEL, PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
 import { AP_SCOPE_LABEL, apMonthly, type ApScope } from "@/lib/payables/ap-monthly";
 import { clearedOf, payPlan } from "@/lib/payables/schedule";
+import { PREPAID_KIND_LABEL, prepaidMonthly } from "@/lib/payables/prepaid";
 import { UNCOLLECTED_LABEL } from "@/lib/payment-status";
 import { DEPOSIT_KIND_LABEL, depositReport, type DepositKind } from "@/lib/accountant/deposits";
 import { transferDetail } from "@/lib/accountant/transfer-detail";
@@ -106,6 +107,34 @@ export function apMonthlySheet(db: Database, c: SheetCtx, scope: ApScope): XShee
     ],
     widths: [28, 10, 12, 12, 18, 13, 13, 13, 13],
     page: A4,
+  };
+}
+
+/**
+ * 仕入先への前払金 (前払い・過払い) の月の動き (買掛一覧の別のシート。買掛金・未払金の合計は変えない)。
+ * 前払金の動きがない月は出さない (undefined = いまの買掛一覧の様式のまま)
+ */
+export function apPrepaidSheet(db: Database, c: SheetCtx): XSheet | undefined {
+  const m = prepaidMonthly(db, c.month, { storeId: c.storeId, inScope: c.inScope });
+  if (!m.suppliers.length) return undefined;
+  const stores = new Map(db.stores.map((s) => [s.id, s.kind === "hq" ? "本部" : s.name]));
+  const mon = Number(c.month.slice(5));
+  const prev = mon === 1 ? 12 : mon - 1;
+  return {
+    name: "前払金",
+    rows: [
+      title(`${ym(c.month)} 前払金 (仕入先への前払い・過払い)`),
+      head(["仕入先", "番号", "払った日", "種類", "支払方法", "店舗", `${prev}月残`, `${mon}月の前払`, `${mon}月の充当`, `${mon}月残`, "内容"]),
+      ...m.suppliers.flatMap((g) => [
+        row([g.name, "", "", "", "", "計", g.opening, g.added, g.applied, g.closing, ""], T),
+        ...g.items.map((x) => row(["", x.number, x.date, PREPAID_KIND_LABEL[x.kind], PURCHASE_PAY_METHOD_LABEL[x.method], stores.get(x.storeId) ?? x.storeId, x.opening, x.added, x.applied, x.closing, x.memo])),
+      ]),
+      row(["総計", "", "", "", "", "", m.totals.opening, m.totals.added, m.totals.applied, m.totals.closing, ""], T),
+      [],
+      [{ v: "買掛金・未払金の買掛一覧とは別の資産 (前払金) です。充当 = 届いた請求書の支払にあてた額" }],
+    ],
+    widths: [24, 14, 11, 16, 10, 10, 12, 12, 12, 12, 28],
+    page: A4L,
   };
 }
 

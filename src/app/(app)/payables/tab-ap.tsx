@@ -1,6 +1,7 @@
 import Link from "@/components/ui/Link";
 import type { Database, StoreId, User } from "@/lib/db/types";
-import { canSeeAllStores, canViewPurchase } from "@/lib/auth/permissions";
+import { canPay, canSeeAllStores, canViewPurchase } from "@/lib/auth/permissions";
+import { PREPAID_KIND_LABEL, prepaidMonthly } from "@/lib/payables/prepaid";
 import { AP_SCOPE_LABEL, apMonthly, type ApScope } from "@/lib/payables/ap-monthly";
 import { BOOK_AS_LABEL } from "@/lib/constants";
 import { fmtMonth, yen } from "@/lib/format";
@@ -14,6 +15,8 @@ export function ApTab({ db, user, month, store, scope: raw }: { db: Database; us
   const stores = new Map(db.stores.map((s) => [s.id, s]));
   const mon = Number(month.slice(5));
   const prev = mon === 1 ? 12 : mon - 1;
+  // 前払金 (仕入先への前払い・過払い) は買掛金・未払金と別の欄 (合計は変えない。本部・管理者)
+  const pre = canPay(user) ? prepaidMonthly(db, month, { storeId: store }) : undefined;
   const dl = (doc: string, extra = "") => `/api/finance/month?doc=${doc}&month=${month}${store ? `&store=${store}` : ""}${extra}`;
   return (
     <div className="space-y-4">
@@ -65,6 +68,29 @@ export function ApTab({ db, user, month, store, scope: raw }: { db: Database; us
           </Card>
         ))}
       </div>
+      {pre && (pre.suppliers.length > 0 || pre.totals.opening !== 0) && (
+        <Card id="prepaid">
+          <CardHeader title="前払金 (仕入先への前払い・過払い)" description="買掛金・未払金とは別の資産です (上の買掛一覧の合計には入れません)。月末の残りは、まだ請求書に充当していない額です" />
+          <Table minWidth="min-w-[720px]">
+            <thead><tr><Th>仕入先</Th><Th>前払金</Th><Th align="right">{prev}月残</Th><Th align="right">{mon}月の前払</Th><Th align="right">{mon}月の充当</Th><Th align="right">{mon}月残</Th></tr></thead>
+            <tbody data-testid="ap-prepaid">
+              {pre.suppliers.flatMap((g) => [
+                <Tr key={g.supplierId} className="bg-subtle/60">
+                  <Td className="font-semibold"><Link href={`/suppliers/${g.supplierId}#prepaid`} className="hover:text-accent">{g.name}</Link></Td><Td className="text-xs text-ink-3">計</Td>
+                  {[g.opening, g.added, g.applied, g.closing].map((v, i) => <Td key={i} align="right" className="font-semibold">{yen(v)}</Td>)}
+                </Tr>,
+                ...g.items.map((x) => (
+                  <Tr key={x.id}>
+                    <Td /><Td className="text-xs">{x.number} · {x.date} · {PREPAID_KIND_LABEL[x.kind]}</Td>
+                    {[x.opening, x.added, x.applied, x.closing].map((v, i) => <Td key={i} align="right">{yen(v)}</Td>)}
+                  </Tr>
+                )),
+              ])}
+              <Tr className="bg-subtle"><Td className="font-semibold">前払金の計</Td><Td />{[pre.totals.opening, pre.totals.added, pre.totals.applied, pre.totals.closing].map((v, i) => <Td key={i} align="right" className="font-semibold">{yen(v)}</Td>)}</Tr>
+            </tbody>
+          </Table>
+        </Card>
+      )}
       <Note>{fmtMonth(month)}の買掛一覧。仕入 = 請求日がこの月の仕入請求書、支払 = 支払日がこの月のもの (請求書の金額 = 買掛金・未払金の消込額)。店舗・科目は仕入請求書の「店舗・科目の内訳」(なければ店舗と勘定科目) です。このシステムより前の未払いは、請求日が前の月の仕入請求書として登録すると前月残に入ります。</Note>
     </div>
   );

@@ -15,6 +15,7 @@ import { PurchaseSplitsEditor } from "@/components/features/PurchaseSplitsEditor
 import { bookAsExplicit, bookAsOf } from "@/lib/payables/book";
 import { liveTransferOf } from "@/lib/payables/transfer";
 import { AttachmentsCard } from "@/components/attachments/AttachmentsCard";
+import { PartialLinkCard, PartialPayCard, PrepaidApplyCard } from "@/components/finance/ApAdjustCards";
 import { ApprovalDecision, ApprovalHistoryCard, HistoryCard, RecordStamp } from "@/components/features/History";
 
 export default async function PurchaseDetailPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ msg?: string; err?: string }> }) {
@@ -124,6 +125,7 @@ export default async function PurchaseDetailPage({ params, searchParams }: { par
               {p.status === "paid" && <p className="text-sm text-good-ink">支払完了 ({fmtDate(p.paidAt)})</p>}
             </div>
           </Card>
+          <PartialLinkCard db={db} p={p} canEdit={canPay(user)} />
           {transfer && <Note>この請求書は <Link href={`/payables?tab=transfer&month=${transfer.month}#batches`} className="text-accent hover:underline">総合振込 {transfer.no}</Link> (振込指定日 {fmtDate(transfer.date)}) に入っています。支払完了は総合振込の画面でまとめて登録します。</Note>}
           {p.status === "approved" && canPay(user) && !transfer && (
             <Card>
@@ -141,6 +143,8 @@ export default async function PurchaseDetailPage({ params, searchParams }: { par
               </form>
             </Card>
           )}
+          {p.status === "approved" && canPay(user) && !transfer && <PrepaidApplyCard db={db} p={p} today={today} />}
+          {p.status === "approved" && canPay(user) && !transfer && <PartialPayCard p={p} supplier={supplier} today={today} />}
           {p.status === "approved" && canPay(user) && !transfer && (
             <Card>
               <CardHeader title="金額・内容の訂正" description="訂正の請求書が届いたとき・仕入先と話して請求額と違う額を払うときは、支払う前にここで差戻し (照会中) に戻し、「修正する」で直してからもう一度支払依頼をします (請求額のまま支払完了にしない)" />

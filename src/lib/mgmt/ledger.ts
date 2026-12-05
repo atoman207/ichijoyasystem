@@ -12,6 +12,7 @@ import { MOVE_KIND_LABEL } from "./stock";
 import { COMMON_ACCOUNTS, defaultExpenseClass } from "./expense-class";
 import { isClosed } from "./close";
 import { isOpeningPurchase } from "@/lib/payables/opening";
+import { mgmtPurchases } from "@/lib/payables/partial";
 
 /**
  * 管理会計の元帳 (店舗別損益のすべての数字の元)
@@ -118,7 +119,7 @@ export function purchaseMaterialCoverage(db: Database): Map<string, { kinds: Set
       else if (sp.itemCategory === "tatami") get(sp.orderId).any = true;
     }
   }
-  for (const p of db.purchases ?? []) {
+  for (const p of mgmtPurchases(db)) {
     if (p.status === "rejected" || !p.orderId || OUTSOURCE_ACCOUNTS.test(p.account ?? "") || (p.account && !MATERIAL_ACCOUNTS.test(p.account))) continue;
     if (linesExTax(p).some((l) => !confirmedLines.has(`${p.id}|${l.itemId}`))) get(p.orderId).any = true;
   }
@@ -259,7 +260,8 @@ export function baseLedger(db: Database, from: string, to: string): LedgerRow[] 
   // 仕入: 明細の振り分け (確定・未確定) と、振り分けのない仕入
   const allocsByPurchase = new Map<string, NonNullable<Database["purchaseLineAllocs"]>>();
   for (const a of db.purchaseLineAllocs ?? []) (allocsByPurchase.get(a.purchaseId) ?? allocsByPurchase.set(a.purchaseId, []).get(a.purchaseId)!).push(a);
-  for (const p of db.purchases) {
+  // 一部支払で分けた請求書は、元の請求書 1 枚を分ける前の金額で数える (明細は元の請求書だけが持つ)
+  for (const p of mgmtPurchases(db)) {
     if (p.status === "rejected" || isOpeningPurchase(p) || !inRange(p.invoiceDate, from, to)) continue;
     const date = p.invoiceDate;
     const allocs = allocsByPurchase.get(p.id) ?? [];
