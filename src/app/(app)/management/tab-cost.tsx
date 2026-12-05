@@ -1,9 +1,9 @@
 import Link from "next/link";
-import { fmtDate, yen } from "@/lib/format";
+import { fmtDate, fmtMonth, yen } from "@/lib/format";
 import { salesFacts } from "@/lib/assistant/facts";
 import { autoUsage, costingLines, countedUsages, planUsage, MATERIAL_KIND_LABEL, STAGE_LABEL, SIZE_LABEL } from "@/lib/mgmt/costing";
 import { productionNoteIndex, productionNotes } from "@/lib/mgmt/doko";
-import { tatamiSpecHint } from "@/lib/mgmt/tatami-auto";
+import { autoCostsOrder, findFixedCost, migratedFromOf, tatamiCostDefaults, tatamiSpecHint, usesLegacyTatamiCost } from "@/lib/mgmt/tatami-auto";
 import { canRecordUsage } from "@/lib/mgmt/access";
 import { recordOrderCost, saveLineCategories } from "@/lib/actions/mgmt";
 import { categoryName, itemCategories, lineItemCategory, orderLineSource } from "@/lib/mgmt/categories";
@@ -17,14 +17,18 @@ export function CostTab({ ctx }: { ctx: Ctx }) {
   const orderParam = ctx.sp.order ? db.orders.find((o) => o.id === ctx.sp.order || o.number === ctx.sp.order) : undefined;
   const orders = db.orders.filter((o) => o.status !== "cancelled" && (o.salesDate ?? o.contractDate) >= ctx.from && (o.salesDate ?? o.contractDate) <= ctx.to && visible(o.storeId));
   const notes = productionNoteIndex(db);
+  const defaults = tatamiCostDefaults(db);
+  const fromMonth = migratedFromOf(defaults);
   const rows = orders
     .map((o) => {
       const used = countedUsages(db, o.id);
       const fact = facts.get(o.id);
-      const tatami = (fact?.amounts.tatami ?? (o.category === "tatami" ? o.total : 0)) > 0;
-      const legacy = !used.length && Boolean(o.tatamiCost);
-      // 原価の行がない受注は、材料構成から自動で計算した原価 (店舗別損益にもこの金額が入る)
-      const auto = !used.length && !legacy && tatami && o.source !== "import" ? autoUsage(db, o, fact, o.salesDate ?? ctx.today, notes.get(o.id) ?? "") : undefined;
+      // 畳の売上のある受注と、決まった原価 (ミニ畳の体験など) の明細のある受注
+      const tatami = (fact?.amounts.tatami ?? (o.category === "tatami" ? o.total : 0)) > 0 || Boolean(defaults.fixed?.length && fact?.items.some((i) => findFixedCost(defaults.fixed, i.product)));
+      const legacy = !used.length && usesLegacyTatamiCost(defaults, o);
+      // 原価の行がない受注は、材料構成・明細の銘柄から自動で計算した原価 (店舗別損益にもこの金額が入る)。
+      // 移行した受注は「自動計算を始める月」から (それより前の月は移行した畳原価のまま)
+      const auto = !used.length && !legacy && tatami && autoCostsOrder(defaults, o) ? autoUsage(db, o, fact, o.salesDate ?? ctx.today, notes.get(o.id) ?? "") : undefined;
       return { o, used, tatami, legacy, auto };
     })
     .filter((r) => r.tatami || r.used.length);
@@ -51,7 +55,9 @@ export function CostTab({ ctx }: { ctx: Ctx }) {
         材料原価 = 使用数量 × 売上計上日 (売上日) の単価。<strong>見積の明細から自動で計算</strong>し、売上計上日に施工店舗の材料費として店舗別損益・税理士に渡す材料移動の「畳原価」に入ります (「自動計算」。入力はいりません)。
         明細の銘柄 (「畳表替え / きずな」「畳縁 / マス菊」) を材料・単価のタブの材料の名前で照合します: 表替え = 畳表 + 畳縁 + 副資材、裏返し = 畳縁 + 副資材、新調 = 畳表 + 畳縁 + 畳床 + 副資材、マイトスタットの明細はその枚数。半畳は畳表・畳床が 0.5 枚分 (畳縁・副資材は 1 枚)、縁無は畳縁なし。畳縁の明細がある受注は、縁をその明細で数えます。
         <strong>畳床</strong> (新調) は品名・手書きの見積書のサイズ・畳製造予定で入れた畳の仕様から 種類・厚み・寸法 を読みます。畳縁・畳床が明細から決まらなければ「既定の縁・既定の畳床」(材料・単価のタブ) で計算して「既定の仕様」と表示し、畳表の銘柄がない明細は「要確認」(金額なし) にします。下の「原価を見る・登録」で材料を選び直せます。
-        材料構成 (BOM) を登録した商品は材料構成で計算します。段階は 予想原価 → 使用予定 → 実績 で、受注ごとに一番進んだ段階だけを原価に数えます。月次確定した月の原価は確定のときの金額のまま変わりません。売上台帳から移行した受注は、移行した畳原価をそのまま使います。
+        材料構成 (BOM) を登録した商品は材料構成で計算します。段階は 予想原価 → 使用予定 → 実績 で、受注ごとに一番進んだ段階だけを原価に数えます。月次確定した月の原価は確定のときの金額のまま変わりません。
+        売上台帳・販売管理ソフトから移行した受注は、{fmtMonth(fromMonth)}の売上から明細 (「畳 きずな」「畳 畳縁」「畳 防虫加工」など) で同じように自動で計算します (床の言葉のある明細と、床だけの明細 (「建材床」「古床処分」など) のある受注の畳の明細は新調、「裏返し」は裏返し、「畳縁」は縁、「防虫加工」はマイトスタット)。それより前の月は移行した畳原価をそのまま使います。
+        ミニ畳の体験など、1 つあたりの原価が決まっているものは、材料・単価のタブの「決まった原価」の言葉が品名にあれば 数量 × 原価 で数えます。
       </Note>
       <div className="flex flex-wrap gap-2 text-xs">
         {[["", `すべて (${rows.length})`], ["auto", `自動計算 (${counts.auto})`], ["none", `計算なし (${counts.none})`], ["review", `要確認 (${counts.review})`], ["estimate", `予想 (${counts.estimate})`], ["planned", `使用予定 (${counts.planned})`], ["actual", `実績 (${counts.actual})`], ["legacy", `移行の畳原価 (${counts.legacy})`]].map(([k, l]) => (
@@ -127,7 +133,7 @@ function OrderCosting({ ctx, orderId, docoIds }: { ctx: Ctx; orderId: string; do
   const editable = canRecordUsage(ctx.user, o);
   return (
     <Card id="costing">
-      <CardHeader title={`材料原価: ${o.number} ${o.title}`} description={`明細 ${lines.length} 行 · ${date} 時点の単価で計算${o.tatamiCost ? ` · 移行の畳原価 ${yen(Math.round(o.tatamiCost))}` : ""}`} />
+      <CardHeader title={`材料原価: ${o.number} ${o.title}`} description={`明細 ${lines.length} 行 · ${date} 時点の単価で計算${o.tatamiCost ? ` · 移行の畳原価 ${yen(Math.round(o.tatamiCost))}${usesLegacyTatamiCost(tatamiCostDefaults(db), o) ? "" : " (この月からは使わず、自動計算)"}` : ""}`} />
       {lines.length === 0 && <Note tone="warn">原価を計算できる明細がありません (見積の明細・売上台帳の明細がない受注)。</Note>}
       {hint && <p className="mb-2 text-xs text-ink-2">製造の予定・サイズ・畳の仕様 (畳床の判定に使用): {hint}</p>}
       <LineCategories ctx={ctx} orderId={o.id} />

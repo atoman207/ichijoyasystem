@@ -31,7 +31,7 @@ export interface DokoHints {
 const N = (s: string) => s.normalize("NFKC").replace(/[\s　]/g, "");
 
 const TYPE_PATTERNS: [RegExp, string][] = [
-  [/たたみっこ/, "たたみっこ"],
+  [/たたみっ[こ子]/, "たたみっこ"],
   [/オールボード|AB下|AB床|[ぺペ]フ床/i, "オールボード"],
   [/(?:3|三|III)型/i, "3型"],
   [/うす床|薄床|薄畳/, "うす床"],

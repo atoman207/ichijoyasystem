@@ -12,9 +12,10 @@ import { ruleAt } from "@/lib/mgmt/rules";
  * ------------------------------------------------------------
  * - 襖材料・その他 = 店舗間の材料移動 (管理会計の material_transfers。襖の材料は襖材料、ほかはその他)。受け取った店舗の欄に「合志店より」、
  *   工場 (合志店) への移動は渡した店舗の欄にマイナスで「合志店へ」(お客様の表の決まり)
- * - その他には、消耗品費・販促費・通信費など店舗に渡した品物も書く。システムにない記録なので、この資料のために月ごとに入力する (settings の material_sheet:<YYYY-MM>。管理会計には数えない)
+ * - 手で入れるのは、ほかの店舗が仕入れた材料をこの店舗で使ったもの (その他の欄) と、内部受注 (売上配分に登録) だけ。
+ *   消耗品・販促品などは書かない (お客様の決定 2026-12-05)。その他の欄の入力は月ごと (settings の material_sheet:<YYYY-MM>。管理会計には数えない)
  * - 内部受注 = 店舗間の売上の配分 (管理会計の sales_adjustments)。仕事をあげた側 (配分を受け取る店舗) の欄に税別で書く
- * - 畳原価 = 管理会計の元帳の畳の材料費 (自動)。手で入れた額があればその額
+ * - 畳原価 = 管理会計の元帳の畳の材料費 (自動。移行した受注も「自動計算を始める月」から明細で計算 = tatami-auto.ts)。手で入れた額があればその額
  * 品目と単価の一覧 (表の右側) は settings の material_sheet_items (社外秘なのでコードに書かない)
  */
 
@@ -188,7 +189,7 @@ export function materialBlocks(db: Database, month: string, inScope: (id: StoreI
     const way = toFactory ? `${nameOf(t.toStoreId)}へ` : `${nameOf(t.fromStoreId)}より`;
     (t.itemCategory === "fusuma" ? b.fusuma : b.other).push({ date: t.date, name: t.name, qty: t.qty * sign, unitPrice: t.unitCost, amount: t.amount * sign, note: [way, t.reversalOf ? "取消し" : "", t.note ?? ""].filter((x, i, l) => x && l.indexOf(x) === i).join(" "), href: `/management?tab=stock&month=${month}` });
   }
-  // その他 (消耗品・販促品など、この資料のために入力した行)
+  // その他 (ほかの店舗が仕入れた材料をこの店舗で使ったもの。この資料のために入力した行)
   for (const r of materialOtherRows(db.settings, month)) blocks.get(r.storeId)?.other.push({ date: r.date, name: r.name, ...(r.qty !== undefined ? { qty: r.qty } : {}), ...(r.unitPrice !== undefined ? { unitPrice: r.unitPrice } : {}), amount: r.amount, note: r.note ?? "", otherId: r.id });
   // 内部受注 (店舗間の売上の配分)
   const orders = new Map(db.orders.map((o) => [o.id, o]));

@@ -4,6 +4,7 @@ import { salesFacts } from "@/lib/assistant/facts";
 import { WORK_KIND_LABEL, activeInternalOrder, attributionOf } from "@/lib/mgmt/attribution";
 import { mainCategory, orderCategorySales, categoryName } from "@/lib/mgmt/categories";
 import { countedUsages, STAGE_LABEL } from "@/lib/mgmt/costing";
+import { tatamiCostDefaults, usesLegacyTatamiCost } from "@/lib/mgmt/tatami-auto";
 import { yen } from "@/lib/format";
 import { Badge, Card, CardHeader, Dl } from "@/components/ui";
 
@@ -26,7 +27,7 @@ export function MgmtOrderCard({ db, order }: { db: Database; order: Order }) {
           ["工事の区分", WORK_KIND_LABEL[att.workKind]],
           ["内部受注", io ? `${store(io.fromStoreId)} へ ${yen(io.amount)}${io.provisional ? " (暫定)" : ""}` : "なし"],
           ["品目別の売上 (税込)", Object.entries(sales).map(([k, v]) => `${categoryName(db, k)} ${yen(v)}`).join(" / ")],
-          ["材料原価", used.length ? `${yen(cost)} (${STAGE_LABEL[used[0].stage]}${used.some((u) => u.needsReview) ? "・要確認あり" : ""})` : order.tatamiCost ? `${yen(Math.round(order.tatamiCost))} (移行の畳原価)` : "未計算"],
+          ["材料原価", used.length ? `${yen(cost)} (${STAGE_LABEL[used[0].stage]}${used.some((u) => u.needsReview) ? "・要確認あり" : ""})` : usesLegacyTatamiCost(tatamiCostDefaults(db), order) ? `${yen(Math.round(order.tatamiCost ?? 0))} (移行の畳原価)` : "未計算"],
         ]}
       />
       {att.warnings.length > 0 && <div className="mt-2 flex flex-wrap gap-1">{att.warnings.map((w) => <Badge key={w} tone="warn">{w}</Badge>)}</div>}

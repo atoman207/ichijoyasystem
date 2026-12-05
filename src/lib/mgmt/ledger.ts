@@ -12,6 +12,7 @@ import { MOVE_KIND_LABEL } from "./stock";
 import { COMMON_ACCOUNTS, defaultExpenseClass } from "./expense-class";
 import { isClosed } from "./close";
 import { isOpeningPurchase } from "@/lib/payables/opening";
+import { autoCostsOrder, tatamiCostDefaults, usesLegacyTatamiCost } from "./tatami-auto";
 
 /**
  * 管理会計の元帳 (店舗別損益のすべての数字の元)
@@ -23,8 +24,9 @@ import { isOpeningPurchase } from "@/lib/payables/opening";
  * - 外部売上: 受注 (キャンセルを除く) の売上計上日 (施工完了) で、受注の店舗 (= 売上帰属店舗) に計上。品目は categories.ts の内訳。
  *   税抜で表示するとき、免税 (輸出など)・非課税・不課税の受注 (売上の帰属の税区分) は消費税を引かない
  * - 店舗間の調整: 内部受注・本部の特殊配分・手入力 (依頼元 +・施工店舗 −。合計 0)。受注にひも付く行は受注の売上計上日
- * - 材料費: 材料の使用の行 (受注ごとに一番進んだ段階) → なければ移行データの畳原価 (Order.tatamiCost) → なければ材料構成からの自動計算
- *   (costing.ts の autoUsage。材料構成のない畳の明細は明細の銘柄 = tatami-auto.ts)。受注の売上計上日に施工店舗で計上
+ * - 材料費: 材料の使用の行 (受注ごとに一番進んだ段階) → なければ移行データの畳原価 (Order.tatamiCost。「自動計算を始める月」(既定 2026-11)
+ *   より前の移行した受注だけ) → なければ材料構成からの自動計算 (costing.ts の autoUsage。材料構成のない畳の明細は明細の銘柄 = tatami-auto.ts。
+ *   移行した受注は「自動計算を始める月」から経過メモの明細で計算)。受注の売上計上日に施工店舗で計上
  *   + 仕入明細の振り分け (材料費) + 手入力の差額調整 (畳表の差額など) + 店舗間の材料移動 (原価の振替。渡した店舗 −・受け取った店舗 +)。
  *   在庫の受入・在庫の店舗間の移動は材料費にしない (使ったときに原価)
  * - 外注費: 仕入明細の振り分け (外注費)
@@ -134,11 +136,12 @@ export interface OrderAutoCost {
 }
 
 /**
- * 原価の行を登録していない受注 (新システムの受注) の自動計算の材料原価。元帳と月次確定 (確定時に行として保存) で同じものを使う。
+ * 原価の行を登録していない受注 (新システムの受注と、「自動計算を始める月」からの移行した受注) の自動計算の材料原価。
+ * 元帳と月次確定 (確定時に行として保存) で同じものを使う。
  * 仕入で同じ材料を計上した受注は二重に数えない (材料の種類が分かればその種類だけ、分からなければ自動計算をやめて要確認)
  */
 export function orderAutoCost(db: Database, o: Order, fact: OrderFact | undefined, ctx: { notes: Map<string, string>; coverage: Map<string, { kinds: Set<MaterialKind>; any: boolean }> }): OrderAutoCost | null {
-  if (!costingReady(db) || o.source === "import" || !o.salesDate) return null;
+  if (!o.salesDate || !autoCostsOrder(tatamiCostDefaults(db), o) || !costingReady(db)) return null;
   const storeId = db.orderAttributions?.find((a) => a.orderId === o.id)?.workStoreId ?? o.storeId;
   const auto = autoUsage(db, o, fact, o.salesDate, ctx.notes.get(o.id) ?? "");
   if (!auto.usages.length && !auto.unmatched.length) return null;
@@ -175,6 +178,7 @@ export function baseLedger(db: Database, from: string, to: string): LedgerRow[] 
   let notes: Map<string, string> | undefined;
   let coverage: Map<string, { kinds: Set<MaterialKind>; any: boolean }> | undefined;
   let ready: boolean | undefined;
+  const tatamiDefaults = tatamiCostDefaults(db);
   const catCache = new Map<string, Record<string, number>>();
   const salesOf = (o: Order) => {
     let c = catCache.get(o.id);
@@ -214,12 +218,13 @@ export function baseLedger(db: Database, from: string, to: string): LedgerRow[] 
           materialKind: u.materialKind,
         });
       }
-    } else if (o.tatamiCost) {
-      push({ date, storeId: o.storeId, metric: "material", itemCategory: "tatami", amount: basisFromExTax(db, Math.round(o.tatamiCost), date), source: { ...src, kind: "tatami_cost", label: `畳原価 (売上台帳から移行) ${o.number}` } });
-    } else if (o.source !== "import" && !isClosed(db, date.slice(0, 7)) && (ready ??= costingReady(db))) {
+    } else if (usesLegacyTatamiCost(tatamiDefaults, o)) {
+      push({ date, storeId: o.storeId, metric: "material", itemCategory: "tatami", amount: basisFromExTax(db, Math.round(o.tatamiCost!), date), source: { ...src, kind: "tatami_cost", label: `畳原価 (売上台帳から移行) ${o.number}` } });
+    } else if (autoCostsOrder(tatamiDefaults, o) && !isClosed(db, date.slice(0, 7)) && (ready ??= costingReady(db))) {
       // 月次確定した月は自動計算しない (確定のときに行として保存した材料原価だけを数える。freeze.ts)
       // 原価の行を登録していない受注 (新システムで登録した受注): 売上明細の商品・数量と材料構成から自動で計算する (施工店舗に計上)。
-      // 販売管理ソフトから移行した受注は、売上台帳の畳原価 (あれば) のまま (今の材料構成・単価で過去の数字を書き換えない)
+      // 販売管理ソフトから移行した受注は、「自動計算を始める月」(既定 2026-11) から経過メモの明細で同じように計算する (移行した畳原価は使わない)。
+      // それより前の月は売上台帳の畳原価 (あれば) のまま (今の材料構成・単価で過去の数字を書き換えない)
       notes ??= productionNoteIndex(db);
       coverage ??= purchaseMaterialCoverage(db);
       const auto = orderAutoCost(db, o, byId.get(o.id), { notes, coverage });

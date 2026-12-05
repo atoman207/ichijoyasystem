@@ -612,7 +612,7 @@ export function canViewSuppliers(user: User): boolean {
   return canManageFinance(user) || user.role === "store_manager";
 }
 
-/** 月次の資料「材料移動」のその他 (消耗品・販促品)・畳原価の入力: 本部スタッフ・管理者 (全店舗)、店長 (自店舗) */
+/** 月次の資料「材料移動」のその他 (ほかの店舗が仕入れた材料を使ったもの)・畳原価の入力: 本部スタッフ・管理者 (全店舗)、店長 (自店舗) */
 export function canEditMaterialSheet(user: User, storeId: StoreId): boolean {
   return canManageFinance(user) || (user.role === "store_manager" && user.storeId === storeId);
 }

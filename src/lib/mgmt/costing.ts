@@ -5,7 +5,7 @@ import { qtyTimesCost, round4 } from "./decimal";
 import { ruleAt, prevDay } from "./rules";
 import { AMOUNT_TO_CATEGORY, lineItemCategory } from "./categories";
 import { dokoHints, pickDoko, productionNoteIndex } from "./doko";
-import { applyDokoAliases, brandIndex, findBrand, heriText, isSheetUnit, tatamiCostDefaults, tatamiLineInfo, tatamiSpecHint, type BrandIndex, type TatamiAlias, type TatamiLineInfo } from "./tatami-auto";
+import { applyDokoAliases, autoCostsOrder, brandIndex, findBrand, findFixedCost, heriText, isSheetUnit, ledgerItemName, ledgerLineInfo, tatamiCostDefaults, tatamiLineInfo, tatamiSpecHint, type BrandIndex, type TatamiAlias, type TatamiLineInfo } from "./tatami-auto";
 
 /**
  * 材料原価 (材料マスタ・原価単価の履歴・材料構成 (BOM)・材料の使用)
@@ -17,6 +17,8 @@ import { applyDokoAliases, brandIndex, findBrand, heriText, isSheetUnit, tatamiC
  * - 段階: estimate (見積の予想原価) → planned (施工・製造の使用予定) → actual (使用実績)。受注ごとに一番進んだ段階の行だけを原価に数える
  * - 材料構成のない畳の明細は、明細の銘柄 (「畳表替え / きずな」「畳縁 / マス菊」) を材料マスタの名前で照合して計算する (tatami-auto.ts)。
  *   材料構成を登録すれば、その明細は材料構成で計算する
+ * - 決まった原価 (設定の fixed。ミニ畳の体験など) の言葉が品名にある明細は、数量 × 原価 を畳の材料費にする (材料構成・銘柄より先)
+ * - 移行した受注 (売上台帳の明細) は「自動計算を始める月」から同じ計算をする。明細の読み方は tatami-auto.ts の ledgerLineInfo
  */
 
 export const MATERIAL_KIND_LABEL: Record<MaterialKind, string> = {
@@ -101,6 +103,8 @@ export interface CostingLine {
   name?: string;
   spec?: string;
   unit?: string;
+  /** 移行した受注の明細 (売上台帳・販売管理ソフトの経過メモ。読み方が違う) */
+  ledger?: boolean;
 }
 
 export function costingLines(db: Pick<Database, "quotes" | "products">, order: Pick<Order, "quoteId" | "category" | "total">, fact: Pick<OrderFact, "items" | "itemSource" | "total"> | undefined): CostingLine[] {
@@ -114,7 +118,7 @@ export function costingLines(db: Pick<Database, "quotes" | "products">, order: P
   // 移行した受注 (売上台帳の明細): 雑工事は売上の品目と同じくリフォーム
   return (fact?.items ?? [])
     .filter((i) => i.qty > 0 && i.cat !== "discount")
-    .map((i, n) => ({ key: `item${n}`, label: i.product, qty: i.qty, itemCategory: i.mgmtCat ?? (i.cat === "misc" && i.product.startsWith("雑工事") ? "reform" : (AMOUNT_TO_CATEGORY[i.cat as keyof typeof AMOUNT_TO_CATEGORY] ?? "other")) }));
+    .map((i, n) => ({ key: `item${n}`, label: i.product, qty: i.qty, itemCategory: i.mgmtCat ?? (i.cat === "misc" && i.product.startsWith("雑工事") ? "reform" : (AMOUNT_TO_CATEGORY[i.cat as keyof typeof AMOUNT_TO_CATEGORY] ?? "other")), ledger: true }));
 }
 
 /** 畳床などの製造仕様 (明細ごとに選んだ材料) */
@@ -140,10 +144,22 @@ export function planUsage(db: Database, lines: CostingLine[], date: string, spec
   const usages: PlannedUsage[] = [];
   const unmatched: CostingLine[] = [];
   const sub = ruleAt(db, "sub_material.unit_cost", date);
-  const boms = new Map(lines.map((l) => [l.key, bomFor(db, l.productId, l.label, date, l.itemCategory)]));
+  // 決まった原価の明細 (ミニ畳の体験など): 品名の言葉で決め、材料構成・銘柄では数えない
+  const fixedList = tatamiCostDefaults(db).fixed;
+  const fixed = new Map(lines.flatMap((l) => {
+    const f = findFixedCost(fixedList, l.name ?? l.label);
+    return f && Number(l.qty) > 0 ? [[l.key, f] as const] : [];
+  }));
+  const boms = new Map(lines.map((l) => [l.key, fixed.has(l.key) ? undefined : bomFor(db, l.productId, l.label, date, l.itemCategory)]));
   // 材料構成のない畳の明細は銘柄で計算する (材料マスタに畳の材料があるとき)
-  const brand = brandReady(db) ? brandContext(db, lines, boms) : undefined;
+  const brand = brandReady(db) ? brandContext(db, lines.filter((l) => !fixed.has(l.key)), boms) : undefined;
   for (const line of lines) {
+    const fx = fixed.get(line.key);
+    if (fx) {
+      const qty = round4(Number(line.qty));
+      usages.push({ lineKey: `${line.key}:fixed`, materialKind: "other", qty, itemCategory: "tatami", unitCost: fx.unitCost, costId: `fixed:${fx.word}`, amount: qtyTimesCost(qty, fx.unitCost), productLabel: line.label, sheets: line.qty, explain: `決まった原価「${fx.word}」${fx.unitCost.toLocaleString("ja-JP")} 円 × ${qty}` });
+      continue;
+    }
     const bom = boms.get(line.key);
     if (!bom) {
       if (line.itemCategory !== "tatami") continue;
@@ -213,9 +229,9 @@ export function brandReady(db: Pick<Database, "materials" | "materialCosts">): b
   return (db.materials ?? []).some((m) => m.active && TATAMI_MATERIAL_KINDS.includes(m.kind) && priced.has(m.id));
 }
 
-/** 材料原価を自動で計算できるか (材料構成があるか、銘柄で計算できる) */
-export function costingReady(db: Pick<Database, "boms" | "materials" | "materialCosts">): boolean {
-  return (db.boms ?? []).length > 0 || brandReady(db);
+/** 材料原価を自動で計算できるか (材料構成があるか、銘柄で計算できるか、決まった原価がある) */
+export function costingReady(db: Pick<Database, "boms" | "materials" | "materialCosts"> & Partial<Pick<Database, "settings">>): boolean {
+  return (db.boms ?? []).length > 0 || brandReady(db) || Boolean(db.settings && tatamiCostDefaults({ settings: db.settings }).fixed?.length);
 }
 
 interface BrandCtx {
@@ -230,13 +246,20 @@ interface BrandCtx {
   aliases: TatamiAlias[];
   /** 受注のほかの畳の行の畳表が 1 種類だけ (銘柄の書いていない「半帖」の行に使う) */
   orderOmote?: Material;
+  /** 移行した明細: 床だけの行 (「古床処分」「建材床」) がある = 畳の行は新調 */
+  ledgerNew: boolean;
+  /** 移行した明細: 床だけの行のほかに畳の行がある */
+  ledgerTatami: boolean;
+  /** 移行した明細: 床だけの行の品名 (畳床の種類を読む) */
+  ledgerDokoText: string;
 }
 
 /**
  * 明細 1 行の畳の材料の数え方。"none" = 材料を使わない行 (加工・値引き・畳でない工事)、"unknown" = 畳表の銘柄だけの行など (要確認)。
  * 「縁」の言葉がなくても畳縁の銘柄だけの行 (「アラベスク570」) は畳縁の行、仕様にマイトスタットとある加工の行はマイトスタットの行
  */
-function lineInfoOf(index: BrandIndex, line: CostingLine): TatamiLineInfo | "none" | "unknown" {
+function lineInfoOf(index: BrandIndex, line: CostingLine): TatamiLineInfo | "doko" | "doko_fee" | "none" | "unknown" {
+  if (line.ledger) return ledgerLineInfo(index, ledgerItemName(line.label), Number(line.qty));
   const name = line.name ?? line.label;
   const specText = line.name ? line.spec : undefined;
   const qty = Number(line.qty);
@@ -263,6 +286,9 @@ function brandContext(db: Database, lines: CostingLine[], boms: Map<string, Bom 
   const index = brandIndex(db);
   let heriLines = false;
   let bomHeri = false;
+  let ledgerNew = false;
+  let ledgerTatami = false;
+  const dokoTexts: string[] = [];
   const omotes = new Map<string, Material>();
   for (const l of lines) {
     const b = boms.get(l.key);
@@ -272,14 +298,19 @@ function brandContext(db: Database, lines: CostingLine[], boms: Map<string, Bom 
     }
     if (l.itemCategory !== "tatami") continue;
     const info = lineInfoOf(index, l);
+    if (info === "doko" || info === "doko_fee") {
+      ledgerNew = true;
+      dokoTexts.push(ledgerItemName(l.label));
+    }
     if (typeof info !== "object") continue;
+    if (l.ledger && info.kind === "tatami") ledgerTatami = true;
     if (info.kind === "heri") heriLines = true;
-    if (info.kind === "tatami" && info.tatami !== "ura") {
+    if (info.kind === "tatami" && info.tatami !== "ura" && !l.ledger) {
       const m = findBrand(index, "omote", `${l.name ?? l.label} ${l.name ? (l.spec ?? "") : ""}`).material;
       if (m) omotes.set(m.id, m);
     }
   }
-  return { index, materials, heriDefault: active(d.heriId, "heri"), dokoDefault: active(d.dokoId, "doko"), heriLines, bomHeri, aliases: d.aliases ?? [], orderOmote: omotes.size === 1 ? [...omotes.values()][0] : undefined };
+  return { index, materials, heriDefault: active(d.heriId, "heri"), dokoDefault: active(d.dokoId, "doko"), heriLines, bomHeri, aliases: d.aliases ?? [], orderOmote: omotes.size === 1 ? [...omotes.values()][0] : undefined, ledgerNew, ledgerTatami, ledgerDokoText: dokoTexts.join(" / ") };
 }
 
 /** 製造仕様・明細で選んだ材料 (種類が合うものだけ) */
@@ -292,14 +323,17 @@ function chosenMaterial(ctx: BrandCtx, id: string | undefined, kinds: MaterialKi
  * 材料構成のない畳の明細 1 行の材料 (undefined = 材料が分からない明細 → 要確認の一覧、[] = 材料を使わない明細)
  */
 function brandUsages(db: Database, ctx: BrandCtx, line: CostingLine, date: string, spec: SpecChoice, sub: ReturnType<typeof ruleAt>, hintText: string): PlannedUsage[] | undefined {
-  const name = line.name ?? line.label;
-  const specText = line.name ? line.spec : undefined;
+  const name = line.ledger ? ledgerItemName(line.label) : (line.name ?? line.label);
+  const specText = line.name && !line.ledger ? line.spec : undefined;
   const qty = Number(line.qty);
-  const info = lineInfoOf(ctx.index, line);
-  if (info === "none") return [];
+  let info = lineInfoOf(ctx.index, line);
+  if (info === "none" || info === "doko_fee") return [];
+  // 移行した明細の床だけの行: 同じ受注の畳の行を新調にする印 (行そのものは材料なし)。畳の行がなければ材料が分からない
+  if (info === "doko") return ctx.ledgerTatami ? [] : undefined;
   if (info === "unknown") return undefined;
+  if (line.ledger && ctx.ledgerNew && info.kind === "tatami" && info.tatami === "omote") info = { ...info, tatami: "new" };
   const text = `${name} ${specText ?? ""}`;
-  const hints = dokoHints(applyDokoAliases(`${text} / ${hintText}`, ctx.aliases));
+  const hints = dokoHints(applyDokoAliases(`${text} / ${line.ledger && ctx.ledgerDokoText ? `${ctx.ledgerDokoText} / ` : ""}${hintText}`, ctx.aliases));
   const out: PlannedUsage[] = [];
   const base = (part: string) => ({ lineKey: `${line.key}:${part}`, bomId: undefined, productLabel: line.label, sheets: line.qty });
   const pick = (part: string, kinds: MaterialKind[]) => chosenMaterial(ctx, spec[`${line.key}:${part}`]?.materialId, kinds);
@@ -365,7 +399,7 @@ function brandUsages(db: Database, ctx: BrandCtx, line: CostingLine, date: strin
     const chosen = pick("omote", ["omote", "chem_omote"]);
     const found = chosen ? { material: chosen } : findBrand(ctx.index, "omote", text, hints.sizeClass);
     // 銘柄の書いていない行 (「畳表替え 半帖」) は、同じ受注の畳表が 1 種類ならその畳表
-    const same = !found.material && !found.ambiguous ? ctx.orderOmote : undefined;
+    const same = !found.material && !found.ambiguous && !line.ledger ? ctx.orderOmote : undefined;
     const hit = same ? { material: same } : found;
     push("omote", hit.material?.kind ?? "omote", info.equiv, hit.material, {
       ...(same ? { inferred: `同じ受注の畳表「${same.name}」で計算` } : {}),
@@ -403,11 +437,13 @@ export interface UnresolvedWord {
 
 /**
  * 明細の書き方で材料が決まらなかったもの (材料マスタの「読み替え」に登録すれば次から自動)。
- * 新システムの受注 (取消・移行を除く) のうち、売上日が since 以降か、まだ売上になっていないもの
+ * 新システムの受注 (取消を除く) のうち、売上日が since 以降か、まだ売上になっていないもの。
+ * factOf (売上の分析の明細 facts.ts) を渡すと、移行した受注 (売上日が「自動計算を始める月」から・since 以降) の明細も入れる
  */
-export function unresolvedTatamiWords(db: Database, since: string, limit = 30): UnresolvedWord[] {
+export function unresolvedTatamiWords(db: Database, since: string, limit = 30, factOf?: (orderId: string) => Pick<OrderFact, "items" | "itemSource" | "total"> | undefined): UnresolvedWord[] {
   if (!brandReady(db)) return [];
   const notes = productionNoteIndex(db);
+  const defaults = tatamiCostDefaults(db);
   const today = new Date().toISOString().slice(0, 10);
   const out = new Map<string, UnresolvedWord>();
   const add = (label: string, part: string, o: Order) => {
@@ -416,11 +452,14 @@ export function unresolvedTatamiWords(db: Database, since: string, limit = 30): 
     w.count++;
     if (w.orders.length < 3 && !w.orders.some((x) => x.id === o.id)) w.orders.push({ id: o.id, number: o.number });
   };
+  const usedOrders = new Set((db.materialUsages ?? []).map((u) => u.orderId));
   for (const o of db.orders) {
-    if (o.source === "import" || o.status === "cancelled" || o.deleted || !o.quoteId) continue;
+    if (o.status === "cancelled" || o.deleted) continue;
+    const migrated = o.source === "import";
+    if (migrated ? !factOf || !o.salesDate || !autoCostsOrder(defaults, o) : !o.quoteId) continue;
     if (o.salesDate && o.salesDate < since) continue;
-    if (!(db.materialUsages ?? []).every((u) => u.orderId !== o.id)) continue;
-    const r = autoUsage(db, o, undefined, o.salesDate ?? today, notes.get(o.id) ?? "");
+    if (usedOrders.has(o.id)) continue;
+    const r = autoUsage(db, o, migrated ? factOf!(o.id) : undefined, o.salesDate ?? today, notes.get(o.id) ?? "");
     for (const u of r.usages) {
       if (!(u.needsReview || u.amount === undefined)) continue;
       if (u.materialKind === "doko" && !/銘柄|2 つ以上/.test(u.reviewNote ?? "")) add(u.productLabel ?? "", "畳床の仕様", o);

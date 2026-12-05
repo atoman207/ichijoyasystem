@@ -58,7 +58,7 @@ export function MaterialsTab({ db, user, month, inScope, here, xlsx, csv }: { db
         {mgmt && <LinkButton href="/management?tab=sales" variant="secondary" size="sm">内部受注 (売上配分)</LinkButton>}
       </div>
       <Note>
-        {fmtMonth(month)} の材料移動の表です (お使いの「材料移動」と同じ並び)。襖材料とその他の材料は、管理会計に登録した店舗間の材料移動から、内部受注は売上配分から自動で入ります。消耗品・販促品・ハガキなど店舗に渡した品物は「その他」に入力してください (この資料のための入力で、管理会計の損益には数えません)。
+        {fmtMonth(month)} の材料移動の表です (お使いの「材料移動」と同じ並び)。襖材料とその他の材料は管理会計に登録した店舗間の材料移動から、内部受注は売上配分から、畳原価は管理会計の畳の材料費から自動で入ります。手で入れるのは、ほかの店舗が仕入れた材料をこの店舗で使ったもの (「その他に入力する」。この資料のための入力で、管理会計の損益には数えません) と、内部受注 (売上配分に登録) だけです。消耗品・販促品などは入れません。
       </Note>
       {blocks.map((b) => {
         const t = blockTotals(b);

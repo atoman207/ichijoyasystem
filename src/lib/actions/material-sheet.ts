@@ -10,7 +10,7 @@ import { isDateKey } from "@/lib/calendar";
 import { fmtMonth, yen } from "@/lib/format";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
 
-/** 月次の資料「材料移動」: その他 (店舗に渡した消耗品・販促品など)・畳原価・品目と単価の一覧 */
+/** 月次の資料「材料移動」: その他 (ほかの店舗が仕入れた材料をこの店舗で使ったもの)・畳原価・品目と単価の一覧 */
 
 const isMonth = (v: string) => /^\d{4}-(0[1-9]|1[0-2])$/.test(v);
 const MAX_ROWS = 300;
