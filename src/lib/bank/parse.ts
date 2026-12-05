@@ -4,8 +4,8 @@ import type { BankAccount, BankAccountType, BankDir } from "./lines";
 /**
  * 銀行の入出金明細のファイルの読み取り (経理の第 2 段階)
  * ------------------------------------------------------------
- * お預かりした明細は PDF だけ (表計算から保存した明細表と、文字の読めないインターネットバンキングの画面の印刷) で、
- * インターネットバンキングの CSV の列の並びは分からないため、次の形を読む:
+ * お預かりした明細は PDF (表計算から保存した明細表と、文字の読めないインターネットバンキングの画面の印刷) と
+ * 肥後銀行のインターネットバンキングの CSV (5.) で、ほかの銀行の CSV の列の並びは分からないため、次の形を読む:
  * 1. 表 (CSV・TSV・.xlsx): 見出しの言葉で列を見分ける。日付・摘要・お引出し (出金)・お預入れ (入金)・残高。
  *    金額が 1 つの列で「入出金区分」(入金・出金 / 1・2) の列があるもの、符号つきの金額 (−は出金) も読む
  * 2. 全銀協の「入出金取引明細」の固定長 (Shift_JIS・1 件 200 バイト。1 ヘッダー・2 データ・8 トレーラー・9 エンド)。
@@ -15,6 +15,8 @@ import type { BankAccount, BankAccountType, BankDir } from "./lines";
  *    見出しの上の口座の欄 (銀行名・店番号・口座番号・科目)・期間、合計の行 (お取引合計額) と残高のつながりで確かめる
  * 4. 文字の読めない PDF・写真 (AI の読み取り。aiBankStatements): AI は書いてあることを読むだけで、ここで
  *    残高のつながり・件数 (照会件数)・合計 (お支払金額合計・お預り金額合計) を確かめ、合わなければ取り込まない
+ * 5. 区分つきの CSV (肥後銀行のインターネットバンキングで保存した入出金明細。recordCsvStatements): 見出しの行がなく、
+ *    1 列目が 1 口座・2 明細・8 合計。入出金の向きは金額のある欄で決め、残高のつながりと合計の行で確かめる
  * 1 つのファイルに口座が複数あれば口座ごと (part) に返し、routePart が登録した口座に振り分ける。
  * PDF を文字にする・AI を呼ぶのは pdf.ts (サーバーだけ)。import は statements/read.ts と型だけ (サーバー・テストで共通)
  */
@@ -46,6 +48,8 @@ export interface ParsedAccount {
 
 export interface ParsedStatement {
   format: "table" | "zengin";
+  /** 区分つきの CSV (肥後銀行のインターネットバンキング) から読んだ (format は table) */
+  reader?: "record_csv";
   /** シートの名前・ファイルの中の何番目の口座か */
   part?: string;
   account?: ParsedAccount;
@@ -357,15 +361,173 @@ export function parseZengin(bytes: Uint8Array, refDate: string): ParsedStatement
   return out;
 }
 
+/* ---------------- 5. 区分つきの CSV (肥後銀行のインターネットバンキングで保存した入出金明細) ---------------- */
+
+/**
+ * 見出しの行がなく、1 列目がレコードの区分の CSV (Shift_JIS。肥後銀行のインターネットバンキングで保存した入出金明細の形):
+ * - 1 = 口座: 照会日 (YYYYMMDD)・支店名・預金種目・口座番号・口座名義 (カナ)。銀行名はない (登録した口座の銀行)
+ * - 2 = 明細: 日付 (YYYY年M月D日)・時刻 (H時M分S秒)・摘要・お支払 (出金) の欄・お預り (入金) の欄・残高。
+ *   金額のない方の欄に相手の名前 (振込依頼人名・支払先) が入る (入金の行 = お支払の欄に名前 / 出金の行 = お預りの欄に名前 / 手数料などは空)
+ * - 8 = 合計: お支払の合計・お預りの合計
+ * 金額は「\1,234」(Shift_JIS の円記号・カンマ。前に空白・引用符のあるなし)。項目の引用符はあるファイルとないファイルがある。
+ * 入出金の向きは金額のある欄で決め、残高のつながり (前の行の残高 ± 金額 = この行の残高) と合計の行で確かめる。
+ * 欄で決められない行・残高と合わない行・合計の合わないファイルは誤り (取り込まない)。時刻は読まない (明細の行に時刻の項目がないため)
+ */
+
+const RECORD_DATE = /^\d{4}年\d{1,2}月\d{1,2}日$/;
+const RECORD_TIME = /^\d{1,2}時\d{1,2}分(\d{1,2}秒)?$/;
+/** 欄の文字 (前後の空白・全角の空白を外す。名前・摘要は銀行の書き方のまま) */
+const cellText = (v: string | undefined) => (v ?? "").replace(/\s+/g, " ").trim();
+/** 区分・日付・金額の欄 (全角の数字・記号もそろえる) */
+const cellKey = (v: string | undefined) => nfkc(v ?? "").replace(/\s/g, "");
+
+/** 区分つきの CSV らしいか (最初の行が「1,照会日 8 桁,…」で、ほかの行の区分が 1・2・8・9 だけ。明細の行は日付「YYYY年M月D日」) */
+export function looksRecordCsv(rows: string[][]): boolean {
+  const body = rows.filter((r) => r.some((c) => (c ?? "").trim()));
+  const head = body[0];
+  if (!head || head.length < 5 || cellKey(head[0]) !== "1" || !/^\d{8}$/.test(cellKey(head[1])) || !parseDate(cellKey(head[1]))) return false;
+  if (!body.every((r) => ["1", "2", "8", "9"].includes(cellKey(r[0])))) return false;
+  return body.filter((r) => cellKey(r[0]) === "2").every((r) => RECORD_DATE.test(cellKey(r[1])));
+}
+
+/** 金額の欄: 円記号つき (確か) / 数字とカンマだけ (たぶん) / 金額でない (名前・空) */
+function recordAmount(v: string | undefined): { amount: number; sure: boolean } | undefined {
+  const m = /^([\\¥￥])?(-?[\d,]+)$/.exec(cellKey(v));
+  if (!m || !/\d/.test(m[2]) || !/^-?(\d{1,3}(,\d{3})*|\d+)$/.test(m[2])) return undefined;
+  const n = Number(m[2].replace(/,/g, ""));
+  return Number.isFinite(n) ? { amount: n, sure: Boolean(m[1]) } : undefined;
+}
+
+/** 区分つきの CSV の明細 (口座の行ごとに 1 件) */
+export function recordCsvStatements(rows: string[][]): ParsedStatement[] {
+  interface Block {
+    account: ParsedAccount;
+    asOf?: string;
+    lines: ParsedLine[];
+    errors: string[];
+    warnings: string[];
+    stated?: { out?: number; in?: number };
+  }
+  const blocks: Block[] = [];
+  const orphan: string[] = [];
+  let cur: Block | undefined;
+  rows.forEach((raw, ri) => {
+    const f = raw.map((c) => cellText(c));
+    if (!f.some(Boolean)) return;
+    const no = ri + 1;
+    const kind = cellKey(f[0]);
+    if (kind === "1") {
+      const digitsOf = cellKey(f[4]).replace(/\D/g, "");
+      const type = accountTypeOf(f[3]);
+      const account: ParsedAccount = {
+        ...(f[2] ? { branchName: f[2].slice(0, 40) } : {}),
+        ...(type ? { type } : {}),
+        ...(digitsOf.length >= 4 ? { last4: digitsOf.slice(-4) } : {}),
+        ...(f[5] ? { holder: f[5].slice(0, 60) } : {}),
+      };
+      const asOf = parseDate(cellKey(f[1]));
+      cur = { account, ...(asOf ? { asOf } : {}), lines: [], errors: [], warnings: [] };
+      if (!account.last4) cur.errors.push(`${no} 行目: 口座番号を読めません`);
+      blocks.push(cur);
+      return;
+    }
+    if (kind === "9") return;
+    if (!cur) {
+      orphan.push(`${no} 行目: 口座の行 (区分 1) の前に明細があります`);
+      return;
+    }
+    if (kind === "8") {
+      cur.stated = { out: recordAmount(f[1])?.amount, in: recordAmount(f[2])?.amount };
+      return;
+    }
+    if (kind !== "2") {
+      cur.errors.push(`${no} 行目: 区分「${kind}」を読めません (1・2・8 のどれか)`);
+      return;
+    }
+    let last = f.length - 1;
+    while (last > 0 && !f[last]) last -= 1;
+    const date = RECORD_DATE.test(cellKey(f[1])) ? parseDate(cellKey(f[1])) : undefined;
+    const balance = recordAmount(f[last]);
+    const middle = f.slice(4, last);
+    if (!date) {
+      cur.errors.push(`${no} 行目: 日付「${f[1]}」を読めません`);
+      return;
+    }
+    if (f[2] && !RECORD_TIME.test(cellKey(f[2]))) cur.warnings.push(`${no} 行目: 時刻「${f[2]}」を読めません (時刻は使いません)`);
+    if (last < 5 || middle.length < 2 || !balance) {
+      cur.errors.push(`${no} 行目: お支払・お預り・残高の欄が足りません`);
+      return;
+    }
+    // 金額の欄: お支払 (出金) = 最初の欄 / お預り (入金) = 最後の欄 (名前にカンマがあって欄が増えたときも)
+    const a = recordAmount(middle[0]);
+    const b = recordAmount(middle[middle.length - 1]);
+    let dir: BankDir | undefined;
+    if (a && b) dir = a.sure && !b.sure ? "out" : b.sure && !a.sure ? "in" : undefined;
+    else if (a) dir = "out";
+    else if (b) dir = "in";
+    const amt = dir === "out" ? a : dir === "in" ? b : undefined;
+    if (!dir || !amt || amt.amount <= 0) {
+      cur.errors.push(`${no} 行目: ${a && b ? "お支払とお預りの両方の欄が金額に見えるため、入金か出金か決められません" : "お支払・お預りの欄に金額がありません"}`);
+      return;
+    }
+    const name = (dir === "out" ? middle.slice(1) : middle.slice(0, -1)).join(",").trim();
+    cur.lines.push({
+      date,
+      dir,
+      amount: amt.amount,
+      description: (f[3] || name).slice(0, 200),
+      ...(name && name !== f[3] ? { payer: name.slice(0, 80) } : {}),
+      balance: balance.amount,
+      row: no,
+    });
+  });
+  const out = blocks.map((b, bi): ParsedStatement => {
+    const who = blocks.length > 1 ? `${accountText(b.account)}: ` : "";
+    const ord = chainOrder(b.lines);
+    const lines = ord.lines;
+    if (ord.breaks.length) {
+      // 向きを逆にすればつながる行は、欄の読み違い (向き) として知らせる
+      const flipped = ord.breaks.filter((i) => (lines[i - 1].balance ?? 0) - signedOf(lines[i]) === lines[i].balance);
+      if (flipped.length) b.errors.push(`${who}入出金の向きが残高と合わない行があります: ${flipped.slice(0, 5).map((i) => `${lines[i].row} 行目 (${mdText(lines[i].date)} ${lines[i].dir === "in" ? "お預り" : "お支払"} ${yenText(lines[i].amount)})`).join("、")}`);
+      const rest = ord.breaks.filter((i) => !flipped.includes(i));
+      if (rest.length) b.errors.push(`${who}残高がつながらない行があります: ${breakText(lines, rest, (l) => `${l.row} 行目`)}。抜けている行がないか確かめてください`);
+    }
+    const sumOut = lines.filter((l) => l.dir === "out").reduce((a, l) => a + l.amount, 0);
+    const sumIn = lines.filter((l) => l.dir === "in").reduce((a, l) => a + l.amount, 0);
+    if (!b.stated) b.warnings.push(`${who}合計の行 (区分 8) がありません。ファイルが途中で切れていないか確かめてください`);
+    else if ((b.stated.out !== undefined && b.stated.out !== sumOut) || (b.stated.in !== undefined && b.stated.in !== sumIn))
+      b.errors.push(`${who}合計の行 (お支払 ${yenText(b.stated.out ?? 0)}・お預り ${yenText(b.stated.in ?? 0)}) と、明細の合計 (お支払 ${yenText(sumOut)}・お預り ${yenText(sumIn)}) が合いません`);
+    if (!lines.length && !b.errors.length) b.warnings.push(`${who}明細の行がありません`);
+    if (b.asOf && lines.some((l) => l.date > b.asOf!)) b.warnings.push(`${who}照会日 (${b.asOf}) より後の日付の明細があります`);
+    const dates = lines.map((l) => l.date).sort();
+    const first = lines[0];
+    return {
+      format: "table",
+      reader: "record_csv",
+      ...(blocks.length > 1 ? { part: `${bi + 1} 件目の口座` } : {}),
+      account: b.account,
+      ...(dates.length ? { from: dates[0], to: dates[dates.length - 1] } : {}),
+      ...(first?.balance !== undefined ? { opening: first.balance - signedOf(first) } : {}),
+      lines,
+      errors: b.errors,
+      warnings: b.warnings,
+    };
+  });
+  if (!out.length) return [{ format: "table", reader: "record_csv", lines: [], errors: orphan.length ? orphan : ["口座の行 (区分 1) が見つかりません"], warnings: [] }];
+  if (orphan.length) out[0].errors.unshift(...orphan);
+  return out;
+}
+
 /* ---------------- 入口 ---------------- */
 
 /**
- * ファイルを読む。全銀協の形式でなければ表として読む (シートごと。明細の見出しのあるシートだけ)。
+ * ファイルを読む。全銀協の形式・区分つきの CSV (肥後銀行) でなければ表として読む (シートごと。明細の見出しのあるシートだけ)。
  * 読めなかったときは errors を 1 つ持つ 1 件を返す
  */
 export function parseBankFile(name: string, bytes: Uint8Array, opts: { refDate: string }): ParsedStatement[] {
   if (looksZengin(bytes) || /\.(dat|zen|fb)$/i.test(name)) return parseZengin(bytes, opts.refDate);
   const tables = readStatementFile(name, Buffer.from(bytes));
+  if (tables.length === 1 && !tables[0].sheet && looksRecordCsv(tables[0].rows)) return recordCsvStatements(tables[0].rows);
   const out: ParsedStatement[] = [];
   for (const t of tables) {
     const st = tableStatement(t.rows, t.sheet, opts.refDate);
@@ -1089,17 +1251,18 @@ export function accountFit(acc: ParsedAccount, reg: RouteAccount): { conflict: b
 /**
  * ファイルの中の口座 (part) をどの登録した口座に取り込むか:
  * 口座の情報がない → 選んだ口座 / 合う口座のうち一番合うのが選んだ口座 → 選んだ口座 / ほかに一番合う口座が 1 つ → その口座 /
- * 合う口座がない・2 つ以上 → 誤り (取り込まない)
+ * 合う口座がない・2 つ以上 → 誤り (取り込まない)。
+ * 口座を選ばないとき (chosen なし。開発担当の bank-setup) は、ファイルの口座の情報だけで使う口座から決める (情報がなければ誤り)
  */
-export function routePart(acc: ParsedAccount | undefined, chosen: RouteAccount, accounts: RouteAccount[]): { accountId: string } | { error: string } {
-  if (!acc || !hasAccountInfo(acc)) return { accountId: chosen.id };
-  const pool = [chosen, ...accounts.filter((a) => a.id !== chosen.id && a.active !== false)];
+export function routePart(acc: ParsedAccount | undefined, chosen: RouteAccount | undefined, accounts: RouteAccount[]): { accountId: string } | { error: string } {
+  if (!acc || !hasAccountInfo(acc)) return chosen ? { accountId: chosen.id } : { error: "ファイルに口座の情報 (口座番号など) がありません。取り込む口座を選んで取り込んでください" };
+  const pool = [...(chosen ? [chosen] : []), ...accounts.filter((a) => a.id !== chosen?.id && a.active !== false)];
   const fits = pool.map((a) => ({ a, f: accountFit(acc, a) })).filter((x) => !x.f.conflict);
-  const unregistered = `選んだ口座と違う口座の明細です。この口座 (${accountText(acc)}) は登録されていません。口座のタブで登録してから取り込んでください`;
+  const unregistered = `${chosen ? "選んだ口座と違う口座の明細です。" : ""}この口座 (${accountText(acc)}) は登録されていません。口座のタブで登録してから取り込んでください`;
   if (!fits.length) return { error: unregistered };
   const top = Math.max(...fits.map((x) => x.f.score));
   const best = fits.filter((x) => x.f.score === top);
-  if (best.some((x) => x.a.id === chosen.id)) return { accountId: chosen.id };
+  if (chosen && best.some((x) => x.a.id === chosen.id)) return { accountId: chosen.id };
   if (top <= 0) return { error: unregistered };
   if (best.length > 1) return { error: `この口座 (${accountText(acc)}) に当てはまる登録が ${best.length} つあります (${best.map((x) => `${x.a.bank}${x.a.branch ? ` ${x.a.branch}` : ""}${x.a.last4 ? ` ****${x.a.last4}` : ""}`).join("、")})。口座のタブで支店・口座番号の下 4 桁を登録してから取り込んでください` };
   return { accountId: best[0].a.id };

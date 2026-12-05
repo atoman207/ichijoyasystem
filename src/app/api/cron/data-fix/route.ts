@@ -53,6 +53,7 @@ import { applyLedgerCorrections, planLedgerCorrections, type LedgerCorrectionSpe
 import { applyPersonMigrate, personMigrateCsv, type PersonMigrateSpec } from "@/lib/person-migrate";
 import { applySupplierMaster, planSupplierMaster, type SupplierMasterSpec } from "@/lib/payables/supplier-master";
 import { applyCashlessSetup, planCashlessSetup, type CashlessSetupSpec } from "@/lib/cashless/setup";
+import { applyBankSetup, BankSetupError, planBankSetup, type BankSetupSpec } from "@/lib/bank/setup";
 import { MATERIAL_ITEMS_ID, materialItems, parseMaterialItems } from "@/lib/accountant/material-sheet";
 import { compassCheck, compassCheckSheets, normalizeCompassData } from "@/lib/compass-check";
 import { applyInquiryRehome, planInquiryRehome, type InquiryRehomeSpec } from "@/lib/inquiry-rehome";
@@ -193,6 +194,7 @@ export async function POST(req: Request) {
   if (task === "cashless-setup") return cashlessSetupFix(url, req);
   if (task === "ar-opening") return arOpeningFix(url, req);
   if (task === "manual-slips") return manualSlipsFix(url, req);
+  if (task === "bank-setup") return bankSetupFix(url, req);
   if (task !== "quote-line-units") return NextResponse.json({ error: "unknown task" }, { status: 400 });
   const from = url.searchParams.get("from") ?? "";
   const to = url.searchParams.get("to") ?? from;
@@ -1355,6 +1357,22 @@ async function manualSlipsFix(url: URL, req: Request) {
     }
   });
   return NextResponse.json({ ok: true, applied: true, ...summary, at: nowIso() });
+}
+
+/** 銀行の口座の登録と入出金明細の取込 (画面の「口座」「明細の取込」と同じ処理。確認 → apply=1、何度でも同じ。照合はしない) */
+async function bankSetupFix(url: URL, req: Request) {
+  const spec = (await req.json().catch(() => null)) as BankSetupSpec | null;
+  if (!spec || typeof spec !== "object" || (!Array.isArray(spec.files) && !Array.isArray(spec.accounts))) return NextResponse.json({ error: "本文 (JSON) の accounts か files を送ってください" }, { status: 400 });
+  const today = toDateKey(new Date());
+  const plan = await planBankSetup(await syncDb(), spec, today);
+  if (url.searchParams.get("apply") !== "1" || plan.problems.length) return NextResponse.json({ ok: !plan.problems.length, applied: false, ...plan });
+  try {
+    const result = await applyBankSetup(spec, SYSTEM_USER, today);
+    return NextResponse.json({ ok: !result.files.some((f) => f.error), applied: true, ...plan, result, at: nowIso() });
+  } catch (e) {
+    if (e instanceof BankSetupError) return NextResponse.json({ ok: false, applied: false, error: e.message }, { status: 409 });
+    throw e;
+  }
 }
 
 /** 材料移動の品目と単価 (お客様のご回答 2026-12-04) */
