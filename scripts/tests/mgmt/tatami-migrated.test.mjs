@@ -171,6 +171,8 @@ section("3. 決まった原価 (ミニ畳など)");
   eq([p.fixed.map((f) => [f.word, f.unitCost]), p.bad.length], [[["ミニ畳", 700], ["コースター", 80]], 2], "1 行に「言葉 = 原価」・# はメモ・読めない行と負の原価は誤り");
   eq(TA.findFixedCost([{ word: "畳", unitCost: 1 }, { word: "ミニ畳", unitCost: 700 }], "ミニ畳 体験")?.word, "ミニ畳", "一番長い言葉で決める");
   ok(!C.costingReady({ boms: [], materials: [], materialCosts: [], settings: [] }) && C.costingReady({ boms: [], materials: [], materialCosts: [], settings: [{ id: TA.TATAMI_DEFAULTS_ID, value: { fixed: [{ word: "ミニ畳", unitCost: 1 }] } }] }), "材料の単価がなくても決まった原価があれば計算する");
+  const fromJson = (fixed) => TD.tatamiDefaultsPatchFromJson({ materials: [] }, { fixed });
+  eq([fromJson(["ミニ畳 = 700", "コースター = 80"]).patch.fixed, fromJson([{ word: "ミニ畳", unitCost: 700 }]).patch.fixed?.length, fromJson("ミニ畳 = 700").errors], [[{ word: "ミニ畳", unitCost: 700 }, { word: "コースター", unitCost: 80 }], 1, []], "data-fix の fixed は 文の配列・{ word, unitCost } の配列・文 のどれでも");
   await store.mutate((d) => TD.saveTatamiDefaults(d, { fixed: p.fixed }, admin.id, now));
   const r = plan([LL("i0", "自社商品&小売 ミニ畳", 3, "own"), LL("i1", "畳 コースター", 5)]);
   eq([part(r, "i0:fixed")?.amount, part(r, "i0:fixed")?.itemCategory, part(r, "i1:fixed")?.amount], [2100, "tatami", 400], "数量 × 原価を畳の材料費に (自社商品の明細でも)");

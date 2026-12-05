@@ -61,7 +61,7 @@ export function tatamiDefaultsPatchFromJson(db: Pick<Database, "materials">, bod
   }
   if ("aliases" in body) {
     const v = body.aliases;
-    const src = Array.isArray(v) ? v.map((a) => `${String((a as TatamiAlias)?.from ?? "")} = ${String((a as TatamiAlias)?.to ?? "")}`).join("\n") : text(v);
+    const src = Array.isArray(v) ? v.map((a) => (typeof a === "string" ? a : `${String((a as TatamiAlias)?.from ?? "")} = ${String((a as TatamiAlias)?.to ?? "")}`)).join("\n") : text(v);
     if (src === undefined) errors.push("aliases は [{ from, to }] か「明細の言葉 = 材料の名前」の文で送ってください");
     else {
       const r = parseTatamiAliases(src);
@@ -71,7 +71,8 @@ export function tatamiDefaultsPatchFromJson(db: Pick<Database, "materials">, bod
   }
   if ("fixed" in body) {
     const v = body.fixed;
-    const r = Array.isArray(v) ? cleanFixedCosts(v) : text(v) !== undefined ? parseFixedCosts(text(v)!) : undefined;
+    // 配列は [{ word, unitCost }] のほか、画面と同じ書き方の文 (「ミニ畳 = 300」) の並びも受ける
+    const r = Array.isArray(v) ? (v.every((x) => typeof x === "string") ? parseFixedCosts(v.join("\n")) : cleanFixedCosts(v)) : text(v) !== undefined ? parseFixedCosts(text(v)!) : undefined;
     if (!r) errors.push("fixed は [{ word, unitCost }] か「品名の言葉 = 原価」の文で送ってください");
     else {
       if (r.bad.length) errors.push(`決まった原価を読めない行: ${r.bad.slice(0, 3).join("・")}`);
