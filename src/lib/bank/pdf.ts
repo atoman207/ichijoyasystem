@@ -93,8 +93,9 @@ async function pool<T, R>(items: T[], limit: number, fn: (x: T) => Promise<R>): 
   return out;
 }
 
-function pickReader(opts: { reader?: BankPageReader }): BankPageReader | undefined {
+function pickReader(opts: { reader?: BankPageReader; noAi?: boolean }): BankPageReader | undefined {
   if (opts.reader) return opts.reader;
+  if (opts.noAi) return undefined;
   if (bankReaderHooks.reader) return bankReaderHooks.reader;
   return aiEnabled() ? readBankStatementPage : undefined;
 }
@@ -114,9 +115,10 @@ export interface BankDocumentResult {
 }
 
 /**
- * PDF・写真を読む。読めないとき・確かめが合わないときは errors のある 1 件 (か口座ごとの errors) を返す (例外にしない)
+ * PDF・写真を読む。読めないとき・確かめが合わないときは errors のある 1 件 (か口座ごとの errors) を返す (例外にしない)。
+ * noAi = AI で読まない (文字のある PDF だけ。開発担当の bank-setup)
  */
-export async function readBankDocument(name: string, bytes: Buffer, opts: { refDate: string; userId?: string; reader?: BankPageReader }): Promise<BankDocumentResult> {
+export async function readBankDocument(name: string, bytes: Buffer, opts: { refDate: string; userId?: string; reader?: BankPageReader; noAi?: boolean }): Promise<BankDocumentResult> {
   const kind = bankDocumentKind(name, bytes);
   if (!kind) return { parts: one("PDF・写真として読めませんでした。銀行の画面で CSV・Excel を保存したファイルを選んでください"), via: "pdf_text", pages: 0 };
   if (kind.kind === "heic") return { parts: one("HEIC の写真は読めません。JPEG・PNG で保存した写真 (スクリーンショットなど) を選んでください"), via: "ai", pages: 0 };
