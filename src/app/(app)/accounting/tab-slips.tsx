@@ -5,7 +5,10 @@ import { accountMoves, openAdvances, slipChanges, slipChecks, slipExports, slipM
 import { PAYMENT_METHOD_LABEL } from "@/lib/constants";
 import { fmtDate, fmtDateTime, fmtMonth, toDateKey, yen } from "@/lib/format";
 import { AutoApplyForm } from "@/components/schedule/AutoApplyForm";
-import { Badge, Card, CardHeader, EmptyRow, Field, Input, LinkButton, Note, Select, Table, Td, Th, Tr } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, EmptyRow, Field, Input, LinkButton, Note, Select, Table, Td, Th, Tr } from "@/components/ui";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
+import { manualSlipsOf } from "@/lib/manual-slips";
+import { addManualSlip, deleteManualSlip } from "@/lib/actions/manual-slips";
 
 const KIND_TONE = { voucher: "accent", advance: "info", card: "neutral" } as const;
 const CHANGE_LABEL = { added: "追加", removed: "なくなった", changed: "変更" } as const;
@@ -107,8 +110,53 @@ export function SlipsTab({ db, month: monthParam, store }: { db: Database; month
         </Table>
       </Card>
 
+      {(() => {
+        const manual = manualSlipsOf(db.settings, month).filter((x) => !store || x.storeId === store);
+        const here = `/accounting?${new URLSearchParams({ tab: "slips", month, ...(store ? { store } : {}) }).toString()}`;
+        return (
+          <Card data-testid="manual-slips">
+            <CardHeader title={`手で登録した振替伝票 (${manual.length} 件)`} description="このシステムに入金を記録した商品券は自動で振替伝票になります。ここには、以前のシステム (コンパス・従来の現金出納帳) で入金処理した商品券の使用だけを登録してください (上の一覧と税理士への提出資料に入ります)" />
+            {manual.length > 0 && (
+              <Table minWidth="min-w-[680px]">
+                <thead><tr><Th>日付</Th><Th>お客様</Th><Th>商品券</Th><Th align="right">額面</Th><Th align="right">販売した額</Th><Th>店舗</Th><Th>メモ</Th><Th>{""}</Th></tr></thead>
+                <tbody>
+                  {manual.map((x) => (
+                    <Tr key={x.id}>
+                      <Td className="whitespace-nowrap tnum">{fmtDate(x.date)}</Td>
+                      <Td>{x.customer} 様</Td>
+                      <Td className="text-xs">{x.voucher === "own" ? `自社${x.premiumWait ? " (プレミアム分は入金待ち)" : ""}` : "自治体など"}</Td>
+                      <Td align="right">{yen(x.face)}</Td>
+                      <Td align="right" className="text-xs">{x.voucher === "own" ? yen(x.sold ?? x.face) : ""}</Td>
+                      <Td className="text-xs">{storeName(x.storeId)}</Td>
+                      <Td className="text-xs text-ink-2">{x.memo ?? ""}</Td>
+                      <Td><form action={deleteManualSlip}><input type="hidden" name="id" value={x.id} /><input type="hidden" name="month" value={month} /><input type="hidden" name="returnTo" value={here} /><button type="submit" className="text-[11px] text-critical hover:underline">削除</button></form></Td>
+                    </Tr>
+                  ))}
+                </tbody>
+              </Table>
+            )}
+            <details className="mt-2">
+              <summary className="cursor-pointer text-sm text-accent">商品券の使用を登録する</summary>
+              <form action={addManualSlip} className="mt-2 grid grid-cols-1 gap-2 @xl:grid-cols-2 @3xl:grid-cols-4" data-testid="manual-slip-form">
+                <NoEnterSubmit />
+                <input type="hidden" name="returnTo" value={here} />
+                <Field label="使用した日"><Input type="date" name="date" defaultValue={`${month}-01` > toDateKey(new Date()) ? toDateKey(new Date()) : `${month}-01`} max={toDateKey(new Date())} required /></Field>
+                <Field label="店舗"><Select name="storeId" defaultValue={store ?? ""} required><option value="">選んでください</option>{db.stores.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</Select></Field>
+                <Field label="お客様のお名前"><Input name="customer" required maxLength={60} /></Field>
+                <Field label="商品券"><Select name="voucher" defaultValue="own"><option value="own">自社の商品券</option><option value="external">自治体などの商品券</option></Select></Field>
+                <Field label="額面 (使用した額)"><Input name="face" inputMode="numeric" required /></Field>
+                <Field label="販売した額 (自社。空欄 = 額面と同じ)"><Input name="sold" inputMode="numeric" /></Field>
+                <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="premiumWait" value="1" />プレミアム分はあとで銀行に入金 (未収入金)</label>
+                <Field label="メモ"><Input name="memo" maxLength={60} /></Field>
+                <div><Button type="submit" size="sm">登録する</Button></div>
+              </form>
+            </details>
+          </Card>
+        );
+      })()}
+
       <Card>
-        <CardHeader title="残高の確認" description={`振替伝票・現金出納帳・通帳を合わせた ${fmtDate(to)} の残高と、一覧の残高が合っているか (この業務システムに記録した入金だけ。以前のシステムの前受金・商品券は含みません)`} />
+        <CardHeader title="残高の確認" description={`振替伝票・現金出納帳・通帳を合わせた ${fmtDate(to)} の残高と、一覧の残高が合っているか (この業務システムに記録した入金だけ。以前のシステムの前受金・商品券と、手で登録した振替伝票は含みません)`} />
         <Table minWidth="min-w-[760px]">
           <thead><tr><Th>勘定科目</Th><Th align="right">前月末</Th><Th align="right">当月 借方</Th><Th align="right">当月 貸方</Th><Th align="right">当月末</Th><Th>残高の内容</Th><Th>確認</Th></tr></thead>
           <tbody>

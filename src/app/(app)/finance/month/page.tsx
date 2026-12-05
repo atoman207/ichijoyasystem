@@ -6,6 +6,7 @@ import { canAccessStore, canExportAccounting, canManageBank, canManageFinance, c
 import { arMonthly } from "@/lib/ar-monthly";
 import { RECEIPT_KIND_LABEL, arBasisOf, arLedger, receiptKinds } from "@/lib/ar-ledger";
 import { arOpeningOf, openingBalance, openingLabel, openingWaiting } from "@/lib/ar-opening";
+import { openingChecks } from "@/lib/ar-opening-plan";
 import { salesSummary, summaryYear } from "@/lib/sales-summary";
 import { CLOSE_GROUP_LABEL, closeMarks, monthClose, type CloseGroup } from "@/lib/accountant/month-close";
 import { ACCOUNTANT_FILE_KINDS, accountantExports, accountantFiles, isPayrollLedger } from "@/lib/accountant/files";
@@ -309,7 +310,7 @@ export default async function MonthPage({ searchParams }: { searchParams: Promis
         const paged = paginate(rows, sp.page);
         return (
           <div className="space-y-4">
-            <Note>コンパスに残っている売掛金 (このシステムの請求書がないもの) を、売掛一覧の前残に入れるための残高です。コンパスの「売掛一覧」の CSV を取り込み、そのあとの入金をここに記録します。このシステムの請求書・入金・会計データは変わりません。コンパスの残高には、お客様の支払いが済んだカード・PayPay・商品券の入金待ちも入っています。その行は「種類」で選ぶと未収入金になり、売掛一覧ではなく未収入金の明細に出ます。</Note>
+            <Note>コンパスに残っている売掛金 (このシステムの請求書がないもの) を、売掛一覧の前残に入れるための残高です。コンパスの「売掛一覧」の CSV を取り込み、そのあとの入金をここに記録します。このシステムの請求書・入金・会計データは変わりません。取込のときに、お客様ごとにコンパスの当残から、このシステムで請求書・入金を管理している売上の分 (月末の売掛金・未収入金) を差し引き、二重にならないようにします。コンパスの残高に入っているカード・PayPay のお支払い済み・銀行への入金待ちの分 (以前の売上の決済) は未収入金の行に分け、売掛一覧ではなく未収入金の明細に出します (決済会社からの入金を消し込むと自動で減ります)。ほかの行も「種類」で未収入金にできます。</Note>
             <Card>
               <CardHeader title="コンパスの売掛一覧 (CSV) の取込" description={o ? `取込済み: ${fmtMonth(o.month)}末 ${o.rows.length} 件 · ${userName(o.by)} ${fmtDateTime(o.at)}。取り込み直すと残高を置き換えます (回収の記録は残ります)` : "まだ取り込んでいません"} />
               <form action={importArOpening} className="flex flex-wrap items-end gap-2">
@@ -322,25 +323,63 @@ export default async function MonthPage({ searchParams }: { searchParams: Promis
             </Card>
             {o && (
               <>
+                {(() => {
+                  const ck = openingChecks(db, o);
+                  const storeName = (id?: string) => (id ? (db.stores.find((x) => x.id === id)?.shortName ?? id) : "");
+                  return (
+                    <>
+                      {ck.totals.compass !== 0 && (
+                        <div className="grid grid-cols-1 gap-3 @xl:grid-cols-3">
+                          <Stat label={`コンパスの${fmtMonth(o.month)}末の当残`} value={yen(ck.totals.compass)} />
+                          <Stat label="うち このシステムで管理する分 (差し引いた額)" value={yen(ck.totals.systemShare)} sub="このシステムの請求書・入金の残高" />
+                          <Stat label="引き継いだ残高" value={yen(ck.totals.opening)} sub={ck.totals.compass - ck.totals.systemShare === ck.totals.opening ? "当残 − 差し引いた額 と一致" : `当残 − 差し引いた額 との差 ${yen(ck.totals.opening - (ck.totals.compass - ck.totals.systemShare))}`} />
+                        </div>
+                      )}
+                      {(ck.changed.length > 0 || ck.unassigned.length > 0) && (
+                        <Card>
+                          <CardHeader title="確かめること" description="取込のあとに変わったこと (毎回計算しています)" />
+                          {ck.changed.length > 0 && (
+                            <div className="text-sm">
+                              <p className="font-medium">取込のあとに、このシステムの{fmtMonth(o.month)}末までの売上・入金が変わったお客様 ({ck.changed.length} 件)。コンパスの売掛一覧を取り込み直すと、差し引く額を計算し直します。</p>
+                              <ul className="mt-1 list-disc pl-5 text-xs">{ck.changed.map((x) => <li key={x.row.id}>{openingLabel(x.row)}: 差し引いた額 {yen(x.saved)} → いまの計算 {yen(x.now)}</li>)}</ul>
+                            </div>
+                          )}
+                          {ck.unassigned.length > 0 && (
+                            <div className="mt-2 text-sm">
+                              <p className="font-medium">{fmtMonth(o.month)}末に銀行への入金待ちで、未収入金の行に分けていない以前の売上の決済 ({ck.unassigned.length} 件 · {yen(ck.unassigned.reduce((a, t) => a + t.amount, 0))})</p>
+                              <p className="text-xs text-ink-3">お客様のコンパスの残高がない (月末までに入金済み) か、お客様を決められなかった決済です。どのお客様の決済か分かれば、その行の「種類」を未収入金にしてください。</p>
+                              <ul className="mt-1 list-disc pl-5 text-xs">{ck.unassigned.map((t) => <li key={t.id}>{fmtDate(t.date)} {t.provider === "paypay" ? "PayPay" : "カード"} {yen(t.amount)} {storeName(t.storeId)}</li>)}</ul>
+                            </div>
+                          )}
+                        </Card>
+                      )}
+                    </>
+                  );
+                })()}
                 <div className="grid grid-cols-2 gap-3 @3xl:grid-cols-4"><Stat label={`${fmtMonth(o.month)}末の残高`} value={yen(o.rows.reduce((a, r) => a + r.amount, 0))} /><Stat label="回収した額" value={yen(o.rows.reduce((a, r) => a + r.amount, 0) - left)} /><Stat label="残り" value={yen(left)} sub={`${o.rows.filter((r) => openingBalance(r) !== 0).length} 件`} /><Stat label="うち未収入金 (銀行への入金待ち)" value={yen(o.rows.filter((r) => r.waiting).reduce((a, r) => a + openingBalance(r), 0))} sub={`${o.rows.filter((r) => r.waiting && openingBalance(r) !== 0).length} 件`} /></div>
                 <Table minWidth="min-w-[1000px]">
-                  <thead><tr><Th>コード</Th><Th>得意先</Th><Th>種類</Th><Th>店舗</Th><Th align="right">残高</Th><Th align="right">残り</Th><Th>回収の記録</Th></tr></thead>
+                  <thead><tr><Th>コード</Th><Th>得意先</Th><Th>種類</Th><Th>店舗</Th><Th align="right">コンパスの当残</Th><Th align="right">残高</Th><Th align="right">残り</Th><Th>回収の記録</Th></tr></thead>
                   <tbody>
-                    {rows.length === 0 && <EmptyRow colSpan={7}>残っている残高はありません</EmptyRow>}
+                    {rows.length === 0 && <EmptyRow colSpan={8}>残っている残高はありません</EmptyRow>}
                     {paged.items.map((r) => (
                       <Tr key={r.id}>
                         <Td className="text-xs tnum">{r.code}</Td>
-                        <Td>{r.customerId ? <Link href={`/customers/${r.customerId}`} className="hover:text-accent">{openingLabel(r)}</Link> : <>{openingLabel(r)} <span className="text-[11px] text-ink-3">(お客様の登録とつながっていません)</span></>}</Td>
+                        <Td>
+                          {r.customerId ? <Link href={`/customers/${r.customerId}`} className="hover:text-accent">{openingLabel(r)}</Link> : <>{openingLabel(r)} <span className="text-[11px] text-ink-3">(お客様の登録とつながっていません)</span></>}
+                          {r.txns?.length ? <div className="text-[11px] text-ink-3">以前の売上の決済 {r.txns.map((t) => `${fmtDate(t.date)} ${yen(t.amount)}`).join("・")}</div> : null}
+                          {r.note ? <div className="text-[11px] text-ink-3">メモ: {r.note}</div> : null}
+                        </Td>
                         <Td>
                           <form action={recordArOpening} className="flex items-center gap-1"><NoEnterSubmit /><input type="hidden" name="id" value={r.id} /><input type="hidden" name="intent" value="waiting" /><input type="hidden" name="returnTo" value={here} /><select name="waiting" defaultValue={r.waiting ?? ""} className="field h-7 w-auto py-0.5 text-xs" aria-label="種類"><option value="">売掛金</option>{Object.entries(UNCOLLECTED_LABEL).map(([k, v]) => <option key={k} value={k}>未収入金: {v}</option>)}</select><button type="submit" className="text-[11px] text-accent hover:underline">変更</button></form>
                         </Td>
                         <Td>
                           <form action={recordArOpening} className="flex items-center gap-1"><NoEnterSubmit /><input type="hidden" name="id" value={r.id} /><input type="hidden" name="intent" value="store" /><input type="hidden" name="returnTo" value={here} /><select name="storeId" defaultValue={r.storeId ?? ""} className="field h-7 w-auto py-0.5 text-xs" aria-label="店舗"><option value="">(未設定)</option>{db.stores.map((s) => <option key={s.id} value={s.id}>{s.shortName}</option>)}</select><button type="submit" className="text-[11px] text-accent hover:underline">変更</button></form>
                         </Td>
+                        <Td align="right" className="text-xs">{r.compass ? <>{yen(r.compass.balance)}{r.systemShare ? <div className="text-[11px] text-ink-3">このシステムで管理 {yen(r.systemShare)}</div> : null}</> : r.txns?.length ? <span className="text-[11px] text-ink-3">(当残から分けた入金待ち)</span> : ""}</Td>
                         <Td align="right">{yen(r.amount)}</Td>
                         <Td align="right" className="font-medium">{yen(openingBalance(r))}</Td>
                         <Td className="text-xs">
-                          {r.receipts.map((x) => <div key={x.id} className="flex items-center gap-2"><span>{fmtDate(x.date)} {x.method === "writeoff" ? "訂正・値引き" : PAYMENT_METHOD_LABEL[x.method]} {yen(x.amount)} {x.memo ?? ""}</span><form action={recordArOpening}><input type="hidden" name="id" value={r.id} /><input type="hidden" name="remove" value={x.id} /><input type="hidden" name="returnTo" value={here} /><button type="submit" className="text-[11px] text-critical hover:underline">取消</button></form></div>)}
+                          {r.receipts.map((x) => <div key={x.id} className="flex items-center gap-2"><span>{fmtDate(x.date)} {x.method === "writeoff" ? "訂正・値引き" : PAYMENT_METHOD_LABEL[x.method]} {yen(x.amount)} {x.memo ?? ""}</span>{x.settleId ? <span className="text-[11px] text-ink-3">(入金の消込から)</span> : <form action={recordArOpening}><input type="hidden" name="id" value={r.id} /><input type="hidden" name="remove" value={x.id} /><input type="hidden" name="returnTo" value={here} /><button type="submit" className="text-[11px] text-critical hover:underline">取消</button></form>}</div>)}
                           {openingBalance(r) > 0 && (
                             <details><summary className="cursor-pointer text-accent">入金を記録</summary>
                               <form action={recordArOpening} className="mt-1 flex flex-wrap items-center gap-1">

@@ -5,15 +5,14 @@ import { revalidatePath } from "next/cache";
 import { addAudit, mutate, newId, nowIso } from "@/lib/db/store";
 import type { Database, PaymentMethod, StoreId } from "@/lib/db/types";
 import { canExportAccounting, canManageFinance, canViewReceivables } from "@/lib/auth/permissions";
-import { decodeCsv, parseCsv } from "@/lib/csv";
 import { toDateKey, yen } from "@/lib/format";
 import { ACCOUNTANT_FILES_PREFIX, ACCOUNTANT_FILE_EXT, ACCOUNTANT_FILE_KINDS, ACCOUNTANT_FILE_MAX, PAYROLL_REFUSAL, accountantFiles, isPayrollLedger, type AccountantFile } from "@/lib/accountant/files";
 import { MONTH_CLOSE_PREFIX, closeMarks } from "@/lib/accountant/month-close";
-import { AR_OPENING_ID, arOpeningOf, isWaitingKind, openingBalance, openingLabel, parseCompassAr, type ArOpening, type ArOpeningRow } from "@/lib/ar-opening";
+import { AR_OPENING_ID, arOpeningForSave, arOpeningOf, isWaitingKind, openingBalance, openingLabel } from "@/lib/ar-opening";
+import { importCompassAr } from "@/lib/ar-opening-import";
 import { UNCOLLECTED_LABEL } from "@/lib/payment-status";
 import { SUMMARY_PRIOR_ID, priorMonths } from "@/lib/sales-summary";
 import { putObject, removeObjects } from "@/lib/storage";
-import { UNMATCHED, customerOfCompass } from "@/lib/ar-opening-match";
 import { fail, numField, requireActionUser, safeReturn, str, withMsg } from "./guards";
 
 /** 月末の確認・税理士への一括出力・以前の売掛残高 (経理の第 1 段階 2026-12-03) */
@@ -123,7 +122,10 @@ export async function savePriorSummary(formData: FormData) {
   redirect(withMsg(back, clear ? "システムの集計に戻しました。" : "以前の月の数字を登録しました。"));
 }
 
-/** コンパスの売掛一覧 (CSV) から、以前の売掛残高を取り込む (取り込み直すと残高だけを置き換え、回収の記録は得意先コードごとに残す) */
+/**
+ * コンパスの売掛一覧 (CSV) から、以前の売掛残高を取り込む (取り込み直すと残高だけを置き換え、回収の記録は得意先ごとに残す)。
+ * 新システムで管理している売上の分は差し引き、カード・PayPay の入金待ちは未収入金に分ける (src/lib/ar-opening-plan.ts)
+ */
 export async function importArOpening(formData: FormData) {
   const user = await requireActionUser();
   const back = safeReturn(str(formData, "returnTo"), "/finance/month?view=opening");
@@ -131,32 +133,12 @@ export async function importArOpening(formData: FormData) {
   const file = formData.get("file");
   if (!(file instanceof File) || !file.size) fail(back, "コンパスの売掛一覧の CSV を選んでください。");
   if (file.size > 4 * 1024 * 1024) fail(back, "ファイルが大きすぎます (4 MB まで)。");
-  const { text } = decodeCsv(new Uint8Array(await file.arrayBuffer()));
-  const parsed = parseCompassAr(parseCsv(text));
-  if (parsed.error) fail(back, parsed.error);
-  const month = isMonth(str(formData, "month")) ? str(formData, "month") : parsed.month;
-  if (!month) fail(back, "残高の時点の月が読み取れません。月を選んでください。");
-  if (!parsed.rows.length) fail(back, "残高のある得意先がありません。");
-  let linked = 0;
-  await mutate((db) => {
-    const prev = arOpeningOf(db.settings);
-    const keep = new Map((prev?.rows ?? []).filter((r) => r.receipts.length).map((r) => [r.code || r.name, r]));
-    const waiting = new Map((prev?.rows ?? []).filter((r) => r.waiting).map((r) => [r.code || r.name, r.waiting]));
-    const rows: ArOpeningRow[] = parsed.rows.map((r) => {
-      const old = keep.get(r.code || r.name);
-      const c = customerOfCompass(db, r);
-      if (c !== UNMATCHED) linked += 1;
-      return { id: old?.id ?? newId("aro"), code: r.code, name: r.name, kana: r.kana || undefined, segment: r.segment || undefined, customerId: old?.customerId ?? (c === UNMATCHED ? undefined : c.id), storeId: old?.storeId, amount: r.amount, waiting: waiting.get(r.code || r.name), receipts: old?.receipts ?? [] };
-    });
-    // 回収の記録があるのに新しいファイルにない得意先は残す (記録を消さない)
-    for (const r of keep.values()) if (!rows.some((x) => x.id === r.id)) rows.push(r);
-    const value: ArOpening = { month, rows, by: user.id, at: nowIso() };
-    saveSetting(db, AR_OPENING_ID, value, user.id);
-    addAudit(db, { userId: user.id, action: "import", entity: "accounting", entityId: AR_OPENING_ID, entityLabel: "以前の売掛残高", summary: `コンパスの売掛一覧から以前の売掛残高を取り込み (${month} 末 / ${parsed.rows.length} 件 / ${yen(parsed.total)} / お客様とつながった ${linked} 件)` });
-  });
+  const r = await importCompassAr(new Uint8Array(await file.arrayBuffer()), { month: isMonth(str(formData, "month")) ? str(formData, "month") : undefined, userId: user.id, apply: true });
+  if (r.error) fail(back, r.error);
+  const plan = r.plan!;
+  if (!r.applied) fail(back, plan.problems.join(" ") || "取り込めませんでした。");
   revalidatePath("/finance/month");
-  const warn = parsed.fileTotal !== undefined && parsed.fileTotal !== parsed.total ? ` ファイルの合計 ${yen(parsed.fileTotal)} と差があります。` : "";
-  redirect(withMsg(back, `${month} 末の売掛残高を取り込みました (${parsed.rows.length} 件 · ${yen(parsed.total)} · お客様とつながった ${linked} 件)。${warn}`));
+  redirect(withMsg(back, `${plan.month} 末の売掛残高を取り込みました (得意先 ${plan.rows.length} 件 · 当残 ${yen(plan.totals.compass)} のうち、新システムで管理する分 ${yen(plan.totals.systemShare)} を除いて 売掛金 ${yen(plan.totals.receivable)}・未収入金 ${yen(plan.totals.waiting)} · お客様とつながった ${plan.linked} 件)。${plan.checkCount ? `確かめることが ${plan.checkCount} 件あります。` : ""}`));
 }
 
 /** 以前の売掛残高の回収・訂正の記録 */
@@ -179,26 +161,34 @@ export async function recordArOpening(formData: FormData) {
     const cur = arOpeningOf(db.settings);
     const row = cur?.rows.find((r) => r.id === id);
     if (!cur || !row) fail(back, "以前の売掛残高が見つかりません。");
+    let changes: { field: string; before: unknown; after: unknown }[] = [];
     if (str(formData, "intent") === "store") {
+      const before = row.storeId ?? "";
       row.storeId = db.stores.some((s) => s.id === storeRaw) ? (storeRaw as StoreId) : undefined;
+      changes = [{ field: "storeId", before, after: row.storeId ?? "" }];
       msg = "店舗を変更しました。";
     } else if (str(formData, "intent") === "waiting") {
       const kind = str(formData, "waiting");
+      const before = row.waiting ?? "";
       row.waiting = isWaitingKind(kind) ? kind : undefined;
+      changes = [{ field: "waiting", before, after: row.waiting ?? "" }];
       msg = row.waiting ? `銀行への入金待ち (${UNCOLLECTED_LABEL[row.waiting]}) = 未収入金にしました。` : "売掛金にしました。";
     } else if (remove) {
       const x = row.receipts.find((r) => r.id === remove);
       if (!x) fail(back, "記録が見つかりません。");
+      if (x.settleId) fail(back, "決済会社からの入金の消込で自動で記録した回収です。取り消すときは、カード・PayPay の照合の画面で入金の消込を取り消してください。");
       row.receipts = row.receipts.filter((r) => r.id !== remove);
+      changes = [{ field: "receipt", before: `${x.date} ${x.amount}`, after: "" }];
       msg = "回収の記録を取り消しました。";
     } else {
       if (date <= `${cur.month}-31`) fail(back, `残高の時点 (${cur.month} 末) より後の日付を入力してください。`);
       if (amount > openingBalance(row)) fail(back, `残り ${yen(openingBalance(row))} を超えています。`);
       row.receipts = [...row.receipts, { id: newId("arr"), date, amount, method, memo: str(formData, "memo").slice(0, 100) || undefined, by: user.id, at: nowIso() }];
+      changes = [{ field: "receipt", before: "", after: `${date} ${amount}` }];
       msg = `${openingLabel(row)} の回収 ${yen(amount)} を記録しました。残り ${yen(openingBalance(row))}。`;
     }
-    saveSetting(db, AR_OPENING_ID, cur, user.id);
-    addAudit(db, { userId: user.id, action: "update", entity: "accounting", entityId: AR_OPENING_ID, entityLabel: `以前の売掛残高 ${openingLabel(row)}`, summary: `以前の売掛残高: ${msg}` });
+    saveSetting(db, AR_OPENING_ID, arOpeningForSave(cur), user.id);
+    addAudit(db, { userId: user.id, action: "update", entity: "accounting", entityId: AR_OPENING_ID, entityLabel: `以前の売掛残高 ${openingLabel(row)}`, summary: `以前の売掛残高: ${msg}`, changes });
   });
   revalidatePath("/finance/month");
   redirect(withMsg(back, msg));

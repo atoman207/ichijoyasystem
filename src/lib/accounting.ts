@@ -1,4 +1,5 @@
 import type { CashEntry, Database, Invoice, PurchasePayMethod, StoreId } from "@/lib/db/types";
+import { manualSlipRows, manualSlipsIn } from "@/lib/manual-slips";
 import { bookAmountOf, premiumWaitOf, uncollectedAmount, uncollectedKind, UNCOLLECTED_LABEL, type UncollectedKind } from "@/lib/payment-status";
 import { isOpeningPurchase } from "@/lib/payables/opening";
 import { settlementsOf } from "@/lib/settlements";
@@ -234,6 +235,8 @@ export interface JournalRow {
   key?: string;
   /** 元の請求書 (画面のリンク用) */
   invoiceId?: string;
+  /** 手で登録した振替伝票 (src/lib/manual-slips.ts。残高の確認には入れない) */
+  manual?: true;
 }
 
 export interface JournalQuery {
@@ -463,6 +466,8 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
   }
   // 同じ日は 売上 → 入金 → … の順
   const order: Record<JournalKind, number> = { sales: 0, receipt: 1, settle: 2, transfer: 3, expense: 4, reimburse: 5, purchase: 6, payment: 7, cash: 8 };
+  // 手で登録した振替伝票 (以前のシステムで入金処理した商品券の使用など。src/lib/manual-slips.ts)
+  if (want("receipt")) for (const m of manualSlipsIn(db.settings, q.from, q.to)) if (storeOk(m.storeId)) rows.push(...manualSlipRows(m, s, side));
   return rows.sort((a, b) => a.date.localeCompare(b.date) || order[a.kind] - order[b.kind] || a.ref.localeCompare(b.ref));
 }
 

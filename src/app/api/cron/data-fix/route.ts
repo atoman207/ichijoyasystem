@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { timingSafeEqual } from "node:crypto";
 import { addAudit, mutate, newId, nowIso, syncDb } from "@/lib/db/store";
+import { importCompassAr } from "@/lib/ar-opening-import";
+import { planCsvRows } from "@/lib/ar-opening-plan";
+import { toCsv } from "@/lib/csv";
+import { MANUAL_SLIP_PREFIX, manualSlipError, manualSlipsOf, type ManualSlip } from "@/lib/manual-slips";
 import { SYSTEM_USER } from "@/lib/notify/inbound";
 import { titleFromItems } from "@/lib/doc-title";
 import { followTitle, quoteHasInquiryTitle } from "@/lib/doc-title-sync";
@@ -187,6 +191,8 @@ export async function POST(req: Request) {
   if (task === "compass-check") return compassCheckFix(url, req);
   if (task === "inquiry-rehome") return inquiryRehomeFix(url, req);
   if (task === "cashless-setup") return cashlessSetupFix(url, req);
+  if (task === "ar-opening") return arOpeningFix(url, req);
+  if (task === "manual-slips") return manualSlipsFix(url, req);
   if (task !== "quote-line-units") return NextResponse.json({ error: "unknown task" }, { status: 400 });
   const from = url.searchParams.get("from") ?? "";
   const to = url.searchParams.get("to") ?? from;
@@ -1269,6 +1275,86 @@ async function cashlessSetupFix(url: URL, req: Request) {
   if (url.searchParams.get("apply") !== "1" || plan.problems.length) return NextResponse.json({ ok: !plan.problems.length, applied: false, ...plan });
   const result = await applyCashlessSetup(spec, SYSTEM_USER, today);
   return NextResponse.json({ ok: true, applied: true, ...plan, result: { stores: result.stores, summary: result.outcome?.summary, states: result.states }, at: nowIso() });
+}
+
+/**
+ * 以前の売掛残高の引き継ぎ (コンパスの売掛一覧の CSV。お客様のご依頼 2026-12-05)。本文 { file: base64, month? }。
+ * 確認 (計画・確かめること) → csv=1 (お客様への報告の一覧) → apply=1 (書く)。何度でも同じ (行の ID・回収の記録は残す)
+ */
+async function arOpeningFix(url: URL, req: Request) {
+  const body = (await req.json().catch(() => null)) as { file?: unknown; month?: unknown } | null;
+  if (typeof body?.file !== "string" || !body.file) return NextResponse.json({ error: "本文 (JSON) の file (CSV の base64) を送ってください" }, { status: 400 });
+  const bytes = new Uint8Array(Buffer.from(body.file, "base64"));
+  if (!bytes.length || bytes.length > 4 * 1024 * 1024) return NextResponse.json({ error: "CSV が空か、大きすぎます (4 MB まで)" }, { status: 400 });
+  const month = typeof body.month === "string" ? body.month : undefined;
+  const apply = url.searchParams.get("apply") === "1";
+  const r = await importCompassAr(bytes, { month, userId: SYSTEM_USER, apply });
+  if (r.error || !r.plan) return NextResponse.json({ ok: false, applied: false, error: r.error }, { status: 400 });
+  const plan = r.plan;
+  if (url.searchParams.get("csv") === "1") {
+    const names = new Map((await syncDb()).stores.map((s) => [s.id, s.name]));
+    return new NextResponse(toCsv(planCsvRows(plan, (id) => (id ? (names.get(id) ?? id) : ""))), { headers: { "Content-Type": "text/csv; charset=utf-8" } });
+  }
+  return NextResponse.json({
+    ok: !plan.problems.length,
+    applied: r.applied,
+    rowCount: r.rowCount,
+    month: plan.month,
+    totals: plan.totals,
+    parsedTotal: plan.parsedTotal,
+    fileTotal: plan.fileTotal,
+    rows: plan.rows.length,
+    linked: plan.linked,
+    problems: plan.problems,
+    checkCount: plan.checkCount,
+    shared: plan.rows.filter((x) => x.systemShare).map((x) => ({ code: x.compass.code, name: x.compass.name, balance: x.compass.amount, systemShare: x.systemShare, opening: x.opening })),
+    waiting: plan.rows.filter((x) => x.waiting.length).map((x) => ({ code: x.compass.code, name: x.compass.name, waiting: x.waiting.map((w) => ({ kind: w.kind, amount: w.amount, by: w.by, txns: w.txns.length })) })),
+    checks: plan.rows.filter((x) => x.checks.length).map((x) => ({ code: x.compass.code, name: x.compass.name, customer: x.customerName ?? "", checks: x.checks })),
+    unassigned: plan.unassigned,
+    systemOnly: plan.systemOnly,
+    at: nowIso(),
+  });
+}
+
+/**
+ * 手で登録する振替伝票 (以前のシステムで入金処理した商品券の使用。従来の現金出納帳の商品券の行から)。本文 { slips: [{ date, storeId, voucher, face, sold?, premiumWait?, customer, memo? }] }。
+ * 確認 → apply=1。同じ内容 (日付・店舗・お客様・額面) は 1 件 (何度でも同じ)
+ */
+async function manualSlipsFix(url: URL, req: Request) {
+  const body = (await req.json().catch(() => null)) as { slips?: unknown } | null;
+  if (!Array.isArray(body?.slips) || !body.slips.length || body.slips.length > 300) return NextResponse.json({ error: "本文 (JSON) の slips (1〜300 件) を送ってください" }, { status: 400 });
+  const today = toDateKey(new Date());
+  const db0 = await syncDb();
+  const plan = (body.slips as Record<string, unknown>[]).map((x, i) => {
+    const voucher = x.voucher === "external" ? ("external" as const) : ("own" as const);
+    const slip = { date: String(x.date ?? ""), storeId: String(x.storeId ?? ""), voucher, face: Number(x.face), ...(voucher === "own" && x.sold !== undefined && x.sold !== null && x.sold !== "" ? { sold: Number(x.sold) } : {}), ...(voucher === "own" && x.premiumWait === true ? { premiumWait: true } : {}), customer: String(x.customer ?? "").slice(0, 60), ...(typeof x.memo === "string" && x.memo ? { memo: x.memo.slice(0, 60) } : {}) };
+    const id = `msl_${createHash("sha1").update(`${slip.date}|${slip.storeId}|${slip.customer}|${slip.face}`).digest("hex").slice(0, 16)}`;
+    const error = manualSlipError(slip, db0.stores, today);
+    const exists = manualSlipsOf(db0.settings, slip.date.slice(0, 7)).some((m) => m.id === id);
+    return { i, id, slip, error, exists };
+  });
+  const errors = plan.filter((p) => p.error).map((p) => ({ i: p.i, error: p.error }));
+  const add = plan.filter((p) => !p.error && !p.exists);
+  const summary = { count: plan.length, add: add.length, exists: plan.filter((p) => p.exists).length, errors, total: add.reduce((a, p) => a + p.slip.face, 0) };
+  if (url.searchParams.get("apply") !== "1" || errors.length || !add.length) return NextResponse.json({ ok: !errors.length, applied: false, ...summary, slips: add.map((p) => p.slip) });
+  await mutate((db) => {
+    const now = nowIso();
+    const months = new Map<string, ManualSlip[]>();
+    for (const p of add) {
+      const m = p.slip.date.slice(0, 7);
+      const list = months.get(m) ?? manualSlipsOf(db.settings, m);
+      if (!list.some((x) => x.id === p.id)) list.push({ id: p.id, ...p.slip, by: SYSTEM_USER, at: now });
+      months.set(m, list);
+    }
+    for (const [m, list] of months) {
+      const id = `${MANUAL_SLIP_PREFIX}${m}`;
+      const row = db.settings.find((x) => x.id === id);
+      if (row) Object.assign(row, { value: { list }, updatedBy: SYSTEM_USER, updatedAt: now });
+      else db.settings.push({ id, value: { list } as unknown as Record<string, unknown>, updatedBy: SYSTEM_USER, updatedAt: now });
+      addAudit(db, { userId: SYSTEM_USER, action: "import", entity: "accounting", entityId: id, entityLabel: "振替伝票 (手で登録)", summary: `以前のシステムで入金処理した商品券の使用の振替伝票を登録 (${m} · ${add.filter((p) => p.slip.date.startsWith(m)).length} 件)`, changes: [{ field: "manualSlips", before: "", after: add.filter((p) => p.slip.date.startsWith(m)).map((p) => `${p.slip.date} ${p.slip.customer} ${p.slip.face}`).join("・").slice(0, 1500) }] });
+    }
+  });
+  return NextResponse.json({ ok: true, applied: true, ...summary, at: nowIso() });
 }
 
 /** 材料移動の品目と単価 (お客様のご回答 2026-12-04) */

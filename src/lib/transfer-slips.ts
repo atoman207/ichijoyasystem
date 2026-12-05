@@ -137,6 +137,8 @@ export function accountMoves(db: Database, q: SlipQuery): AccountMove[] {
     let debit = 0;
     let credit = 0;
     for (const r of rows) {
+      // 手で登録した振替伝票 (以前のシステムで入金処理した分) は、販売・換金の記録がこのシステムにないので残高の確認に入れない
+      if (r.manual) continue;
       const d = r.debit.account === account ? r.debit.amount : 0;
       const c = r.credit.account === account ? r.credit.amount : 0;
       if (r.date < q.from) opening += d - c;

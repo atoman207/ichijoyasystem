@@ -129,8 +129,8 @@ export function depositReport(db: Database, month: string, inScope: (storeId: St
   for (const r of arOpeningOf(db.settings)?.rows ?? []) {
     if (!inScope(r.storeId ?? "hq")) continue;
     for (const x of r.receipts) {
-      // 振込の回収と、入金待ち (未収入金) として引き継いだカード・PayPay などの入金
-      if (!inMonth(x.date) || !(x.method === "transfer" || (r.waiting && x.method !== "cash" && x.method !== "writeoff"))) continue;
+      // 振込の回収と、入金待ち (未収入金) として引き継いだカード・PayPay などの入金 (決済会社からの入金の消込で自動で回収にした分は、消込の振込で数える)
+      if (x.settleId || !inMonth(x.date) || !(x.method === "transfer" || (r.waiting && x.method !== "cash" && x.method !== "writeoff"))) continue;
       list.push({
         id: `o:${x.id}`,
         kind: "opening",
