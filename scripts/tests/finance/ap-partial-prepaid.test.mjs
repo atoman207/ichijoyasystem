@@ -382,6 +382,7 @@ section("6. 会計データの仕訳 (支払方法の設定の内・外)");
   eq(brief(rows, "PUR-c1"), [["2026-11-02", "表具材料", "前払金", 30000]], "充当 (支払時に計上の仕入先): 科目 / 前払金 (支払方法にかかわらず出す)");
   eq(brief(rows, "PUR-b2"), [["2026-11-05", "買掛金", "前払金", 10000]], "充当 (買掛金の仕入先): 買掛金 / 前払金");
   ok(rows.find((x) => x.ref === "PUR-c1")?.memo.includes("前払金 PP-2026-0002 を充当"), "摘要に充当した前払金の番号");
+  eq([rows.filter((x) => ["PUR-c1", "PUR-b2"].includes(x.ref)).map((x) => x.slip), rows.filter((x) => x.ref === "PUR-b1").map((x) => x.slip ?? "")], [["prepaid", "prepaid"], []], "充当は振替伝票 (通帳・現金出納帳に出ない)");
   eq(J(["purchase"]).filter((x) => ["PUR-b2", "PUR-b2-2"].includes(x.ref)).reduce((a, x) => a + x.debit.amount, 0), 22000, "分けた請求書の仕入の計上は合計 = 元の請求額");
   eq(J(["cash"]).filter((x) => x.memo.includes(ppC.number)).length, 0, "現金出納帳の前払金の行は二重に仕訳しない");
 

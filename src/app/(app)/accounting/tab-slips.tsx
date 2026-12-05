@@ -10,7 +10,7 @@ import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { manualSlipsOf } from "@/lib/manual-slips";
 import { addManualSlip, deleteManualSlip } from "@/lib/actions/manual-slips";
 
-const KIND_TONE = { voucher: "accent", advance: "info", card: "neutral" } as const;
+const KIND_TONE = { voucher: "accent", advance: "info", card: "neutral", prepaid: "warn" } as const;
 const CHANGE_LABEL = { added: "追加", removed: "なくなった", changed: "変更" } as const;
 
 /**

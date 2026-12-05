@@ -223,7 +223,7 @@ export interface JournalSide {
  * 振替伝票の種類 (現金出納帳にも預金通帳にも出ない仕訳。src/lib/transfer-slips.ts)
  * voucher = 商品券の使用 / advance = 前受金の売掛金への充当 / card = カード・電子決済の 売掛金 → 未収入金
  */
-export type SlipKind = "voucher" | "advance" | "card";
+export type SlipKind = "voucher" | "advance" | "card" | "prepaid";
 
 export interface JournalRow {
   date: string;
@@ -456,8 +456,10 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
       const method = p.payMethod ?? "transfer";
       const cr = use ? s.prepaid : method === "cash" ? s.cash : method === "card" ? s.accrued : method === "other" ? s.suspenseOut : s.bank;
       const memo = use ? `${p.number} ${name} 前払金 ${use.pp.number} を充当` : `${p.number} ${name} 支払 (${PURCHASE_PAY_METHOD_LABEL[method]})${p.payReference ? ` ${p.payReference}` : ""}`;
-      if (book === "expense" || (use && skipPurchase)) for (const x of debits) rows.push({ date: p.paidAt!, kind: "payment", ref: p.number, partner: name, memo: `${memo} ${p.description}`.trim(), debit: x.debit, credit: side(cr, s.taxNone, x.amount, p.storeId) });
-      else rows.push({ date: p.paidAt!, kind: "payment", ref: p.number, partner: name, memo, debit: side(credit, s.taxNone, p.amount, p.storeId), credit: side(cr, s.taxNone, p.amount, p.storeId) });
+      // 充当は振替伝票 (通帳・現金出納帳に出ない仕訳)
+      const slip = use ? { slip: "prepaid" as const } : {};
+      if (book === "expense" || (use && skipPurchase)) debits.forEach((x, i) => rows.push({ date: p.paidAt!, kind: "payment", ref: p.number, partner: name, memo: `${memo} ${p.description}`.trim(), debit: x.debit, credit: side(cr, s.taxNone, x.amount, p.storeId), ...slip, ...(use ? { key: `${p.id}:prepaid:${i}` } : {}) }));
+      else rows.push({ date: p.paidAt!, kind: "payment", ref: p.number, partner: name, memo, debit: side(credit, s.taxNone, p.amount, p.storeId), credit: side(cr, s.taxNone, p.amount, p.storeId), ...slip, ...(use ? { key: `${p.id}:prepaid` } : {}) });
     }
   }
   // 前払金を払った日: 前払金 / 現金・普通預金 (払った方法が会計データの対象のときだけ。ほかは通帳から仕訳。充当は上の仕入の支払の行)
@@ -542,7 +544,7 @@ export function cashJournalAccountOf(db: Database): (c: CashEntry) => string {
 
 export const GENERIC_HEADER = ["日付", "伝票番号", "区分", "借方勘定科目", "借方補助科目", "借方部門", "借方税区分", "借方金額", "借方税額", "貸方勘定科目", "貸方補助科目", "貸方部門", "貸方税区分", "貸方金額", "貸方税額", "摘要", "取引先", "元の番号", "振替伝票"];
 
-export const SLIP_KIND_LABEL: Record<SlipKind, string> = { voucher: "商品券の使用", advance: "前受金の充当", card: "カード・電子決済" };
+export const SLIP_KIND_LABEL: Record<SlipKind, string> = { voucher: "商品券の使用", advance: "前受金の充当", card: "カード・電子決済", prepaid: "仕入先への前払金の充当" };
 
 /** 振替伝票にする仕訳か (カード・電子決済は設定で外せる) */
 export const isSlip = (r: Pick<JournalRow, "slip">, s: Pick<AccountingSettings, "slipCards">): boolean => Boolean(r.slip) && (r.slip !== "card" || s.slipCards);
