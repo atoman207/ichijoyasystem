@@ -191,13 +191,18 @@ export default async function MonthPage({ searchParams }: { searchParams: Promis
         const s = salesSummary(db, month, inScope);
         const year = summaryYear(db, month, inScope);
         const m = arMonthly(db, month, inScope);
-        const same = s.total.gross === m.sales;
+        // 移行した受注 (売掛はコンパスで管理) は売掛一覧にないので、それを除いた額で比べる (sales-summary.ts の arGross)
+        const same = s.arGross === m.sales;
+        const migrated = s.migrated.gross || s.migratedInvoiceGross;
         return (
           <div className="space-y-4">
-            <div className={`rounded-xl border px-4 py-2.5 text-sm font-semibold ${same ? "border-good/50 bg-good-soft text-good-ink" : "border-critical/50 bg-critical-soft text-critical-ink"}`} data-testid="sales-verdict">{same ? `売掛一覧の当月売上 ${yen(m.sales)} と一致しています` : `不一致: 集計表 ${yen(s.total.gross)} / 売掛一覧の当月売上 ${yen(m.sales)}`}</div>
+            <div className={`rounded-xl border px-4 py-2.5 text-sm font-semibold ${same ? "border-good/50 bg-good-soft text-good-ink" : "border-critical/50 bg-critical-soft text-critical-ink"}`} data-testid="sales-verdict">
+              {same ? `売掛一覧の当月売上 ${yen(m.sales)} と一致しています${migrated ? " (移行した売上を除く)" : ""}` : `不一致: 集計表${migrated ? " (移行した売上を除く)" : ""} ${yen(s.arGross)} / 売掛一覧の当月売上 ${yen(m.sales)}`}
+              {migrated ? <div className="mt-0.5 text-xs font-normal">集計表の税込合計 {yen(s.total.gross)} = 売掛一覧の当月売上の対象 {yen(s.arGross - s.migratedInvoiceGross)} + 売上台帳・販売管理ソフトから移行した売上 {yen(s.migrated.gross)} ({s.migrated.orders} 件。売掛はコンパスで管理){s.migratedInvoiceGross ? ` (移行した受注の請求書 ${yen(s.migratedInvoiceGross)} は受注の売上で数えています)` : ""}</div> : null}
+            </div>
             <div className="flex gap-2"><LinkButton href={dl("sales_summary")} size="sm" download>Excel (月別売上集計表)</LinkButton><LinkButton href={dl("sales_summary", { format: "csv" })} variant="secondary" size="sm" download>CSV</LinkButton></div>
             <Card>
-              <CardHeader title={`${fmtMonth(month)} 売上集計表`} description={`売上計上日がこの月の売上 ${s.orders} 件。店舗は施工店舗、店舗の列は税別です`} />
+              <CardHeader title={`${fmtMonth(month)} 売上集計表`} description={`売上計上日がこの月の売上 ${s.orders} 件${s.migrated.orders ? ` (うち売上台帳・販売管理ソフトから移行した売上 ${s.migrated.orders} 件)` : ""}。店舗は施工店舗、店舗の列は税別です`} />
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[720px] text-sm" data-testid="sales-summary">
                   <thead><tr className="bg-subtle text-xs text-ink-2"><th className="px-2 py-1.5 text-left">品目</th>{s.stores.map((x) => <th key={x.id} className="px-2 py-1.5 text-right">{x.name}</th>)}<th className="px-2 py-1.5 text-right">税別合計</th><th className="px-2 py-1.5 text-right">消費税</th><th className="px-2 py-1.5 text-right">税込合計</th></tr></thead>

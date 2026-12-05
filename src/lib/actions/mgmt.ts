@@ -18,7 +18,8 @@ import { AiError, aiStatus, generateJson } from "@/lib/ai/provider";
 import { withAiContext } from "@/lib/ai/usage";
 import { costingLines, planUsage, recordUsages, setMaterialCost, MATERIAL_KIND_LABEL, type SpecChoice } from "@/lib/mgmt/costing";
 import { productionNotes } from "@/lib/mgmt/doko";
-import { tatamiSpecHint, TATAMI_DEFAULTS_ID, type TatamiCostDefaults, aliasTargetOk, parseTatamiAliases } from "@/lib/mgmt/tatami-auto";
+import { tatamiSpecHint, parseFixedCosts, parseTatamiAliases } from "@/lib/mgmt/tatami-auto";
+import { saveTatamiDefaults, type TatamiDefaultsPatch } from "@/lib/mgmt/tatami-defaults";
 import { averageCost, postMove, reverseMove, validateMove, locStore } from "@/lib/mgmt/stock";
 import { buildLineAllocs, confirmLineAlloc, upsertLineAllocs, COST_TYPE_LABEL } from "@/lib/mgmt/purchase-lines";
 import { confirmAllocation, previewAllocation } from "@/lib/mgmt/allocation";
@@ -394,41 +395,24 @@ export async function setMaterialCostAction(fd: FormData) {
  */
 export async function saveTatamiCostDefaults(fd: FormData) {
   const { user, back } = await start(fd, `${BASE}?tab=masters`, "admin");
-  const heriId = str(fd, "heriId") || undefined;
-  const dokoId = str(fd, "dokoId") || undefined;
-  const aliasInput = fd.has("aliases");
-  const parsed = parseTatamiAliases(String(fd.get("aliases") ?? ""));
-  if (parsed.bad.length) fail(back, `読み替えは 1 行に「明細の言葉 = 材料の名前」で書いてください (${parsed.bad.slice(0, 3).join("・")})。`);
+  const patch: TatamiDefaultsPatch = { heriId: str(fd, "heriId"), dokoId: str(fd, "dokoId") };
+  // 画面にない欄 (以前の画面から送られたとき) は今の値のまま
+  if (fd.has("aliases")) {
+    const parsed = parseTatamiAliases(String(fd.get("aliases") ?? ""));
+    if (parsed.bad.length) fail(back, `読み替えは 1 行に「明細の言葉 = 材料の名前」で書いてください (${parsed.bad.slice(0, 3).join("・")})。`);
+    patch.aliases = parsed.aliases;
+  }
+  if (fd.has("fixed")) {
+    const parsed = parseFixedCosts(String(fd.get("fixed") ?? ""));
+    if (parsed.bad.length) fail(back, `決まった原価は 1 行に「品名の言葉 = 1 つあたりの原価 (円)」で書いてください (${parsed.bad.slice(0, 3).join("・")})。`);
+    patch.fixed = parsed.fixed;
+  }
+  if (fd.has("migratedFrom")) patch.migratedFrom = str(fd, "migratedFrom");
   let msg = "";
   await mutate((db) => {
-    const mat = (id: string | undefined, kind: MaterialKind) => (id ? db.materials.find((m) => m.id === id && m.kind === kind && m.active) : undefined);
-    if (heriId && !mat(heriId, "heri")) fail(back, "既定の縁は材料マスタの畳縁から選んでください。");
-    if (dokoId && !mat(dokoId, "doko")) fail(back, "既定の畳床は材料マスタの畳床から選んでください。");
-    const unknown = parsed.aliases.filter((a) => !aliasTargetOk(db, a.to)).map((a) => a.to);
-    if (unknown.length) fail(back, `読み替えの「材料の名前」が材料マスタにありません: ${[...new Set(unknown)].slice(0, 5).join("・")} (先に材料を追加してください)。`);
-    const now = nowIso();
-    const row = db.settings.find((s) => s.id === TATAMI_DEFAULTS_ID);
-    const before = (row?.value ?? {}) as TatamiCostDefaults;
-    const aliases = aliasInput ? parsed.aliases : (before.aliases ?? []);
-    const value: TatamiCostDefaults = { ...(heriId ? { heriId } : {}), ...(dokoId ? { dokoId } : {}), ...(aliases.length ? { aliases } : {}), by: user.id, at: now };
-    if (row) Object.assign(row, { value, updatedBy: user.id, updatedAt: now });
-    else db.settings.push({ id: TATAMI_DEFAULTS_ID, value: value as unknown as Record<string, unknown>, updatedBy: user.id, updatedAt: now });
-    const nameOf = (id: string | undefined) => (id ? (db.materials.find((m) => m.id === id)?.name ?? id) : "なし");
-    msg = `畳の材料原価の既定を保存しました (縁: ${nameOf(heriId)}・畳床: ${nameOf(dokoId)}・読み替え ${aliases.length} 件)。`;
-    const aliasText = (l: TatamiCostDefaults["aliases"]) => (l ?? []).map((a) => `${a.from}=${a.to}`).join(" / ") || "なし";
-    addAudit(db, {
-      userId: user.id,
-      action: "update",
-      entity: "setting",
-      entityId: TATAMI_DEFAULTS_ID,
-      entityLabel: "畳の材料原価の既定",
-      summary: msg,
-      changes: [
-        { field: "heriId", before: nameOf(before.heriId), after: nameOf(heriId) },
-        { field: "dokoId", before: nameOf(before.dokoId), after: nameOf(dokoId) },
-        { field: "aliases", before: aliasText(before.aliases), after: aliasText(aliases) },
-      ].filter((c) => c.before !== c.after),
-    });
+    const r = saveTatamiDefaults(db, patch, user.id, nowIso());
+    if (r.errors.length) fail(back, r.errors.join(" "));
+    msg = r.changed ? r.msg : "畳の材料原価の自動計算の設定は変わっていません。";
   });
   done(back, msg);
 }

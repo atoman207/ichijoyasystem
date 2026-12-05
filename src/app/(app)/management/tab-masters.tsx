@@ -1,9 +1,10 @@
-import { yen } from "@/lib/format";
+import { fmtMonth, yen } from "@/lib/format";
 import { MATERIAL_KIND_LABEL, SIZE_LABEL, costAt, unresolvedTatamiWords } from "@/lib/mgmt/costing";
 import { itemCategories } from "@/lib/mgmt/categories";
 import { DEFAULT_VALID_FROM } from "@/lib/mgmt/tatami-cost-sheet";
 import { importMaterialsCsv, importTatamiCostSheet, saveBom, saveMaterial, saveTatamiCostDefaults, setMaterialCostAction } from "@/lib/actions/mgmt";
-import { tatamiAliasesText, tatamiCostDefaults } from "@/lib/mgmt/tatami-auto";
+import { fixedCostsText, migratedFromOf, tatamiAliasesText, tatamiCostDefaults } from "@/lib/mgmt/tatami-auto";
+import { salesFacts } from "@/lib/assistant/facts";
 import { Button, Card, CardHeader, Field, Input, Note, Select, Table, Td, Th, Textarea, Tr } from "@/components/ui";
 import { back, userNameOf, type Ctx } from "./parts";
 import type { MaterialKind } from "@/lib/db/types";
@@ -22,7 +23,9 @@ export function MastersTab({ ctx }: { ctx: Ctx }) {
   const heris = db.materials.filter((m) => m.active && m.kind === "heri").sort((a, b2) => a.name.localeCompare(b2.name, "ja"));
   const dokos = db.materials.filter((m) => m.active && m.kind === "doko").sort((a, b2) => a.name.localeCompare(b2.name, "ja"));
   const since = new Date(Date.parse(`${ctx.today}T00:00:00Z`) - 120 * 86400000).toISOString().slice(0, 10);
-  const unresolved = unresolvedTatamiWords(db, since);
+  const facts = salesFacts(db).byId;
+  const unresolved = unresolvedTatamiWords(db, since, 30, (id) => facts.get(id));
+  const fromMonth = migratedFromOf(defaults);
   const nameOf = (id?: string) => (id ? db.materials.find((m) => m.id === id)?.name ?? "(削除された材料)" : "未設定");
   const boms = [...db.boms].sort((a, b2) => a.name.localeCompare(b2.name, "ja") || b2.validFrom.localeCompare(a.validFrom));
   const filterQs = (extra: Record<string, string | undefined>) => {
@@ -182,6 +185,11 @@ export function MastersTab({ ctx }: { ctx: Ctx }) {
           description="受注の見積の明細 (「畳表替え / 銘柄」「畳縁 / 銘柄」「畳新調 / 銘柄＋床」など) の銘柄を上の材料の名前で照合し、表替え = 畳表 + 畳縁 + 副資材・裏返し = 畳縁 + 副資材・新調 = 畳表 + 畳縁 + 畳床 + 副資材 (半畳は畳表・畳床が 0.5 枚分、縁無は畳縁なし、マイトスタットは行の数量) で計算します。材料構成 (BOM) の登録は要りません (登録した BOM は優先します)。明細の銘柄が一覧にないときは要確認になるので、その材料を上の「材料を追加」で登録してください。"
         />
         <p className="text-sm">
+          売上台帳・販売管理ソフトから移行した受注: <b>{fmtMonth(fromMonth)}</b>の売上から明細で自動計算 (それより前の月は移行した畳原価のまま)
+          {defaults.fixed?.length ? <span> / 決まった原価: {defaults.fixed.length} 件</span> : null}
+        </p>
+        <p className="mt-1 text-xs text-ink-2">移行した明細は 1 行に 1 つの言葉なので、床の言葉のある明細 (「やすらぎ ワラ床」) は新調、床だけの明細 (「建材床」「古床処分」など) がある受注は畳の明細をすべて新調、「裏返し」は裏返し、「畳縁」は縁 (銘柄がなければ既定の縁)、「防虫加工」はマイトスタットとして数えます。</p>
+        <p className="text-sm">
           既定の縁: <b>{nameOf(defaults.heriId)}</b> / 既定の畳床: <b>{nameOf(defaults.dokoId)}</b>
           {defaults.at ? <span className="text-xs text-ink-2"> ({userNameOf(db, defaults.by)}・{defaults.at.slice(0, 10)})</span> : null}
         </p>
@@ -208,12 +216,22 @@ export function MastersTab({ ctx }: { ctx: Ctx }) {
             >
               <Textarea name="aliases" rows={5} defaultValue={tatamiAliasesText(defaults.aliases)} placeholder={"コンフォート102 = コン10.50\n倉四季 = 暮四季"} />
             </Field>
+            <Field
+              label="決まった原価 (1 行に「品名の言葉 = 1 つあたりの原価 (円・税抜)」)"
+              hint="ミニ畳の体験など、材料ではなく 1 つあたりの原価で数えるもの。品名にその言葉がある明細を 数量 × 原価 で畳の材料費にします (新システムの受注と、下の月からの移行した受注)。"
+              className="@3xl:col-span-2"
+            >
+              <Textarea name="fixed" rows={3} defaultValue={fixedCostsText(defaults.fixed)} placeholder={"ミニ畳 = 1 つあたりの原価\nコースター = 1 つあたりの原価"} />
+            </Field>
+            <Field label="移行した受注を自動計算にする月" hint="この月の売上から、移行した畳原価の代わりに明細で計算します。">
+              <Input type="month" name="migratedFrom" defaultValue={fromMonth} />
+            </Field>
             <div><Button type="submit" size="sm">保存</Button></div>
           </form>
         )}
         {!ctx.canAdmin && defaults.aliases?.length ? <p className="mt-2 text-xs text-ink-2">読み替え: {defaults.aliases.map((a) => `${a.from} = ${a.to}`).join(" / ")}</p> : null}
         <div className="mt-4">
-          <p className="text-sm font-medium">明細の書き方で材料が決まらなかったもの (売上日が {since} 以降・まだ売上になっていない受注)</p>
+          <p className="text-sm font-medium">明細の書き方で材料が決まらなかったもの (売上日が {since} 以降・まだ売上になっていない受注。移行した受注は{fmtMonth(fromMonth)}の売上から)</p>
           {unresolved.length ? (
             <Table minWidth="min-w-[640px]">
               <thead>

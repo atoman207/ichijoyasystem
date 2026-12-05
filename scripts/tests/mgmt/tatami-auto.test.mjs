@@ -233,6 +233,8 @@ const A1 = mkOrder(1, `${M}-10`);
 const A2 = mkOrder(2, `${M}-25`);
 const IMP = mkOrder(3, `${M}-12`, { source: "import" });
 await store.mutate((d) => {
+  // 移行した受注は「自動計算を始める月」から (ここでは翌月から = この月の移行した受注は自動計算しない)
+  d.settings.find((s) => s.id === TA.TATAMI_DEFAULTS_ID).value.migratedFrom = "2031-07";
   d.customers.push(cust);
   for (const x of [A1, A2, IMP]) { d.quotes.push(x.q); d.orders.push(x.o); }
   // A1 は合志店の受注を中央店が施工
@@ -246,7 +248,7 @@ const EXPECT = 18000 + 900 + 600; // 畳表 3,000 × 6 + 縁 150 × 6 + 副資�
   eq(of(A1.o).reduce((a, r) => a + r.amount, 0), EXPECT, "受注 1 の畳の材料費 (表 + 縁 + 副資材)");
   ok(of(A1.o).every((r) => r.storeId === "chuo" && r.date === `${M}-10` && r.source.kind === "usage_auto"), "施工店舗 (中央店) に売上日で計上");
   ok(of(A2.o).every((r) => r.storeId === "koshi"), "施工店舗の指定がなければ受注の店舗");
-  eq(of(IMP.o).length, 0, "移行した受注 (売上台帳の畳原価) は自動計算しない");
+  eq(of(IMP.o).length, 0, "移行した受注は自動計算を始める月より前は自動計算しない (売上台帳の畳原価)");
   const blocks = MS.materialBlocks(d, M, () => true);
   eq(blocks.find((b) => b.store.id === "chuo")?.tatami.auto, EXPECT, "材料移動の資料の中央店の畳原価に自動で入る");
   eq(blocks.find((b) => b.store.id === "koshi")?.tatami.auto, EXPECT, "合志店の畳原価 (受注 2)");

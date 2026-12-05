@@ -30,6 +30,8 @@ import { parseHandoverRef } from "@/lib/handover";
 import { addAvatarPhoto } from "@/lib/avatar-photos";
 import { putObject, readObject } from "@/lib/storage";
 import { createHash } from "node:crypto";
+import { nextTatamiDefaults, saveTatamiDefaults, tatamiDefaultsChanges, tatamiDefaultsPatchFromJson, tatamiDefaultsPreview } from "@/lib/mgmt/tatami-defaults";
+import { migratedFromOf } from "@/lib/mgmt/tatami-auto";
 import { isPlaceText } from "@/lib/maps/address";
 import { applyAttendanceWorkbook, matchAttendanceUser, parseAttendanceWorkbook, planWorkbookSetup, workbookImportSummary } from "@/lib/hr/attendance";
 import { attendanceTablesMissing } from "@/lib/hr/tables";
@@ -142,6 +144,10 @@ export const maxDuration = 60;
  *     以前の買掛残高 (請求書) は入れない。既定は確認だけ、apply=1 で書き込み (仕入先ごとに変更履歴)。何度実行しても同じ
  *   task = material-items: 材料移動の品目と単価 (お客様のご回答 2026-12-04「材料移動の11月分の品目・単価は登録していただいて結構」)。
  *     本文 (JSON) = { text } (1 行 1 品目: 欄・品目・単価・備考のタブ区切り = 画面の「品目と単価の一覧」と同じ)。既定は確認だけ、apply=1 で書き込み、変更履歴
+ *   task = tatami-defaults: 畳の材料原価の自動計算の設定 (管理会計 → 材料・単価の「畳の材料原価の自動計算」と同じ確かめ・保存。src/lib/mgmt/tatami-defaults.ts)。
+ *     本文 (JSON) = { heriId?, dokoId? (材料の ID か名前), aliases? ([{ from, to }] か文), fixed? ([{ word, unitCost }] か文), migratedFrom? ("YYYY-MM") }。
+ *     送らなかった項目は今のまま。原価の金額はコードに書かない。既定は確認だけ (変わる項目・month (既定 = 自動計算を始める月) の店舗ごとの畳原価の今 → あと・
+ *     材料の決まらない明細の数)、apply=1 で保存と変更履歴。同じ内容なら何もしない
  *   task = compass-check: コンパスと新システムの売上の照合 (/data/compass-check) に使うコンパスの売上 (伝票ごとの税込の金額・月の集計表) を保存する
  *     (お客様のご要望 2026-12-04「年度別・月別・店舗別の売上を照合し、差異がある場合は、その理由が分かる状態に」。src/lib/compass-check.ts)。
  *     本文 (JSON) = { slips: [{ no, date, gross, taxGuess?, name? }], monthly: [{ month, net, gross }], source }。既定は確認だけ (年度ごとの差と理由)、
@@ -195,6 +201,7 @@ export async function POST(req: Request) {
   if (task === "ar-opening") return arOpeningFix(url, req);
   if (task === "manual-slips") return manualSlipsFix(url, req);
   if (task === "bank-setup") return bankSetupFix(url, req);
+  if (task === "tatami-defaults") return tatamiDefaultsFix(url, req);
   if (task !== "quote-line-units") return NextResponse.json({ error: "unknown task" }, { status: 400 });
   const from = url.searchParams.get("from") ?? "";
   const to = url.searchParams.get("to") ?? from;
@@ -1373,6 +1380,26 @@ async function bankSetupFix(url: URL, req: Request) {
     if (e instanceof BankSetupError) return NextResponse.json({ ok: false, applied: false, error: e.message }, { status: 409 });
     throw e;
   }
+}
+
+/** 畳の材料原価の自動計算の設定 (お客様の決定 2026-12-05: 11 月から移行した受注も明細で自動計算・ミニ畳などの決まった原価) */
+async function tatamiDefaultsFix(url: URL, req: Request) {
+  const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!body || typeof body !== "object" || Array.isArray(body)) return NextResponse.json({ error: "本文 (JSON) を送ってください" }, { status: 400 });
+  const db0 = await syncDb();
+  const { patch, errors: readErrors } = tatamiDefaultsPatchFromJson(db0, body);
+  const next = nextTatamiDefaults(db0, patch);
+  const errors = [...readErrors, ...next.errors];
+  const month = url.searchParams.get("month") || migratedFromOf(next.value);
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return NextResponse.json({ error: "month は YYYY-MM で指定してください" }, { status: 400 });
+  const changes = errors.length ? [] : tatamiDefaultsChanges(db0, next.before, next.value);
+  const summary = { errors, changes, month, preview: errors.length ? undefined : tatamiDefaultsPreview(db0, next.value, month) };
+  if (url.searchParams.get("apply") !== "1" || errors.length || !changes.length) return NextResponse.json({ ok: !errors.length, applied: false, ...summary });
+  let saved: ReturnType<typeof saveTatamiDefaults> | undefined;
+  await mutate((db) => {
+    saved = saveTatamiDefaults(db, patch, SYSTEM_USER, nowIso());
+  });
+  return NextResponse.json({ ok: !saved?.errors.length, applied: Boolean(saved?.changed), ...summary, errors: saved?.errors ?? [], at: nowIso() });
 }
 
 /** 材料移動の品目と単価 (お客様のご回答 2026-12-04) */

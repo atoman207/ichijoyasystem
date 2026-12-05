@@ -82,8 +82,11 @@ export function monthClose(db: Database, user: User, month: string, today: strin
   // 売掛・入金
   const m = arMonthly(db, month, inScope);
   push({ id: "ar_diff", group: "receivable", label: "売掛金・未収入金の残高の一致 (計算した残高 = 一覧の残高)", count: m.diff === 0 ? m.mismatches.length : Math.max(1, m.mismatches.length), amount: Math.abs(m.diff), detail: m.diff === 0 && !m.mismatches.length ? `一致 (${yen(m.closing.total)})` : `不一致 ${yen(m.diff)}。「一致しないお客様」を確かめてください`, href: `/finance?tab=monthly&month=${month}${q}`, items: m.mismatches.map((x) => ({ label: `${x.name} 差 ${yen(x.diff)}`, href: `/customers/${x.customerId}#billing` })) });
+  // 集計表には移行した受注 (売掛はコンパスで管理) の売上も入るので、売掛一覧と同じ範囲の arGross で比べる
+  // (移行した受注のない月は arGross = 集計表の税込合計。sales-summary.ts)
   const s = salesSummary(db, month, inScope);
-  push({ id: "sales_match", group: "receivable", label: "月別売上集計表と売掛一覧の当月売上の一致", count: s.total.gross === m.sales ? 0 : 1, amount: s.total.gross, detail: s.total.gross === m.sales ? `一致 (税込 ${yen(m.sales)})` : `集計表 ${yen(s.total.gross)} / 売掛一覧 ${yen(m.sales)}`, href: `/finance/month?month=${month}&view=sales${q}` });
+  const migratedNote = s.migrated.gross || s.migratedInvoiceGross ? `。集計表はこのほかに移行した売上 ${yen(s.migrated.gross)} (${s.migrated.orders} 件・売掛はコンパスで管理) を含みます${s.migratedInvoiceGross ? ` (移行した受注の請求書 ${yen(s.migratedInvoiceGross)} は受注で数えます)` : ""}` : "";
+  push({ id: "sales_match", group: "receivable", label: "月別売上集計表と売掛一覧の当月売上の一致", count: s.arGross === m.sales ? 0 : 1, amount: s.total.gross, detail: (s.arGross === m.sales ? `一致 (税込 ${yen(m.sales)})` : `集計表 (移行した売上を除く) ${yen(s.arGross)} / 売掛一覧 ${yen(m.sales)}`) + migratedNote, href: `/finance/month?month=${month}&view=sales${q}` });
   const paidUntil = new Map<string, number>();
   for (const p of db.payments) if (p.date <= to) paidUntil.set(p.invoiceId, (paidUntil.get(p.invoiceId) ?? 0) + p.amount);
   const overdue = db.invoices.filter((i) => i.status !== "void" && i.status !== "draft" && inScope(i.storeId) && i.dueDate <= to && i.total - (paidUntil.get(i.id) ?? 0) > 0 && !awaitsCompletion(i, (id) => orderMap.get(id)));

@@ -659,15 +659,25 @@ section("Test 27: 新システムの見積の明細の品目 (自社商品・リ
 }
 
 /* ------------------------------------------------------------------ */
-section("Test 28: 移行した受注は自動計算しない (過去の数字を今の材料構成で書き換えない)");
+section("Test 28: 移行した受注は「自動計算を始める月」より前は自動計算しない (過去の数字を今の材料構成で書き換えない)");
 {
   const M = "2032-02";
   const cI = cust("移行 太郎", "熊本県合志市テスト町28");
   const qI = { ...q19, id: "q_t28", number: "QT-2032-0028", customerId: cI.id, orderId: "o_t28" };
   const oI = order(cI.id, "koshi", 66000, "tatami", { id: "o_t28", contractDate: `${M}-01`, salesDate: `${M}-10`, quoteId: qI.id, source: "import" });
+  const setFrom = (month) => store.mutate((d) => {
+    const row = d.settings.find((s) => s.id === "tatami_cost_defaults");
+    if (row) row.value = { ...row.value, migratedFrom: month };
+    else d.settings.push({ id: "tatami_cost_defaults", value: { migratedFrom: month }, updatedAt: new Date().toISOString() });
+  });
   await store.mutate((d) => { d.customers.push(cI); d.quotes.push(qI); d.orders.push(oI); });
+  await setFrom("2032-03");
   const r = P.storePnl(store.getDb(), `${M}-01`, `${M}-28`);
-  ok(!r.rows.some((x) => x.source.kind === "usage_auto" && x.source.id.startsWith(oI.id)), "移行した受注 (source = import) は材料構成から自動計算しない");
+  ok(!r.rows.some((x) => x.source.kind === "usage_auto" && x.source.id.startsWith(oI.id)), "移行した受注 (source = import) は始める月より前は材料構成から自動計算しない");
+  await setFrom(M);
+  const r2 = P.storePnl(store.getDb(), `${M}-01`, `${M}-28`);
+  ok(r2.rows.some((x) => x.source.kind === "usage_auto" && x.source.id.startsWith(oI.id)), "始める月からは移行した受注も自動計算する");
+  await setFrom("2099-12");
 }
 
 /* ------------------------------------------------------------------ */
