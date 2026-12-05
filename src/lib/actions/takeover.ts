@@ -2,15 +2,13 @@
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { addAudit, mutate, newId, nextNumber, nowIso } from "@/lib/db/store";
-import type { Approval } from "@/lib/db/types";
+import { addAudit, mutate, nowIso } from "@/lib/db/store";
 import { canEditSuppliers, canTakeOverPayables } from "@/lib/auth/permissions";
-import { settleOwnApproval } from "@/lib/approval-decide";
-import { SUPPLIER_KIND_LABEL } from "@/lib/constants";
 import { toDateKey } from "@/lib/format";
 import { isOpeningPurchase } from "@/lib/payables/opening";
-import { applyOpenings, applySuppliers, planTakeover } from "@/lib/payables/takeover";
-import { readTakeoverBatch, readTakeoverXlsx, removeTakeoverBatch, saveTakeoverBatch } from "@/lib/payables/takeover-batch";
+import { parseTakeoverOverrides, planTakeover } from "@/lib/payables/takeover";
+import { writeTakeover } from "@/lib/payables/takeover-apply";
+import { readTakeoverBatch, readTakeoverXlsx, removeTakeoverBatch, saveTakeoverBatch, saveTakeoverOverrides } from "@/lib/payables/takeover-batch";
 import { liveTransferOf } from "@/lib/payables/transfer";
 import { fail, requireActionUser, str, withMsg } from "./guards";
 
@@ -63,28 +61,9 @@ export async function applyTakeover(formData: FormData) {
   if (!batch) fail(BACK, "読み込んだ表が見つかりません。もう一度ファイルを選んでください。");
   const today = toDateKey(new Date());
   const res = await mutate((db) => {
-    const plan = planTakeover(db, batch.file, month, today);
+    const plan = planTakeover(db, batch.file, month, today, batch.overrides ?? []);
     if (openings && plan.blocked) fail(back, plan.blocked);
-    const now = nowIso();
-    const w = applySuppliers(db, plan, () => newId("sup"), now);
-    for (const s of w.created) addAudit(db, { userId: user.id, action: "create", entity: "supplier", entityId: s.id, entityLabel: s.name, summary: `${SUPPLIER_KIND_LABEL[s.kind ?? "supplier"]}を登録 (${s.name} / 取引先コード ${s.payProfile?.code} / ${plan.source === "ledger" ? "買掛一覧・支払予定表" : "買掛支払管理"}の表から)`, storeId: "hq" });
-    for (const f of w.filled) addAudit(db, { userId: user.id, action: "update", entity: "supplier", entityId: f.supplier.id, entityLabel: f.supplier.name, summary: `${plan.source === "ledger" ? "買掛一覧・支払予定表" : "買掛支払管理"}の表から空の項目を入れました (${f.fills.join("・")})`, storeId: "hq" });
-    let amount = 0;
-    let count = 0;
-    if (openings) {
-      const list = applyOpenings(db, plan, user.id, now, (d) => nextNumber(db, "AP", db.purchases, d));
-      for (const p of list) {
-        const name = db.suppliers.find((s) => s.id === p.supplierId)?.name ?? "";
-        addAudit(db, { userId: user.id, action: "create", entity: "purchase", entityId: p.id, entityLabel: p.number, summary: `以前の買掛残高を引き継ぎ (${name} ¥${p.amount.toLocaleString("ja-JP")} / 支払予定日 ${p.scheduledPayDate})`, storeId: p.storeId });
-        const a: Approval = { id: newId("ap"), type: "purchase", targetId: p.id, title: `${p.number} ${name}`, amount: p.amount, storeId: p.storeId, requestedBy: user.id, requiredRole: "admin", status: "pending", requestComment: `${p.description} · 支払予定日 ${p.scheduledPayDate}`, createdAt: now };
-        db.approvals.push(a);
-        p.status = "pending_approval";
-        settleOwnApproval(db, a, user, `/purchases/${p.id}`);
-        amount += p.amount;
-        count += 1;
-      }
-    }
-    return { created: w.created.length, filled: w.filled.length, count, amount };
+    return writeTakeover(db, plan, user.id, nowIso(), { openings });
   });
   if (openings) await removeTakeoverBatch(id);
   revalidatePath("/suppliers");
@@ -92,6 +71,21 @@ export async function applyTakeover(formData: FormData) {
   revalidatePath("/purchases");
   const text = `仕入先を ${res.created} 社登録・${res.filled} 社に空の項目を入れました${openings ? `。以前の買掛残高 ${res.count} 件 (¥${res.amount.toLocaleString("ja-JP")}) を支払待ちの請求書として引き継ぎました` : ""}。`;
   redirect(withMsg(openings ? BACK : back, res.created + res.filled + res.count ? text : "新しく取り込むものはありませんでした (すべて登録済みです)。"));
+}
+
+/** 引き継ぐ残高の手直し (1 行「コードか名前, 金額, 理由[, 店舗, 科目]」。読み込んだ表に残し、確認の画面に出す。取り込むときは管理者) */
+export async function saveTakeoverFixes(formData: FormData) {
+  const user = await requireActionUser();
+  if (!canTakeOverPayables(user)) fail(BACK, "以前の買掛残高の手直しは管理者が行います。");
+  const id = str(formData, "batch");
+  const month = str(formData, "month");
+  const back = `${BACK}?batch=${id}&month=${month}`;
+  const batch = await readTakeoverBatch(id);
+  if (!batch) fail(BACK, "読み込んだ表が見つかりません。もう一度ファイルを選んでください。");
+  const { overrides, errors } = parseTakeoverOverrides(String(formData.get("fixes") ?? ""));
+  if (errors.length) fail(back, `残高の手直し: ${errors.join(" / ")}`);
+  const next = await saveTakeoverOverrides(batch, overrides);
+  redirect(withMsg(`${BACK}?batch=${next}&month=${month}#openings`, overrides.length ? `残高の手直し ${overrides.length} 件を入れました。下の一覧で確かめてください (まだ登録していません)。` : "残高の手直しを外しました。"));
 }
 
 /** 引き継いだ買掛残高を取り消す (支払済み・総合振込に入れた請求書は残す。管理者) */

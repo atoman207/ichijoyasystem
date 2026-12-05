@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { putObject, readObject, removeObjects } from "@/lib/storage";
 import { xlsxRows } from "@/lib/survey-workbook/read";
 import { readXlsx } from "@/lib/xlsx";
-import { readTakeover, type TakeoverFile } from "./takeover";
+import { readTakeover, type TakeoverFile, type TakeoverOverride } from "./takeover";
 
 /** 仕入先・買掛残高の引き継ぎの、読み込んだ表の一時保存 (確認の画面 → 取り込む。storage.ts の imports/payables/)。取り込むか、やめると消す */
 
@@ -16,6 +16,8 @@ export interface TakeoverBatch {
   at: string;
   files: string[];
   file: TakeoverFile;
+  /** 残高の手直し (確認の画面で入れたもの) */
+  overrides?: TakeoverOverride[];
 }
 
 /** 従来の買掛一覧の月の写しのシート (「8.9」= 令和8年9月) */
@@ -42,6 +44,14 @@ export function readTakeoverXlsx(files: { name: string; bytes: Uint8Array }[]): 
 export async function saveTakeoverBatch(by: string, files: string[], file: TakeoverFile): Promise<string> {
   const id = randomBytes(8).toString("hex");
   await putObject(key(id), Buffer.from(JSON.stringify({ id, by, at: new Date().toISOString(), files, file } satisfies TakeoverBatch)));
+  return id;
+}
+
+/** 読み込んだ表に残高の手直しを残す (保存先は上書きできないため、新しい ID で保存して前のものを消す。新しい ID を返す) */
+export async function saveTakeoverOverrides(batch: TakeoverBatch, overrides: TakeoverOverride[]): Promise<string> {
+  const id = randomBytes(8).toString("hex");
+  await putObject(key(id), Buffer.from(JSON.stringify({ ...batch, id, overrides } satisfies TakeoverBatch)));
+  if (RE.test(batch.id)) await removeObjects([key(batch.id)]);
   return id;
 }
 

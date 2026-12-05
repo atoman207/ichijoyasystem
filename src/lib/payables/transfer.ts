@@ -35,6 +35,9 @@ export interface TransferRow {
   amount: number;
   bank: PayeeBank;
   books: BookAs[];
+  /** 銀行の明細から記録した行: 明細の No. と支払金額 (買掛金の消込額)。仕入先の決まらない行は supplierId = "" (transfer-statement.ts) */
+  no?: number;
+  pay?: number;
 }
 
 export interface TransferBatch {
@@ -51,6 +54,8 @@ export interface TransferBatch {
   outputs: { by: string; at: string }[];
   paid?: { date: string; by: string; at: string };
   cancelled?: { by: string; at: string; reason: string };
+  /** 銀行の「総合振込送信データ一覧」から記録した振込 (ファイルは出力していない。src/lib/payables/transfer-statement.ts) */
+  statement?: { file: string; pay: number; feeOurs: number; feeTheirs: number; recordedBy: string; recordedAt: string; updatedAt?: string };
 }
 
 export function transferSender(settings: Database["settings"] | undefined): TransferSender | undefined {

@@ -49,7 +49,7 @@ export function TransferTab({ db, month, today }: { db: Database; month: string;
             <Card key={b.id}>
               <CardHeader
                 title={`総合振込 ${b.no}`}
-                description={`振込指定日 ${fmtDate(b.date)} · ${b.count} 件 · ${yen(b.total)} · 作成 ${userName(b.by)} ${fmtDateTime(b.at)}`}
+                description={`振込指定日 ${fmtDate(b.date)} · ${b.count} 件 · ${yen(b.total)} · ${b.statement ? `銀行の明細から記録 (${b.statement.file})` : "作成"} ${userName(b.by)} ${fmtDateTime(b.at)}`}
                 action={b.paid ? <Badge tone="good">支払完了 {fmtDate(b.paid.date)}</Badge> : b.cancelled ? <Badge tone="neutral">取り消し</Badge> : b.outputs.length ? <Badge tone="accent">ファイル出力済み</Badge> : <Badge tone="warn">ファイル未出力</Badge>}
               />
               {drift && <Note tone="warn">{drift}</Note>}
@@ -60,9 +60,9 @@ export function TransferTab({ db, month, today }: { db: Database; month: string;
                   <Table minWidth="min-w-[820px]">
                     <thead><tr><Th>仕入先</Th><Th>区分</Th><Th>振込先</Th><Th align="right">請求額 (消込額)</Th><Th align="right">相殺・調整</Th><Th align="right">手数料</Th><Th align="right">振込額</Th></tr></thead>
                     <tbody>
-                      {b.rows.map((r) => (
-                        <Tr key={r.supplierId}>
-                          <Td><Link href={`/suppliers/${r.supplierId}`} className="hover:text-accent">{r.name}</Link><div className="text-[11px]">{r.purchaseIds.map((id) => <Link key={id} href={`/purchases/${id}`} className="mr-2 font-mono text-accent hover:underline">{db.purchases.find((p) => p.id === id)?.number ?? "-"}</Link>)}</div></Td>
+                      {b.rows.map((r, i) => (
+                        <Tr key={`${r.supplierId}:${r.no ?? i}`}>
+                          <Td>{r.supplierId ? <Link href={`/suppliers/${r.supplierId}`} className="hover:text-accent">{r.name}</Link> : <span>{r.name} <span className="text-[11px] text-critical">(仕入先が決まっていません)</span></span>}<div className="text-[11px]">{r.purchaseIds.map((id) => <Link key={id} href={`/purchases/${id}`} className="mr-2 font-mono text-accent hover:underline">{db.purchases.find((p) => p.id === id)?.number ?? "-"}</Link>)}</div></Td>
                           <Td className="text-xs">{r.books.map((x) => BOOK_AS_LABEL[x]).join("・")}</Td>
                           <Td className="text-[11px] text-ink-2">{bankLabel(r.bank)}</Td>
                           <Td align="right">{yen(r.invoiced)}</Td>

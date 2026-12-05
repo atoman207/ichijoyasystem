@@ -56,6 +56,8 @@ export interface Candidate {
   recurringKey?: string;
   expenseIds?: string[];
   category?: ManualCategory;
+  /** 分類: 照合に残すメモ (人が書いたメモがなければこれ) */
+  note?: string;
 }
 
 const yen = (n: number) => `¥${n.toLocaleString("ja-JP")}`;
@@ -494,6 +496,26 @@ function transferCandidates(ctx: MatchContext, l: BankLine): Candidate[] {
     } else if (b.paid && !isLinked(ctx.linked, "transfer_batch", b.id, l.id)) {
       out.push({ key: `link:bt:${b.id}`, action: "link", matchKind: "transfer_batch", title: `支払完了の総合振込 ${b.no} に結び付け`, score: 88 - Math.abs(dayDiff(b.paid.date, l.date)), reasons: [`総合振込 ${b.no} の合計 ${yen(b.total)}${diff ? ` + 手数料 ${yen(diff)}` : " と同じ"}`], refs: [{ type: "transfer_batch", id: b.id, label: `総合振込 ${b.no} ${b.paid.date} 支払完了`, amount: b.total }], links: [{ type: "transfer_batch", id: b.id }] });
     }
+  }
+  out.push(...transferFeeCandidates(ctx, l));
+  return out;
+}
+
+/**
+ * 総合振込の手数料が振込とは別の行で引かれたとき (銀行の明細の「手数料」の行 = 振込先ごとの手数料の合計) の分類の候補。
+ * 先方負担の分は請求額 (消込額) から差し引いて払っているので、支払手数料になるのは当方負担の分だけ
+ */
+function transferFeeCandidates(ctx: MatchContext, l: BankLine): Candidate[] {
+  const out: Candidate[] = [];
+  for (const b of transferBatches(ctx.db.settings)) {
+    if (b.cancelled) continue;
+    const ours = b.rows.reduce((a, r) => a + (r.feeBearer === "ours" ? r.fee : 0), 0);
+    const all = b.rows.reduce((a, r) => a + r.fee, 0);
+    if (!all || (l.amount !== all && l.amount !== ours) || l.amount === b.total) continue;
+    if (!within(l.date, b.paid?.date ?? b.date, 3, 3)) continue;
+    const theirs = l.amount === all ? all - ours : 0;
+    const split = theirs ? `当方負担 ${yen(ours)}・先方負担 ${yen(theirs)} (先方負担の分は請求額から差し引いて払った分)` : `当方負担 ${yen(ours)}`;
+    out.push({ key: `btfee:${b.id}`, action: "classify", matchKind: "manual", title: `総合振込 ${b.no} の振込手数料として「${MANUAL_CATEGORY_LABEL.fee}」に分類`, score: 86 - Math.abs(dayDiff(b.paid?.date ?? b.date, l.date)), reasons: [`総合振込 ${b.no} (振込指定日 ${b.date}・${b.count} 件) の手数料の合計 ${yen(l.amount)} と同じ`, split], refs: [], category: "fee", note: `総合振込 ${b.no} の振込手数料 (${split})`.slice(0, 200) });
   }
   return out;
 }
