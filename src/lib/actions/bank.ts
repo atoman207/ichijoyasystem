@@ -128,7 +128,7 @@ export async function undoBankImport(formData: FormData) {
   redirect(withMsg(back, msg));
 }
 
-const ACTIONS: BankActionKind[] = ["payment", "settle", "link", "pay_purchase", "pay_transfer", "pay_recurring", "pay_expense", "classify"];
+const ACTIONS: BankActionKind[] = ["payment", "settle", "link", "pay_purchase", "pay_transfer", "pay_recurring", "pay_expense", "prepay", "classify"];
 const all = (fd: FormData, key: string) => [...new Set(fd.getAll(key).map(String).filter(Boolean))];
 
 /** 照合を記録する: 候補 (cand) を選ぶか、手で選んだ記録 */
@@ -148,7 +148,7 @@ export async function recordBankMatch(formData: FormData) {
       if (!line) fail(back, "明細の行が見つかりません。");
       const c = lineCandidates(matchContext(db), line, 200).find((x) => x.key === cand);
       if (!c) fail(back, "候補の内容が変わりました (ほかの画面で記録した可能性があります)。画面を開き直してください。");
-      input = { action: c.action, allocs: c.allocs, rest: c.rest, paymentIds: c.paymentIds, legacyTxnIds: c.legacyTxnIds, links: c.links, purchaseIds: c.purchaseIds, method: c.method, batchId: c.batchId, recurringKey: c.recurringKey, expenseIds: c.expenseIds, category: c.category, note: note || undefined };
+      input = { action: c.action, allocs: c.allocs, rest: c.rest, paymentIds: c.paymentIds, legacyTxnIds: c.legacyTxnIds, links: c.links, purchaseIds: c.purchaseIds, method: c.method, mode: c.mode, supplierId: c.supplierId, storeId: c.storeId, batchId: c.batchId, recurringKey: c.recurringKey, expenseIds: c.expenseIds, category: c.category, note: note || undefined };
     } else {
       const actionRaw = str(formData, "action");
       const action = ACTIONS.includes(actionRaw as BankActionKind) ? (actionRaw as BankActionKind) : undefined;
@@ -166,6 +166,9 @@ export async function recordBankMatch(formData: FormData) {
         }),
         purchaseIds: all(formData, "purchase"),
         method: (str(formData, "method") || undefined) as PurchasePayMethod | undefined,
+        mode: (["partial", "over"] as const).find((x) => x === str(formData, "mode")),
+        supplierId: str(formData, "supplier") || undefined,
+        storeId: (str(formData, "store") || undefined) as StoreId | undefined,
         batchId: str(formData, "batch") || undefined,
         recurringKey: str(formData, "recKey") || undefined,
         expenseIds: all(formData, "expense"),

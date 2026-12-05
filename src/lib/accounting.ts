@@ -2,6 +2,7 @@ import type { CashEntry, Database, Invoice, PurchasePayMethod, StoreId } from "@
 import { manualSlipRows, manualSlipsIn } from "@/lib/manual-slips";
 import { bookAmountOf, premiumWaitOf, uncollectedAmount, uncollectedKind, UNCOLLECTED_LABEL, type UncollectedKind } from "@/lib/payment-status";
 import { isOpeningPurchase } from "@/lib/payables/opening";
+import { prepaidList, prepaidUseIndex } from "@/lib/payables/prepaid";
 import { settlementsOf } from "@/lib/settlements";
 import { CASH_IN_ACCOUNTS, CASH_OUT_ACCOUNTS, EXPENSE_ACCOUNTS, EXPENSE_METHOD_LABEL, PAYMENT_METHOD_LABEL, PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
 import { encodeShiftJis } from "@/lib/sjis";
@@ -57,6 +58,8 @@ export interface AccountingSettings {
   sales: string;
   payable: string;
   accrued: string;
+  /** 仕入先への前払金 (請求書の前の支払・過払い。src/lib/payables/prepaid.ts) */
+  prepaid: string;
   purchaseDefault: string;
   suspenseIn: string;
   suspenseOut: string;
@@ -100,6 +103,7 @@ export const DEFAULT_ACCOUNTING: AccountingSettings = {
   sales: "売上高",
   payable: "買掛金",
   accrued: "未払金",
+  prepaid: "前払金",
   purchaseDefault: "仕入高",
   suspenseIn: "仮受金",
   suspenseOut: "仮払金",
@@ -128,6 +132,7 @@ export const ACCOUNTING_LABEL: Record<Exclude<keyof AccountingSettings, Accounti
   sales: "売上",
   payable: "買掛金",
   accrued: "未払金 (経費の立替・カード)",
+  prepaid: "前払金 (仕入先への請求書の前の支払・過払い)",
   purchaseDefault: "仕入 (科目の指定がないとき)",
   suspenseIn: "その他の入金の相手科目",
   suspenseOut: "その他の出金の相手科目",
@@ -428,6 +433,8 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
   }
   const scope = accountingScope(db);
   const supplierById = new Map(db.suppliers.map((x) => [x.id, x]));
+  // 前払金の充当で支払完了にした仕入: 貸方は前払金 (お金は前払金を払った日に出ている)。通帳・現金出納帳に出ない振替なので、支払方法の設定にかかわらず出す
+  const prepaidUse = prepaidUseIndex(db.settings);
   for (const p of db.purchases) {
     if (!storeOk(p.storeId) || p.status === "rejected") continue;
     const name = supplier(p.supplierId);
@@ -444,13 +451,21 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
     if (want("purchase") && book !== "expense" && inRange(p.invoiceDate, q) && !skipPurchase && !isOpeningPurchase(p)) {
       for (const x of debits) rows.push({ date: p.invoiceDate, kind: "purchase", ref: p.number, partner: name, memo: `${p.number} ${name} ${p.description}`.trim(), debit: x.debit, credit: side(credit, s.taxNone, x.amount, p.storeId) });
     }
-    if (want("payment") && p.status === "paid" && inRange(p.paidAt, q) && scope.paymentMethods.includes(p.payMethod ?? "transfer")) {
+    const use = prepaidUse.get(p.id);
+    if (want("payment") && p.status === "paid" && inRange(p.paidAt, q) && (use || scope.paymentMethods.includes(p.payMethod ?? "transfer"))) {
       const method = p.payMethod ?? "transfer";
-      const cr = method === "cash" ? s.cash : method === "card" ? s.accrued : method === "other" ? s.suspenseOut : s.bank;
-      const memo = `${p.number} ${name} 支払 (${PURCHASE_PAY_METHOD_LABEL[method]})${p.payReference ? ` ${p.payReference}` : ""}`;
-      if (book === "expense") for (const x of debits) rows.push({ date: p.paidAt!, kind: "payment", ref: p.number, partner: name, memo: `${memo} ${p.description}`.trim(), debit: x.debit, credit: side(cr, s.taxNone, x.amount, p.storeId) });
+      const cr = use ? s.prepaid : method === "cash" ? s.cash : method === "card" ? s.accrued : method === "other" ? s.suspenseOut : s.bank;
+      const memo = use ? `${p.number} ${name} 前払金 ${use.pp.number} を充当` : `${p.number} ${name} 支払 (${PURCHASE_PAY_METHOD_LABEL[method]})${p.payReference ? ` ${p.payReference}` : ""}`;
+      if (book === "expense" || (use && skipPurchase)) for (const x of debits) rows.push({ date: p.paidAt!, kind: "payment", ref: p.number, partner: name, memo: `${memo} ${p.description}`.trim(), debit: x.debit, credit: side(cr, s.taxNone, x.amount, p.storeId) });
       else rows.push({ date: p.paidAt!, kind: "payment", ref: p.number, partner: name, memo, debit: side(credit, s.taxNone, p.amount, p.storeId), credit: side(cr, s.taxNone, p.amount, p.storeId) });
     }
+  }
+  // 前払金を払った日: 前払金 / 現金・普通預金 (払った方法が会計データの対象のときだけ。ほかは通帳から仕訳。充当は上の仕入の支払の行)
+  for (const pp of want("payment") ? prepaidList(db.settings) : []) {
+    if (!storeOk(pp.storeId) || !inRange(pp.date, q) || !scope.paymentMethods.includes(pp.method)) continue;
+    const cr = pp.method === "cash" ? s.cash : pp.method === "card" ? s.accrued : pp.method === "other" ? s.suspenseOut : s.bank;
+    const name = supplier(pp.supplierId);
+    rows.push({ date: pp.date, kind: "payment", ref: pp.number, partner: name, memo: `${pp.number} ${name} 前払金 (${PURCHASE_PAY_METHOD_LABEL[pp.method]})${pp.memo ? ` ${pp.memo}` : ""}`.slice(0, 120), debit: side(s.prepaid, s.taxNone, pp.amount, pp.storeId), credit: side(cr, s.taxNone, pp.amount, pp.storeId) });
   }
   if (want("cash")) {
     const cashMaster = cashAccountsOf(db.settings);

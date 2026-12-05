@@ -8,6 +8,7 @@ import { isActiveSupplier } from "@/lib/suppliers";
 import { fmtDate, fmtMonth, yen } from "@/lib/format";
 import { AutoApplyForm } from "@/components/schedule/AutoApplyForm";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
+import { OpenPrepaidsCard } from "@/components/finance/ApAdjustCards";
 import { Button, Card, CardHeader, EmptyRow, Field, Input, LinkButton, Note, Select, Stat, Table, Td, Th, Tr } from "@/components/ui";
 
 /** 支払予定表 (支払方法別。手数料・相殺・調整と、実際の支払額と買掛金の消込額の関係。src/lib/payables/schedule.ts) */
@@ -94,6 +95,8 @@ export function ScheduleTab({ db, user, month, store }: { db: Database; user: Us
           </form>
         </Card>
       )}
+      {pay && !store && <OpenPrepaidsCard db={db} />}
+      <Note>相殺・調整は支払う額だけを変えます (請求書は請求額のまま消し込む)。請求額の一部だけを払い残りを支払待ちに残すときは仕入請求書の画面の「一部支払」、請求書の前に払った・多く払ったお金は仕入先の画面の「前払金」で記録し、届いた請求書に充当します。</Note>
       <Note>振込手数料の負担と金額は仕入先の画面で登録します。先方負担 = 振込額から手数料を引く (買掛金は請求額で消えます) / 当方負担 = 請求額をそのまま振り込み、手数料は別に支払います。口座から出る額 = 振込額 + 手数料。</Note>
     </div>
   );

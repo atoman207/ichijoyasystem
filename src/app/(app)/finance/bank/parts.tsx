@@ -6,6 +6,7 @@ import { BANK_MATCH_LABEL, MANUAL_CATEGORY_LABEL, type BankLine, type BankRef } 
 import { confidenceOf, payeeOf, type BankActionKind, type Candidate } from "@/lib/bank/match";
 import { recordBankMatch, undoBankMatchAction } from "@/lib/actions/bank";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
+import { prepaidAll } from "@/lib/payables/prepaid";
 import { Badge, Button, Input } from "@/components/ui";
 
 /** 照合の画面の部品 (行の表示・候補のボタン・照合の取り消し) */
@@ -18,6 +19,7 @@ export const ACTION_BUTTON: Record<BankActionKind, string> = {
   pay_transfer: "支払完了にする",
   pay_recurring: "支払済みにする",
   pay_expense: "精算済みにする",
+  prepay: "前払金として記録",
   classify: "分類する",
 };
 
@@ -39,7 +41,14 @@ export function refHref(db: Database, r: BankRef): string | undefined {
       return c ? `/cashbook?store=${c.storeId}&month=${c.date.slice(0, 7)}` : undefined;
     }
     case "purchase":
+    case "purchase_rest":
       return `/purchases/${r.id}`;
+    case "supplier":
+      return `/suppliers/${r.id}`;
+    case "prepaid": {
+      const pp = prepaidAll(db.settings).find((x) => x.id === r.id);
+      return pp ? `/suppliers/${pp.supplierId}#prepaid` : undefined;
+    }
     case "transfer_batch":
       return "/payables?tab=transfer";
     case "recurring":
@@ -103,7 +112,7 @@ export function MatchedBox({ db, l, back }: { db: Database; l: BankLine; back: s
           <input type="hidden" name="returnTo" value={back} />
           <Input name="reason" placeholder="取り消す理由 (例: 別のお客様の入金だった)" className="w-72 max-w-full" required />
           <Button type="submit" size="sm" variant="secondary">取り消す</Button>
-          <span className="w-full text-ink-3">{m.created ? (m.kind === "payment" ? "登録した入金を取り消し、請求書を入金前に戻します。" : m.kind === "settlement" ? "消込を取り消し、入金待ちに戻します。" : "支払完了・精算済みを取り消し、支払待ちに戻します。") : "結び付けを外すだけです (記録はそのまま)。"}</span>
+          <span className="w-full text-ink-3">{m.created ? (m.kind === "payment" ? "登録した入金を取り消し、請求書を入金前に戻します。" : m.kind === "settlement" ? "消込を取り消し、入金待ちに戻します。" : m.kind === "prepaid" ? "前払金の記録を取り消します (請求書に充当していれば、先に充当を取り消してください)。" : m.refs.some((r) => r.type === "purchase_rest" || r.type === "prepaid") ? "支払完了を取り消し、支払待ちに戻します。一部支払で分けた請求書は、残りがまだ支払待ちなら 1 枚に戻し、多い分の前払金は取り消します。" : "支払完了・精算済みを取り消し、支払待ちに戻します。") : "結び付けを外すだけです (記録はそのまま)。"}</span>
         </form>
       </details>
     </div>

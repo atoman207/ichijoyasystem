@@ -1,5 +1,5 @@
 import "server-only";
-import type { Database, PurchasePayMethod } from "@/lib/db/types";
+import type { Database, PurchasePayMethod, StoreId } from "@/lib/db/types";
 import { addAudit, nowIso } from "@/lib/db/store";
 import { CASH_IN_ACCOUNTS, CASH_OUT_ACCOUNTS, PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
 import { applyPayment, settlePayments, unsettleBatch, voidPayment } from "@/lib/payments";
@@ -9,8 +9,11 @@ import { RECURRING_ID, recurringOf } from "@/lib/payables/recurring";
 import { isLiveBatch, transferBatches } from "@/lib/payables/transfer";
 import { payExpense, payPurchase, payTransferBatch, unpayExpense, unpayPurchase, unpayTransferBatch } from "@/lib/payables/pay";
 import { nameKey } from "@/lib/statements/read";
+import { payDateOf } from "@/lib/suppliers";
 import { BANK_MATCH_LABEL, BANK_PAYERS_ID, bankPayers, findBankLine, isLinked, linkedRefs, MANUAL_CATEGORIES, MANUAL_CATEGORY_LABEL, saveSettingRow, touchLine, type BankLine, type BankMatch, type BankMatchKind, type BankRef, type ManualCategory } from "./lines";
-import { FEE_SLACK, payeeOf, type BankActionKind } from "./match";
+import { FEE_SLACK, payeeOf, type BankActionKind, type PurchasePayMode } from "./match";
+import { recordPrepaid, splitPurchase, undoPartialPay, voidPrepaid } from "@/lib/payables/ap-ops";
+import { partialIndex } from "@/lib/payables/partial";
 import { legacyOfLines, openLegacyLines } from "@/lib/cashless/match";
 import { touchTxn } from "@/lib/cashless/model";
 
@@ -35,6 +38,11 @@ export interface BankActionInput {
   links?: { type: string; id: string }[];
   purchaseIds?: string[];
   method?: PurchasePayMethod;
+  /** 仕入の支払: 一部支払 (最後の請求書を分ける) / 多い分を前払金に */
+  mode?: PurchasePayMode;
+  /** 前払金: 仕入先と店舗 */
+  supplierId?: string;
+  storeId?: StoreId;
   batchId?: string;
   recurringKey?: string;
   expenseIds?: string[];
@@ -215,22 +223,63 @@ export function applyBankAction(db: Database, userId: string, lineId: string, in
       if (e) return { error: e };
       const ids = [...new Set(input.purchaseIds ?? [])];
       const method = input.method && BANK_PURCHASE_METHODS.includes(input.method) ? input.method : "transfer";
-      const ps = ids.map((id) => db.purchases.find((p) => p.id === id));
-      if (!ids.length || ps.some((p) => !p)) return { error: "支払完了にする仕入請求書を選んでください。" };
-      const diff = line.amount - sum(ps.map((p) => p!.amount));
-      if (Math.abs(diff) > FEE_SLACK) return { error: `請求額の合計 (${yen(line.amount - diff)}) と通帳の金額 (${yen(line.amount)}) が ${yen(Math.abs(diff))} 違います。金額の違う請求書は、仕入請求書の画面の「金額・内容の訂正」で直してから照合してください。` };
+      const found = ids.map((id) => db.purchases.find((p) => p.id === id));
+      if (!ids.length || found.some((p) => !p)) return { error: "支払完了にする仕入請求書を選んでください。" };
+      // 支払予定日の古い順 (一部支払で分けるのは最後の請求書)
+      const ps = found.map((p) => p!).sort((a, b) => payDateOf(a).localeCompare(payDateOf(b)) || a.invoiceDate.localeCompare(b.invoiceDate) || a.number.localeCompare(b.number));
+      const total = sum(ps.map((p) => p.amount));
+      const diff = line.amount - total;
+      const mode = input.mode;
+      if (mode === "partial" && !(diff < 0)) return { error: `通帳の金額 (${yen(line.amount)}) が請求額の合計 (${yen(total)}) より少なくないため、一部支払にはできません。` };
+      if (mode === "over" && new Set(ps.map((p) => p.supplierId)).size > 1) return { error: "多い分を前払金にするときは、1 つの仕入先の請求書だけを選んでください。" };
+      if (mode === "over" && !(diff > 0)) return { error: `通帳の金額 (${yen(line.amount)}) が請求額の合計 (${yen(total)}) より多くないため、多い分の前払金はありません。` };
+      if (!mode && Math.abs(diff) > FEE_SLACK) return { error: `請求額の合計 (${yen(total)}) と通帳の金額 (${yen(line.amount)}) が ${yen(Math.abs(diff))} 違います。請求額より少なく払ったときは「一部支払」、多く払ったときは「多い分を前払金に」を選んでください。金額の違う請求書 (訂正の請求書が届いた・請求額の誤り) は、仕入請求書の画面の「金額・内容の訂正」で直してから照合してください。` };
       const reference = memo;
       const refs: BankRef[] = [];
-      for (const p of ps) {
-        const r = payPurchase(db, userId, p!.id, { paidAt: line.date, method, reference });
+      const rests: BankRef[] = [];
+      let partNote = "";
+      let left = line.amount;
+      for (const [i, p] of ps.entries()) {
+        if (mode === "partial" && left < p.amount) {
+          if (i !== ps.length - 1 || left <= 0) return { error: "通帳の金額で払いきれない請求書が 2 枚以上あります。一部支払にする請求書は 1 枚だけにしてください (選ぶ請求書を減らしてください)。" };
+          const sp = splitPurchase(db, userId, p.id, left, { reason: note ? `銀行の明細 ${line.date} の一部支払 · ${note}` : `銀行の明細 ${line.date} の一部支払`, source: "bank", sourceRef: line.id });
+          if (sp.error) return { error: sp.error };
+          rests.push({ type: "purchase_rest", id: sp.remainder!.id, label: `${sp.remainder!.number} 残り (支払待ち)`, amount: sp.remainder!.amount });
+          partNote = `${p.number} は ${yen(left)} を支払い、残り ${yen(sp.remainder!.amount)} は ${sp.remainder!.number} (支払待ち)`;
+        }
+        const r = payPurchase(db, userId, p.id, { paidAt: line.date, method, reference });
         if (r.error) return { error: r.error };
-        refs.push({ type: "purchase", id: p!.id, label: `${p!.number} ${db.suppliers.find((s) => s.id === p!.supplierId)?.name ?? ""}`, amount: p!.amount });
+        left -= p.amount;
+        refs.push({ type: "purchase", id: p.id, label: `${p.number} ${db.suppliers.find((s) => s.id === p.supplierId)?.name ?? ""}`, amount: p.amount });
       }
-      const suppliers = new Set(ps.map((p) => p!.supplierId));
+      refs.push(...rests);
+      let overNote = "";
+      if (mode === "over") {
+        const rp = recordPrepaid(db, userId, { supplierId: ps[0].supplierId, storeId: ps[0].storeId, date: line.date, amount: diff, method, kind: "over", memo: note ?? `銀行の明細 ${line.date} で請求額より多く払った分`, source: "bank", lineId: line.id, purchaseIds: ps.map((p) => p.id) });
+        if (rp.error) return { error: rp.error };
+        refs.push({ type: "prepaid", id: rp.pp!.id, label: `${rp.pp!.number} 前払金 (多く払った分)`, amount: diff });
+        overNote = `多い ${yen(diff)} は前払金 ${rp.pp!.number}`;
+      }
+      const suppliers = new Set(ps.map((p) => p.supplierId));
       if (suppliers.size === 1) learn(db, "suppliers", line, [...suppliers][0], userId, now);
-      const why = diff ? `差額 ${yen(diff)} は${diff > 0 ? "当方負担" : "先方負担"}の振込手数料` : "";
-      match = { kind: "purchase", refs, created: true, reference, ...(note || why ? { note: [why, note].filter(Boolean).join(" · ") } : {}), by: userId, at: now };
-      summary = `仕入請求書 ${refs.length} 枚を支払完了 (${PURCHASE_PAY_METHOD_LABEL[method]}${why ? ` · ${why}` : ""})`;
+      const why = !mode && diff ? `差額 ${yen(diff)} は${diff > 0 ? "当方負担" : "先方負担"}の振込手数料` : "";
+      const notes = [why, partNote, overNote, note].filter(Boolean);
+      match = { kind: "purchase", refs, created: true, reference, ...(notes.length ? { note: notes.join(" · ") } : {}), by: userId, at: now };
+      summary = `仕入請求書 ${ps.length} 枚を支払完了 (${PURCHASE_PAY_METHOD_LABEL[method]}${[why, partNote, overNote].filter(Boolean).map((x) => ` · ${x}`).join("")})`;
+      break;
+    }
+    case "prepay": {
+      const e = dirErr("out");
+      if (e) return { error: e };
+      const method = input.method && BANK_PURCHASE_METHODS.includes(input.method) ? input.method : "transfer";
+      const s = db.suppliers.find((x) => x.id === input.supplierId);
+      if (!s) return { error: "前払金を払った仕入先を選んでください。" };
+      const storeId = input.storeId && db.stores.some((x) => x.id === input.storeId) ? input.storeId : (db.stores.find((x) => x.kind === "hq")?.id ?? "hq");
+      const rp = recordPrepaid(db, userId, { supplierId: s.id, storeId, date: line.date, amount: line.amount, method, kind: "prepaid", memo: note ?? `銀行の明細 ${line.date} (請求書の前の支払)`, source: "bank", lineId: line.id });
+      if (rp.error) return { error: rp.error };
+      learn(db, "suppliers", line, s.id, userId, now);
+      match = { kind: "prepaid", refs: [{ type: "prepaid", id: rp.pp!.id, label: `${rp.pp!.number} ${s.name} 前払金`, amount: line.amount }], created: true, reference: memo, ...(note ? { note } : {}), by: userId, at: now };
+      summary = `${s.name} への前払金 ${rp.pp!.number} を記録 (${PURCHASE_PAY_METHOD_LABEL[method]})`;
       break;
     }
     case "pay_transfer": {
@@ -334,11 +383,39 @@ export function undoBankMatch(db: Database, userId: string, lineId: string, reas
         break;
       }
       case "purchase": {
-        for (const r of m.refs) {
+        // 多い分の前払金は充当していなければ取り消す (充当していれば断る) → 支払完了を取り消す → 一部支払で分けた請求書は、残りが支払待ちなら元に戻す
+        for (const r of m.refs.filter((x) => x.type === "prepaid")) {
+          const v = voidPrepaid(db, userId, r.id, why, "bank");
+          if (v.error) return { error: v.error };
+        }
+        const ix = partialIndex(db.settings);
+        const splitLinks = new Map<string, string>();
+        for (const x of m.refs) {
+          const k = x.type === "purchase_rest" ? ix.remainderOf.get(x.id) : undefined;
+          if (k) splitLinks.set(k.purchaseId, k.id);
+        }
+        const notes: string[] = [];
+        let n = 0;
+        for (const r of m.refs.filter((x) => x.type === "purchase")) {
+          n += 1;
+          if (splitLinks.has(r.id)) {
+            const u = undoPartialPay(db, userId, r.id, why, m.reference, splitLinks.get(r.id));
+            if (u.error) return { error: u.error };
+            notes.push(u.merged ? `${u.number} の一部支払を元に戻した` : `${u.number} は分けたまま (${u.note})`);
+            continue;
+          }
           const u = unpayPurchase(db, userId, r.id, why, m.reference);
           if (u.error) return { error: u.error };
         }
-        summary = `仕入請求書 ${m.refs.length} 枚を支払待ちに戻した`;
+        summary = `仕入請求書 ${n} 枚を支払待ちに戻した${notes.length ? ` · ${notes.join(" · ")}` : ""}${m.refs.some((x) => x.type === "prepaid") ? " · 前払金の記録を取り消した" : ""}`;
+        break;
+      }
+      case "prepaid": {
+        for (const r of m.refs.filter((x) => x.type === "prepaid")) {
+          const v = voidPrepaid(db, userId, r.id, why, "bank");
+          if (v.error) return { error: v.error };
+        }
+        summary = "前払金の記録を取り消した";
         break;
       }
       case "transfer_batch": {

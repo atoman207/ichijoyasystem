@@ -8,6 +8,7 @@ import { aiStatus } from "@/lib/ai/provider";
 import { Badge, Button, Card, CardHeader, Input, Note, Select, Table, Td, Th, Tr } from "@/components/ui";
 import { Money, PeriodForm, back, qs, storeNameOf, type Ctx } from "./parts";
 import { isOpeningPurchase } from "@/lib/payables/opening";
+import { mgmtPurchases } from "@/lib/payables/partial";
 
 const STATUS: Record<PurchaseLineAlloc["status"], { label: string; tone: "good" | "warn" | "neutral" }> = {
   confirmed: { label: "確定", tone: "good" },
@@ -18,11 +19,13 @@ const STATUS: Record<PurchaseLineAlloc["status"], { label: string; tone: "good" 
 export function PurchasesTab({ ctx }: { ctx: Ctx }) {
   const { db } = ctx;
   const aiOn = aiStatus().enabled;
-  const purchases = db.purchases.filter((p) => p.status !== "rejected" && !isOpeningPurchase(p) && p.invoiceDate >= ctx.from && p.invoiceDate <= ctx.to).sort((a, b) => b.invoiceDate.localeCompare(a.invoiceDate));
+  // 一部支払の残りの請求書は出さず、元の請求書を分ける前の金額で (src/lib/payables/partial.ts)
+  const mp = mgmtPurchases(db);
+  const purchases = mp.filter((p) => p.status !== "rejected" && !isOpeningPurchase(p) && p.invoiceDate >= ctx.from && p.invoiceDate <= ctx.to).sort((a, b) => b.invoiceDate.localeCompare(a.invoiceDate));
   const allocs = new Map<string, PurchaseLineAlloc[]>();
   for (const a of db.purchaseLineAllocs) (allocs.get(a.purchaseId) ?? allocs.set(a.purchaseId, []).get(a.purchaseId)!).push(a);
-  const selected = ctx.sp.purchase ? db.purchases.find((p) => p.id === ctx.sp.purchase) : undefined;
-  const unanalyzed = db.purchases.filter((p) => p.status !== "rejected" && !isOpeningPurchase(p) && !allocs.has(p.id)).length;
+  const selected = ctx.sp.purchase ? mp.find((p) => p.id === ctx.sp.purchase) : undefined;
+  const unanalyzed = mp.filter((p) => p.status !== "rejected" && !isOpeningPurchase(p) && !allocs.has(p.id)).length;
   const b = back(ctx);
   const cats = itemCategories(db).filter((c) => c.active);
 

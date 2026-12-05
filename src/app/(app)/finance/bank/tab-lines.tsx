@@ -192,7 +192,7 @@ function ManualForms({ ctx, l, back }: { ctx: MatchContext; l: BankLine; back: s
       {l.dir === "out" && (
         <>
           <Card>
-            <CardHeader title="仕入請求書を選んで支払完了" description="支払承認済み (支払待ち) の請求書だけを選べます。請求額と通帳の金額の差は振込手数料 (¥1,000 まで) として扱います" />
+            <CardHeader title="仕入請求書を選んで支払完了" description="支払承認済み (支払待ち) の請求書だけを選べます。請求額と通帳の金額の差は振込手数料 (¥1,000 まで) として扱います。請求額より少なく払った・多く払ったときは「金額が合わないとき」で選びます" />
             {choices.purchases.length ? (
               <form action={recordBankMatch} className="space-y-2">
                 {hidden}
@@ -208,7 +208,14 @@ function ManualForms({ ctx, l, back }: { ctx: MatchContext; l: BankLine; back: s
                       {BANK_PURCHASE_METHODS.map((m) => <option key={m} value={m}>{PURCHASE_PAY_METHOD_LABEL[m]}</option>)}
                     </Select>
                   </Field>
-                  <Field label="メモ" className="@xl:col-span-2"><Input name="note" /></Field>
+                  <Field label="金額が合わないとき">
+                    <Select name="mode" defaultValue="">
+                      <option value="">合わせる (差は振込手数料 ¥1,000 まで)</option>
+                      <option value="partial">一部支払として記録 (残りは支払待ち)</option>
+                      <option value="over">多い分を前払金として記録</option>
+                    </Select>
+                  </Field>
+                  <Field label="メモ"><Input name="note" /></Field>
                 </div>
                 <Button type="submit" size="sm">支払完了にする</Button>
               </form>
@@ -232,6 +239,32 @@ function ManualForms({ ctx, l, back }: { ctx: MatchContext; l: BankLine; back: s
             </Card>
           )}
         </>
+      )}
+      {l.dir === "out" && ctx.db.suppliers.length > 0 && (
+        <Card>
+          <CardHeader title="仕入先への前払金として記録" description={`請求書が届く前に払ったお金 (${yen(l.amount)}) を前払金として残します。請求書が届いたら、仕入先の画面の「前払金」で請求書に充当します`} />
+          <form action={recordBankMatch} className="grid grid-cols-1 gap-2 @xl:grid-cols-4">
+            {hidden}
+            <input type="hidden" name="action" value="prepay" />
+            <Field label="仕入先" className="@xl:col-span-2">
+              <Select name="supplier" defaultValue={rank(ctx.db.suppliers.filter((s) => s.active !== false).map((s) => ({ id: s.id, label: s.name })))[0]?.id ?? ""} required>
+                {[...ctx.db.suppliers].filter((s) => s.active !== false).sort((a, b) => (a.kana ?? a.name).localeCompare(b.kana ?? b.name, "ja")).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </Select>
+            </Field>
+            <Field label="店舗 (会計データの部門)">
+              <Select name="store" defaultValue={ctx.db.stores.find((s) => s.kind === "hq")?.id ?? ""}>
+                {ctx.db.stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </Select>
+            </Field>
+            <Field label="支払方法">
+              <Select name="method" defaultValue="transfer">
+                {BANK_PURCHASE_METHODS.map((m) => <option key={m} value={m}>{PURCHASE_PAY_METHOD_LABEL[m]}</option>)}
+              </Select>
+            </Field>
+            <Field label="内容 (何のための支払か)" className="@xl:col-span-3"><Input name="note" placeholder="例: 工事の着手金" /></Field>
+            <div className="flex items-end"><Button type="submit" size="sm" variant="secondary">前払金として記録</Button></div>
+          </form>
+        </Card>
       )}
       <Card>
         <CardHeader title="分類する" description="記録のない入出金 (利息・口座間の振替・振込手数料・借入の返済・税金など) は区分を選んで照合済みにします" />
