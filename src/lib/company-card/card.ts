@@ -26,6 +26,25 @@ export interface CardPart {
   taxAmount: number;
   /** 軽減税率 (8%) */
   reduced?: boolean;
+  /** 非インボイス (適格請求書でない) */
+  nonInvoice?: boolean;
+  /** 品名 (Amazon の購入データから。経費の内容に書く) */
+  label?: string;
+}
+
+/**
+ * 1 行の中の品目 (Amazon の購入データと照合した行。src/lib/company-card/amazon.ts)。
+ * 税理士事務所への「会社のカードの購入明細」に 品名・科目・店番・税率・非インボイス を出す。合計 = 行の金額
+ */
+export interface CardItem {
+  name: string;
+  asin?: string;
+  orderId?: string;
+  amount: number;
+  account: string;
+  storeId: StoreId;
+  reduced?: boolean;
+  nonInvoice?: boolean;
 }
 
 export type CardLineStatus = "open" | "registered" | "linked" | "ignored";
@@ -57,6 +76,11 @@ export interface CardLine {
   expenseIds?: string[];
   parts?: CardPart[];
   ignoreNote?: string;
+  /** 品目 (Amazon の購入データと照合して登録した行) */
+  items?: CardItem[];
+  /** 照合した Amazon の注文と、この行が払った額 */
+  amazonOrderIds?: string[];
+  amazonCovers?: { orderId: string; amount: number }[];
   /** 行に足した領収書の写真 (証憑の ID) */
   receiptEvidenceIds?: string[];
   handledBy?: string;
@@ -224,9 +248,9 @@ export function matchingExpenses(db: Pick<Database, "expenses">, line: Pick<Card
 export const takenExpenseIds = (lines: CardLine[]) => new Set(lines.flatMap((l) => l.expenseIds ?? []));
 
 /** 分けて登録する内容の確かめ (合計 = 利用金額・店舗と科目あり)。問題があれば理由の文 */
-export function partsProblem(line: Pick<CardLine, "amount">, parts: CardPart[], stores: Set<string>, accounts: Set<string>): string | undefined {
+export function partsProblem(line: Pick<CardLine, "amount">, parts: CardPart[], stores: Set<string>, accounts: Set<string>, max = 4): string | undefined {
   if (!parts.length) return "店舗と科目を選んでください。";
-  if (parts.length > 4) return "分けられるのは 4 つまでです。";
+  if (parts.length > max) return `分けられるのは ${max} つまでです。`;
   for (const p of parts) {
     if (!stores.has(p.storeId)) return "店舗を選んでください。";
     if (!accounts.has(p.account)) return "勘定科目を選んでください。";

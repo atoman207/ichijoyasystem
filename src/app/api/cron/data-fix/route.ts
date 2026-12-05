@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { payablesSetupFix, payeeMasterFix } from "@/lib/data-fix/payables-1205";
 import { timingSafeEqual } from "node:crypto";
 import { addAudit, mutate, newId, nowIso, syncDb } from "@/lib/db/store";
 import { importCompassAr } from "@/lib/ar-opening-import";
@@ -202,6 +203,8 @@ export async function POST(req: Request) {
   if (task === "manual-slips") return manualSlipsFix(url, req);
   if (task === "bank-setup") return bankSetupFix(url, req);
   if (task === "tatami-defaults") return tatamiDefaultsFix(url, req);
+  if (task === "payee-master") return payeeMasterFix(url, req);
+  if (task === "payables-setup") return payablesSetupFix(url, req);
   if (task !== "quote-line-units") return NextResponse.json({ error: "unknown task" }, { status: 400 });
   const from = url.searchParams.get("from") ?? "";
   const to = url.searchParams.get("to") ?? from;

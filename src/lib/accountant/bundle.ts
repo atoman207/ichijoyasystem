@@ -2,7 +2,7 @@ import "server-only";
 import type { Database, StoreId, User } from "@/lib/db/types";
 import { canAccessStore, canViewPurchase } from "@/lib/auth/permissions";
 import { accountantFiles, isPayrollLedger } from "@/lib/accountant/files";
-import { apMonthlySheet, apPrepaidSheet, arLedgerSheet, arMonthlySheet, depositsSheet, payMethodSheet, receiptKindsSheet, transferDetailSheet, uncollectedSheet, type SheetCtx } from "@/lib/accountant/sheets";
+import { apMonthlySheet, apPrepaidSheet, arLedgerSheet, arMonthlySheet, cardPurchaseSheet, depositsSheet, payMethodSheet, receiptKindsSheet, transferDetailSheet, uncollectedSheet, type SheetCtx } from "@/lib/accountant/sheets";
 import { apFormSheets } from "@/lib/accountant/ap-sheet";
 import { salesSummarySheet } from "@/lib/accountant/sales-sheet";
 import { cashbookSheets } from "@/lib/accountant/cash-sheet";
@@ -35,6 +35,7 @@ export const MONTH_DOCS = {
   cashbook: "現金出納帳",
   transfer_slips: "振替伝票",
   transfers: "材料移動",
+  card_purchases: "会社のカードの購入明細",
 } as const;
 export type MonthDoc = keyof typeof MONTH_DOCS;
 /** お客様の様式に合わせた資料のフォント (ほかは既定のフォント) */
@@ -82,6 +83,8 @@ export function monthDocSheets(db: Database, c: SheetCtx, doc: MonthDoc): XSheet
     }
     case "transfers":
       return [materialMoveSheet(db, c)];
+    case "card_purchases":
+      return [cardPurchaseSheet(db, c)];
   }
 }
 
@@ -94,7 +97,7 @@ export function monthDocCsvSheets(db: Database, c: SheetCtx, doc: MonthDoc): XSh
 }
 
 /** 一式に入れる資料 (並び順) */
-const BUNDLE: MonthDoc[] = ["ar_ledger", "ar_monthly", "uncollected", "sales_summary", "receipt_kinds", "deposits", "ap_monthly", "ap_all", "pay_plan", "transfer_detail", "cashbook", "transfer_slips", "transfers"];
+const BUNDLE: MonthDoc[] = ["ar_ledger", "ar_monthly", "uncollected", "sales_summary", "receipt_kinds", "deposits", "ap_monthly", "ap_all", "pay_plan", "transfer_detail", "cashbook", "transfer_slips", "transfers", "card_purchases"];
 
 export async function buildBundle(db: Database, user: User, month: string): Promise<{ zip: Buffer; files: string[]; missing: string[] }> {
   const c = sheetCtx(user, month);

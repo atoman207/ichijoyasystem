@@ -9,6 +9,7 @@ import { AutoApplyForm } from "@/components/schedule/AutoApplyForm";
 import { TransferPicker } from "@/components/finance/TransferPicker";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { Badge, Button, Card, CardHeader, Field, Input, LinkButton, Note, Select, Table, Td, Th, Tr, buttonClass } from "@/components/ui";
+import { PayeeCheckCard } from "./payee-check";
 
 /** 総合振込: 銀行に取り込むファイル (全銀協の形式) の出力 (src/lib/payables/transfer.ts。本部スタッフ・管理者) */
 export function TransferTab({ db, month, today }: { db: Database; month: string; today: string }) {
@@ -121,6 +122,7 @@ export function TransferTab({ db, month, today }: { db: Database; month: string;
           <Button type="submit" size="sm" variant="secondary">保存する</Button>
         </form>
       </Card>
+      <PayeeCheckCard db={db} returnTo={returnTo} />
       <Note>手順: ① 請求書を選んで「総合振込を作成する」 → ② 「ファイルを出力」 → ③ 銀行のインターネットバンキングの「外部ファイル送受信」→「外部ファイル送信」で取り込み、件数・合計金額が同じことを確かめて承認 (振込指定日の前営業日まで) → ④ 振り込まれたら「まとめて支払完了にする」。ファイルの金額がそのまま振り込まれます (先方負担の手数料は差し引いてあります)。振込先の口座は仕入先の画面で登録します。</Note>
     </div>
   );

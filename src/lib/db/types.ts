@@ -969,10 +969,16 @@ export interface SupplierPayProfile {
   via?: BillVia;
   /** 受け取り方のメモ (Web のログインの場所・担当者など。パスワードは書かない) */
   viaNote?: string;
+  /** 請求書・領収書を送ってくるメールアドレス (「@ドメイン」も可。届いたメールの仕入先を決める。src/lib/bills/senders.ts) */
+  billSenders?: string[];
+  /** 請求書を取得するページ (Web で受け取る請求書。システムはログインしない。毎月の到着チェックにリンクを出す) */
+  billUrl?: string;
   /** 振込手数料の負担: ours = 当方 / theirs = 先方 (振込額から差し引く) */
   feeBearer?: "ours" | "theirs";
   /** 振込手数料 (円) */
   fee?: number;
+  /** 銀行の受取人マスタに登録された手数料区分 (取込のときの写し。feeBearer と違えば確認を促す。src/lib/payables/payee-master.ts) */
+  bankFeeBearer?: "ours" | "theirs";
   /** 適格請求書発行事業者ではない (非インボイス) */
   nonInvoice?: boolean;
   bookAs?: BookAs;
@@ -981,6 +987,18 @@ export interface SupplierPayProfile {
   planOrder?: number;
   /** 振込先の口座 (総合振込のファイルに使う。src/lib/payables/zengin.ts) */
   bank?: PayeeBank;
+  /** 毎月定額で請求書のない支払 (栄工業団地の一般賦課金・固定資産税など。届いた請求書に足して同じ月に払う。src/lib/payables/fixed-lines.ts) */
+  fixedLines?: SupplierFixedLine[];
+}
+
+/** 毎月定額の支払の 1 行 (仕入先の payProfile.fixedLines) */
+export interface SupplierFixedLine {
+  label: string;
+  /** 税込の金額 (円) */
+  amount: number;
+  account: string;
+  /** 空 = 仕入請求書の店舗 */
+  storeId?: StoreId;
 }
 
 /** 仕入請求書の店舗 × 科目の内訳 (合計 = 請求書の金額。1 枚の請求書を複数の店舗・科目に分けるとき) */

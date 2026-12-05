@@ -6,7 +6,7 @@ import { addDays, toDateKey } from "@/lib/format";
  * ------------------------------------------------------------
  * 締め日 (closingDay)・支払月 (payMonthOffset)・支払日 (payDay) は 31 = 末日。
  * 未設定の取引先は支払条件の文章 (例: 「月末締め 翌月末払い」「20日締め 翌月15日払い」「都度払い」) から読み取る。
- * 読み取れないときは請求日の 30 日後を支払期限にする
+ * どちらもない取引先は月末締め・翌月末払い (お客様のご回答 2026-12-05「買掛支払管理ファイルに記載のない取引先は、すべて月末締め・翌月末払いの 1 か月サイト」= DEFAULT_SUPPLIER_TERMS)
  */
 
 export interface PayTerms {
@@ -14,6 +14,14 @@ export interface PayTerms {
   /** 0 = 当月 / 1 = 翌月 / 2 = 翌々月。null = 都度払い (請求日の当日) */
   payMonthOffset: number | null;
   payDay: number;
+}
+
+/** 支払条件のない取引先の支払条件 (月末締め・翌月末払い) */
+export const DEFAULT_SUPPLIER_TERMS: PayTerms = { closingDay: 31, payMonthOffset: 1, payDay: 31 };
+
+/** 取引先の支払条件 (設定・文章がなければ月末締め・翌月末払い) */
+export function supplierTermsOrDefault(s: Pick<Supplier, "closingDay" | "payMonthOffset" | "payDay" | "paymentTerms"> | undefined): PayTerms {
+  return supplierTerms(s) ?? DEFAULT_SUPPLIER_TERMS;
 }
 
 const clampDay = (d: number) => Math.min(31, Math.max(1, Math.round(d)));
@@ -83,7 +91,7 @@ export function dueDateFor(invoiceDate: string, terms: PayTerms | undefined): st
 /** 支払条件の表示 (例: 月末締め 翌月末払い) */
 export function termsLabel(s: Supplier | undefined): string {
   const t = supplierTerms(s);
-  if (!t) return s?.paymentTerms || "未設定";
+  if (!t) return s?.paymentTerms ? s.paymentTerms : "月末締め 翌月末払い (既定)";
   if (t.payMonthOffset === null) return "都度払い";
   const close = t.closingDay >= 31 ? "月末" : `${t.closingDay}日`;
   const month = ["当月", "翌月", "翌々月"][t.payMonthOffset] ?? `${t.payMonthOffset}か月後`;

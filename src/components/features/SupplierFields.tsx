@@ -1,6 +1,7 @@
 import type { Supplier } from "@/lib/db/types";
 import { BILL_CYCLE_LABEL, BILL_VIA_LABEL, BOOK_AS_LABEL, PAY_PLAN_SECTION_LABEL, PURCHASE_PAY_METHOD_LABEL, SUPPLIER_KIND_LABEL } from "@/lib/constants";
 import { ACCOUNT_TYPE_LABEL } from "@/lib/payables/zengin";
+import { fixedLinesText } from "@/lib/payables/fixed-lines";
 import { Field, Input, Select, Textarea } from "@/components/ui";
 
 /** 仕入先・協力業者の入力欄 (登録・変更で共通) */
@@ -28,7 +29,7 @@ export function SupplierFields({ s }: { s?: Partial<Supplier> }) {
         <div className="grid grid-cols-2 gap-3 @xl:grid-cols-4">
           <Field label="締め日" hint="31 = 末日"><Input name="closingDay" type="number" min={1} max={31} defaultValue={s?.closingDay ?? 31} /></Field>
           <Field label="支払月">
-            <Select name="payMonthOffset" defaultValue={s?.payMonthOffset != null ? String(s.payMonthOffset) : ""}>
+            <Select name="payMonthOffset" defaultValue={s?.payMonthOffset != null ? String(s.payMonthOffset) : s ? "" : "1"}>
               <option value="">(文章から読む / 都度払い)</option>
               <option value="0">当月</option>
               <option value="1">翌月</option>
@@ -36,7 +37,7 @@ export function SupplierFields({ s }: { s?: Partial<Supplier> }) {
               <option value="3">3 か月後</option>
             </Select>
           </Field>
-          <Field label="支払日" hint="31 = 末日"><Input name="payDay" type="number" min={1} max={31} defaultValue={s?.payDay} /></Field>
+          <Field label="支払日" hint="31 = 末日"><Input name="payDay" type="number" min={1} max={31} defaultValue={s ? s.payDay : 31} /></Field>
           <Field label="支払条件 (文章)" hint="例: 月末締め 翌月末払い / 都度払い"><Input name="paymentTerms" defaultValue={s?.paymentTerms} /></Field>
           <Field label="いつもの支払方法" hint="総合振込の仕入先は、税理士に渡す買掛一覧と会計データの支払の仕訳に入ります" className="col-span-2 @xl:col-span-4">
             <Select name="payMethod" defaultValue={s?.payMethod ?? ""}>
@@ -64,7 +65,11 @@ export function SupplierFields({ s }: { s?: Partial<Supplier> }) {
             </Select>
           </Field>
           <Field label="受け取り方のメモ" hint="ログインする画面の場所など。パスワードは書かないでください" className="col-span-2"><Input name="viaNote" defaultValue={s?.payProfile?.viaNote} maxLength={200} /></Field>
-          <Field label="振込手数料の負担">
+          <Field label="請求書・領収書を送ってくるメールアドレス" hint="1 行 1 件。ドメインだけなら「@example.co.jp」。上の「メール」と違うアドレス (Bill One・Park Direct などのお知らせ) も。このアドレスから info@ に届いた請求書は、この仕入先として受信箱に入ります" className="col-span-2">
+            <Textarea name="billSenders" defaultValue={(s?.payProfile?.billSenders ?? []).join("\n")} rows={2} placeholder={"billing@example.co.jp\n@example.co.jp"} />
+          </Field>
+          <Field label="請求書を取得するページ (Web)" hint="ZAC・Web 帳票などのダウンロードのページ。毎月の請求書の到着チェックにリンクを出します (システムはログインしません。ID・パスワードは入れないでください)" className="col-span-2"><Input name="billUrl" type="url" defaultValue={s?.payProfile?.billUrl} maxLength={300} placeholder="https://" /></Field>
+          <Field label="振込手数料の負担" hint={s?.payProfile?.bankFeeBearer ? `銀行の受取人マスタの登録: ${s.payProfile.bankFeeBearer === "theirs" ? "先方負担" : "当方負担"}${s.payProfile.feeBearer && s.payProfile.feeBearer !== s.payProfile.bankFeeBearer ? " (この欄と違います。確認できたら直してください)" : ""}` : "確認できていなければ空欄のままにしてください"}>
             <Select name="feeBearer" defaultValue={s?.payProfile?.feeBearer ?? ""}>
               <option value="">(未設定 = 当方)</option>
               <option value="ours">当方負担</option>
@@ -89,6 +94,9 @@ export function SupplierFields({ s }: { s?: Partial<Supplier> }) {
           <label className="col-span-2 flex items-center gap-2 self-end pb-2 text-sm text-ink"><input type="checkbox" name="nonInvoice" defaultChecked={s?.payProfile?.nonInvoice} className="h-4 w-4" /> 非インボイス (適格請求書発行事業者ではない)</label>
         </div>
       </fieldset>
+      <Field label="毎月定額の支払 (請求書なし)" hint="届く請求書に毎月足して払う定額の分 (例: 一般賦課金, 35000, 諸会費)。1 行 1 件「名前, 金額 (税込), 勘定科目[, 店舗]」。請求書の到着チェックの「定額分を登録」で仕入請求書にします">
+        <Textarea name="fixedLines" defaultValue={fixedLinesText(s?.payProfile?.fixedLines)} rows={2} placeholder={"一般賦課金, 35000, 諸会費\n固定資産税, 4676, 租税公課"} />
+      </Field>
       <fieldset className="rounded-lg border border-line p-3">
         <legend className="px-1 text-xs font-medium text-ink">総合振込の振込先の口座 (銀行に取り込むファイルに使います)</legend>
         <div className="grid grid-cols-2 gap-3 @xl:grid-cols-4">

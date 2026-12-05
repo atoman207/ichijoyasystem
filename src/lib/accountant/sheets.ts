@@ -10,6 +10,8 @@ import { PREPAID_KIND_LABEL, prepaidMonthly } from "@/lib/payables/prepaid";
 import { UNCOLLECTED_LABEL } from "@/lib/payment-status";
 import { DEPOSIT_KIND_LABEL, depositReport, type DepositKind } from "@/lib/accountant/deposits";
 import { transferDetail } from "@/lib/accountant/transfer-detail";
+import { cardPurchaseRows } from "@/lib/company-card/journal";
+import { storeNumbers } from "@/lib/cash-marks";
 
 /**
  * 税理士事務所に渡す月次の資料 (経理の第 1 段階 2026-12-03)。1 つの資料 = .xlsx のシート 1 枚 (いまの資料と同じ並び)。
@@ -202,4 +204,25 @@ export function transferDetailSheet(db: Database, c: SheetCtx): XSheet {
   group("科目ごと", d.byAccount.map((x) => [x.account, x.amount]));
   group("店舗ごと", d.byStore.map((x) => [stores.get(x.storeId) ?? x.storeId, x.amount]));
   return { name: "総合振込の内訳", rows, widths: [8, 40, 11, 14, 10, 18, 10, 13, 11, 11, 11, 7, 13, 14, 13], page: { ...A4L, fitToWidth: true } };
+}
+
+/** 会社のカードの購入明細 (利用した月。品目ごとの 勘定科目・店番・税率・非インボイス。src/lib/company-card/journal.ts) */
+export function cardPurchaseSheet(db: Database, c: SheetCtx): XSheet {
+  const list = cardPurchaseRows(db, c.month, c.inScope);
+  const numbers = storeNumbers(db);
+  const day = (v: string) => v.replaceAll("-", "/");
+  const rows: XCell[][] = [title(`${ym(c.month)} 会社のカードの購入明細 (利用日の月)`), head(["利用日", "カード", "利用先", "品名", "勘定科目", "店番", "税率", "非インボイス", "金額 (税込)", "経費の番号", "状況"])];
+  for (const r of list) rows.push(row([day(r.date), r.card ?? "", r.merchant, r.name, r.account, r.storeId ? (numbers.get(r.storeId) ?? "") : "", r.account ? (r.reduced ? "8%" : "10%") : "", r.nonInvoice ? "非" : "", r.amount, r.expense ?? "", r.status]));
+  const total = list.reduce((a, r) => a + r.amount, 0);
+  rows.push(row(["合計", "", `${list.length} 行`, "", "", "", "", "", total, "", ""], T));
+  const open = list.filter((r) => !r.account && r.status !== "対象外");
+  if (open.length) rows.push([], [`振り分け待ちの行が ${open.length} 行あります (会社のカードの利用明細で登録してください)。`]);
+  const byAcc = new Map<string, number>();
+  for (const r of list) if (r.account) byAcc.set(`${r.account}|${r.reduced ? "8%" : "10%"}|${r.nonInvoice ? "非" : ""}`, (byAcc.get(`${r.account}|${r.reduced ? "8%" : "10%"}|${r.nonInvoice ? "非" : ""}`) ?? 0) + r.amount);
+  rows.push([], head(["", "", "", "勘定科目ごと", "勘定科目", "", "税率", "非インボイス", "金額"]));
+  for (const [k, v] of [...byAcc].sort()) {
+    const [acc, rate, non] = k.split("|");
+    rows.push(row(["", "", "", "", acc, "", rate, non, v]));
+  }
+  return { name: "会社のカードの購入明細", rows, widths: [11, 10, 26, 44, 16, 6, 7, 10, 13, 16, 14], page: { ...A4L, fitToWidth: true } };
 }

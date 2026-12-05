@@ -8,6 +8,7 @@ import { Card, Flash, Note, PageHeader } from "@/components/ui";
 import { PurchaseForm } from "@/components/features/PurchaseForm";
 import { billDuplicates, billFields, billMeta, canSeeBillDoc, matchSupplier, normRegistration } from "@/lib/bills/inbox";
 import { suggestFor } from "@/lib/bills/learn";
+import { fixedDraft, fixedRows } from "@/lib/payables/fixed-lines";
 
 export default async function NewPurchasePage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
@@ -26,6 +27,11 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
   const dups = inbox && doc ? billDuplicates(db, doc, supplierId) : [];
   const regDiff = bill?.registration && matched?.registrationNumber && normRegistration(matched.registrationNumber) !== bill.registration;
   const original = inbox?.attachmentId;
+  // 毎月定額の支払 (請求書なし。請求書の到着チェックの「定額分を登録」から ?fixed=<仕入先>&month=YYYY-MM)
+  const fixedSupplier = !doc && sp.fixed ? db.suppliers.find((s) => s.id === sp.fixed) : undefined;
+  const fixedMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(sp.month ?? "") ? sp.month! : toDateKey(new Date()).slice(0, 7);
+  const fixed = fixedSupplier ? fixedDraft(fixedSupplier, fixedMonth, "hq") : undefined;
+  const fixedDone = fixed ? fixedRows(db, fixedMonth).find((r) => r.supplier.id === fixedSupplier!.id)?.purchase : undefined;
 
   return (
     <div className="max-w-4xl">
@@ -35,6 +41,14 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
         {inbox ? <>請求書の受信箱の「{doc!.fileName}」の読取結果を初期値にしています。{original && <> <a href={`/api/attachments/${original}`} target="_blank" rel="noopener noreferrer" className="underline">元の請求書を開く</a> ·</>} <a href="/payables/inbox" className="underline">受信箱に戻る</a>。</> : doc ? <>取込書類「{doc.fileName}」の読取結果を初期値にしています。内容を確認してください。</> : <>紙・PDF の請求書は <a href="/capture?kind=supplier_invoice" className="underline">撮影・取込</a> で AI が読み取れます。</>}{" "}
         「登録して支払依頼」で管理者へ支払の承認を申請します。承認後は「支払待ち」になり、本部が支払うと「支払完了」になります。
       </Note>
+      {fixed && (
+        <div className="mt-3" data-testid="fixed-draft">
+          <Note tone={fixedDone ? "warn" : "accent"}>
+            {fixedSupplier!.name}の毎月定額の支払 ({fixedMonth.replace("-", " 年 ")} 月分) を入れています。請求書のない分なので、請求書番号は「{fixed.supplierInvoiceNo}」にしています。
+            {fixedDone && <> この月の定額分は <a href={`/purchases/${fixedDone.id}`} className="underline">{fixedDone.number}</a> で登録済みです。二重に登録しないでください。</>}
+          </Note>
+        </div>
+      )}
       {sug && <div className="mt-3"><Note>{sug.reason}。違っていれば店舗・科目・内訳を直してください (直した振り分けが次の初期値になります)。</Note></div>}
       {regDiff && <div className="mt-3"><Note tone="warn">請求書の登録番号 ({bill!.registration}) が、仕入先「{matched!.name}」の登録番号と違います。仕入先が正しいか確かめてください。</Note></div>}
       {dups.length > 0 && (
@@ -53,7 +67,7 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
           back={doc ? `/purchases/new?documentId=${doc.id}` : "/purchases/new"}
           action={createPurchase}
           cancelHref="/purchases"
-          initial={{
+          initial={fixed ? { supplierId: fixed.supplierId, storeId: fixed.storeId, account: fixed.account, splits: fixed.splits, invoiceDate: fixed.invoiceDate, amount: fixed.amount, supplierInvoiceNo: fixed.supplierInvoiceNo, description: fixed.description, items: fixed.items } : {
             documentId: doc?.id,
             supplierId,
             ...(sug ? { storeId: sug.storeId, account: sug.account, bookAs: sug.bookAs, splits: sug.splits } : inbox && doc ? { storeId: doc.storeId } : {}),

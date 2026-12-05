@@ -16,7 +16,7 @@ import { canEditSuppliers, canPay, canRegisterPurchase, canSeeAllStores, canView
 import { relinkDocumentAttachments } from "@/lib/attachments";
 import { onBillRegistered } from "@/lib/bills/register";
 import { isBillInboxDoc } from "@/lib/bills/inbox";
-import { dueDateFor, supplierTerms } from "@/lib/suppliers";
+import { dueDateFor, supplierTermsOrDefault } from "@/lib/suppliers";
 import { fieldLabel } from "@/lib/field-labels";
 import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { assertStore, choice, fail, numField, requireActionUser, safeReturn, str, withMsg } from "./guards";
@@ -127,7 +127,7 @@ function readFields(db: Database, user: User, formData: FormData, back: string, 
   const invoiceDate = str(formData, "invoiceDate") || toDateKey(new Date());
   if (!isDate(invoiceDate)) fail(back, "請求日を正しく入力してください。");
   const dueRaw = str(formData, "dueDate");
-  const dueDate = dueRaw || dueDateFor(invoiceDate, supplierTerms(supplier));
+  const dueDate = dueRaw || dueDateFor(invoiceDate, supplierTermsOrDefault(supplier));
   if (!isDate(dueDate)) fail(back, "支払期限を正しく入力してください。");
   if (dueDate < invoiceDate) fail(back, "支払期限は請求日以降の日付にしてください。");
   const payRaw = str(formData, "scheduledPayDate");

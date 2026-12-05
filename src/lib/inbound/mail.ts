@@ -9,6 +9,7 @@ import { intakeQuote, INBOX_FILE_MAX, pdfToText, type IncomingQuote } from "@/li
 import { htmlLinks, type FinanceMailJob, type FinanceMailKind } from "@/lib/finance-mail";
 import { intakePayPayMail, isPayPayMail } from "@/lib/cashless/mail";
 import { billMailKind, hasBillWords, intakeBillMail } from "@/lib/bills/mail";
+import { supplierBySender } from "@/lib/bills/senders";
 
 /**
  * 会社のメールボックス (例: Xserver の info@ichijoya.co.jp) に届いたメールを通知にする (お客様のご要望 2026-11-26)
@@ -247,7 +248,8 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
       // 経理のメール: 請求書は 1 通まるごと読み直して添付ファイルを取り出す。PayPay の知らせ・Web の請求書のお知らせは本文だけ
       for (const f of financeMails) {
         const addr = (f.mail.fromAddress ?? "").trim().toLowerCase();
-        const supplier = addr ? db0.suppliers.find((x) => (x.email ?? "").trim().toLowerCase() === addr) : undefined;
+        // 仕入先のメール・「請求書・領収書の受け取り方」で登録した送信元 (src/lib/bills/senders.ts)
+        const supplier = addr ? supplierBySender(db0.suppliers, addr)?.supplier : undefined;
         const job: FinanceMailJob = { kind: f.kind, sourceKey: `mail_${uidValidity}_${f.uid}`, receivedAt: f.at, fromAddress: addr || undefined, fromName: f.mail.fromName, subject: f.mail.subject, text: (f.mail.text ?? "").slice(0, 20000), links: f.links, files: [], ...(supplier ? { supplierId: supplier.id } : {}) };
         if (f.kind === "bill") {
           try {

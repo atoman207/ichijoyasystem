@@ -1,5 +1,6 @@
 import type { CapturedDocument, Database, PurchaseInvoice, StoreId, Supplier, User } from "@/lib/db/types";
 import { canAccessStore, canUseBillInbox } from "@/lib/auth/permissions";
+import { supplierBySender } from "./senders";
 
 /**
  * 仕入先の請求書の受信箱 (経理の第 3 段階。お客様のご要望 2026-12-01「■7」「■8」・2026-12-02「■7」)
@@ -17,10 +18,11 @@ export type BillInboxVia = "upload" | "mail" | "fax";
 export const BILL_INBOX_VIA_LABEL: Record<BillInboxVia, string> = { upload: "画面から追加", mail: "メール", fax: "FAX" };
 
 /** 仕入先を決めた手がかり */
-export type SupplierBy = "registration" | "email" | "sender" | "domain" | "name" | "fax" | "service" | "manual";
+export type SupplierBy = "registration" | "email" | "bill_sender" | "sender" | "domain" | "name" | "fax" | "service" | "manual";
 export const SUPPLIER_BY_LABEL: Record<SupplierBy, string> = {
   registration: "登録番号",
   email: "メールアドレス",
+  bill_sender: "登録した送信元のアドレス",
   sender: "前回と同じ差出人",
   domain: "メールのドメイン",
   name: "会社名",
@@ -257,10 +259,9 @@ export function matchSupplier(db: Pick<Database, "suppliers" | "settings">, h: S
   if (byReg.length === 1) return done(byReg[0].id, "registration");
   if (h.supplierId && list.some((s) => s.id === h.supplierId)) return done(h.supplierId, h.supplierBy ?? "email");
   const addr = (h.fromAddress ?? "").trim().toLowerCase();
-  if (addr) {
-    const byMail = list.filter((s) => (s.email ?? "").trim().toLowerCase() === addr);
-    if (byMail.length === 1) return done(byMail[0].id, "email");
-  }
+  // 仕入先のメール → 「請求書・領収書の受け取り方」で登録した送信元のアドレス・ドメイン (1 社に決まるときだけ)
+  const bySender = addr ? supplierBySender(list, addr) : undefined;
+  if (bySender) return done(bySender.supplier.id, bySender.by === "email" ? "email" : "bill_sender");
   const mem = h.senderKey ? senderMemory(db)[h.senderKey] : undefined;
   if (mem && list.some((s) => s.id === mem.supplierId)) return done(mem.supplierId, "sender");
   const dom = domainOf(addr);

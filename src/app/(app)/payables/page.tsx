@@ -15,6 +15,7 @@ import { RecurringTab } from "./tab-recurring";
 import { ApTab } from "./tab-ap";
 import { ScheduleTab } from "./tab-schedule";
 import { TransferTab } from "./tab-transfer";
+import { SourcesTab } from "./tab-sources";
 
 /** 支払の管理 (経理の第 1 段階): 支払の台帳・請求書の到着チェック・定期の支払・月の買掛一覧・支払予定表・総合振込 */
 export default async function PayablesPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
@@ -27,7 +28,7 @@ export default async function PayablesPage({ searchParams }: { searchParams: Pro
   const manage = canManageFinance(user);
   const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(sp.month ?? "") ? sp.month! : today.slice(0, 7);
   const store = all && db.stores.some((s) => s.id === sp.store) ? (sp.store as StoreId) : undefined;
-  const TABS = ["ledger", "arrival", "recurring", "ap", "schedule", ...(canPay(user) ? ["transfer"] : [])];
+  const TABS = ["ledger", "arrival", "sources", "recurring", "ap", "schedule", ...(canPay(user) ? ["transfer"] : [])];
   const tab = TABS.includes(sp.tab ?? "") ? sp.tab! : "ledger";
   const late = overduePurchases(db, today).filter((p) => canViewPurchase(user, p));
   const missing = manage ? missingBills(db, today) : [];
@@ -55,7 +56,7 @@ export default async function PayablesPage({ searchParams }: { searchParams: Pro
         current={`/payables?tab=${tab}${q}`}
         items={[
           { href: `/payables?tab=ledger${q}`, label: "支払の台帳" },
-          ...(manage ? [{ href: `/payables?tab=arrival${q}`, label: "請求書の到着チェック", count: missing.length }] : []),
+          ...(manage ? [{ href: `/payables?tab=arrival${q}`, label: "請求書の到着チェック", count: missing.length }, { href: `/payables?tab=sources${q}`, label: "請求書の受け取り方" }] : []),
           { href: `/payables?tab=recurring${q}`, label: "定期の支払" },
           { href: `/payables?tab=ap${q}`, label: "買掛一覧 (月)" },
           { href: `/payables?tab=schedule${q}`, label: "支払予定表" },
@@ -64,6 +65,7 @@ export default async function PayablesPage({ searchParams }: { searchParams: Pro
       />
       {tab === "ledger" && <LedgerTab db={db} user={user} sp={sp} today={today} store={store} />}
       {tab === "arrival" && manage && <ArrivalTab db={db} month={/^\d{4}-(0[1-9]|1[0-2])$/.test(sp.month ?? "") ? month : undefined} today={today} />}
+      {tab === "sources" && manage && <SourcesTab db={db} />}
       {tab === "recurring" && <RecurringTab db={db} user={user} month={month} today={today} store={store} edit={sp.edit} />}
       {tab === "ap" && <ApTab db={db} user={user} month={month} store={store} scope={sp.scope} />}
       {tab === "schedule" && <ScheduleTab db={db} user={user} month={month} store={store} />}
