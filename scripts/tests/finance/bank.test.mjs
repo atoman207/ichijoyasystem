@@ -352,6 +352,12 @@ section("5. カード・PayPay の入金 (入金待ちのまとめての消込�
   const c = cands(l).find((x) => x.action === "settle");
   eq(c?.paymentIds, ["pc1", "pc2"], "摘要がカード → カードの入金待ちのうち、手数料が率に合う組");
   ok(c.reasons.some((x) => /手数料 ¥1,620 \(3\.24%\)/.test(x)), `手数料と率 (${c.reasons.join(" / ")})`);
+  const as = (payer) => cands({ ...l, payer, description: "振込" }).filter((x) => x.action === "settle");
+  eq(as("ＡＴＭ").length, 0, "ATM (現金の預け入れ) には決済会社の入金の候補を出さない");
+  const person = as("ﾔﾏﾀﾞ ﾀﾛｳ");
+  ok(person.length && person.every((x) => x.score <= 50 && x.reasons.some((y) => /決済会社・発行元の言葉がない/.test(y))), `振込人が決済会社でなければ低い候補 (${person.map((x) => x.score).join(",")})`);
+  const times = as("ﾊﾟ-ｸ24(ｶ)ﾀｲﾑｽ");
+  ok(times[0]?.paymentIds?.join() === "pc1,pc2" && times[0].reasons.some((y) => /決済の種類と合う/.test(y)) && times[0].score >= 85, `振込人の名前が途中で切れたタイムズペイ (パーク24) もカード (${times[0]?.score})`);
   let r = await act(office, () => A.recordBankMatch(form({ line: l.id, cand: c.key })));
   ok(/入金待ち 2 件をまとめて消込/.test(r.msg ?? ""), `消込 (${r.msg ?? r.err})`);
   const b = L.bankLines(db().settings).find((x) => x.id === l.id).match.refs[0];

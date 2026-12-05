@@ -95,8 +95,8 @@ const textOf = (l: Pick<BankLine, "payer" | "description" | "kindLabel">) => `${
 
 const HINT: Record<UncollectedKind, RegExp> = {
   paypay: /PAYPAY|ペイペイ/,
-  card: /カ-ド|カード|CARD|JCB|VISA|ジエ-シ-ビ-|ジエーシービー|ミツイスミトモ|セゾン|ニコス|NICOS|ダイナ-ス|ダイナース|アメツクス|AMEX|タイムズ|TIMES|スクエア|SQUARE|エアペイ|AIRPAY|リクル-ト|リクルート|GMO|ストライプ|STRIPE|ラクテン|クレジツト|クレジット/,
-  voucher: /県|ケンチヨウ|シヤクシヨ|市役所|ヤクバ|役場|シヨウコウカイ|ショウコウカイ|商工会|シヨウヒンケン|商品券|ジチタイ/,
+  card: /カ-ド|カード|CARD|JCB|VISA|ジエ-シ-ビ-|ジエーシービー|ミツイスミトモ|セゾン|ニコス|NICOS|ダイナ-ス|ダイナース|アメツクス|AMEX|タイムズ|タイムス|TIMES|パ-ク24|パーク24|PARK24|スクエア|SQUARE|エアペイ|AIRPAY|リクル-ト|リクルート|GMO|ストライプ|STRIPE|ラクテン|クレジツト|クレジット/,
+  voucher: /県|ケンチヨウ|シヤクシヨ|市役所|ヤクバ|役場|シヨウコウカイ|ショウコウカイ|商工会|シヨウヒンケン|商品券|ジチタイ|(?:マチ|町)$/,
   premium: /県|ケンチヨウ|シヤクシヨ|市役所|ヤクバ|役場|シヨウコウカイ|ショウコウカイ|商工会|シヨウヒンケン|商品券|プレミアム/,
 };
 /** 決済の手数料の目安の率 (候補の並びにだけ使う。PayPay・カードは PayPay・カードの照合の設定の率 (+ 消費税) を使う = matchContext の feeRate) */
@@ -310,9 +310,13 @@ function customerCandidates(ctx: MatchContext, l: BankLine): Candidate[] {
   return out;
 }
 
+/** 現金の預け入れ (ATM など)。決済会社・商品券の発行元からの振込ではない */
+const CASH_DEPOSIT = /ATM|現金|ゲンキン|預入|アズケイレ/;
+
 function settlementCandidates(ctx: MatchContext, l: BankLine): Candidate[] {
   const text = textOf(l);
-  const hinted = (Object.keys(HINT) as UncollectedKind[]).filter((k) => HINT[k].test(text));
+  if (CASH_DEPOSIT.test(text)) return [];
+  const hinted = (Object.keys(HINT) as UncollectedKind[]).filter((k) => HINT[k].test(`${text} ${payeeOf(l).toUpperCase()}`));
   const amt = l.amount;
   // 入金待ち (このシステムの入金の記録) と以前の売上 (12/1 より前の決済) を日付の順に並べる
   type Item = { id: string; date: string; amount: number; payment?: Payment; legacy?: LegacyItem };
@@ -352,7 +356,8 @@ function settlementCandidates(ctx: MatchContext, l: BankLine): Candidate[] {
         const rate = gross ? fee / gross : 0;
         const maxFee = Math.max(gross * FEE_MAX_RATE[g.kind], g.kind === "voucher" || g.kind === "premium" ? 990 : 0);
         if (fee > maxFee) continue;
-        let score = 45;
+        // 振込人の名前に決済会社・発行元の言葉がなければ、合計が近いだけの組み合わせ (お客様の振込と取り違えやすい) なので低くする
+        let score = hinted.length ? 45 : 22;
         if (hinted.includes(g.kind)) score += 30;
         if (fee === 0) score += g.kind === "voucher" || g.kind === "premium" ? 20 : 6;
         else if (ctx.feeRate[g.kind] > 0) score += Math.max(0, 15 - Math.abs(rate - ctx.feeRate[g.kind]) * 400);
@@ -372,7 +377,7 @@ function settlementCandidates(ctx: MatchContext, l: BankLine): Candidate[] {
           matchKind: "settlement",
           title: `${g.label}の入金待ち ${run.length} 件${lg.length ? ` (うち以前の売上 ${lg.length} 件)` : ""}をまとめて消込`,
           score: Math.round(score),
-          reasons: [`${list[i].date}〜${list[j].date} の入金待ち ${run.length} 件の合計 ${yen(gross)}`, ...(fee ? [`手数料 ${yen(fee)} (${(rate * 100).toFixed(2)}%)`] : ["手数料なし (対象額と同じ)"]), ...(hinted.includes(g.kind) ? ["摘要が決済の種類と合う"] : []), ...(lg.length ? ["12/1 より前の決済は以前のシステムで計上した売上の入金として記録"] : [])],
+          reasons: [`${list[i].date}〜${list[j].date} の入金待ち ${run.length} 件の合計 ${yen(gross)}`, ...(fee ? [`手数料 ${yen(fee)} (${(rate * 100).toFixed(2)}%)`] : ["手数料なし (対象額と同じ)"]), ...(hinted.includes(g.kind) ? ["摘要が決済の種類と合う"] : hinted.length ? [] : ["振込人の名前に決済会社・発行元の言葉がない (合計が近いだけ)"]), ...(lg.length ? ["12/1 より前の決済は以前のシステムで計上した売上の入金として記録"] : [])],
           refs: run.map((x) => (x.payment ? { type: "payment", id: x.payment.id, label: `${ctx.invoiceById.get(x.payment.invoiceId)?.number ?? ""} ${ctx.customerName.get(ctx.invoiceById.get(x.payment.invoiceId)?.customerId ?? "") ?? ""} 様 ${x.date}`, amount: x.amount } : { type: "cashless_txn", id: x.legacy!.txnId, label: x.legacy!.label, amount: x.amount })),
           paymentIds: ids,
           ...(lg.length ? { legacyTxnIds: lg } : {}),
