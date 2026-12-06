@@ -1,6 +1,7 @@
 import type { CapturedDocument, Database, PurchaseInvoice, StoreId, Supplier, User } from "@/lib/db/types";
 import { canAccessStore, canUseBillInbox } from "@/lib/auth/permissions";
 import { supplierBySender } from "./senders";
+import { noticeSenderTrust } from "./mail-kind";
 
 /**
  * 仕入先の請求書の受信箱 (経理の第 3 段階。お客様のご要望 2026-12-01「■7」「■8」・2026-12-02「■7」)
@@ -409,22 +410,34 @@ export function setNoticeStatus(db: Pick<Database, "settings">, id: string, stat
   return undefined;
 }
 
-/** お知らせの仕入先: 差出人のアドレス (登録済み) → ドメイン (1 社) → 本文の請求元の名前 → 受け取り方がそのサービスの仕入先 (1 社) → 本文に名前のある仕入先 (1 社) */
-export function guessNoticeSupplier(db: Pick<Database, "suppliers" | "settings">, h: { supplierId?: string; fromAddress?: string; senderKey?: string; issuer?: string; serviceVia?: string; text?: string }): { supplierId?: string; by?: SupplierBy } {
+/**
+ * お知らせの仕入先: 差出人のアドレス (登録済み) → 人が選んだ差出人の覚え → ドメイン (1 社) → (請求書のサービスのドメインからのお知らせだけ) 本文の請求元の名前 →
+ * 受け取り方がそのサービス (Bill One・ZAC) の仕入先 (1 社) → 本文に名前のある仕入先 (1 社)
+ * 登録のない差出人のお知らせは、本文の名前・サービスの言葉で仕入先を決めない (なりすましのメールで仕入先の請求書が届いたように見えた。2026-12-06)。
+ * そのときは名前の候補だけを guess に返す
+ */
+export function guessNoticeSupplier(db: Pick<Database, "suppliers" | "settings">, h: { supplierId?: string; fromAddress?: string; senderKey?: string; issuer?: string; serviceVia?: string; text?: string }): { supplierId?: string; by?: SupplierBy; guess?: string } {
   const list = activeSuppliers(db);
   if (h.supplierId && list.some((s) => s.id === h.supplierId)) return { supplierId: h.supplierId, by: "email" };
+  const fromService = noticeSenderTrust({ fromAddress: h.fromAddress }) === "service";
+  const nameOf = (id: string) => list.find((s) => s.id === id)?.name;
+  let guess: string | undefined;
   const m = matchSupplier(db, { fromAddress: h.fromAddress, senderKey: h.senderKey, supplierName: h.issuer });
-  if (m.supplierId) return { supplierId: m.supplierId, by: m.by };
-  if (h.serviceVia) {
+  if (m.supplierId && (m.by !== "name" || fromService)) return { supplierId: m.supplierId, by: m.by };
+  if (m.supplierId) guess = nameOf(m.supplierId);
+  if (h.serviceVia && h.serviceVia !== "web" && fromService) {
     const byVia = list.filter((s) => s.payProfile?.via === h.serviceVia);
     if (byVia.length === 1) return { supplierId: byVia[0].id, by: "service" };
   }
   const text = companyKey(h.text?.slice(0, 3000));
   if (text) {
     const named = list.filter((s) => companyKey(s.name).length >= 3 && text.includes(companyKey(s.name)));
-    if (named.length === 1) return { supplierId: named[0].id, by: "name" };
+    if (named.length === 1) {
+      if (fromService) return { supplierId: named[0].id, by: "name" };
+      guess ??= named[0].name;
+    }
   }
-  return {};
+  return guess ? { guess } : {};
 }
 
 /* ---------------- 到着チェック (src/lib/payables/arrival.ts) ---------------- */
@@ -450,7 +463,8 @@ export function arrivedBills(db: Pick<Database, "documents" | "settings">, suppl
     out.push({ kind: "document", id: d.id, label: `受信箱 ${d.fileName}${f.amount !== undefined ? ` ¥${f.amount.toLocaleString("ja-JP")}` : ""}`, href: `/payables/inbox?doc=${d.id}`, date: f.invoiceDate ?? jstDay(m.receivedAt) });
   }
   for (const n of billNotices(db)) {
-    if (n.supplierId !== supplierId || n.status !== "open") continue;
+    // 登録のない差出人のお知らせ (なりすましかもしれない) は数えない
+    if (n.supplierId !== supplierId || n.status !== "open" || noticeSenderTrust(n) === "unknown") continue;
     out.push({ kind: "notice", id: n.id, label: `Web の請求書 (取得が必要)${n.service ? ` ${n.service}` : ""}`, href: `/payables/inbox?tab=notices#${n.id}`, date: jstDay(n.receivedAt) });
   }
   return out;

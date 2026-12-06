@@ -382,14 +382,15 @@ let mailDoc;
   await MAIL.intakeBillMail({ kind: "bill", sourceKey: "mail_1_10", receivedAt: "2031-02-19T01:00:00.000Z", fromAddress: "info@hikari-shizai.example", subject: "2月分 御請求書", text: "", links: [], files: [{ name: "御請求書.pdf", bytes: pdf }] });
   eq(INBOX.billDocs(db()).filter((d) => INBOX.billMeta(d).sourceKey === "mail_1_10").length, 1, "同じメールを読み直しても 1 通");
   // 添付のないお知らせ
-  const job = { kind: "bill_notice", sourceKey: "mail_1_11", receivedAt: "2031-02-20T01:00:00.000Z", fromAddress: "noreply@billone.example", fromName: "Bill One", subject: "みなと建材株式会社 様から請求書が届きました", text: "みなと建材株式会社 様から請求書が届きました。\n下記からご確認ください。\nhttps://app.billone.example/inv/xyz", links: [], files: [] };
+  const job = { kind: "bill_notice", sourceKey: "mail_1_11", receivedAt: "2031-02-20T01:00:00.000Z", fromAddress: "no-reply@bill-one.com", fromName: "Bill One", subject: "みなと建材株式会社 様から請求書が届きました", text: "みなと建材株式会社 様から請求書が届きました。\n下記からご確認ください。\nhttps://app.bill-one.com/inv/xyz", links: [], files: [] };
   await MAIL.intakeBillMail(job);
   await MAIL.intakeBillMail(job);
   const ns = INBOX.billNotices(db()).filter((n) => n.sourceKey === "mail_1_11");
   ok(ns.length === 1 && ns[0].status === "open" && ns[0].service === "Bill One", "お知らせは 1 通 = 1 件 (取得が必要)");
   noticeId = ns[0].id;
   ok(ns[0].supplierId === "s1" && ns[0].supplierBy === "name", "本文の請求元の名前で仕入先");
-  eq(ns[0].links, ["https://app.billone.example/inv/xyz"], "本文のリンク");
+  eq(ns[0].links, ["https://app.bill-one.com/inv/xyz"], "本文のリンク");
+  eq(KIND.noticeLinkChecks(ns[0]).map((x) => x.open), [true], "請求書のサービスのドメインからのお知らせ: サービスのリンクは開ける");
   ok(ns[0].storeId === "koshi", "お知らせの店舗は仕入先のいつもの店舗");
   const nev = EV.findEvidence(db(), ns[0].evidenceId);
   ok(nev?.kind === "bill_notice" && nev.files.length === 1 && nev.refs.some((x) => x.type === "bill_notice"), "お知らせの本文を証憑に保存");
@@ -409,6 +410,35 @@ let mailDoc;
   ok(INBOX.findNotice(db(), other.id).status === "skipped", "対応不要にする");
   r = await act(admin, () => A_BILL.reopenNotice(form({ id: other.id })));
   ok(INBOX.findNotice(db(), other.id).status === "open" && !INBOX.findNotice(db(), other.id).note, "「取得が必要」に戻す");
+}
+
+section("登録のない差出人のお知らせ (なりすましのメール。2026-12-06)");
+{
+  eq([KIND.baseDomain("rbnut.eco-serv.jp"), KIND.baseDomain("kansai_ebusiness@sagawa-exp.co.jp"), KIND.baseDomain("https://www.e.sagawa-exp.co.jp/x"), KIND.baseDomain("aeon.zlecjkd.cn"), KIND.baseDomain("192.0.2.1"), KIND.baseDomain("co.jp")], ["eco-serv.jp", "sagawa-exp.co.jp", "sagawa-exp.co.jp", "zlecjkd.cn", undefined, undefined], "会社ごとのドメイン (co.jp は 3 つ・IP アドレスは使わない)");
+  eq(KIND.billService({ fromAddress: "notice@rbtest.eco-serv.jp", subject: "請求書発行のお知らせ" })?.name, "楽楽明細", "eco-serv.jp の差出人 = 楽楽明細");
+  // 例: 銀行・カード会社を名乗る、関係のないドメインからの「ご請求額のお知らせ」(本文に「Web明細」、リンクは別のドメイン)
+  const fake = { kind: "bill_notice", sourceKey: "mail_1_90", receivedAt: "2031-02-21T01:00:00.000Z", fromAddress: "alerts@fake-sender.example", fromName: "みなと建材株式会社", subject: "ご請求額のお知らせ", text: "みなと建材株式会社 様から請求書が届きました。Web明細にご登録のお客さまにお送りしています。\n▼ご請求明細のご確認はこちら https://login.other-site.example/x1", links: [], files: [] };
+  eq(KIND.billMailKind({ fromAddress: fake.fromAddress, fromName: fake.fromName, subject: fake.subject, text: fake.text, fileNames: [], bulk: false }, SUPPLIERS), "bill_notice", "見分け方はお知らせのまま (記録は残す)");
+  await MAIL.intakeBillMail(fake);
+  const n = INBOX.billNotices(db()).find((x) => x.sourceKey === "mail_1_90");
+  ok(n && !n.supplierId && n.supplierGuess === "みなと建材株式会社", "登録のない差出人: 本文・差出人の名前では仕入先を決めない (候補だけ)");
+  eq(KIND.noticeSenderTrust(n), "unknown", "差出人は確かめていない");
+  eq(KIND.noticeLinkChecks(n).map((x) => x.open), [false], "リンクは開けない");
+  // 以前の記録 (サービスの言葉で仕入先を決めていた) も到着チェックに数えない・リンクを開けない
+  const legacy = { ...n, supplierId: "s2", supplierBy: "service" };
+  eq(KIND.noticeSenderTrust(legacy), "unknown", "サービスの言葉だけで決めた仕入先は確かめていない");
+  const g = INBOX.guessNoticeSupplier({ suppliers: db().suppliers.map((x) => (x.id === "s2" ? { ...x, payProfile: { ...(x.payProfile ?? {}), via: "web" } } : x)), settings: [] }, { fromAddress: "alerts@fake-sender.example", serviceVia: "web", text: "Web明細のお知らせ" });
+  ok(!g.supplierId, "受け取り方「Web」の仕入先が 1 社でも、登録のない差出人のお知らせはその仕入先にしない");
+  // 登録した送信元のアドレスからのお知らせ: 同じドメインのリンクは開け、別のドメインのリンクは開けない
+  const reg = { fromAddress: "notice@rbtest.eco-serv.jp", supplierId: "s1", supplierBy: "bill_sender", links: ["https://rbtest.eco-serv.jp/minato/", "https://tracking.other.example/c?u=1"] };
+  eq(KIND.noticeSenderTrust(reg), "supplier", "登録した送信元のアドレス = 確かめた差出人");
+  eq(KIND.noticeLinkChecks(reg).map((x) => x.open), [true, false], "差出人と同じドメインのリンクだけ開ける");
+  eq(KIND.noticeLinkChecks({ fromAddress: "keiri@minato-kenzai.example", supplierId: "s1", supplierBy: "manual", links: ["https://portal.minato-dl.example/inv"] }, "https://portal.minato-dl.example/").map((x) => x.open), [true], "仕入先の「取得するページ」のドメインのリンクは開ける");
+  // 人が仕入先を決めると、次からは確かめた差出人
+  await act(admin, () => A_BILL.setNoticeSupplier(form({ id: n.id, supplierId: "s1" })));
+  eq(KIND.noticeSenderTrust(INBOX.findNotice(db(), n.id)), "supplier", "人が仕入先を決めたお知らせは確かめた差出人");
+  eq(KIND.noticeLinkChecks(INBOX.findNotice(db(), n.id)).map((x) => x.open), [false], "それでも差出人と別のドメインのリンクは開けない");
+  await act(admin, () => A_BILL.skipNotice(form({ id: n.id, note: "なりすましのメール" })));
 }
 
 section("到着チェックに受信箱の請求書を数える");

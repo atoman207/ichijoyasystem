@@ -29,7 +29,7 @@ const LINKISH_RE = /https?:\/\/|ログイン|ダウンロード|URL|サイト|�
 export const BILL_SERVICES: { name: string; re: RegExp; via?: "zac" | "billone" | "web" }[] = [
   { name: "Bill One", re: /bill[\s-]?one|sansan/i, via: "billone" },
   { name: "ZAC", re: /\bZAC\b|zac[-.]?(web|cloud)|@zac\./i, via: "zac" },
-  { name: "楽楽明細", re: /楽楽明細|rakuraku[-.]?meisai|rakurakumeisai/i, via: "web" },
+  { name: "楽楽明細", re: /楽楽明細|rakuraku[-.]?meisai|rakurakumeisai|eco-serv\.jp/i, via: "web" },
   { name: "Web帳票", re: /web\s*帳票|ウェブ帳票|Web明細|web請求書/i, via: "web" },
   { name: "MakeLeaps", re: /makeleaps|メイクリープス/i, via: "web" },
   { name: "freee", re: /freee/i, via: "web" },
@@ -42,6 +42,68 @@ export const BILL_SERVICES: { name: string; re: RegExp; via?: "zac" | "billone" 
 ];
 
 const nfkc = (s: string | undefined) => (s ?? "").normalize("NFKC");
+
+/**
+ * 請求書のサービスのドメイン (2026-12-06。登録のない差出人のお知らせを見分ける)
+ * 差出人がこのドメインなら、仕入先に登録していなくてもサービスのお知らせとみなし、このドメインのリンクを開けるようにする。
+ * 差出人の名前・本文の言葉 (「Web明細」など) は偽れるので使わない (なりすましのメールが「取得が必要な請求書」に出て、リンクを開けた)
+ */
+export const BILL_SERVICE_DOMAINS: readonly string[] = ["bill-one.com", "zac.ai", "eco-serv.jp", "makeleaps.com", "misoca.jp", "freee.co.jp", "infomart.co.jp", "moneyforward.com"];
+
+const SECOND_LEVEL = /^(co|ne|or|ac|go|ed|gr|lg|ad)\.jp$|^(com|net|org|co|ac|gov|edu|ne|or)\.[a-z]{2}$/;
+
+/** アドレス・URL・ホスト名の、会社ごとのドメイン (rbnut.eco-serv.jp → eco-serv.jp・www.e.sagawa-exp.co.jp → sagawa-exp.co.jp)。分からなければ undefined */
+export function baseDomain(v: string | undefined): string | undefined {
+  let h = nfkc(v).trim().toLowerCase();
+  if (!h) return undefined;
+  if (/^https?:\/\//.test(h)) {
+    try {
+      h = new URL(h).hostname;
+    } catch {
+      return undefined;
+    }
+  } else if (h.includes("@")) h = h.slice(h.lastIndexOf("@") + 1);
+  h = h.replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (!/^[a-z0-9.-]+$/.test(h) || /^[\d.]+$/.test(h)) return undefined;
+  const parts = h.split(".").filter(Boolean);
+  if (parts.length < 2) return undefined;
+  const two = parts.slice(-2).join(".");
+  if (SECOND_LEVEL.test(two)) return parts.length >= 3 ? parts.slice(-3).join(".") : undefined;
+  return two;
+}
+
+/** 人が確かめた・登録した差出人で仕入先を決めた照合 (お知らせの supplierBy) */
+const KNOWN_SENDER_BY = new Set(["registration", "email", "bill_sender", "sender", "domain", "manual"]);
+
+/**
+ * お知らせの差出人を信じてよいか: supplier = 仕入先に登録したアドレス・人が選んだ差出人 / service = 請求書のサービスのドメイン /
+ * unknown = どちらでもない (なりすましのメールかもしれない。リンクを開けない・到着チェックに数えない)
+ */
+export function noticeSenderTrust(n: { fromAddress?: string; supplierId?: string; supplierBy?: string }): "supplier" | "service" | "unknown" {
+  if (n.supplierId && n.supplierBy && KNOWN_SENDER_BY.has(n.supplierBy)) return "supplier";
+  const b = baseDomain(n.fromAddress);
+  return b && BILL_SERVICE_DOMAINS.includes(b) ? "service" : "unknown";
+}
+
+/**
+ * お知らせのリンクを開けるか: 差出人を信じてよく (unknown でない)、リンク先が 差出人と同じドメイン・請求書のサービス・仕入先の「取得するページ」のドメイン のとき。
+ * ほかのリンクは文字だけで出す (開くかは人が確かめる)
+ */
+export function noticeLinkChecks(n: { fromAddress?: string; supplierId?: string; supplierBy?: string; links: string[] }, billUrl?: string): { url: string; open: boolean }[] {
+  const trusted = noticeSenderTrust(n) !== "unknown";
+  const allowed = new Set([baseDomain(n.fromAddress), baseDomain(billUrl), ...BILL_SERVICE_DOMAINS].filter(Boolean) as string[]);
+  return n.links.map((url) => {
+    let open = false;
+    try {
+      const u = new URL(url);
+      const b = baseDomain(u.hostname);
+      open = trusted && (u.protocol === "https:" || u.protocol === "http:") && !u.username && !u.password && !!b && allowed.has(b);
+    } catch {
+      open = false;
+    }
+    return { url, open };
+  });
+}
 
 /** メールのサービスの名前 (Bill One・ZAC など。分からなければ undefined) */
 export function billService(m: Pick<FinanceMailLike, "fromAddress" | "fromName" | "subject" | "text">): (typeof BILL_SERVICES)[number] | undefined {

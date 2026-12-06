@@ -10,6 +10,7 @@ import { fmtDate, fmtDateTime, yen } from "@/lib/format";
 import { isActiveSupplier } from "@/lib/suppliers";
 import { BILL_INBOX_VIA_LABEL, BILL_SPLIT_LABEL, BILL_STATE, NOTICE_STATUS, SUPPLIER_BY_LABEL, billDocs, billDuplicates, billFields, billMeta, billNotices, billState, canSeeBillDoc, canSeeNotice, matchSupplier, type BillNotice } from "@/lib/bills/inbox";
 import { suggestFor } from "@/lib/bills/learn";
+import { noticeLinkChecks, noticeSenderTrust } from "@/lib/bills/mail-kind";
 import { rangesLabel } from "@/lib/bills/split";
 import { discardBill, readBillNow, readWaitingBills, reopenNotice, resplitBillPages, restoreBill, setBillStore, setBillSupplier, setNoticeSupplier, skipNotice } from "@/lib/actions/bill-inbox";
 import { Badge, Button, Card, CardHeader, EmptyRow, Field, Input, LinkButton, LinkTabs, Note, PageHeader, Select, Table, Td, Th, Tr } from "@/components/ui";
@@ -268,15 +269,25 @@ function NoticeList({ db, user, notices, suppliers, supplierName }: { db: Databa
         <Badge tone={NOTICE_STATUS[n.status].tone}>{NOTICE_STATUS[n.status].label}</Badge>
       </div>
       <div className="mt-2 space-y-2 text-sm">
+        {noticeSenderTrust(n) === "unknown" && (
+          <p className="rounded-md border border-warn/30 bg-warn-soft p-2 text-xs text-warn-ink" data-testid="notice-unknown-sender">
+            <span className="font-medium">登録のない差出人からのお知らせです。</span>
+            なりすましのメールの可能性があるため、リンクは開けないようにしています。仕入先からのお知らせか確かめてから、下の「仕入先を決める」で仕入先を選んでください (次からこの差出人は自動で判定します)。請求書でなければ「対応不要」にしてください。
+          </p>
+        )}
         <p className="text-xs">
-          仕入先: <span className="font-medium">{supplierName(n.supplierId) ?? (n.supplierGuess ? `${n.supplierGuess} (未登録・未確定)` : "未確定")}</span>
-          {n.supplierBy && n.supplierId && <span className="text-ink-3"> ({SUPPLIER_BY_LABEL[n.supplierBy]}で照合)</span>} · 店舗: {db.stores.find((s) => s.id === n.storeId)?.shortName ?? n.storeId}
+          仕入先: <span className="font-medium">{noticeSenderTrust(n) === "unknown" ? (supplierName(n.supplierId) ?? n.supplierGuess ?? "未確定") + " (候補・未確定)" : supplierName(n.supplierId) ?? (n.supplierGuess ? `${n.supplierGuess} (未登録・未確定)` : "未確定")}</span>
+          {n.supplierBy && n.supplierId && noticeSenderTrust(n) !== "unknown" && <span className="text-ink-3"> ({SUPPLIER_BY_LABEL[n.supplierBy]}で照合)</span>} · 店舗: {db.stores.find((s) => s.id === n.storeId)?.shortName ?? n.storeId}
         </p>
         {n.links.length > 0 ? (
           <ul className="space-y-0.5 text-xs">
-            {n.links.map((u) => (
-              <li key={u} className="truncate">
-                <a href={u} target="_blank" rel="noopener noreferrer" className="text-accent underline">{u}</a>
+            {noticeLinkChecks(n, suppliers.find((s) => s.id === n.supplierId)?.payProfile?.billUrl).map(({ url, open }) => (
+              <li key={url} className="truncate">
+                {open ? (
+                  <a href={url} target="_blank" rel="noopener noreferrer" className="text-accent underline">{url}</a>
+                ) : (
+                  <span className="text-ink-3" data-testid="notice-link-closed">{url} <span className="text-warn-ink">(差出人と別のサイト、または確かめていない差出人のため、リンクにしていません)</span></span>
+                )}
               </li>
             ))}
           </ul>
