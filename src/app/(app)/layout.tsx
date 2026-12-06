@@ -32,6 +32,8 @@ import { myReviewItems, reviewCtx } from "@/lib/knowledge-review";
 import { cronHealth } from "@/lib/knowledge-sync";
 import { docDraftAttention } from "@/lib/doc-drafts";
 import { casePostAttention } from "@/lib/case-posts";
+import { costAlerts, costRequestLabel } from "@/lib/mgmt/cost-requests";
+import { canEditMgmt } from "@/lib/mgmt/access";
 import { pendingReceptionIds } from "@/lib/reception";
 import { seenKey } from "@/lib/notify-seen";
 import { attendanceTodo } from "@/lib/hr/attendance-auto";
@@ -249,6 +251,20 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   }
   if (posts.toPost.length > 0) {
     notifications.push({ kind: "task", title: `承認された施工事例の投稿 ${posts.toPost.length} 件 (投稿待ち)`, detail: "文面をコピー・写真を保存して投稿し、投稿したら記録してください", href: "/materials?tab=cases&view=approved", keys: posts.toPost.map((p) => seenKey("cp", p.id, p.status)) });
+  }
+  // 原価未設定の材料 (お客様のご要望 2026-12-06「③」): 売上確定で登録された原価表にない縁・畳床・銘柄と、単価のない材料。本部・管理者に (src/lib/mgmt/cost-requests.ts)
+  if (canEditMgmt(user)) {
+    const ca = costAlerts(getDb());
+    if (ca.count > 0) {
+      const names = [...ca.requests.map((r) => costRequestLabel(r)), ...ca.unpriced.map((m) => m.name)];
+      notifications.push({
+        kind: "task",
+        title: `原価未設定の材料 ${ca.count} 件`,
+        detail: `${names.slice(0, 3).join("・")}${names.length > 3 ? " ほか" : ""}。管理会計 → マスタの「原価未設定」で原価を設定してください (設定すると、その案件と次からの案件を自動で計算します)`,
+        href: "/management?tab=masters#cost-requests",
+        keys: [...ca.requests.map((r) => seenKey("mcr", r.id, r.uses.length)), ...ca.unpriced.map((m) => seenKey("mcp", m.id))],
+      });
+    }
   }
   if (attPending.length > 0) {
     const nameOf = (id: string) => getDb().users.find((u) => u.id === id)?.name ?? "";

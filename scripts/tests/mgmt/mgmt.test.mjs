@@ -415,7 +415,7 @@ await store.mutate((d) => {
 {
   const d = store.getDb();
   const h = DK.dokoHints("テスト畳新調（建材床） / 床 建材 / サイズ 六一");
-  eq([h.type, h.sizeClass, h.sizeExact], ["建材", "honma", "rokuichi"], "建材・六一 → 本間の畳床");
+  eq([h.type, h.sizeClass, h.sizeExact], ["3型", "honma", "rokuichi"], "建材・六一 → 本間の畳床 (一畳屋の「建材床」は 3型。お客様のご説明 2026-12-06)");
   eq(DK.dokoHints("サイズ 五八 / 床 建材t=30").thickness, 30, "厚み t=30 を読む");
   eq(DK.dokoHints("サイズ 五七").sizeClass, "gohachi", "五七は五八間の畳床");
   eq(DK.dokoHints("畳新調 2580円").sizeClass, undefined, "金額の数字 (2580) を寸法と取り違えない");

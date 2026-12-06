@@ -64,6 +64,9 @@ import { applyInquiryRehome, planInquiryRehome, type InquiryRehomeSpec } from "@
 import { readCompassData, saveCompassData } from "@/lib/compass-store";
 import { writeXlsx } from "@/lib/xlsx-write";
 import { SUPPLIER_KIND_LABEL } from "@/lib/constants";
+import { addAdvanceHold, cancelAdvanceHold, planAdvanceHold, type AdvanceHoldInput } from "@/lib/advance-holds-apply";
+import { saveOrderAttribution } from "@/lib/mgmt/attribution-save";
+import { attributionId, calcInternalOrder, wantsInternalOrder } from "@/lib/mgmt/attribution";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -148,6 +151,12 @@ export const maxDuration = 60;
  *     銀行の総合振込の明細 (src/lib/payables/ap-data-fix.ts に本文の形)。画面 /payables/takeover と同じ処理。既定は確認だけ、apply=1 で書き込み
  *   task = material-items: 材料移動の品目と単価 (お客様のご回答 2026-12-04「材料移動の11月分の品目・単価は登録していただいて結構」)。
  *     本文 (JSON) = { text } (1 行 1 品目: 欄・品目・単価・備考のタブ区切り = 画面の「品目と単価の一覧」と同じ)。既定は確認だけ、apply=1 で書き込み、変更履歴
+ *   task = advance-hold: 案件の前受金 (請求書の発行前に受け取った振込。お客様のご依頼 2026-12-06。src/lib/advance-holds.ts)。
+ *     本文 (JSON) = { holds: [{ record (問い合わせ・見積・受注の番号か ID), date, amount, bankLine? (銀行の明細の行の ID), payer?, memo? }], cancel?: [{ id, reason }] }。
+ *     案件の受注の請求書を発行したときに、受け取った日の入金として記録する。既定は確認だけ、apply=1 で書き込み、変更履歴。何度実行しても同じ
+ *   task = internal-order: 受注の売上の帰属と内部受注 (管理会計 → 売上配分 の「売上の帰属」と同じ処理。src/lib/mgmt/attribution-save.ts)。
+ *     本文 (JSON) = { orders: [{ order (番号か ID), received (受注店舗), work (施工店舗), workKind? (normal | reform), reason }] }。税区分・メモは今のまま。
+ *     既定は確認だけ (計上する額)、apply=1 で書き込み、変更履歴。何度実行しても同じ
  *   task = tatami-defaults: 畳の材料原価の自動計算の設定 (管理会計 → 材料・単価の「畳の材料原価の自動計算」と同じ確かめ・保存。src/lib/mgmt/tatami-defaults.ts)。
  *     本文 (JSON) = { heriId?, dokoId? (材料の ID か名前), aliases? ([{ from, to }] か文), fixed? ([{ word, unitCost }] か文), migratedFrom? ("YYYY-MM") }。
  *     送らなかった項目は今のまま。原価の金額はコードに書かない。既定は確認だけ (変わる項目・month (既定 = 自動計算を始める月) の店舗ごとの畳原価の今 → あと・
@@ -206,6 +215,8 @@ export async function POST(req: Request) {
   if (task === "manual-slips") return manualSlipsFix(url, req);
   if (task === "bank-setup") return bankSetupFix(url, req);
   if (task === "tatami-defaults") return tatamiDefaultsFix(url, req);
+  if (task === "advance-hold") return advanceHoldFix(url, req);
+  if (task === "internal-order") return internalOrderFix(url, req);
   if (task === "payee-master") return payeeMasterFix(url, req);
   if (task === "payables-setup") return payablesSetupFix(url, req);
   if (task === "payables-takeover" || task === "purchase-import" || task === "transfer-statement") return payablesDataFix(task, url, req);
@@ -1119,6 +1130,72 @@ async function ledgerCorrectionsFix(url: URL, req: Request) {
   const today = toDateKey(new Date());
   const done = await mutate((db) => applyLedgerCorrections(db, SYSTEM_USER, spec, today));
   return NextResponse.json({ ok: true, applied: true, ...done, at: nowIso() });
+}
+
+/** 案件の前受金 (請求書の発行前に受け取った振込。src/lib/advance-holds.ts) */
+async function advanceHoldFix(url: URL, req: Request) {
+  const body = (await req.json().catch(() => null)) as { holds?: AdvanceHoldInput[]; cancel?: { id: string; reason: string }[] } | null;
+  if (!body || typeof body !== "object" || (!Array.isArray(body.holds) && !Array.isArray(body.cancel))) return NextResponse.json({ error: "本文 (JSON) の holds / cancel を送ってください" }, { status: 400 });
+  const holds = (body.holds ?? []).map((h) => ({ ...h, amount: Number(h.amount) }));
+  const db0 = await syncDb();
+  const plans = holds.map((h) => ({ input: h, ...planAdvanceHold(db0, h) }));
+  const problems = plans.flatMap((p) => p.problems.map((x) => `${p.input.record}: ${x}`));
+  if (url.searchParams.get("apply") !== "1" || problems.length) return NextResponse.json({ ok: !problems.length, applied: false, plans, cancel: body.cancel ?? [], problems });
+  const now = nowIso();
+  const done = await mutate((db) => {
+    const out: string[] = [];
+    for (const c of body.cancel ?? []) {
+      const r = cancelAdvanceHold(db, SYSTEM_USER, String(c.id), String(c.reason ?? ""), now);
+      if (r.error) throw new Error(`${c.id}: ${r.error}`);
+      out.push(`取消し ${c.id}`);
+    }
+    for (const h of holds) {
+      const r = addAdvanceHold(db, SYSTEM_USER, h, now);
+      if (r.error) throw new Error(`${h.record}: ${r.error}`);
+      out.push(r.existed ? `${h.record}: 登録済み (${r.hold?.id})` : `${h.record}: 前受金 ${r.hold?.id} を登録${r.applied ? ` · 入金として ${r.applied} 件記録` : ""}`);
+    }
+    return out;
+  });
+  return NextResponse.json({ ok: true, applied: true, done, at: now });
+}
+
+/** 受注の売上の帰属と内部受注 (管理会計 → 売上配分 の「売上の帰属」と同じ処理) */
+async function internalOrderFix(url: URL, req: Request) {
+  const body = (await req.json().catch(() => null)) as { orders?: { order: string; received: string; work: string; workKind?: string; reason?: string }[] } | null;
+  if (!Array.isArray(body?.orders) || !body.orders.length) return NextResponse.json({ error: "本文 (JSON) の orders を送ってください" }, { status: 400 });
+  const db0 = await syncDb();
+  const stores = new Set(db0.stores.map((x) => x.id));
+  const problems: string[] = [];
+  const plans = body.orders.map((x) => {
+    const o = db0.orders.find((y) => y.id === x.order || y.number === x.order);
+    if (!o) {
+      problems.push(`${x.order}: 受注が見つかりません`);
+      return { order: x.order };
+    }
+    if (!stores.has(x.received) || !stores.has(x.work)) problems.push(`${x.order}: 店舗 ${x.received} / ${x.work} がありません`);
+    if (!String(x.reason ?? "").trim()) problems.push(`${x.order}: 理由 (reason) を入れてください`);
+    const workKind = x.workKind === "reform" ? "reform" : "normal";
+    const prev = db0.orderAttributions.find((a) => a.id === attributionId(o.id));
+    const want = wantsInternalOrder(o, x.received, x.work, prev?.hqSpecial);
+    const calc = want ? calcInternalOrder(db0, o, workKind) : undefined;
+    const active = db0.salesAdjustments.filter((a) => a.orderId === o.id && a.kind === "internal_order" && a.status === "active").map((a) => ({ number: a.number, from: a.fromStoreId, to: a.toStoreId, amount: a.amount }));
+    return { order: o.number, orderId: o.id, storeId: o.storeId, total: o.total, salesDate: o.salesDate, before: prev ? { received: prev.receivedStoreId, work: prev.workStoreId, workKind: prev.workKind } : null, active, after: { received: x.received, work: x.work, workKind }, internalOrder: calc ? { amount: calc.amount, explain: calc.explain, provisional: calc.provisional } : null };
+  });
+  if (url.searchParams.get("apply") !== "1" || problems.length) return NextResponse.json({ ok: !problems.length, applied: false, plans, problems });
+  const now = nowIso();
+  const today = toDateKey(new Date());
+  const done = await mutate((db) => {
+    const out: string[] = [];
+    for (const x of body.orders!) {
+      const o = db.orders.find((y) => y.id === x.order || y.number === x.order)!;
+      const prev = db.orderAttributions.find((a) => a.id === attributionId(o.id));
+      const r = saveOrderAttribution(db, SYSTEM_USER, { orderId: o.id, receivedStoreId: x.received, workStoreId: x.work, workKind: x.workKind === "reform" ? "reform" : "normal", hqSpecial: prev?.hqSpecial, taxCategory: prev?.taxCategory ?? "unset", note: prev?.note, reason: String(x.reason ?? "") }, now, today);
+      if (r.error) throw new Error(`${o.number}: ${r.error}`);
+      out.push(`${o.number}: ${r.changed ? r.msg : "変更なし"}`);
+    }
+    return out;
+  });
+  return NextResponse.json({ ok: true, applied: true, done, at: now });
 }
 
 /** 法人の顧客の重複の統合 (お客様のご要望 2026-12-03「■1」) */

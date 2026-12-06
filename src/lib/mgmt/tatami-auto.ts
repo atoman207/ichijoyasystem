@@ -1,6 +1,7 @@
 import type { Database, Material, Order, Quote } from "@/lib/db/types";
 import { lineKind, miteKindOf, type LineInfo } from "@/lib/line-kind";
 import { dokoHints } from "./doko";
+import { materialUsableOn } from "./material-usable";
 
 /**
  * 畳の材料原価の自動計算 (材料構成 (BOM) を登録しなくても、見積の明細の銘柄から材料を決める)
@@ -190,8 +191,9 @@ const KIND_FILTER: Record<BrandKind, (m: Material) => boolean> = {
 
 export type BrandIndex = Record<BrandKind, BrandAlias[]>;
 
-export function brandIndex(db: Pick<Database, "materials"> & Partial<Pick<Database, "settings">>): BrandIndex {
-  const active = (db.materials ?? []).filter((m) => m.active);
+/** date = 計算する日 (原価表から削除した材料は、削除した日までの日付だけ使う。空 = 新しい照合 = 削除した材料は使わない) */
+export function brandIndex(db: Pick<Database, "materials"> & Partial<Pick<Database, "settings">>, date?: string): BrandIndex {
+  const active = (db.materials ?? []).filter((m) => materialUsableOn(m, date));
   const aliases = db.settings ? (tatamiCostDefaults({ settings: db.settings }).aliases ?? []) : [];
   const build = (k: BrandKind) => {
     const own = active.filter(KIND_FILTER[k]).flatMap(aliasesOf);
@@ -253,7 +255,7 @@ export const tatamiAliasesText = (list: TatamiAlias[] | undefined): string => (l
 /** 読み替えの行き先が材料マスタ (畳表・畳縁・マイトスタット) の名前か、畳床の種類・名前か */
 export function aliasTargetOk(db: Pick<Database, "materials">, to: string): boolean {
   const key = brandKey(to);
-  const active = (db.materials ?? []).filter((m) => m.active);
+  const active = (db.materials ?? []).filter((m) => materialUsableOn(m));
   if (active.filter((m) => KIND_FILTER.omote(m) || KIND_FILTER.heri(m) || KIND_FILTER.mite(m)).some((m) => aliasesOf(m).some((a) => a.key === key))) return true;
   return active.some((m) => m.kind === "doko" && (brandKey(m.name) === key || brandKey(m.spec) === key || brandKey(m.name).startsWith(key)));
 }

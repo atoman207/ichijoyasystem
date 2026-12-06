@@ -125,6 +125,25 @@ section("2. 断るもの");
   ok(JSON.stringify(db) === before, "問題があるときは何も書かない");
 }
 
+section("3. 振込の入金日の訂正と銀行の明細の行 (前受金になる入金。お客様のご依頼 2026-12-06)");
+{
+  const db = makeDb();
+  db.payments.push({ id: "p_tr", invoiceId: "i2", date: "2031-03-03", amount: 31460, method: "transfer", memo: "領収書 R-9 (振込)", recordedBy: "u_admin", createdAt: at });
+  db.invoices[1].paidAmount = 31460;
+  db.invoices[1].status = "paid";
+  db.settings.push({ id: "bank_lines:bka_t:2031-02", value: { lines: [{ id: "bl_t", accountId: "bka_t", date: "2031-02-20", dir: "in", amount: 31460, description: "振込", payer: "ﾃｽﾄ", seq: 1, fp: "f", importId: "bi" }] }, updatedBy: "u_admin", updatedAt: at });
+  const spec = { payments: [{ invoice: "I-2", date: "2031-02-20", amount: 31460, method: "transfer", reason: "振込の日 (通帳)", memo: "領収書 R-9 (振込)", replace: "p_tr", bankLine: "bl_t" }] };
+  eq(L.planLedgerCorrections(db, { payments: [{ ...spec.payments[0], bankLine: "bl_x" }] }).problems.length, 1, "ない明細の行は断る");
+  eq(L.planLedgerCorrections(db, { payments: [{ ...spec.payments[0], date: "2031-02-21" }] }).problems.length, 1, "明細の行と日付が違えば断る");
+  const r = L.applyLedgerCorrections(db, "u_admin", spec, "2031-03-05");
+  eq(r.problems, [], "問題なし");
+  const p = db.payments.find((x) => x.invoiceId === "i2");
+  eq([p.date, p.memo, db.payments.filter((x) => x.invoiceId === "i2").length], ["2031-02-20", "領収書 R-9 (振込)", 1], "入金日を直し、領収書のメモを残す");
+  const line = db.settings.find((x) => x.id === "bank_lines:bka_t:2031-02").value.lines[0];
+  eq([line.match?.kind, line.match?.refs[0]?.id, line.match?.created], ["payment", p.id, false], "銀行の明細の行を新しい入金に結び付ける");
+  eq(L.planLedgerCorrections(db, spec).skipped.length, 1, "もう一度実行しても同じ");
+}
+
 console.log(`\n${pass} passed, ${fails.length} failed`);
 if (fails.length) {
   console.log("FAILED:\n - " + fails.join("\n - "));

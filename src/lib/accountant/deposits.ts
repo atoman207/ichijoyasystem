@@ -1,5 +1,6 @@
 import type { Database, Payment, StoreId } from "@/lib/db/types";
 import { arOpeningOf, openingLabel } from "@/lib/ar-opening";
+import { openAdvanceHolds } from "@/lib/advance-holds";
 import { invoiceOrderIds } from "@/lib/billing";
 import { bankOfEntry } from "@/lib/cash-bank";
 import { bookStartOf, inBook } from "@/lib/cashbook";
@@ -95,6 +96,11 @@ export function depositReport(db: Database, month: string, inScope: (storeId: St
     if (p.method !== "transfer" || !inMonth(p.date)) continue;
     const d = detailOf(p, p.amount, PAYMENT_METHOD_LABEL.transfer);
     if (d) list.push({ id: p.id, kind: "transfer", date: p.date, label: PAYMENT_METHOD_LABEL.transfer, gross: p.amount, fee: 0, deposit: p.amount, note: "", details: [d] });
+  }
+  // 請求書の発行前の前受金 (src/lib/advance-holds.ts。入金として記録したら上の振込で数える)
+  for (const h of openAdvanceHolds(db.settings)) {
+    if (!inMonth(h.date) || !inScope(h.storeId)) continue;
+    list.push({ id: h.id, kind: "transfer", date: h.date, label: PAYMENT_METHOD_LABEL.transfer, gross: h.amount, fee: 0, deposit: h.amount, note: "前受金 (請求書の発行前)", details: [{ date: h.date, ...(h.customerId ? { customerId: h.customerId } : {}), customer: h.customerName, invoiceNumber: "", orders: `案件 ${h.caseNumber} (請求書の発行前)`, storeId: h.storeId, kind: `${PAYMENT_METHOD_LABEL.transfer} (前受金)`, amount: h.amount, memo: h.memo ?? h.payer ?? "" }] });
   }
 
   // 決済会社・商品券など (振込 1 回ごと)

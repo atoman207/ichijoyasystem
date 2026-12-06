@@ -394,6 +394,7 @@ export const ENTITY_LABEL: Record<string, string> = {
   order: "受注・施工",
   invoice: "請求書",
   payment: "入金",
+  advance_hold: "前受金 (請求書の発行前)",
   expense: "経費",
   purchase: "仕入請求書",
   supplier: "仕入先",

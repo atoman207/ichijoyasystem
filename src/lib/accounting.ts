@@ -1,5 +1,6 @@
 import type { CashEntry, Database, Invoice, PurchasePayMethod, StoreId } from "@/lib/db/types";
 import { manualSlipRows, manualSlipsIn } from "@/lib/manual-slips";
+import { openAdvanceHolds } from "@/lib/advance-holds";
 import { bookAmountOf, premiumWaitOf, uncollectedAmount, uncollectedKind, UNCOLLECTED_LABEL, type UncollectedKind } from "@/lib/payment-status";
 import { isOpeningPurchase } from "@/lib/payables/opening";
 import { prepaidList, prepaidUseIndex } from "@/lib/payables/prepaid";
@@ -485,6 +486,12 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
   const order: Record<JournalKind, number> = { sales: 0, receipt: 1, settle: 2, transfer: 3, expense: 4, reimburse: 5, purchase: 6, payment: 7, cash: 8 };
   // 手で登録した振替伝票 (以前のシステムで入金処理した商品券の使用など。src/lib/manual-slips.ts)
   if (want("receipt")) for (const m of manualSlipsIn(db.settings, q.from, q.to)) if (storeOk(m.storeId)) rows.push(...manualSlipRows(m, s, side));
+  // 案件の前受金 (請求書の発行前に受け取った振込。src/lib/advance-holds.ts): 普通預金 / 前受金。請求書を発行して入金として記録したら、入金の記録のほうで仕訳する
+  if (want("receipt"))
+    for (const h of openAdvanceHolds(db.settings, { from: q.from, asOf: q.to })) {
+      if (!storeOk(h.storeId)) continue;
+      rows.push({ date: h.date, kind: "receipt", ref: h.caseNumber, partner: h.customerName, memo: `${h.caseNumber} ${h.customerName} 様 入金 (振込) 前受 請求書の発行前${h.payer ? ` ${h.payer}` : ""}`, key: `ah:${h.id}`, debit: side(s.bank, s.taxNone, h.amount, h.storeId), credit: side(s.advance, s.taxNone, h.amount, h.storeId) });
+    }
   return rows.sort((a, b) => a.date.localeCompare(b.date) || order[a.kind] - order[b.kind] || a.ref.localeCompare(b.ref));
 }
 

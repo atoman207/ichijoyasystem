@@ -41,7 +41,8 @@ const heriK = mat("T-HE-K", "こはく", "heri");
 const dokoKG = mat("T-DK-KG", "テスト建材床55 五八", "doko", { spec: "建材床", thickness: 55, size: "gohachi" });
 const dokoKH = mat("T-DK-KH", "テスト建材床55 本間", "doko", { spec: "建材床", thickness: 55, size: "honma" });
 const dokoWH = mat("T-DK-WH", "テストわら床 本間", "doko", { spec: "わら床", thickness: 55, size: "honma" });
-const dokoXG = mat("T-DK-XG", "テスト3型床 五八", "doko", { spec: "3型", thickness: 55, size: "gohachi" });
+// 「建材床」は建材床 3型 (お客様のご説明 2026-12-06) なので、ほかの種類の畳床は床暖房用で試す
+const dokoXG = mat("T-DK-XG", "テスト床暖房用床 五八", "doko", { spec: "床暖房", thickness: 55, size: "gohachi" });
 const mite = mat("T-MITE", "マイトスタット", "sub");
 const PRICES = [[omoteA, 3000], [omoteB, 4000], [chemG, 3200], [chemH, 3600], [heriY, 150], [heriS, 300], [heriK, 500], [dokoKG, 2800], [dokoKH, 3200], [dokoWH, 6000], [dokoXG, 3500], [mite, 250]];
 await store.mutate((d) => {
@@ -154,7 +155,7 @@ await store.mutate((d) => { d.settings.push({ id: TA.TATAMI_DEFAULTS_ID, value: 
   eq(part(near2, "w:doko").materialId, dokoKH.id, "建材の候補が 2 つ (五八・本間) → 既定の畳床 (建材床55 本間) が候補にあればそれ");
   await store.mutate((d) => { d.settings.find((s) => s.id === TA.TATAMI_DEFAULTS_ID).value = { heriId: heriY.id, dokoId: dokoXG.id }; });
   const near3 = part(plan([L("w", "畳新調", "あおば 床 建材", 2)]), "w:doko");
-  ok(near3.materialId === dokoKG.id && near3.assumed && /近い/.test(near3.spec?.inferred ?? near3.explain), `既定 (3型 五八) が候補にない → 一番近い建材床 (同じ寸法の五八) を暫定で (${near3.explain})`);
+  ok(near3.materialId === dokoKG.id && near3.assumed && /近い/.test(near3.spec?.inferred ?? near3.explain), `既定 (床暖房用 五八) が候補にない → 一番近い建材床 (同じ寸法の五八) を暫定で (${near3.explain})`);
   const hint = part(plan([L("w", "畳新調", "あおば", 2)], { hintText: "サイズ 六一 / 床 建材" }), "w:doko");
   eq(hint.materialId, dokoKH.id, "手書きの見積書のサイズ (六一 = 本間) と床で決まる");
   await store.mutate((d) => { d.settings.find((s) => s.id === TA.TATAMI_DEFAULTS_ID).value = { heriId: heriY.id, dokoId: dokoKH.id }; });

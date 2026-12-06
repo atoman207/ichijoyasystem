@@ -3,6 +3,7 @@ import type { Database, Invoice, Payment } from "@/lib/db/types";
 import { addAudit, newId } from "@/lib/db/store";
 import { applyPayment, settlePayments, unsettleBatch } from "@/lib/payments";
 import { liveInvoicesOfOrder } from "@/lib/billing";
+import { applyAdvanceHolds } from "@/lib/advance-holds-apply";
 import { addEvidence, linkEvidence, type EvidenceFile } from "@/lib/evidence/evidence";
 import { cashlessMatch, HOLDABLE_ORDER, legacyOfLines, payoutLines, payoutSettled } from "./match";
 import { addSlip, addSlipHold, cashlessPayouts, cashlessSlipHolds, cashlessSlips, cashlessTxns, effectiveAmounts, PROVIDER_LABEL, touchPayout, touchSlipHold, touchTxn, type CashlessPayout, type CashlessSlipHold, type CashlessTxn } from "./model";
@@ -215,6 +216,10 @@ function holdTarget(db: Database, orderId: string, method: Payment["method"], am
 export function applyOrderHolds(db: Database, now: string, orderIds?: string[]): { recorded: number; linked: number } {
   const only = orderIds ? new Set(orderIds) : undefined;
   const out = { recorded: 0, linked: 0 };
+  // 案件の前受金 (請求書の発行前に受け取った振込。src/lib/advance-holds.ts) を先に記録する (受け取った日のまま)
+  const adv = applyAdvanceHolds(db, now, orderIds);
+  out.recorded += adv.recorded;
+  out.linked += adv.linked;
   // カードの控え
   const holds = cashlessSlipHolds(db).filter((h) => !h.paymentId && !h.cancelled && (!only || only.has(h.orderId)));
   if (holds.length) {

@@ -7,6 +7,8 @@ import { productionNoteIndex } from "./doko";
 import { isClosed } from "./close";
 import { orderAutoCost, purchaseMaterialCoverage } from "./ledger";
 import { aliasTargetOk, autoCostsOrder, cleanFixedCosts, findFixedCost, fixedCostsText, migratedFromOf, parseFixedCosts, parseTatamiAliases, tatamiAliasesText, tatamiCostDefaults, TATAMI_DEFAULTS_ID, usesLegacyTatamiCost, type TatamiAlias, type TatamiCostDefaults, type TatamiFixedCost } from "./tatami-auto";
+import { refreshCostRequests } from "./cost-requests";
+import { isLiveMaterial } from "./material-usable";
 
 /**
  * 畳の材料原価の自動計算の設定 (既定の縁・既定の畳床・読み替え・決まった原価・移行した受注の自動計算を始める月) の保存と、変えたときの確認
@@ -32,7 +34,7 @@ const KIND_LABEL: Partial<Record<MaterialKind, string>> = { heri: "畳縁", doko
 export function materialRef(db: Pick<Database, "materials">, ref: string, kind: MaterialKind): { id?: string; error?: string } {
   const r = ref.trim();
   if (!r) return {};
-  const active = (db.materials ?? []).filter((m) => m.active && m.kind === kind);
+  const active = (db.materials ?? []).filter((m) => isLiveMaterial(m) && m.kind === kind);
   const byId = active.find((m) => m.id === r);
   if (byId) return { id: byId.id };
   const key = (s: string) => s.normalize("NFKC").replace(/\s+/g, " ").trim();
@@ -102,7 +104,7 @@ function compact(v: TatamiCostDefaults): TatamiCostDefaults {
 export function nextTatamiDefaults(db: Database, patch: TatamiDefaultsPatch): { before: TatamiCostDefaults; value: TatamiCostDefaults; errors: string[] } {
   const before = compact(tatamiCostDefaults(db));
   const errors: string[] = [];
-  const ok = (id: string | undefined, kind: MaterialKind) => !id || db.materials.some((m) => m.id === id && m.kind === kind && m.active);
+  const ok = (id: string | undefined, kind: MaterialKind) => !id || db.materials.some((m) => m.id === id && m.kind === kind && isLiveMaterial(m));
   const value: TatamiCostDefaults = { ...before };
   if (patch.heriId !== undefined) {
     value.heriId = patch.heriId || undefined;
@@ -154,6 +156,8 @@ export function saveTatamiDefaults(db: Database, patch: TatamiDefaultsPatch, use
   if (row) Object.assign(row, { value: stored, updatedBy: userId, updatedAt: now });
   else db.settings.push({ id: TATAMI_DEFAULTS_ID, value: stored as unknown as Record<string, unknown>, updatedBy: userId, updatedAt: now });
   addAudit(db, { userId, action: "update", entity: "setting", entityId: TATAMI_DEFAULTS_ID, entityLabel: "畳の材料原価の既定", summary: `${msg}${note}`, changes });
+  // 読み替え・決まった原価で決まるようになった「原価未設定」は対応済みにする (src/lib/mgmt/cost-requests.ts)
+  refreshCostRequests(db, userId, now);
   return { changed: true, errors, value, changes, msg };
 }
 

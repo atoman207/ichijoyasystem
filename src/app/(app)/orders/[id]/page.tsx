@@ -5,6 +5,7 @@ import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { staffChoiceGroups, staffForStore } from "@/lib/staff-choices";
 import { postingLabel, salesReadinessOf } from "@/lib/sales-ready";
+import { tatamiConfirmRows, tatamiMissing } from "@/lib/mgmt/tatami-confirm";
 import { PostingFields } from "@/components/features/PostingFields";
 import { MaterialOrdersCard } from "@/components/material-orders/MaterialOrdersCard";
 import { areaStoreOf } from "@/lib/store-area";
@@ -158,6 +159,8 @@ export default async function OrderDetailPage({ params, searchParams }: { params
   // 売上登録 (施工完了・請求書の発行) の前に決めること: 作業の担当とポスティング (お客様のご要望 2026-11-27「■3」)。
   // ポスティングは個人のお客様の案件だけ (お客様のご連絡 2026-11-27「ポスティングは個人のみです」)
   const ready = salesReadinessOf(db, o);
+  // 畳の材料 (縁の品番・畳床。お客様のご要望 2026-12-06): 売上確定・請求書発行の画面で入れる (src/lib/mgmt/tatami-confirm.ts)
+  const tmMissing = ["confirmed", "scheduled", "in_progress"].includes(o.status) ? tatamiMissing(tatamiConfirmRows(db, o, toDateKey(new Date()))) : [];
   const withPosting = ready.postingNeeded;
   const staffAndPosting = withPosting ? "作業の担当・ポスティング" : "作業の担当";
   const postingDefaultDate = o.posting?.date ?? o.salesDate ?? toDateKey(new Date());
@@ -677,7 +680,7 @@ export default async function OrderDetailPage({ params, searchParams }: { params
               <CardHeader title="施工完了 → 売上計上" description={`売上確定で、選んだ売上日 (売上計上日) に売上を計上します (経営ダッシュボード・会計データとも)。${batchBilling ? "このお客様はまとめ請求のため、請求書は締め日にまとめて発行します" : "請求書の発行日は売上日とは別に選べます"}`} />
               {/* 売上確定 (施工完了) と請求書の発行は「売上確定・請求書発行」の画面で 1 回に (お客様のご要望 2026-11-27「■1」) */}
               <div className="flex flex-wrap items-center gap-3 rounded-xl border border-accent/30 bg-accent-soft/20 p-3">
-                <p className="min-w-0 flex-1 text-xs text-ink-2">施工内容・明細と金額・担当者{withPosting ? "・ポスティング" : ""}を確かめて、売上確定{batchBilling ? "" : "と請求書の発行"}を 1 回で行います。{ready.ok ? "" : ` 担当者${withPosting ? "・ポスティング" : ""}は未入力です (その画面で入れられます)。`}</p>
+                <p className="min-w-0 flex-1 text-xs text-ink-2">施工内容・明細と金額・担当者{withPosting ? "・ポスティング" : ""}を確かめて、売上確定{batchBilling ? "" : "と請求書の発行"}を 1 回で行います。{ready.ok ? "" : ` 担当者${withPosting ? "・ポスティング" : ""}は未入力です (その画面で入れられます)。`}{tmMissing.length ? " 畳の材料 (縁の品番・畳床) もその画面で入れてください。" : ""}</p>
                 {canConfirmSales(user, o.storeId) ? (
                   <LinkButton href={`/orders/${o.id}/sales`} size="sm">{batchBilling || chain.invoice ? "売上確定" : "売上確定・請求書発行"} ({yen(o.total)})</LinkButton>
                 ) : (

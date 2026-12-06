@@ -314,6 +314,8 @@ export const TABLES: TableDef[] = [
       ["workStaff", "jsonb"],
       // 2026-11-27: ポスティングの実績 (誰が何枚・配れてない。売上登録の前に登録。src/lib/sales-ready.ts)
       ["posting", "jsonb"],
+      // 2026-12-06: 売上確定のときに決めた畳の材料 (明細ごとの縁の品番・畳床。src/lib/mgmt/tatami-choice.ts)
+      ["tatamiMaterials", "jsonb"],
     ],
     orderBy: ["created_at"],
     indexes: [["store_id"], ["status"], ["customer_id"], ["sales_date"]],
@@ -1343,6 +1345,9 @@ export const TABLES: TableDef[] = [
       ["supplierId", "text"],
       ["series", "text"],
       ["lineup", "boolean"],
+      // 2026-12-06: 原価表からの削除 (元に戻せる。削除の前の売上の原価は変えない。src/lib/mgmt/tatami-choice.ts の materialUsableOn)
+      ["deletedAt", ts],
+      ["deletedBy", "text"],
       ["createdAt", `${ts} not null`],
       ["updatedAt", `${ts} not null`],
     ],

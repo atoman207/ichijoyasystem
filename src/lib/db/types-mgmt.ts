@@ -148,8 +148,37 @@ export interface Material {
   series?: string;
   /** 通常ヘリのラインナップ (見本帳の定番) */
   lineup?: boolean;
+  /**
+   * 原価表から削除した日時・人 (お客様のご要望 2026-12-06「削除・元に戻す」)。一覧・選択肢・新しい案件の照合から外す。
+   * 削除した日までの売上日の案件は、この材料のまま計算する (過去の原価・集計を変えない)。元に戻すと消す
+   */
+  deletedAt?: string;
+  deletedBy?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * 売上確定のときに決めた畳の材料 (お客様のご要望 2026-12-06「売上確定時に畳縁の品番・畳床 (種別 → サイズ → 厚み) を必ず登録」)。
+ * キー = 見積の明細の ID (CostingLine.key)。原価の自動計算 (costing.ts の autoUsage) がこの選択を使う。src/lib/mgmt/tatami-choice.ts
+ */
+export interface TatamiPartChoice {
+  /** 原価表の材料 */
+  materialId?: string;
+  /** 入力した品番・仕様の文字 (原価表にないとき = 原価未設定。本部・管理者が原価を設定すると materialId が入る) */
+  text?: string;
+  /** 縁を使わない (縁無し畳など) */
+  none?: boolean;
+  /** 畳床の選択 (種別 → サイズ → 厚み)。type = doko.ts の種類のキー (3型・わら・オールボード など)・size = 規格のキー・thickness = mm (0 = 厚みの指定なし = 標準) */
+  doko?: { type?: string; size?: string; thickness?: number };
+  /** 原価未設定の依頼 (src/lib/mgmt/cost-requests.ts) */
+  requestId?: string;
+}
+
+export interface OrderTatamiMaterials {
+  lines: Record<string, { heri?: TatamiPartChoice; doko?: TatamiPartChoice }>;
+  by: string;
+  at: string;
 }
 
 /** 原価単価の履歴 (単価を変えるときは新しい行。過去の原価は当時の行の単価で計算されたまま) */

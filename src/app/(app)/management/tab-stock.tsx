@@ -7,6 +7,7 @@ import { transferSummary } from "@/lib/mgmt/transfers";
 import { categoryName, itemCategories } from "@/lib/mgmt/categories";
 import { Badge, Button, Card, CardHeader, Field, Input, Note, Select, Table, Td, Th, Tr } from "@/components/ui";
 import { Money, PeriodForm, back, storeNameOf, userNameOf, type Ctx } from "./parts";
+import { isLiveMaterial } from "@/lib/mgmt/material-usable";
 
 export function StockTab({ ctx }: { ctx: Ctx }) {
   const { db } = ctx;
@@ -78,7 +79,7 @@ export function StockTab({ ctx }: { ctx: Ctx }) {
             <Field label="材料" required>
               <Select name="materialId" required defaultValue="">
                 <option value="">選ぶ…</option>
-                {db.materials.filter((m) => m.active).map((m) => <option key={m.id} value={m.id}>{m.code} {m.name}</option>)}
+                {db.materials.filter(isLiveMaterial).map((m) => <option key={m.id} value={m.id}>{m.code} {m.name}</option>)}
               </Select>
             </Field>
             <div className="grid grid-cols-2 gap-2">
@@ -244,7 +245,7 @@ function TransferCard({ ctx }: { ctx: Ctx }) {
           <Field label="材料 (材料マスタ)">
             <Select name="materialId" defaultValue="">
               <option value="">選ばない (品名を入力)</option>
-              {db.materials.filter((m) => m.active).map((m) => <option key={m.id} value={m.id}>{m.code} {m.name}</option>)}
+              {db.materials.filter(isLiveMaterial).map((m) => <option key={m.id} value={m.id}>{m.code} {m.name}</option>)}
             </Select>
           </Field>
           <Field label="品名 (材料マスタにないとき)"><Input name="name" placeholder="例: 襖紙 (品番)" /></Field>

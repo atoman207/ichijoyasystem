@@ -186,7 +186,7 @@ export function SlipsTab({ db, month: monthParam, store }: { db: Database; month
               <Tr key={`${a.invoiceId}:${i}`}>
                 <Td className="whitespace-nowrap tnum">{fmtDate(a.date)}</Td>
                 <Td>{a.customer} 様</Td>
-                <Td><Link href={`/invoices/${a.invoiceId}`} className="text-accent hover:underline">{a.number}</Link></Td>
+                <Td>{a.caseRecordId ? <Link href={`/cases/${a.caseRecordId}`} className="text-accent hover:underline">{a.number} (請求書の発行前)</Link> : <Link href={`/invoices/${a.invoiceId}`} className="text-accent hover:underline">{a.number}</Link>}</Td>
                 <Td align="right">{yen(a.amount)}</Td>
                 <Td className="text-xs">{PAYMENT_METHOD_LABEL[a.method]}</Td>
                 <Td className="text-xs">{storeName(a.storeId)}</Td>

@@ -9,6 +9,7 @@ import { recordOrderCost, saveLineCategories } from "@/lib/actions/mgmt";
 import { categoryName, itemCategories, lineItemCategory, orderLineSource } from "@/lib/mgmt/categories";
 import { Badge, Button, Card, CardHeader, Field, Input, Note, Select, Table, Td, Th, Tr } from "@/components/ui";
 import { Money, PeriodForm, back, qs, type Ctx } from "./parts";
+import { isLiveMaterial } from "@/lib/mgmt/material-usable";
 
 export function CostTab({ ctx }: { ctx: Ctx }) {
   const { db } = ctx;
@@ -46,7 +47,7 @@ export function CostTab({ ctx }: { ctx: Ctx }) {
   for (const r of rows) counts[status(r)]++;
   const filter = ctx.sp.status ?? "";
   const list = rows.filter((r) => !filter || status(r) === filter);
-  const docoMaterials = db.materials.filter((m) => m.active && m.kind === "doko");
+  const docoMaterials = db.materials.filter((m) => isLiveMaterial(m) && m.kind === "doko");
 
   return (
     <div className="space-y-4">
@@ -121,8 +122,8 @@ function OrderCosting({ ctx, orderId, docoIds }: { ctx: Ctx; orderId: string; do
   const plan = planUsage(db, lines, date, {}, { hintText: hint });
   const choices = (u: (typeof plan.usages)[number]) => {
     const part = u.lineKey.slice(u.lineKey.lastIndexOf(":") + 1);
-    if (part === "omote") return db.materials.filter((m) => m.active && (m.kind === "omote" || m.kind === "chem_omote"));
-    if (part === "heri") return db.materials.filter((m) => m.active && m.kind === "heri");
+    if (part === "omote") return db.materials.filter((m) => isLiveMaterial(m) && (m.kind === "omote" || m.kind === "chem_omote"));
+    if (part === "heri") return db.materials.filter((m) => isLiveMaterial(m) && m.kind === "heri");
     if (part === "doko") return docos;
     // 材料構成の畳床の行 (行番号のキー): 仕様が決まっていない・推定した行だけ選ぶ
     if (u.materialKind === "doko" && (u.needsReview || u.spec?.inferred)) return docos;

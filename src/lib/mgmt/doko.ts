@@ -1,4 +1,5 @@
 import type { Database, Material } from "@/lib/db/types";
+import { materialUsableOn } from "./material-usable";
 
 /**
  * 畳床の仕様の判定 (原価の自動計算で使う)
@@ -32,13 +33,31 @@ const N = (s: string) => s.normalize("NFKC").replace(/[\s　]/g, "");
 
 const TYPE_PATTERNS: [RegExp, string][] = [
   [/たたみっ[こ子]/, "たたみっこ"],
+  [/床暖/, "床暖房"],
   [/オールボード|AB下|AB床|[ぺペ]フ床/i, "オールボード"],
   [/(?:3|三|III)型/i, "3型"],
   [/うす床|薄床|薄畳/, "うす床"],
   [/ポリスチレン|スタイロ/, "ポリスチレン"],
   [/わら|ワラ|藁/, "わら"],
-  [/建材/, "建材"],
+  // 一畳屋の「建材床」は建材床 3型 (お客様のご説明 2026-12-06。オールボードも建材床の一種だが「オールボード」と書いて区別する = 上で先に見る)
+  [/建材/, "3型"],
 ];
+
+/**
+ * 畳床の種別 (売上確定のときに選ぶ順。お客様のご要望 2026-12-06「種別：建材床・本ワラ床・オールボード・床暖房用・たたみっ子床など」)。
+ * キーは dokoHints の種類のキー。「建材床」は 3型 を指す
+ */
+export const DOKO_TYPE_CHOICES: { key: string; label: string }[] = [
+  { key: "3型", label: "建材床 (3型)" },
+  { key: "わら", label: "本ワラ床" },
+  { key: "オールボード", label: "オールボード" },
+  { key: "床暖房", label: "床暖房用" },
+  { key: "たたみっこ", label: "たたみっ子床" },
+  { key: "うす床", label: "うす床" },
+  { key: "ポリスチレン", label: "ポリスチレン" },
+];
+
+export const dokoTypeLabel = (key: string | undefined): string => DOKO_TYPE_CHOICES.find((c) => c.key === key)?.label ?? key ?? "";
 
 /**
  * 寸法の呼び名 → 材料マスタの規格 (costing.ts の SIZE_LABEL のキー) と、使う畳床の規格。
@@ -108,8 +127,9 @@ const describe = (h: DokoHints) => [h.type, h.thickness ? `${h.thickness}mm` : "
  * (例: 既定が「3型 六一」で寸法が五八と分かれば「3型 五八」。種類だけ「オールボード」と分かれば、厚みの印のない同じ寸法の畳床があればそれ)。
  * 明細の銘柄で計算するとき (tatami-auto.ts) に使う
  */
-export function pickDoko(db: Pick<Database, "materials">, hints: DokoHints, defaultId?: string, opts: { near?: boolean } = {}): DokoPick {
-  const all = (db.materials ?? []).filter((m) => m.active && m.kind === "doko");
+export function pickDoko(db: Pick<Database, "materials">, hints: DokoHints, defaultId?: string, opts: { near?: boolean; date?: string } = {}): DokoPick {
+  // 原価表から削除した畳床は、削除した日までの日付の計算だけ (src/lib/mgmt/material-usable.ts)
+  const all = (db.materials ?? []).filter((m) => m.kind === "doko" && materialUsableOn(m, opts.date));
   const fallback = defaultId ? (db.materials ?? []).find((m) => m.id === defaultId) : undefined;
   const withDefault = (why: string): DokoPick =>
     fallback ? { material: fallback, assumed: true, reason: `${why}ため、既定の畳床「${fallback.name}」で計算 (製造仕様で確認してください)`, candidates: 0 } : { assumed: false, reason: `${why}ため、畳床の仕様を選んでください`, candidates: 0 };

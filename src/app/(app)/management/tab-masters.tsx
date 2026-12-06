@@ -8,6 +8,10 @@ import { salesFacts } from "@/lib/assistant/facts";
 import { Button, Card, CardHeader, Field, Input, Note, Select, Table, Td, Th, Textarea, Tr } from "@/components/ui";
 import { back, userNameOf, type Ctx } from "./parts";
 import type { MaterialKind } from "@/lib/db/types";
+import { MaterialCostTable, type DeletedMaterialRow, type MaterialCostRow } from "@/components/mgmt/MaterialCostTable";
+import { isLiveMaterial } from "@/lib/mgmt/material-usable";
+import { unpricedMaterials } from "@/lib/mgmt/cost-requests";
+import { CostRequestsCard } from "./cost-requests-card";
 
 export function MastersTab({ ctx }: { ctx: Ctx }) {
   const { db } = ctx;
@@ -16,12 +20,12 @@ export function MastersTab({ ctx }: { ctx: Ctx }) {
   const kindFilter = (ctx.sp.kind ?? "") as MaterialKind | "";
   const q = (ctx.sp.q ?? "").trim();
   const materials = db.materials
-    .filter((m) => (!kindFilter || m.kind === kindFilter) && (!q || m.name.includes(q) || m.code.includes(q)))
+    .filter((m) => !m.deletedAt && (!kindFilter || m.kind === kindFilter) && (!q || m.name.includes(q) || m.code.includes(q)))
     .sort((a, b2) => a.kind.localeCompare(b2.kind) || a.name.localeCompare(b2.name, "ja"));
   const sel = ctx.sp.material ? db.materials.find((m) => m.id === ctx.sp.material) : undefined;
   const defaults = tatamiCostDefaults(db);
-  const heris = db.materials.filter((m) => m.active && m.kind === "heri").sort((a, b2) => a.name.localeCompare(b2.name, "ja"));
-  const dokos = db.materials.filter((m) => m.active && m.kind === "doko").sort((a, b2) => a.name.localeCompare(b2.name, "ja"));
+  const heris = db.materials.filter((m) => isLiveMaterial(m) && m.kind === "heri").sort((a, b2) => a.name.localeCompare(b2.name, "ja"));
+  const dokos = db.materials.filter((m) => isLiveMaterial(m) && m.kind === "doko").sort((a, b2) => a.name.localeCompare(b2.name, "ja"));
   const since = new Date(Date.parse(`${ctx.today}T00:00:00Z`) - 120 * 86400000).toISOString().slice(0, 10);
   const facts = salesFacts(db).byId;
   const unresolved = unresolvedTatamiWords(db, since, 30, (id) => facts.get(id));
@@ -38,13 +42,40 @@ export function MastersTab({ ctx }: { ctx: Ctx }) {
     if (material) p.set("material", material);
     return `/management?${p.toString()}`;
   };
+  // 材料・単価一覧 (その場で単価を変える・削除・元に戻す。src/components/mgmt/MaterialCostTable.tsx)
+  const costRows: MaterialCostRow[] = materials.map((m) => {
+    const c = costAt(db, m.id, ctx.today);
+    const next = db.materialCosts.filter((x) => x.materialId === m.id && x.validFrom > ctx.today).sort((a, b2) => a.validFrom.localeCompare(b2.validFrom))[0];
+    return {
+      id: m.id,
+      code: m.code,
+      supplierCode: m.supplierCode,
+      name: m.name,
+      kind: m.kind,
+      kindLabel: MATERIAL_KIND_LABEL[m.kind],
+      category: cats.find((x) => x.id === m.itemCategory)?.name,
+      spec: [m.spec, m.thickness ? `${m.thickness}mm` : "", m.size ? (SIZE_LABEL[m.size] ?? m.size) : ""].filter(Boolean).join(" "),
+      active: m.active,
+      unitCost: c?.unitCost,
+      costKind: c?.kind,
+      validFrom: c?.validFrom,
+      ...(next ? { upcoming: { unitCost: next.unitCost, validFrom: next.validFrom } } : {}),
+      detailHref: filterQs({ material: m.id }) + "#material",
+    };
+  });
+  const deletedRows: DeletedMaterialRow[] = db.materials
+    .filter((m) => m.deletedAt)
+    .sort((a, b2) => (b2.deletedAt ?? "").localeCompare(a.deletedAt ?? ""))
+    .map((m) => ({ id: m.id, name: m.name, kindLabel: MATERIAL_KIND_LABEL[m.kind], deletedAt: (m.deletedAt ?? "").slice(0, 10), deletedBy: userNameOf(db, m.deletedBy) }));
+  const unpricedCount = unpricedMaterials(db).length;
   return (
     <div className="space-y-4">
+      <CostRequestsCard db={db} canEdit={ctx.canEdit} back="/management?tab=masters" today={ctx.today} unpricedCount={unpricedCount} />
       <Note>
         材料ごとの原価単価を一覧で管理します。単価を変えるときは「適用開始日」を付けて新しい行を登録します (前の単価は履歴に残ります)。すでに登録した受注・売上の原価 (当時の単価の写し) は変わりません。新しい受注から新しい単価が使われます。畳表 (い草) は仕入相場で変わるため「仮原価」で登録します。副資材 (1 枚 100 円) は設定タブで変えます。原価のデータは社外秘のため、リポジトリには入れず、ここで登録・取込します。
       </Note>
       <Card>
-        <CardHeader title={`材料・単価一覧 (${materials.length} / ${db.materials.length} 件)`} description="仕入価格の値上げ・変更があったら、該当の材料を開いて単価を登録してください。品目の追加も下の「材料を追加」からできます。" />
+        <CardHeader title={`材料・単価一覧 (${materials.length} / ${db.materials.filter((m) => !m.deletedAt).length} 件)`} description="単価は「編集」でその場で変えて保存できます (まとめて直すときは「まとめて編集」)。単価の履歴・材料の情報は「詳細」から。品目の追加は下の「材料を追加」からできます。" />
         <form className="mb-3 flex flex-wrap items-end gap-2" method="get" action="/management">
           <input type="hidden" name="tab" value="masters" />
           <Field label="種類">
@@ -56,38 +87,7 @@ export function MastersTab({ ctx }: { ctx: Ctx }) {
           <Field label="名前・コード"><Input name="q" defaultValue={q} placeholder="きずな・HERI など" /></Field>
           <Button type="submit" size="sm" variant="secondary">絞り込み</Button>
         </form>
-        <Table minWidth="min-w-[860px]">
-          <thead>
-            <tr>
-              <Th>コード</Th>
-              <Th>名前</Th>
-              <Th>種類</Th>
-              <Th>品目</Th>
-              <Th>仕様</Th>
-              <Th align="right">今日の単価</Th>
-              <Th />
-            </tr>
-          </thead>
-          <tbody>
-            {materials.map((m) => {
-              const c = costAt(db, m.id, ctx.today);
-              return (
-                <Tr key={m.id}>
-                  <Td className="text-xs">{m.code}{m.supplierCode && <div className="text-ink-2">品番 {m.supplierCode}</div>}</Td>
-                  <Td>{m.name}{!m.active && <span className="text-xs text-ink-2"> (使わない)</span>}</Td>
-                  <Td>{MATERIAL_KIND_LABEL[m.kind]}</Td>
-                  <Td>{cats.find((x) => x.id === m.itemCategory)?.name}</Td>
-                  <Td className="text-xs">{[m.spec, m.thickness ? `${m.thickness}mm` : "", m.size ? SIZE_LABEL[m.size] ?? m.size : ""].filter(Boolean).join(" ")}</Td>
-                  <Td align="right">{c ? `${yen(c.unitCost)}${c.kind === "provisional" ? " (仮)" : ""}` : <span className="text-warn-ink">未登録</span>}</Td>
-                  <Td><a className="text-xs text-accent hover:underline" href={filterQs({ material: m.id }) + "#material"}>単価・編集</a></Td>
-                </Tr>
-              );
-            })}
-            {!materials.length && (
-              <Tr><Td colSpan={7} className="text-ink-2">該当する材料がありません。下の取込か「材料を追加」で登録してください。</Td></Tr>
-            )}
-          </tbody>
-        </Table>
+        <MaterialCostTable rows={costRows} deleted={deletedRows} today={ctx.today} canEdit={ctx.canEdit} />
       </Card>
 
       {sel && (
@@ -101,7 +101,7 @@ export function MastersTab({ ctx }: { ctx: Ctx }) {
             ))}
             {!db.materialCosts.some((c) => c.materialId === sel.id) && <li className="text-ink-2">まだ単価がありません。</li>}
           </ul>
-          {ctx.canAdmin && (
+          {ctx.canEdit && !sel.deletedAt && (
             <form action={setMaterialCostAction} className="flex flex-wrap items-end gap-2">
               {b}
               <input type="hidden" name="materialId" value={sel.id} />
@@ -120,7 +120,7 @@ export function MastersTab({ ctx }: { ctx: Ctx }) {
         </Card>
       )}
 
-      {ctx.canAdmin && (
+      {ctx.canEdit && (
         <div className="grid grid-cols-1 gap-4 @4xl:grid-cols-2">
           <Card>
             <CardHeader title={sel ? `材料を編集: ${sel.name}` : "材料を追加"} description="一覧にない品目を追加するとき。コードは再取込で同じ材料に当てる目印です。" />
@@ -158,6 +158,7 @@ export function MastersTab({ ctx }: { ctx: Ctx }) {
               <div className="col-span-2"><Button type="submit" size="sm">保存</Button></div>
             </form>
           </Card>
+          {ctx.canAdmin && (
           <Card>
             <CardHeader title="新原本の単価表を取り込む" description="売上台帳 .xlsx のシート「新原本」右上の畳材料原価単価表。適用開始日より前の受注・確定済みの原価には影響しません。" />
             <form action={importTatamiCostSheet} className="space-y-2">
@@ -176,6 +177,7 @@ export function MastersTab({ ctx }: { ctx: Ctx }) {
               </form>
             </div>
           </Card>
+          )}
         </div>
       )}
 
@@ -194,7 +196,7 @@ export function MastersTab({ ctx }: { ctx: Ctx }) {
           {defaults.at ? <span className="text-xs text-ink-2"> ({userNameOf(db, defaults.by)}・{defaults.at.slice(0, 10)})</span> : null}
         </p>
         <p className="mt-1 text-xs text-ink-2">明細に縁の銘柄がない畳・仕様 (床の種類・厚み・寸法) が分からない新調に使い、受注の原価には「既定の仕様」(暫定) と表示します。未設定なら要確認になります。</p>
-        {ctx.canAdmin && (
+        {ctx.canEdit && (
           <form action={saveTatamiCostDefaults} className="mt-3 grid grid-cols-1 gap-2 @3xl:grid-cols-3">
             {b}
             <Field label="既定の縁">
@@ -229,7 +231,7 @@ export function MastersTab({ ctx }: { ctx: Ctx }) {
             <div><Button type="submit" size="sm">保存</Button></div>
           </form>
         )}
-        {!ctx.canAdmin && defaults.aliases?.length ? <p className="mt-2 text-xs text-ink-2">読み替え: {defaults.aliases.map((a) => `${a.from} = ${a.to}`).join(" / ")}</p> : null}
+        {!ctx.canEdit && defaults.aliases?.length ? <p className="mt-2 text-xs text-ink-2">読み替え: {defaults.aliases.map((a) => `${a.from} = ${a.to}`).join(" / ")}</p> : null}
         <div className="mt-4">
           <p className="text-sm font-medium">明細の書き方で材料が決まらなかったもの (売上日が {since} 以降・まだ売上になっていない受注。移行した受注は{fmtMonth(fromMonth)}の売上から)</p>
           {unresolved.length ? (

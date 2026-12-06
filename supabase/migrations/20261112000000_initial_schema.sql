@@ -247,7 +247,8 @@ create table if not exists orders (
   tatami_rooms jsonb,
   customer_person_id text,
   work_staff jsonb,
-  posting jsonb
+  posting jsonb,
+  tatami_materials jsonb
 );
 comment on table orders is '受注・施工 (売上)';
 
@@ -1103,6 +1104,8 @@ create table if not exists materials (
   supplier_id text,
   series text,
   lineup boolean,
+  deleted_at timestamptz,
+  deleted_by text,
   created_at timestamptz not null,
   updated_at timestamptz not null
 );
@@ -2057,6 +2060,7 @@ alter table orders add column if not exists tatami_rooms jsonb;
 alter table orders add column if not exists customer_person_id text;
 alter table orders add column if not exists work_staff jsonb;
 alter table orders add column if not exists posting jsonb;
+alter table orders add column if not exists tatami_materials jsonb;
 alter table invoices add column if not exists number text not null unique;
 alter table invoices add column if not exists order_id text not null references orders(id);
 alter table invoices add column if not exists customer_id text not null references customers(id);
@@ -2678,6 +2682,8 @@ alter table materials add column if not exists reorder_level numeric;
 alter table materials add column if not exists supplier_id text;
 alter table materials add column if not exists series text;
 alter table materials add column if not exists lineup boolean;
+alter table materials add column if not exists deleted_at timestamptz;
+alter table materials add column if not exists deleted_by text;
 alter table materials add column if not exists created_at timestamptz not null;
 alter table materials add column if not exists updated_at timestamptz not null;
 alter table material_costs add column if not exists material_id text not null references materials(id);

@@ -32,6 +32,10 @@ import { activeReceipts } from "@/lib/receipts";
 import { isSitePath } from "@/lib/site-path";
 import { isDateKey } from "@/lib/calendar";
 import { caseBrandOf, NO_BRAND } from "@/lib/customer-brands";
+import { tatamiConfirmRows, tatamiFieldOptions, tatamiMissing } from "@/lib/mgmt/tatami-confirm";
+import { TatamiMaterialsFields } from "@/components/orders/TatamiMaterialsFields";
+import { advanceHoldsOf, isOpenHold } from "@/lib/advance-holds";
+import { buildCaseMap } from "@/lib/case-group";
 
 export const metadata: Metadata = { title: "売上確定・請求書発行" };
 
@@ -84,7 +88,12 @@ export default async function SalesClosePage({ params, searchParams }: { params:
   // 売上確定の前: 断られて戻ったとき (担当者・ポスティングの未入力など) は、入れていた売上日・請求書の発行日を残す (今日の日付に戻さない)
   const salesDateDefault = !confirmed && isDateKey(sp.salesDate) ? sp.salesDate : today;
   const issueDateDefault = isDateKey(sp.issueDate) ? sp.issueDate : today;
-  const step = withPosting ? "⑤" : "④";
+  // 畳の材料 (縁の品番・畳床。お客様のご要望 2026-12-06): 見積の明細で縁・畳床を使う明細ごと。売上確定は欄がそろうまで断る (src/lib/mgmt/tatami-confirm.ts)
+  const tmRows = tatamiConfirmRows(db, o, confirmed ? (o.salesDate ?? today) : salesDateDefault);
+  const tmMissing = tatamiMissing(tmRows);
+  const CIRCLED = ["①", "②", "③", "④", "⑤", "⑥", "⑦"];
+  const tmStep = CIRCLED[withPosting ? 4 : 3];
+  const step = CIRCLED[3 + (withPosting ? 1 : 0) + (tmRows.length ? 1 : 0)];
   // 売上確定のあとの売上日の修正 (承認なし・その場で反映。入金済みの案件も): 月次確定した月と、承認待ちの施工完了日の変更があるあいだは直せない
   const pendingChange = confirmed ? pendingDateChange(db, o.id) : undefined;
   const closedMonth = confirmed ? closedReason(db, o.salesDate, "売上日の変更") : null;
@@ -95,6 +104,10 @@ export default async function SalesClosePage({ params, searchParams }: { params:
   // 売上確定の前に受け取った入金 (お客様のご要望 2026-12-03: 売上確定のときの前受金の充当の振替伝票を手で作らない・前受金の見落としを防ぐ)
   const acc = accountingSettings(db);
   const paidBefore = open && invoice ? db.payments.filter((p) => p.invoiceId === invoice.id).sort((a, b) => a.date.localeCompare(b.date)) : [];
+  // 案件の前受金 (請求書の発行前に受け取った振込。請求書を発行したときに受け取った日の入金として記録する。src/lib/advance-holds.ts)
+  const caseMap = buildCaseMap(db);
+  const caseMembers = caseMap.members(caseMap.caseOf(o.id) ?? o.id);
+  const caseHolds = advanceHoldsOf(db.settings, caseMembers ? [...caseMembers.inquiries, ...caseMembers.quotes, ...caseMembers.orders].map((x) => x.id) : [o.id]).filter(isOpenHold);
   // これから請求書を発行する案件 (発行日を選ぶ)
   const willIssue = !batch && !invoice;
 
@@ -157,6 +170,14 @@ export default async function SalesClosePage({ params, searchParams }: { params:
             売上確定の前に受け取った入金 (前受金) があります: {paidBefore.map((p) => `${fmtDate(p.date)} ${PAYMENT_METHOD_LABEL[p.method]} ${yen(p.amount)}`).join("・")}。
             売上確定すると、この入金は自動で売掛金に充当されます (残り {yen(Math.max(0, (invoice?.total ?? o.total) - paidBefore.reduce((a, p) => a + p.amount, 0)))})。
             {acc.advanceAcrossMonths ? `売上日が受け取った月より後の月なら、売上日の振替伝票「${acc.advance} / ${acc.receivable}」も自動でできます (同じ月のうちの売上なら、はじめから${acc.receivable}の回収になるため振替伝票は要りません)。` : `売上日の振替伝票「${acc.advance} / ${acc.receivable}」も自動でできます。`}
+          </Note>
+        </div>
+      )}
+      {caseHolds.length > 0 && (
+        <div className="mb-4" data-testid="sales-advance-hold">
+          <Note tone="accent">
+            請求書の発行の前に受け取った前受金があります: {caseHolds.map((h) => `${fmtDate(h.date)} 振込 ${yen(h.amount)}${h.payer ? ` (${h.payer})` : ""}`).join("・")}。
+            請求書を発行すると、受け取った日の入金として自動で記録します (入金の登録は要りません)。
           </Note>
         </div>
       )}
@@ -265,6 +286,16 @@ export default async function SalesClosePage({ params, searchParams }: { params:
             </Card>
           )}
 
+          {tmRows.length > 0 && (
+            <Card id="tatami-materials">
+              <CardHeader
+                title={`${tmStep} 畳の材料 (縁の品番・畳床)`}
+                description="畳の材料原価の自動計算に使います。縁は品番 (縁を使わなければ「縁なし」)、新調は畳床の種別 → サイズ → 厚み を選んでください。原価表にないものは書いて登録すると、本部・管理者が原価を設定し、以降は自動で計算します"
+              />
+              <TatamiMaterialsFields rows={tmRows} choices={tatamiFieldOptions(db)} disabled={!canUse} />
+            </Card>
+          )}
+
           {!confirmed && open && (
             <Card>
               <CardHeader
@@ -286,6 +317,7 @@ export default async function SalesClosePage({ params, searchParams }: { params:
                     <Input type="date" name="issueDate" defaultValue={issueDateDefault} data-testid="sales-issue-date" />
                   </Field>
                 )}
+                {tmMissing.length > 0 && <p className="w-full text-[11px] text-warn-ink" data-testid="sales-tatami-missing">{tmStep} 畳の材料 (縁の品番・畳床) を入れてから確定してください。</p>}
                 {!ready.ok && <p className="w-full text-[11px] text-warn-ink">{withPosting ? "③ 担当者と ④ ポスティングを入れてから確定してください (作業ごとに担当者か「なし」、ポスティングは枚数か「配れてない」)。" : "③ 担当者を入れてから確定してください (作業ごとに担当者か「なし」)。"}</p>}
               </div>
               {!batch && !invoice && (

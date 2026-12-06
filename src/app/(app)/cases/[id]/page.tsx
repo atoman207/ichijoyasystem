@@ -28,6 +28,7 @@ import { AttachmentsCard } from "@/components/attachments/AttachmentsCard";
 import { CaseScheduleCard } from "@/components/schedule/CaseSchedule";
 import { MaterialOrdersCard } from "@/components/material-orders/MaterialOrdersCard";
 import { CasePaymentCard } from "@/components/finance/CasePaymentCard";
+import { advanceHoldsOf } from "@/lib/advance-holds";
 import { OrderPostingCard } from "@/components/orders/OrderPostingCard";
 import { formStores, formUsers } from "@/components/schedule/form-data";
 import { CaseCustomerSearch } from "@/components/features/LinkSearch";
@@ -78,6 +79,8 @@ export default async function CasePage({ params, searchParams }: { params: Promi
   const inquiries = m.inquiries.filter((i) => inquiryAccessInfo(db, user, i).access !== "none");
   const quotes = m.quotes.filter((q) => quoteAccessInfo(db, user, q).access !== "none");
   const orders = m.orders.filter((o) => orderAccessInfo(db, user, o).access !== "none");
+  // 案件の前受金 (請求書の発行前に受け取った振込。src/lib/advance-holds.ts)
+  const holds = advanceHoldsOf(db.settings, [...m.inquiries, ...m.quotes, ...m.orders].map((x) => x.id));
   if (!inquiries.length && !quotes.length && !orders.length) redirect(`/cases?err=${encodeURIComponent("この案件を見る権限がありません。")}`);
   const customer = s.customerId ? db.customers.find((c) => c.id === s.customerId) : undefined;
   const customerInfo = customer ? customerAccessInfo(db, user, customer) : undefined;
@@ -276,6 +279,26 @@ export default async function CasePage({ params, searchParams }: { params: Promi
               </ul>
             )}
           </Card>
+          {holds.length > 0 && (
+            <Card id="advance-holds">
+              <CardHeader title="前受金 (請求書の発行前に受け取った入金)" description="この案件の受注の請求書を発行すると、受け取った日の入金として自動で記録します (入金の登録は要りません)" />
+              <ul className="divide-y divide-line text-sm" data-testid="case-advance-holds">
+                {holds.map((h) => (
+                  <li key={h.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2">
+                    <span className="tnum">{fmtDate(h.date)}</span>
+                    <span>振込{h.payer ? ` (${h.payer})` : ""}</span>
+                    <span className="font-semibold tnum">{yen(h.amount)}</span>
+                    {h.paymentId && h.invoiceId ? (
+                      <Link href={`/invoices/${h.invoiceId}`} className="text-accent hover:underline">入金として記録済み ({db.invoices.find((i) => i.id === h.invoiceId)?.number ?? "請求書"})</Link>
+                    ) : (
+                      <Badge tone="warn">請求書の発行待ち</Badge>
+                    )}
+                    {h.memo && <span className="text-xs text-ink-3">{h.memo}</span>}
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
           {/* 支払予定方法・実際の支払方法・入金の状況 (受注ごと。お客様のご要望 2026-11-29「■1」) */}
           {liveOrders.map((o) => <CasePaymentCard key={`pay-${o.id}`} db={db} order={o} editHref={`/orders/${o.id}#site-info`} />)}
           {/* ポスティング (お客様のご要望 2026-12-01「■2」: 配った現場の担当者が案件の画面から入れる。売上確定の画面にそのまま入る) */}

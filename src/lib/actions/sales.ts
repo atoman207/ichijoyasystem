@@ -14,6 +14,7 @@ import { completedCaseLock, completedLockMessage } from "@/lib/case-access";
 import { buildOrderInvoice } from "@/lib/invoice-issue";
 import { documentSettings } from "@/lib/doc-settings";
 import { applyStaffAndPosting } from "@/lib/order-staff-save";
+import { applyTatamiChoices } from "@/lib/mgmt/tatami-save";
 import { postingNeeded } from "@/lib/sales-ready";
 import { amendMessage, amendOrderQuote, parseSalesItems, salesConfirmed } from "@/lib/sales-lines";
 import { changeSalesDate, salesDateMessage } from "@/lib/sales-date";
@@ -137,6 +138,14 @@ export async function saveSales(orderId: string, formData: FormData) {
     applyStaffAndPosting(db, user, o, formData, back, { require: intent === "confirm" || wasConfirmed, confirm: true, note: "(売上確定・請求書発行の画面)" });
     // ポスティングは個人のお客様の案件だけ (お客様のご連絡 2026-11-27)
     const staffWord = postingNeeded(db, o) ? "担当者・ポスティング" : "担当者";
+
+    // 畳の材料 (縁の品番・畳床。お客様のご要望 2026-12-06): 売上確定のときは欄がそろうまで断る。
+    // 原価表にない縁・畳床・明細の銘柄は「原価未設定」として本部・管理者に知らせる (src/lib/mgmt/tatami-save.ts)
+    const typedDate = [str(formData, "salesDate"), str(formData, "completedAt")].find(isDateKey);
+    const tmDate = intent === "confirm" ? (typedDate ?? toDateKey(new Date())) : (o.salesDate ?? toDateKey(new Date()));
+    const tm = applyTatamiChoices(db, user, o, formData, back, { require: intent === "confirm" && !pending, date: tmDate, note: "(売上確定・請求書発行の画面)" });
+    if (tm.changed) done.push("畳の材料 (縁の品番・畳床) を保存しました。");
+    if (tm.added) done.push("原価表にない材料は、本部・管理者に原価の設定を依頼しました。");
 
     // 売上日 (売上計上日) の修正: 売上確定のあとだけ (確定のときは下で決める)。売上の集計・月次の集計は売上日で数えるので、反映と同時に変わる
     if (wasConfirmed && str(formData, "salesDate")) {

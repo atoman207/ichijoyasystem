@@ -10,7 +10,8 @@ import { canAdminMgmt, canEditMgmt, canRecordUsage, canRequestMove, canViewMgmtS
 import { mgmtTablesMissing } from "@/lib/mgmt/tables";
 import { RULE_DEFS, ruleAt, setRule, validateRule } from "@/lib/mgmt/rules";
 import { closedReason, lastClosedMonth, monthOf } from "@/lib/mgmt/close";
-import { activeInternalOrder, attributionId, calcInternalOrder, orderAddress, reverseAdjustment, storeName, TAX_CATEGORY_LABEL, wantsInternalOrder } from "@/lib/mgmt/attribution";
+import { attributionId, calcInternalOrder, orderAddress, reverseAdjustment, storeName, TAX_CATEGORY_LABEL } from "@/lib/mgmt/attribution";
+import { saveOrderAttribution } from "@/lib/mgmt/attribution-save";
 import { matchArea, planAreaImport, applyAreaImport, storeIdOfName } from "@/lib/mgmt/areas";
 import { moveAdOverage } from "@/lib/mgmt/ad-budget";
 import { aiCandidateOrders, aiTargetLines, applyAiSuggestions, buildPurchaseAiPrompt, normalizePurchaseAi, PURCHASE_AI_SCHEMA, type AiLineSuggestion } from "@/lib/mgmt/purchase-ai";
@@ -20,6 +21,8 @@ import { costingLines, planUsage, recordUsages, setMaterialCost, MATERIAL_KIND_L
 import { productionNotes } from "@/lib/mgmt/doko";
 import { tatamiSpecHint, parseFixedCosts, parseTatamiAliases } from "@/lib/mgmt/tatami-auto";
 import { saveTatamiDefaults, type TatamiDefaultsPatch } from "@/lib/mgmt/tatami-defaults";
+import { refreshCostRequests } from "@/lib/mgmt/cost-requests";
+import { isLiveMaterial } from "@/lib/mgmt/material-usable";
 import { averageCost, postMove, reverseMove, validateMove, locStore } from "@/lib/mgmt/stock";
 import { buildLineAllocs, confirmLineAlloc, upsertLineAllocs, COST_TYPE_LABEL } from "@/lib/mgmt/purchase-lines";
 import { confirmAllocation, previewAllocation } from "@/lib/mgmt/allocation";
@@ -109,58 +112,9 @@ export async function saveAttribution(fd: FormData) {
   const reason = str(fd, "reason").slice(0, 300);
   let msg = "売上の帰属を保存しました。";
   await mutate((db) => {
-    const o = db.orders.find((x) => x.id === order.id)!;
-    // 施工店舗・税区分などは確定した月の材料費・売上を変えるため、月次確定済みの月の受注は断る
-    const closedAttr = closedReason(db, o.salesDate ?? today(), "売上の帰属の変更");
-    if (closedAttr) fail(back, closedAttr);
-    const facts = salesFacts(db).byId.get(o.id);
-    const main = mainCategory(orderCategorySales(db, o, facts, o.salesDate ?? o.contractDate), "other");
-    const area = matchArea(db, orderAddress(db, o), o.salesDate ?? o.contractDate);
-    const id = attributionId(o.id);
-    const prev = db.orderAttributions.find((a) => a.id === id);
-    const row = { id, orderId: o.id, areaStoreId: area.storeId, areaKey: area.key, receivedStoreId: received, workStoreId: work, workKind, hqSpecial: str(fd, "hqSpecial") === "1" || undefined, taxCategory, note: str(fd, "note").slice(0, 300) || undefined, updatedBy: user.id, updatedAt: nowIso() };
-    if (prev) Object.assign(prev, row);
-    else db.orderAttributions.push(row);
-    // 内部受注: 受注店舗 ≠ 施工店舗 なら計上。前の計上と内容が違えば取り消して計上し直す。
-    // ただし本部の売上で作業だけ店舗が行った案件 (本部の特殊配分) は、金額を指定した配分で店舗に移すため内部受注を計上しない
-    const active = activeInternalOrder(db, o.id);
-    const want = wantsInternalOrder(o, received, work, row.hqSpecial);
-    const same = active && active.fromStoreId === received && active.toStoreId === work && active.workKind === workKind && (overrideBp === undefined ? active.rateSource !== "override" : active.rateBp === overrideBp);
-    if (active && (!want || !same)) {
-      const r = reverseAdjustment(db, active, { id: newId("adj"), number: nextNumber(db, "SA", db.salesAdjustments, today()), userId: user.id, now: nowIso(), today: today(), reason: reason || "売上の帰属の変更" });
-      if (typeof r === "string") fail(back, r);
-      msg += " 前の内部受注を取り消しました。";
-    }
-    if (want && !same) {
-      const closed = closedReason(db, o.salesDate, "内部受注の計上");
-      if (closed) fail(back, closed);
-      const calc = calcInternalOrder(db, o, workKind, overrideBp);
-      const adj: SalesAdjustment = {
-        id: newId("adj"),
-        number: nextNumber(db, "SA", db.salesAdjustments, today()),
-        kind: "internal_order",
-        orderId: o.id,
-        fromStoreId: received,
-        toStoreId: work,
-        workKind,
-        base: calc.base,
-        baseAmount: calc.baseAmount,
-        rateBp: calc.rateBp,
-        rateSource: calc.rateSource,
-        ruleIds: calc.ruleIds,
-        rounding: calc.rounding,
-        amount: calc.amount,
-        provisional: calc.provisional,
-        status: "active",
-        reason: reason || undefined,
-        createdBy: user.id,
-        createdAt: nowIso(),
-      };
-      db.salesAdjustments.push(adj);
-      msg += ` 内部受注 ${adj.number} を計上しました (${calc.explain})。`;
-      addAudit(db, { userId: user.id, action: "create", entity: "sales_adjustment", entityId: adj.id, entityLabel: adj.number, summary: `内部受注 ${storeName(db, received)} ← ${storeName(db, work)} ${calc.explain}${calc.provisional ? " (暫定の設定を含む)" : ""}`, storeId: work });
-    }
-    addAudit(db, { userId: user.id, action: prev ? "update" : "create", entity: "order_attribution", entityId: id, entityLabel: o.number, summary: `売上の帰属: 受注店舗 ${storeName(db, received)} / 施工店舗 ${storeName(db, work)} / ${workKind === "reform" ? "リフォーム工事" : "通常工事"} (主な品目 ${main})`, storeId: o.storeId });
+    const r = saveOrderAttribution(db, user.id, { orderId: order.id, receivedStoreId: received, workStoreId: work, workKind, hqSpecial: str(fd, "hqSpecial") === "1", taxCategory, note: str(fd, "note"), overrideBp, reason }, nowIso(), today());
+    if (r.error) fail(back, r.error);
+    msg = r.msg;
   });
   done(back, msg);
 }
@@ -285,7 +239,7 @@ export async function recordOrderCost(fd: FormData) {
     // 選べる材料: 畳表の行 (…:omote) は畳表・化学畳表、畳縁の行 (…:heri) は畳縁、マイトスタットの行 (…:mite) は副資材、ほか (畳床) は畳床
     const part = k.slice(k.lastIndexOf(":") + 1);
     const kinds: MaterialKind[] = part === "omote" ? ["omote", "chem_omote"] : part === "heri" ? ["heri"] : part === "mite" ? ["sub"] : ["doko"];
-    if (!getDb().materials.some((m) => m.id === v && kinds.includes(m.kind) && m.active)) fail(back, `${kinds.map((x) => MATERIAL_KIND_LABEL[x]).join("・")}は材料マスタの${MATERIAL_KIND_LABEL[kinds[0]]}から選んでください。`);
+    if (!getDb().materials.some((m) => m.id === v && kinds.includes(m.kind) && isLiveMaterial(m))) fail(back, `${kinds.map((x) => MATERIAL_KIND_LABEL[x]).join("・")}は材料マスタの${MATERIAL_KIND_LABEL[kinds[0]]}から選んでください。`);
     spec[k.slice(5)] = { materialId: v };
   }
   let msg = "";
@@ -348,7 +302,7 @@ export async function saveLineCategories(fd: FormData) {
 
 /** 材料マスタの登録・変更 (管理者) */
 export async function saveMaterial(fd: FormData) {
-  const { user, back } = await start(fd, `${BASE}?tab=masters`, "admin");
+  const { user, back } = await start(fd, `${BASE}?tab=masters`, "edit");
   const code = str(fd, "code").slice(0, 40);
   const name = str(fd, "name").slice(0, 80);
   const kind = str(fd, "kind") as MaterialKind;
@@ -367,13 +321,14 @@ export async function saveMaterial(fd: FormData) {
     if (m) Object.assign(m, row);
     else db.materials.push({ id: newId("mat"), ...row, createdAt: nowIso() });
     addAudit(db, { userId: user.id, action: m ? "update" : "create", entity: "material", entityId: m?.id ?? code, entityLabel: name, summary: `材料 ${code} ${name} (${MATERIAL_KIND_LABEL[kind]})` });
+    refreshCostRequests(db, user.id, nowIso());
   });
   done(back, "材料を保存しました。");
 }
 
 /** 原価単価の変更 (新しい行。確定した月にかかる適用開始日は断る) */
 export async function setMaterialCostAction(fd: FormData) {
-  const { user, back } = await start(fd, `${BASE}?tab=masters`, "admin");
+  const { user, back } = await start(fd, `${BASE}?tab=masters`, "edit");
   const unitCost = decimal(str(fd, "unitCost"));
   const validFrom = str(fd, "validFrom");
   if (!(unitCost >= 0)) fail(back, "単価は 0 以上の数 (小数 4 桁まで) で入力してください。");
@@ -385,6 +340,7 @@ export async function setMaterialCostAction(fd: FormData) {
     if (lc && monthOf(validFrom) <= lc) fail(back, `${lc} まで月次確定済みです。適用開始日は確定した月より後にしてください。`);
     const row = setMaterialCost(db, { materialId: m.id, unitCost, kind: str(fd, "kind") === "provisional" ? "provisional" : "standard", validFrom, note: str(fd, "note") || undefined }, user.id, newId("mc"), nowIso());
     addAudit(db, { userId: user.id, action: "update", entity: "material_cost", entityId: row.id, entityLabel: m.name, summary: `${m.name} の単価 ${unitCost.toLocaleString("ja-JP")} 円 (${row.kind === "provisional" ? "仮原価" : "原価単価"}) ${validFrom} から` });
+    refreshCostRequests(db, user.id, nowIso());
   });
   done(back, "単価を登録しました (前の単価は履歴に残ります)。");
 }
@@ -394,7 +350,7 @@ export async function setMaterialCostAction(fd: FormData) {
  * 月次確定していない月の自動計算の原価に効く (確定した月は確定のときの原価のまま)
  */
 export async function saveTatamiCostDefaults(fd: FormData) {
-  const { user, back } = await start(fd, `${BASE}?tab=masters`, "admin");
+  const { user, back } = await start(fd, `${BASE}?tab=masters`, "edit");
   const patch: TatamiDefaultsPatch = { heriId: str(fd, "heriId"), dokoId: str(fd, "dokoId") };
   // 画面にない欄 (以前の画面から送られたとき) は今の値のまま
   if (fd.has("aliases")) {

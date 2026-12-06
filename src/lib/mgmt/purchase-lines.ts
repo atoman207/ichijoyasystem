@@ -6,6 +6,7 @@ import { storeIdOfName } from "./areas";
 import { mainCategory, orderCategorySales } from "./categories";
 import { storeLoc } from "./stock";
 import { defaultExpenseClass } from "./expense-class";
+import { isLiveMaterial } from "@/lib/mgmt/material-usable";
 
 /**
  * 仕入請求書の明細の振り分け (店舗・案件・品目・費用区分)
@@ -94,13 +95,13 @@ export function classifyLine(ctx: Ctx, line: PurchaseLineAlloc["ocr"]): Classifi
 
   // 1) 材料: 品番 (仕入先の品番) → 品名
   let material: Material | undefined;
-  if (code) material = db.materials.find((m) => m.active && norm(m.supplierCode) === code);
+  if (code) material = db.materials.find((m) => isLiveMaterial(m) && norm(m.supplierCode) === code);
   if (material) {
     reasons.push(`品番 ${line.code} が材料「${material.name}」の仕入先の品番と一致`);
     refs.push(`material:${material.id}`);
     conf += 25;
   } else {
-    material = db.materials.filter((m) => m.active && name.includes(norm(m.name)) && norm(m.name).length >= 2).sort((a, b) => b.name.length - a.name.length)[0];
+    material = db.materials.filter((m) => isLiveMaterial(m) && name.includes(norm(m.name)) && norm(m.name).length >= 2).sort((a, b) => b.name.length - a.name.length)[0];
     if (material) {
       reasons.push(`品名が材料「${material.name}」を含む`);
       refs.push(`material:${material.id}`);

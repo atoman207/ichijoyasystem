@@ -9,6 +9,7 @@ import { Badge, Button, Card, CardHeader, Input, Note, Select, Table, Td, Th, Tr
 import { Money, PeriodForm, back, qs, storeNameOf, type Ctx } from "./parts";
 import { isOpeningPurchase } from "@/lib/payables/opening";
 import { mgmtPurchases } from "@/lib/payables/partial";
+import { isLiveMaterial } from "@/lib/mgmt/material-usable";
 
 const STATUS: Record<PurchaseLineAlloc["status"], { label: string; tone: "good" | "warn" | "neutral" }> = {
   confirmed: { label: "確定", tone: "good" },
@@ -158,7 +159,7 @@ export function PurchasesTab({ ctx }: { ctx: Ctx }) {
                                 <td className="px-1 py-0.5">
                                   <Select name={`material${i}`} defaultValue={s?.materialId ?? ""}>
                                     <option value="">-</option>
-                                    {db.materials.filter((m) => m.active).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                                    {db.materials.filter(isLiveMaterial).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
                                   </Select>
                                 </td>
                                 <td className="px-1 py-0.5"><Input name={`qty${i}`} defaultValue={s?.qty !== undefined ? String(s.qty) : ""} inputMode="decimal" className="w-20" /></td>

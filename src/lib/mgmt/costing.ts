@@ -5,6 +5,8 @@ import { qtyTimesCost, round4 } from "./decimal";
 import { ruleAt, prevDay } from "./rules";
 import { AMOUNT_TO_CATEGORY, lineItemCategory } from "./categories";
 import { dokoHints, pickDoko, productionNoteIndex } from "./doko";
+import { choiceSpec, resolveDokoText, resolveHeriIn } from "./tatami-choice";
+import { materialUsableOn } from "./material-usable";
 import { applyDokoAliases, autoCostsOrder, brandIndex, findBrand, findFixedCost, heriText, isSheetUnit, ledgerItemName, ledgerLineInfo, tatamiCostDefaults, tatamiLineInfo, tatamiSpecHint, type BrandIndex, type TatamiAlias, type TatamiLineInfo } from "./tatami-auto";
 
 /**
@@ -139,7 +141,15 @@ export interface PlannedUsage extends Omit<MaterialUsage, "id" | "createdBy" | "
  *   doko.ts で判定し、決まらなければ材料構成の既定の畳床で計算する (assumed)。どれもなければ要確認 (金額なし)
  * - 材料構成のない畳の明細は要確認 (畳以外の明細で材料構成がないものは、仕入の振り分けで原価を計上するため対象外)
  */
-export function planUsage(db: Database, lines: CostingLine[], date: string, spec: SpecChoice = {}, opts: { hintText?: string } = {}): { usages: PlannedUsage[]; unmatched: CostingLine[] } {
+export interface PlanOptions {
+  hintText?: string;
+  /** 売上確定のときに入力した、原価表にない縁の品番・畳床 (キー「明細:heri / :doko」→ 入力した文)。src/lib/mgmt/tatami-choice.ts */
+  pending?: Record<string, string>;
+  /** 縁を使わないと選んだ明細 (キー「明細:heri」) */
+  none?: Set<string>;
+}
+
+export function planUsage(db: Database, lines: CostingLine[], date: string, spec: SpecChoice = {}, opts: PlanOptions = {}): { usages: PlannedUsage[]; unmatched: CostingLine[] } {
   const materials = new Map((db.materials ?? []).map((m) => [m.id, m]));
   const usages: PlannedUsage[] = [];
   const unmatched: CostingLine[] = [];
@@ -152,7 +162,7 @@ export function planUsage(db: Database, lines: CostingLine[], date: string, spec
   }));
   const boms = new Map(lines.map((l) => [l.key, fixed.has(l.key) ? undefined : bomFor(db, l.productId, l.label, date, l.itemCategory)]));
   // 材料構成のない畳の明細は銘柄で計算する (材料マスタに畳の材料があるとき)
-  const brand = brandReady(db) ? brandContext(db, lines.filter((l) => !fixed.has(l.key)), boms) : undefined;
+  const brand = brandReady(db) ? brandContext(db, lines.filter((l) => !fixed.has(l.key)), boms, date) : undefined;
   for (const line of lines) {
     const fx = fixed.get(line.key);
     if (fx) {
@@ -163,7 +173,7 @@ export function planUsage(db: Database, lines: CostingLine[], date: string, spec
     const bom = boms.get(line.key);
     if (!bom) {
       if (line.itemCategory !== "tatami") continue;
-      const r = brand ? brandUsages(db, brand, line, date, spec, sub, opts.hintText ?? "") : undefined;
+      const r = brand ? brandUsages(db, brand, line, date, spec, sub, opts) : undefined;
       if (r) usages.push(...r);
       else if (r === undefined) unmatched.push(line);
       continue;
@@ -177,14 +187,20 @@ export function planUsage(db: Database, lines: CostingLine[], date: string, spec
         return;
       }
       // 製造仕様: 画面で選んだもの → 見積の明細で選んだ畳床
-      const chosen = bl.materialId ? undefined : (spec[`${line.key}:${idx}`] ?? spec[line.key] ?? (bl.materialKind === "doko" && line.dokoMaterialId ? { materialId: line.dokoMaterialId } : undefined));
+      // (売上確定のときに選んだ畳床 = 「明細:doko」も使う)
+      const chosen = bl.materialId ? undefined : (spec[`${line.key}:${idx}`] ?? spec[line.key] ?? (bl.materialKind === "doko" ? spec[`${line.key}:doko`] : undefined) ?? (bl.materialKind === "doko" && line.dokoMaterialId ? { materialId: line.dokoMaterialId } : undefined));
       let m: Material | undefined = bl.materialId ? materials.get(bl.materialId) : chosen ? materials.get(chosen.materialId) : undefined;
       // 仕様を選んでいない行: 畳床は品名・製造の予定から判定 → 既定の畳床。ほかの種類は既定の材料
       let inferred: string | undefined;
       let assumed = false;
-      if (!m && !bl.materialId) {
+      const typedDoko = !m && !bl.materialId && bl.materialKind === "doko" ? opts.pending?.[`${line.key}:doko`] : undefined;
+      if (typedDoko) {
+        // 売上確定のときに書いた・選んだ畳床が原価表にない: 読み替え・同じ名前・仕様で 1 つに決まれば使う。決まらなければ原価未設定 (要確認)
+        m = resolveDokoText(db, typedDoko, date);
+        inferred = m ? `売上確定のときの入力「${typedDoko}」` : `原価表にない畳床「${typedDoko}」(本部・管理者が原価を設定すると計算します)`;
+      } else if (!m && !bl.materialId) {
         if (bl.materialKind === "doko") {
-          const pick = pickDoko(db, dokoHints(`${line.label} / ${opts.hintText ?? ""}`), bl.defaultMaterialId);
+          const pick = pickDoko(db, dokoHints(`${line.label} / ${opts.hintText ?? ""}`), bl.defaultMaterialId, { date });
           m = pick.material;
           inferred = pick.reason;
           assumed = pick.assumed;
@@ -276,14 +292,14 @@ function lineInfoOf(index: BrandIndex, line: CostingLine): TatamiLineInfo | "dok
   return "none";
 }
 
-function brandContext(db: Database, lines: CostingLine[], boms: Map<string, Bom | undefined>): BrandCtx {
+function brandContext(db: Database, lines: CostingLine[], boms: Map<string, Bom | undefined>, date: string): BrandCtx {
   const materials = new Map((db.materials ?? []).map((m) => [m.id, m]));
   const d = tatamiCostDefaults(db);
   const active = (id: string | undefined, kind: MaterialKind) => {
     const m = id ? materials.get(id) : undefined;
-    return m && m.active && m.kind === kind ? m : undefined;
+    return m && materialUsableOn(m, date) && m.kind === kind ? m : undefined;
   };
-  const index = brandIndex(db);
+  const index = brandIndex(db, date);
   let heriLines = false;
   let bomHeri = false;
   let ledgerNew = false;
@@ -322,7 +338,9 @@ function chosenMaterial(ctx: BrandCtx, id: string | undefined, kinds: MaterialKi
 /**
  * 材料構成のない畳の明細 1 行の材料 (undefined = 材料が分からない明細 → 要確認の一覧、[] = 材料を使わない明細)
  */
-function brandUsages(db: Database, ctx: BrandCtx, line: CostingLine, date: string, spec: SpecChoice, sub: ReturnType<typeof ruleAt>, hintText: string): PlannedUsage[] | undefined {
+function brandUsages(db: Database, ctx: BrandCtx, line: CostingLine, date: string, spec: SpecChoice, sub: ReturnType<typeof ruleAt>, opts: PlanOptions): PlannedUsage[] | undefined {
+  const hintText = opts.hintText ?? "";
+  const pendingOf = (part: string) => opts.pending?.[`${line.key}:${part}`];
   const name = line.ledger ? ledgerItemName(line.label) : (line.name ?? line.label);
   const specText = line.name && !line.ledger ? line.spec : undefined;
   const qty = Number(line.qty);
@@ -373,10 +391,17 @@ function brandUsages(db: Database, ctx: BrandCtx, line: CostingLine, date: strin
     out.push({ ...base(mainKind), materialKind: mainKind, qty: round4(qty), itemCategory: line.itemCategory, needsReview: true, reviewNote: `単位が「${line.unit}」のため枚数が分かりません (材料原価の画面で材料と数量を確かめてください)`, explain: "要確認 (原価に入れていません)" });
     return out;
   }
-  /** 縁: 選んだ材料 → 文の銘柄 → 既定の縁 */
+  /** 縁: 選んだ材料 → 売上確定のときに入力した品番 → 文の銘柄 → 既定の縁 */
   const heriOf = (search: string): { m?: Material; why: { assumed?: boolean; inferred?: string; review?: string } } => {
     const chosen = pick("heri", ["heri"]);
     if (chosen) return { m: chosen, why: {} };
+    const typed = pendingOf("heri");
+    if (typed) {
+      // 入力した品番が原価表 (読み替えを含む) にあればその材料。なければ原価未設定 (本部・管理者が原価を設定するまで原価に入れない)
+      const typedHit = resolveHeriIn(ctx.index, typed);
+      if (typedHit) return { m: typedHit, why: { inferred: `売上確定のときの入力「${typed}」` } };
+      return { why: { review: `原価表にない縁の品番「${typed}」(本部・管理者が原価を設定すると計算します)` } };
+    }
     const hit = findBrand(ctx.index, "heri", search);
     if (hit.material) return { m: hit.material, why: {} };
     if (hit.ambiguous) return { why: { review: `畳縁の名前が 2 つ以上の材料に当たります (${hit.ambiguous.map((m) => m.name).join("・")})` } };
@@ -388,8 +413,9 @@ function brandUsages(db: Database, ctx: BrandCtx, line: CostingLine, date: strin
     push("mite", "sub", info.pieces, m, { review: "材料マスタにマイトスタットがありません" });
     return out;
   }
+  const noHeri = opts.none?.has(`${line.key}:heri`) ?? false;
   if (info.kind === "heri") {
-    if (ctx.bomHeri) return out;
+    if (ctx.bomHeri || noHeri) return out;
     const h = heriOf(text);
     push("heri", "heri", info.pieces, h.m, h.why);
     return out;
@@ -408,16 +434,21 @@ function brandUsages(db: Database, ctx: BrandCtx, line: CostingLine, date: strin
     });
   }
   // 畳縁 (縁無と、畳縁の明細がある受注は数えない)
-  if (!info.herinashi && !ctx.heriLines) {
+  if (!info.herinashi && !ctx.heriLines && !noHeri) {
     const h = heriOf(heriText(text));
     push("heri", "heri", info.pieces, h.m, h.why);
   }
   // 畳床 (新調): 選んだ材料 → 見積の明細で選んだ畳床 → 品名・手書きのサイズ・畳の仕様から判定 → 既定の畳床
   if (info.tatami === "new") {
     const chosen = pick("doko", ["doko"]) ?? chosenMaterial(ctx, line.dokoMaterialId, ["doko"]);
+    const typed = chosen ? undefined : pendingOf("doko");
     if (chosen) push("doko", "doko", info.equiv, chosen, {});
-    else {
-      const p = pickDoko(db, hints, ctx.dokoDefault?.id, { near: true });
+    else if (typed) {
+      // 売上確定のときに選んだ・書いた畳床が原価表にない (選択肢にない組み合わせ・自由記述): 読み替え・同じ名前・仕様で 1 つに決まれば使う
+      const m = resolveDokoText(db, typed, date);
+      push("doko", "doko", info.equiv, m, m ? { inferred: `売上確定のときの入力「${typed}」` } : { review: `原価表にない畳床「${typed}」(本部・管理者が原価を設定すると計算します)` });
+    } else {
+      const p = pickDoko(db, hints, ctx.dokoDefault?.id, { near: true, date });
       push("doko", "doko", info.equiv, p.material, { assumed: p.assumed, inferred: p.material ? p.reason : undefined, review: p.reason });
     }
   }
@@ -475,11 +506,13 @@ export function unresolvedTatamiWords(db: Database, since: string, limit = 30, f
  * 材料構成も畳の材料の単価もない間は計算しない (畳のすべての受注が「要確認」にならないように)。
  * hintText = 製造の予定のメモ (doko.ts の productionNoteIndex)。手書きの見積書のサイズと人が入れた畳の仕様 (部屋ごと) も足す
  */
-export function autoUsage(db: Database, order: Pick<Order, "quoteId" | "category" | "total" | "siteInfo" | "tatamiRooms">, fact: Pick<OrderFact, "items" | "itemSource" | "total"> | undefined, date: string, hintText = ""): { usages: PlannedUsage[]; unmatched: CostingLine[] } {
+export function autoUsage(db: Database, order: Pick<Order, "quoteId" | "category" | "total" | "siteInfo" | "tatamiRooms"> & Partial<Pick<Order, "tatamiMaterials">>, fact: Pick<OrderFact, "items" | "itemSource" | "total"> | undefined, date: string, hintText = "", opts: { ignoreNone?: boolean } = {}): { usages: PlannedUsage[]; unmatched: CostingLine[] } {
   if (!costingReady(db)) return { usages: [], unmatched: [] };
   const lines = costingLines(db, order, fact);
   if (!lines.length) return { usages: [], unmatched: [] };
-  return planUsage(db, lines, date, {}, { hintText: [hintText, tatamiSpecHint(db, order)].filter(Boolean).join(" / ") });
+  // 売上確定のときに選んだ縁の品番・畳床 (src/lib/mgmt/tatami-choice.ts)。ignoreNone = 「縁を使わない」を選んだ明細も縁の行を出す (売上確定の画面の欄を作るとき)
+  const c = choiceSpec(order.tatamiMaterials);
+  return planUsage(db, lines, date, c.spec, { hintText: [hintText, tatamiSpecHint(db, order)].filter(Boolean).join(" / "), pending: c.pending, none: opts.ignoreNone ? undefined : c.none });
 }
 
 /**
@@ -488,7 +521,7 @@ export function autoUsage(db: Database, order: Pick<Order, "quoteId" | "category
  */
 export function dokoChoiceInfo(db: Pick<Database, "boms" | "materials" | "materialCosts">, date: string): { options: { id: string; label: string }[]; productIds: string[]; matchNames: string[] } {
   const options = (db.materials ?? [])
-    .filter((m) => m.active && m.kind === "doko")
+    .filter((m) => materialUsableOn(m) && m.kind === "doko")
     .map((m) => ({ id: m.id, label: `${m.name}${m.thickness ? ` ${m.thickness}mm` : ""}${m.size ? ` ${SIZE_LABEL[m.size] ?? m.size}` : ""}${costAt(db, m.id, date) ? "" : " (単価なし)"}` }));
   if (!options.length) return { options, productIds: [], matchNames: [] };
   const boms = (db.boms ?? []).filter((b) => activeBom(b, date) && b.lines.some((l) => l.materialKind === "doko" && !l.materialId));

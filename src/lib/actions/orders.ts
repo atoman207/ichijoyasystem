@@ -25,6 +25,7 @@ import { sameWorkStaff, workStaffFromForm } from "@/lib/work-staff";
 import { safeReturn } from "./guards";
 import { postingFromForm, postingNeeded, roleLabels, salesReadinessOf, undecidedRoles, workStaffNoneFromForm } from "@/lib/sales-ready";
 import { applyPosting, applyStaffAndPosting, applyWorkStaff, staffIdsForOrder } from "@/lib/order-staff-save";
+import { applyTatamiChoices } from "@/lib/mgmt/tatami-save";
 import { amendBlockedByInvoice } from "@/lib/invoice-sync";
 import { placeTextOrEmpty } from "@/lib/maps/address";
 import { followTitle } from "@/lib/doc-title-sync";
@@ -179,6 +180,8 @@ export async function completeOrder(id: string, formData: FormData) {
     // 作業の担当 (現地見積・引取・納品・施工) を確かめて残す (お客様のご要望 2026-11-25「④ 施工完了・売上確定時の担当者を正しいデータとして」)。
     // 担当者とポスティングがそろわなければ売上に計上しない (お客様のご要望 2026-11-27「■3」)
     applyStaffAndPosting(db, user, o, formData, back, { require: true, confirm: true, note: "(施工完了の登録)" });
+    // 畳の材料 (縁の品番・畳床) がそろわなければ売上に計上しない (お客様のご要望 2026-12-06。登録は売上確定・請求書発行の画面。src/lib/mgmt/tatami-save.ts)
+    applyTatamiChoices(db, user, o, undefined, back, { require: true, date, note: "(施工完了の登録)" });
     o.progressNotes.push({ id: newId("pn"), at: nowIso(), userId: user.id, kind: "complete", body: str(formData, "body") || "施工完了。お客様確認済み。" });
     addAudit(db, { userId: user.id, action: "status", entity: "order", entityId: id, entityLabel: o.number, summary: `施工完了を登録 (売上計上日 ${date} / ¥${o.total.toLocaleString("ja-JP")})`, storeId: o.storeId });
   });

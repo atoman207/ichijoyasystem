@@ -5,6 +5,7 @@ import { closedReason } from "@/lib/mgmt/close";
 import { bookStartOf } from "@/lib/cashbook";
 import { applyPayment, voidPayment } from "@/lib/payments";
 import { changeSalesDate, pendingDateChange } from "@/lib/sales-date";
+import { findBankLine, touchLine } from "@/lib/bank/lines";
 
 /**
  * お客様に確かめた売上日・入金の訂正 (お客様のご回答 2026-12-04「■2」「■3」)。開発担当が /api/cron/data-fix?task=ledger-corrections で使う。
@@ -15,17 +16,18 @@ import { changeSalesDate, pendingDateChange } from "@/lib/sales-date";
  *     (繰越のあとの現金は現金出納帳の画面で記帳する = 入金の確定は現金出納帳への記帳)
  *   ・カード・PayPay は決済日の入金 (銀行に入金されるまでは未収入金)
  *   ・同じ日・金額・方法の入金がもうあれば何もしない (何度実行しても同じ)
+ *   ・bankLine (銀行の明細の行の ID) があれば、登録した入金をその行に結び付ける (振込。日付・金額が同じで、まだ照合していない行だけ)
  * 金額・お客様は変えない。月次確定した月は断る。途中で 1 件でも断られたら、何も書かない。
  */
 
 export interface LedgerCorrectionSpec {
   salesDates?: { order: string; date: string; reason: string }[];
-  payments?: { invoice: string; date: string; amount: number; method: PaymentMethod; reason: string; memo?: string; replace?: string }[];
+  payments?: { invoice: string; date: string; amount: number; method: PaymentMethod; reason: string; memo?: string; replace?: string; bankLine?: string }[];
 }
 
 export interface LedgerCorrectionPlan {
   salesDates: { orderId: string; number: string; from?: string; to: string; reason: string }[];
-  payments: { invoiceId: string; number: string; store: string; date: string; amount: number; method: PaymentMethod; memo?: string; replace?: { id: string; date: string; amount: number; method: PaymentMethod }; reason: string }[];
+  payments: { invoiceId: string; number: string; store: string; date: string; amount: number; method: PaymentMethod; memo?: string; replace?: { id: string; date: string; amount: number; method: PaymentMethod }; reason: string; bankLine?: string }[];
   skipped: string[];
   problems: string[];
 }
@@ -99,6 +101,18 @@ export function planLedgerCorrections(db: Database, spec: LedgerCorrectionSpec):
         continue;
       }
     }
+    if (p.bankLine) {
+      const line = findBankLine(db.settings, p.bankLine);
+      const mine = line?.match?.refs.every((r) => r.type === "payment" && r.id === old?.id);
+      if (!line || line.dir !== "in" || line.amount !== p.amount || line.date !== p.date || p.method !== "transfer") {
+        plan.problems.push(`${where}: 銀行の明細の行 ${p.bankLine} が見つからないか、日付・金額・振込が合いません`);
+        continue;
+      }
+      if (line.match && !mine) {
+        plan.problems.push(`${where}: 銀行の明細の行 ${p.bankLine} はもう照合済みです`);
+        continue;
+      }
+    }
     const closed = [p.date, old?.date].map((d) => closedReason(db, d, "入金の訂正")).find(Boolean);
     if (closed) {
       plan.problems.push(`${where}: ${closed}`);
@@ -114,6 +128,7 @@ export function planLedgerCorrections(db: Database, spec: LedgerCorrectionSpec):
       memo: p.memo,
       replace: old ? { id: old.id, date: old.date, amount: old.amount, method: old.method } : undefined,
       reason: p.reason,
+      ...(p.bankLine ? { bankLine: p.bankLine } : {}),
     });
   }
   return plan;
@@ -138,6 +153,14 @@ export function applyLedgerCorrections(db: Database, userId: string, spec: Ledge
     }
     const err = applyPayment(db, userId, inv, { date: p.date, amount: p.amount, method: p.method, memo: p.memo ?? p.reason });
     if (err) throw new Error(`${p.number}: ${err}`);
+    if (p.bankLine) {
+      const line = findBankLine(db.settings, p.bankLine)!;
+      const pay = db.payments[db.payments.length - 1];
+      const name = db.customers.find((c) => c.id === inv.customerId)?.name ?? "";
+      const at = new Date().toISOString();
+      line.match = { kind: "payment", refs: [{ type: "payment", id: pay.id, label: `${inv.number} ${name} 様への入金`, amount: pay.amount }], created: false, note: `入金の訂正 (${p.reason})`.slice(0, 200), by: userId, at };
+      touchLine(db, line, userId, at);
+    }
     done.push(`${p.number}: ${p.date} ${p.method} ${p.amount}${p.replace ? ` (${p.replace.date} の入金を取り消して登録し直し)` : ""}`);
   }
   return { ...plan, done };

@@ -3,6 +3,7 @@ import { PAYMENT_METHOD_LABEL } from "@/lib/constants";
 import { SLIP_KIND_LABEL, accountingSettings, buildJournal, invoiceSaleDates, isAdvancePayment, isSlip, type JournalRow, type SlipKind } from "@/lib/accounting";
 import { pendingReceiptVoucher } from "@/lib/receipts";
 import { uncollectedAsOf } from "@/lib/settlements";
+import { openAdvanceHolds } from "@/lib/advance-holds";
 import type { XCell, XSheet } from "@/lib/xlsx-write";
 
 /**
@@ -79,6 +80,8 @@ export interface OpenAdvance {
   amount: number;
   /** 売上計上日 (基準日より後に決まっているとき) */
   saleDate?: string;
+  /** 案件の前受金 (請求書の発行前。src/lib/advance-holds.ts): 案件の記録の ID (invoiceId は空・number は案件の番号) */
+  caseRecordId?: string;
 }
 
 /** 基準日の前受金 (基準日までに受け取り、まだ売上になっていない入金。仕訳の 前受金 の残高と同じ) */
@@ -95,6 +98,8 @@ export function openAdvances(db: Database, asOf: string, storeId?: StoreId): Ope
     if (!isAdvancePayment(p.date, saleDate, s) || (saleDate && saleDate <= asOf)) continue;
     out.push({ invoiceId: inv.id, number: inv.number, customer: names.get(inv.customerId) ?? "", storeId: inv.storeId, date: p.date, method: p.method, amount: p.amount, saleDate });
   }
+  // 請求書の発行前の前受金 (仕訳の 普通預金 / 前受金 と同じ。入金として記録したら上の入金で数える)
+  for (const h of openAdvanceHolds(db.settings, { asOf, storeId })) out.push({ invoiceId: "", number: `案件 ${h.caseNumber}`, customer: h.customerName, storeId: h.storeId, date: h.date, method: h.method, amount: h.amount, caseRecordId: h.recordId });
   return out.sort((a, b) => a.date.localeCompare(b.date) || a.number.localeCompare(b.number));
 }
 

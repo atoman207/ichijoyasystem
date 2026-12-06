@@ -1,4 +1,5 @@
 import type { Database, Invoice, StoreId } from "@/lib/db/types";
+import { openAdvanceHolds } from "@/lib/advance-holds";
 import { awaitsCompletion, invoiceOrderIds, isRecognizedSale } from "@/lib/billing";
 import { receivablesAsOf } from "@/lib/ar-ap";
 import { UNCOLLECTED_LABEL, bookAmountOf, premiumWaitOf, uncollectedAmount, uncollectedKind, type UncollectedKind } from "@/lib/payment-status";
@@ -150,6 +151,12 @@ export function arMonthly(db: Pick<Database, "orders" | "invoices" | "payments" 
       c.settled += wait;
       if (!p.settleId || !batchIds.has(p.settleId)) looseSettled += wait;
     }
+  }
+  // 請求書の発行前の前受金 (src/lib/advance-holds.ts。月末の時点でまだ入金として記録していないもの): 振込の入金 = 前受金の増 (売掛金は変わらない)
+  for (const h of openAdvanceHolds(db.settings, { from, asOf: to })) {
+    if (!inScope(h.storeId)) continue;
+    receipts.transfer += h.amount;
+    advance.received += h.amount;
   }
   const monthBatches = batches.filter((b) => inMonth(b.date) && b.storeIds.some((id) => inScope(id))).sort((a, b) => a.date.localeCompare(b.date));
   // 1 回の振込に複数の店舗の入金が入っているときも、手数料・入金額は 1 回分として数える (店舗で絞ったときの目安)

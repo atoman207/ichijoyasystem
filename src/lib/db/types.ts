@@ -6,7 +6,7 @@
  * エンティティ同士が ID で関連付き、1 か所の更新が全画面に反映される。
  */
 
-import type { AllocationRun, Bom, ExpenseClass, ItemCategory, Material, MaterialCost, MaterialTransfer, MaterialUsage, MgmtEntry, MgmtRule, OrderAttribution, PeriodClose, PurchaseLineAlloc, SalesAdjustment, SalesArea, StockMove } from "./types-mgmt";
+import type { AllocationRun, Bom, ExpenseClass, ItemCategory, Material, MaterialCost, MaterialTransfer, MaterialUsage, MgmtEntry, MgmtRule, OrderAttribution, OrderTatamiMaterials, PeriodClose, PurchaseLineAlloc, SalesAdjustment, SalesArea, StockMove } from "./types-mgmt";
 export type * from "./types-mgmt";
 import type { JobSpec, ProductionJob, ResourceBooking, ScheduleHold } from "./types-plan";
 import type { AvatarPhoto } from "../avatar-photos";
@@ -653,6 +653,8 @@ export interface Order {
   siteInfo?: SiteInfo;
   /** 畳の製造の仕様 (部屋ごと。src/lib/tatami-spec.ts)。空なら見積の明細から自動で作る */
   tatamiRooms?: TatamiRoom[];
+  /** 売上確定のときに決めた畳の材料 (明細ごとの縁の品番・畳床。原価の自動計算に使う。src/lib/mgmt/tatami-choice.ts) */
+  tatamiMaterials?: OrderTatamiMaterials;
   /**
    * 作業の担当 (実績。現地見積・引取・納品・施工をした社員。複数可)。空のあいだは予定表の予定の担当者から自動 (src/lib/work-staff.ts)。
    * 施工完了・売上確定のときに確かめて保存し、この値をインセンティブ (アンケートの ②③ の担当) と経営ダッシュボードの担当に使う (お客様のご要望 2026-11-25「④」)
