@@ -3,7 +3,7 @@
  * ------------------------------------------------------------
  * - 1 行 1 件のアドレス (bill@example.co.jp) か、ドメイン (@example.co.jp)。仕入先の「メール」とは別に、請求書だけを送ってくる
  *   アドレス (Bill One・ZAC・Park Direct などのサービスのアドレスを含む) を登録する
- * - 届いたメールの仕入先: 仕入先のメール (完全一致) → 登録したアドレス (完全一致) → 登録したドメイン。
+ * - 届いたメールの仕入先: 仕入先のメール (完全一致) → 登録したアドレス (完全一致) → 「+」のサブアドレスだけが違うアドレス (baseAddress) → 登録したドメイン。
  *   2 社以上に当たるとき (請求書のサービスの共通のアドレスなど) は決めない (本文の会社名などで決める)
  * import なし (画面・サーバー・テストで共通)
  */
@@ -43,6 +43,19 @@ export function parseSenders(text: string | undefined): { senders: string[]; bad
 
 const domainOfAddr = (a: string) => a.split("@")[1] ?? "";
 
+/**
+ * アドレスの「+」から後ろ (サブアドレス) を外した形 (kosugi-f+thread10354595@park-direct.jp → kosugi-f@park-direct.jp)。
+ * Park Direct などはやりとりごとに「+thread…」の番号が変わるため、登録したアドレスと「+」の前とドメインが同じなら同じ送信元とみなす。
+ * ドメインだけ (@park-direct.jp) には広げない (ほかの貸主も同じサービスのドメインで送ってくる)
+ */
+export function baseAddress(a: string): string {
+  const at = a.lastIndexOf("@");
+  if (at <= 0) return a;
+  const local = a.slice(0, at);
+  const plus = local.indexOf("+");
+  return plus > 0 ? `${local.slice(0, plus)}${a.slice(at)}` : a;
+}
+
 /** 届いたメールの差出人のアドレスから仕入先 (1 社に決まるときだけ) と、決めた理由 */
 export function supplierBySender<T extends SenderSupplier>(suppliers: T[], fromAddress: string | undefined): { supplier: T; by: "email" | "sender" | "sender_domain" } | undefined {
   const addr = normSender(fromAddress);
@@ -55,6 +68,11 @@ export function supplierBySender<T extends SenderSupplier>(suppliers: T[], fromA
   const byAddr = list.filter((s) => senders(s).includes(addr));
   if (byAddr.length === 1) return { supplier: byAddr[0], by: "sender" };
   if (byAddr.length > 1) return undefined;
+  // 「+」のサブアドレスだけが違う (登録したアドレスか届いたアドレスのどちらかに「+」がある)
+  const base = baseAddress(addr);
+  const byBase = list.filter((s) => senders(s).some((x) => !x.startsWith("@") && (x !== baseAddress(x) || addr !== base) && baseAddress(x) === base));
+  if (byBase.length === 1) return { supplier: byBase[0], by: "sender" };
+  if (byBase.length > 1) return undefined;
   const dom = `@${domainOfAddr(addr)}`;
   const byDom = one(list.filter((s) => senders(s).includes(dom)));
   return byDom ? { supplier: byDom, by: "sender_domain" } : undefined;

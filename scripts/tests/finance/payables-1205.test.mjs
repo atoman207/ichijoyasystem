@@ -132,6 +132,21 @@ const SE = await imp("lib/bills/senders.ts");
   const r = BS.billSourceRows([sup("w1", "見本ウェブ", { payProfile: { via: "zac" } }), sup("w2", "見本メール", { payProfile: { via: "email" } }), sup("w3", "見本ビル", { payProfile: { via: "billone" } }), sup("w4", "未設定商店")]);
   eq(r.rows.map((x) => [x.supplier.name, x.issues]), [["見本メール", ["no_sender"]], ["見本ビル", []], ["見本ウェブ", ["no_url"]]], "足りない設定 (メールのアドレス・Web の取得先)");
   eq(r.unset.map((s) => s.name), ["未設定商店"], "受け取り方が未設定の仕入先");
+
+  // 2026-12-06: 「+」のサブアドレス (やりとりごとに番号が変わる) と、Web の請求書の送信元からの利用料金のお知らせ
+  const plus = [sup("p1", "見本不動産", { payProfile: { via: "email", billSenders: ["landlord+thread111@parking.example"] } }), sup("p2", "例示駐車場", { payProfile: { via: "email", billSenders: ["other@parking.example"] } })];
+  eq([SE.baseAddress("landlord+thread222@parking.example"), SE.baseAddress("plain@parking.example"), SE.baseAddress("+x@parking.example")], ["landlord@parking.example", "plain@parking.example", "+x@parking.example"], "「+」から後ろを外す (先頭の「+」は外さない)");
+  eq([SE.supplierBySender(plus, "landlord+thread222@parking.example")?.supplier.id, SE.supplierBySender(plus, "landlord+thread222@parking.example")?.by, SE.supplierBySender(plus, "landlord@parking.example")?.supplier.id], ["p1", "sender", "p1"], "番号の違う「+thread…」も同じ送信元");
+  eq([SE.supplierBySender(plus, "stranger+thread111@parking.example"), SE.supplierBySender(plus, "stranger@parking.example")], [undefined, undefined], "同じサービスのドメインのほかの人には広げない");
+  const twin = [...plus, sup("p3", "架空不動産", { payProfile: { billSenders: ["landlord+thread999@parking.example"] } })];
+  eq(SE.supplierBySender(twin, "landlord+thread222@parking.example"), undefined, "「+」の前が同じアドレスを 2 社に登録していれば決めない");
+  const web = [sup("t1", "見本通信", { payProfile: { via: "web", billSenders: ["mypage@bill.tsushin.example"] } }), sup("t2", "見本カード", { payProfile: { via: "web", billSenders: ["info@card.example"] } }), sup("t3", "見本メール商店", { payProfile: { via: "email", billSenders: ["info@mail-shop.example"] } }), sup("t4", "見本協力", { kind: "partner", payProfile: { via: "web", billSenders: ["info@partner.example"] } })];
+  const notice = (from, subject, text) => ({ fromAddress: from, subject, text, fileNames: [], bulk: true });
+  eq(MK.billMailKind(notice("info@card.example", "ご利用代金確定のお知らせ", "今月のご利用代金が確定しました。会員サイトにログインしてご確認ください。"), web), "bill_notice", "登録した Web の送信元からの利用代金のお知らせ (「請求」と書いていない)");
+  eq(MK.billMailKind(notice("mypage@bill.tsushin.example", "ご利用料金のご案内", "ご利用料金は My Page でご確認いただけます。https://bill.tsushin.example/"), web), "bill_notice", "利用料金のお知らせ (リンクつき)");
+  eq([MK.billMailKind(notice("info@card.example", "ご利用代金確定のお知らせ", "今月のご利用代金が確定しました。"), web), MK.billMailKind(notice("info@card.example", "年末年始の営業のご案内", "営業日のご案内です。https://card.example/"), web)], [undefined, undefined], "リンク・ログインの案内がない / 料金・代金の言葉がないお知らせはそのまま");
+  eq([MK.billMailKind(notice("info@mail-shop.example", "ご利用代金のお知らせ", "サイトでご確認ください"), web), MK.billMailKind(notice("info@partner.example", "ご利用代金のお知らせ", "サイトでご確認ください"), web), MK.billMailKind(notice("info@unknown.example", "ご利用代金確定のお知らせ", "会員サイトにログインしてご確認ください"), web)], [undefined, undefined, undefined], "受け取り方がメールの仕入先・協力業者・登録のない送信元には使わない");
+  eq(MK.billMailKind(notice("info@card.example", "キャンペーンのご案内", "ご利用代金がお得に。会員サイトへ"), web), undefined, "キャンペーン・メールマガジンの件名は除く");
 }
 
 /* ================================================================== */

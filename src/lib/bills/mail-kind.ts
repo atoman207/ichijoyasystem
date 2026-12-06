@@ -13,7 +13,9 @@ import { supplierBySender } from "./senders";
  *   4. 登録済みの仕入先 (協力業者を除く) のアドレスからの PDF で、見積の言葉がない
  *   自動送信 (bulk) のメールは 1・2 だけ (メールマガジン・お知らせの件名は除く)
  * - bill_notice (Web の請求書の発行のお知らせ): 添付がなく、ZAC・Bill One・楽楽明細・Web 帳票などの差出人・本文で請求書の言葉がある、
- *   または件名が「請求書が発行されました」「請求書発行のお知らせ」などで本文にリンク・ログインの案内がある
+ *   または件名が「請求書が発行されました」「請求書発行のお知らせ」などで本文にリンク・ログインの案内がある、
+ *   または「請求書の受け取り方」で登録した Web の請求書の送信元 (受け取り方が Web・ZAC・Bill One の仕入先。仕入先のメールでの一致は除く) から、
+ *   利用料金・代金・明細のお知らせで本文にリンク・ログインの案内がある (NTT・カード会社は「請求」と書かないことがある。お客様のご連絡 2026-12-06)
  */
 
 export const BILL_RE = /請求書|御請求|ご請求|請求明細|請求金額|請求額|請求のお知らせ|invoice/i;
@@ -24,6 +26,10 @@ const NEWSLETTER_RE = /セミナー|ウェビナー|キャンペーン|メルマ
 /** 「請求書が発行されました」「請求書発行のお知らせ」など (Web で受け取る請求書のお知らせの件名) */
 const NOTICE_SUBJECT_RE = /請求書.{0,12}(発行|届|送付|お送り|ご案内|お知らせ|アップロード|公開|掲載|確定|ダウンロード|ご確認|到着)|(発行|送付|到着|公開|アップロード).{0,8}請求書|請求.{0,4}(のお知らせ|発行のお知らせ|書類のご案内)|請求明細.{0,8}(公開|発行|お知らせ)/;
 const LINKISH_RE = /https?:\/\/|ログイン|ダウンロード|URL|サイト|こちらから|ポータル|マイページ/i;
+/** 利用料金・利用代金のお知らせの言葉 (NTT・カード会社などは「請求」と書かないことがある。登録した Web の請求書の送信元だけに使う) */
+const CHARGE_RE = /請求|料金|代金|利用額|利用金額|利用明細|ご利用分|お支払|支払金額|引落|引き落とし|振替/;
+/** 「請求書の受け取り方」が Web で受け取る (メールの PDF ではない) 仕入先 */
+const WEB_VIA = new Set(["web", "zac", "billone"]);
 
 /** Web で受け取る請求書のサービス (差出人のアドレス・名前・件名・本文で見分ける) */
 export const BILL_SERVICES: { name: string; re: RegExp; via?: "zac" | "billone" | "web" }[] = [
@@ -136,6 +142,11 @@ export function billMailKind(m: FinanceMailLike, suppliers: (Pick<Supplier, "ema
   const service = billService(m);
   if (service && /請求/.test(words) && !QUOTE_RE.test(subject)) return "bill_notice";
   if (NOTICE_SUBJECT_RE.test(subject) && LINKISH_RE.test(body)) return "bill_notice";
+  // 「請求書の受け取り方」で登録した Web の請求書の送信元 (NTT の My Page・カード会社の会員サイトなど) からの、利用料金・代金のお知らせ
+  if (!QUOTE_RE.test(subject) && CHARGE_RE.test(words) && LINKISH_RE.test(body)) {
+    const reg = supplierBySender(suppliers, m.fromAddress);
+    if (reg && reg.by !== "email" && reg.supplier.kind !== "partner" && WEB_VIA.has(reg.supplier.payProfile?.via ?? "")) return "bill_notice";
+  }
   return undefined;
 }
 
