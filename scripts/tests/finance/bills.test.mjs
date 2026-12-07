@@ -517,6 +517,104 @@ section("仕入請求書に登録 (証憑のひも付け・差出人の覚え・
   ok(dups.some((x) => x.kind === "number" && x.type === "purchase" && x.id === p.id), "登録済みの仕入請求書と同じ請求書番号を知らせる");
 }
 
+/* =============================================================== */
+section("仕入先ごとの読み取りの癖 (readingHabits・habitPrompt・habitChecks)");
+const HAB = await imp("lib/bills/reading-habits.ts");
+{
+  const d = makeDb();
+  const doc = (id, purchaseId, ex) => ({ id, kind: "supplier_invoice", fileName: `${id}.pdf`, uploadedBy: "u_admin", storeId: "koshi", uploadedAt: at, status: "confirmed", linkedType: "purchase", linkedId: purchaseId, extracted: { supplier: "ひかり資材有限会社", items: [], ...ex, _ai: { supplier: "ひかり資材有限会社", items: [], ...ex } } });
+  // 1 通目: 繰越を含めた額を読んだ・発行日を読んだ (登録は月末の締め日)・お客様番号を請求書番号と読んだ (登録なし)
+  d.documents.push(doc("dh1", "q1", { amount: 15000, subtotal: 10000, taxAmount: 1000, invoiceDate: "2031-01-05", invoiceNumber: "CUST-77" }));
+  d.purchases.push(pur("q1", "s2", "koshi", "2031-01-31", 11000, { documentId: "dh1", source: "ocr", createdAt: "2031-02-02T00:00:00.000Z" }));
+  // 2 通目: 税抜の合計を読んだ (あとで一部支払で 2 枚に分けた = 分ける前の金額で比べる)・番号の形が違う
+  d.documents.push(doc("dh2", "q2", { amount: 20000, subtotal: 20000, taxAmount: 2000, invoiceDate: "2031-02-28", invoiceNumber: "12-345" }));
+  d.purchases.push(pur("q2", "s2", "koshi", "2031-02-28", 12000, { documentId: "dh2", source: "ocr", supplierInvoiceNo: "2031-0001", status: "paid", createdAt: "2031-03-02T00:00:00.000Z" }));
+  d.purchases.push(pur("q2_r2", "s2", "koshi", "2031-02-28", 10000, { number: "AP-q2-2", status: "approved", createdAt: "2031-03-05T00:00:00.000Z" }));
+  d.settings.push({ id: "ap_partials", value: { list: [{ id: "pt1", purchaseId: "q2", remainderId: "q2_r2", remainderNumber: "AP-q2-2", before: { amount: 22000, taxAmount: 2000 }, paid: 12000, reason: "一部", source: "form", by: "u_admin", at }] } });
+  // 却下した請求書・読み取りどおりの請求書は癖にしない
+  d.documents.push(doc("dh3", "q3", { amount: 99999, invoiceDate: "2031-03-03" }));
+  d.purchases.push(pur("q3", "s2", "koshi", "2031-03-10", 5000, { documentId: "dh3", status: "rejected", createdAt: "2031-04-01T00:00:00.000Z" }));
+  d.documents.push(doc("dh4", "q4", { amount: 8800, subtotal: 8000, taxAmount: 800, invoiceDate: "2031-01-10", invoiceNumber: "A-1" }));
+  d.purchases.push(pur("q4", "s1", "koshi", "2031-01-10", 8800, { documentId: "dh4", source: "ocr", supplierInvoiceNo: "A-1" }));
+  // AI で読み取っていない (手入力の) 取込書類は比べない
+  d.documents.push({ ...doc("dh5", "q5", {}), extracted: { amount: 1, invoiceDate: "2031-01-01", invoiceNumber: "X" } });
+  d.purchases.push(pur("q5", "s2", "koshi", "2031-01-20", 7000, { documentId: "dh5", source: "ocr", createdAt: "2031-01-21T00:00:00.000Z" }));
+  // 取込書類の画面で担当者が直した値ではなく、AI が読み取ったままの値 (_ai) と比べる
+  d.documents.push({ ...doc("dh6", "q6", {}), extracted: { amount: 4400, invoiceDate: "2031-01-15", invoiceNumber: "B-2", _ai: { amount: 4400, invoiceDate: "2031-01-15", invoiceNumber: "B-2" } } });
+  d.purchases.push(pur("q6", "s1", "koshi", "2031-01-15", 4400, { documentId: "dh6", source: "ocr", supplierInvoiceNo: "B-2" }));
+  const habits = HAB.readingHabits(d, "s2");
+  eq(habits.map((h) => h.kind), ["carryover", "tax_excluded", "closing_date", "no_number", "number_shape"], "直した点を種類ごとに覚える (却下した請求書は使わない)");
+  eq(habits.map((h) => `${h.count}/${h.of}`), ["1/2", "1/2", "1/2", "1/2", "1/2"], "直近の何通のうち何通で直したか");
+  ok(habits.find((h) => h.kind === "tax_excluded")?.examples[0]?.registered === "¥22,000", "一部支払で分けた請求書は分ける前の金額で比べる");
+  ok(/月末/.test(habits.find((h) => h.kind === "closing_date")?.label ?? ""), "締め日 (月末) で登録している");
+  ok(/「9999-9999」/.test(habits.find((h) => h.kind === "number_shape")?.label ?? ""), "請求書番号の形 (数字を 9 に)");
+  eq(HAB.readingHabits(d, "s1"), [], "読み取りどおりに登録した仕入先は癖なし");
+  {
+    const d2 = JSON.parse(JSON.stringify(d));
+    d2.documents.find((x) => x.id === "dh6").extracted.amount = 3300; // 取込書類の画面で直した (AI の読み取りは 4,400 のまま)
+    d2.purchases.find((x) => x.id === "q6").amount = 3300;
+    eq(HAB.readingHabits(d2, "s1").map((h) => h.kind), ["amount"], "取込書類の画面で直した値も、AI が読み取ったままの値と比べて覚える");
+  }
+  eq(HAB.readingHabits(d, undefined), [], "仕入先が分からなければ癖なし");
+  const prompt = HAB.habitPrompt(habits);
+  ok(/今回のお買上げの額/.test(prompt) && /締め日 \(月末\)/.test(prompt) && /9999-9999/.test(prompt) && /お客様番号/.test(prompt), "AI に伝える文");
+  ok(!/15,000|15000|11,000|CUST-77|2031-0001|2031-01-05/.test(prompt), "AI には前の請求書の金額・日付・番号を渡さない (直し方の種類と番号の形だけ)");
+  eq(HAB.habitPrompt([]), undefined, "癖がなければ何も伝えない");
+  const checks = HAB.habitChecks(habits, { extracted: { amount: 33000, subtotal: 20000, taxAmount: 2000, invoiceDate: "2031-05-07", invoiceNumber: "77" } });
+  ok(checks.some((c) => /¥22,000/.test(c)), "今回も繰越を含めた額を読んでいれば、今回のお買上げの額を示す");
+  ok(checks.some((c) => /月末ではありません/.test(c)) && checks.some((c) => /いつもの形「9999-9999」/.test(c)), "請求日・請求書番号の確かめ");
+  eq(HAB.habitChecks(habits, { extracted: { amount: 22000, subtotal: 20000, taxAmount: 2000, invoiceDate: "2031-05-31" } }), [], "前回までの直しと同じ形に読めていれば確かめることはない");
+  ok(HAB.HABIT_TRUSTED_BY.has("registration") && !HAB.HABIT_TRUSTED_BY.has("domain") && !HAB.HABIT_TRUSTED_BY.has("name"), "ドメイン・会社名だけで決めた仕入先の癖は AI に伝えない");
+}
+
+section("読み取りのときに AI へ癖を伝える (モックの OpenAI)");
+{
+  const http = req("node:http");
+  // 仕入先 1 で、繰越を含めた額を読んで直した請求書を登録済みにする
+  await store.mutate((x) => {
+    x.documents.push({ id: "dh9", kind: "supplier_invoice", fileName: "dh9.pdf", uploadedBy: "u_admin", storeId: "koshi", uploadedAt: at, status: "confirmed", linkedType: "purchase", linkedId: "q9", extracted: { amount: 50000, subtotal: 30000, taxAmount: 3000, invoiceDate: "2031-03-31", _ai: { amount: 50000, subtotal: 30000, taxAmount: 3000, invoiceDate: "2031-03-31" } } });
+    x.purchases.push(pur("q9", "s1", "koshi", "2031-03-31", 33000, { documentId: "dh9", source: "ocr", createdAt: "2031-04-02T00:00:00.000Z" }));
+  });
+  const pdf = await makePdf([["請求書", "みなと建材株式会社", `登録番号 ${REG1}`, "今回御請求額 70,000円"]]);
+  const r = await INTAKE.intakeBill({ via: "upload", files: [{ name: "癖.pdf", bytes: pdf }], userId: "u_admin" });
+  const id = r.ids[0];
+  eq(INBOX.billMeta(docOf(id))?.supplierBy, "registration", "読み取る前に登録番号で仕入先が決まる");
+  const bodies = [];
+  const server = http.createServer((rq, rs) => {
+    let raw = "";
+    rq.on("data", (c) => (raw += c));
+    rq.on("end", () => {
+      bodies.push(raw);
+      rs.writeHead(200, { "content-type": "application/json" });
+      rs.end(JSON.stringify({ id: "c", model: "gpt-4.1", choices: [{ message: { role: "assistant", content: JSON.stringify({ confidence: 0.9, warnings: [], supplier: "みなと建材株式会社", invoiceNumber: "", invoiceDate: "2031-04-30", dueDate: "", registrationNumber: REG1, items: [], subtotal: 40000, taxAmount: 4000, amount: 44000, note: "" }) }, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 50 } }));
+    });
+  });
+  await new Promise((res) => server.listen(0, "127.0.0.1", res));
+  Object.assign(process.env, { OPENAI_API_KEY: "sk-test-mock", OPENAI_BASE_URL: `http://127.0.0.1:${server.address().port}/v1`, OPENAI_MODEL: "gpt-4.1" });
+  try {
+    const rr = await INTAKE.readBillDoc(id, "u_admin");
+    ok(!rr.error && docOf(id).status === "extracted", `読み取れた (${rr.error ?? "ok"})`);
+    ok(bodies.length >= 1 && bodies.some((b) => b.includes("今回のお買上げの額")), "AI への依頼に、この仕入先の直した点を添える");
+    eq(INBOX.billMeta(docOf(id))?.habitsApplied, ["carryover"], "伝えた癖を記録する (画面に「AI に伝えました」)");
+    // 癖のない仕入先 (仕入先 2 はまだ AI で読み取った請求書の登録がない) には何も添えない
+    const pdf2 = await makePdf([["請求書", "ひかり資材有限会社", "今回御請求額 5,500円"]]);
+    const r2 = await INTAKE.intakeBill({ via: "upload", files: [{ name: "癖なし.pdf", bytes: pdf2 }], userId: "u_admin" });
+    await store.mutate((x) => {
+      const dd = x.documents.find((y) => y.id === r2.ids[0]);
+      dd.extracted = { ...dd.extracted, _inbox: { ...dd.extracted._inbox, supplierId: "s2", supplierBy: "manual" } };
+    });
+    const before = bodies.length;
+    await INTAKE.readBillDoc(r2.ids[0], "u_admin");
+    ok(bodies.length > before && !bodies.slice(before).some((b) => b.includes("担当者が読み取りを直した点")), "直した点のない仕入先には何も添えない");
+    eq(INBOX.billMeta(docOf(r2.ids[0]))?.habitsApplied, undefined, "伝えた癖の記録もない");
+  } finally {
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.OPENAI_BASE_URL;
+    delete process.env.OPENAI_MODEL;
+    await new Promise((res) => server.close(res));
+  }
+}
+
 console.log(`\n${pass} 件 OK${fails.length ? ` / ${fails.length} 件 NG` : ""}`);
 fs.rmSync(work, { recursive: true, force: true });
 if (fails.length) {

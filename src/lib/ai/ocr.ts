@@ -332,7 +332,7 @@ function systemPrompt(kind: DocumentKind, products: Product[], mode?: OcrMode): 
 /* 読取                                                                 */
 /* ================================================================== */
 
-export async function extractDocument(params: { kind: DocumentKind; fileName: string; mimeType: string; base64?: string; products: Product[]; storeId: StoreId; mode?: OcrMode }): Promise<OcrResult> {
+export async function extractDocument(params: { kind: DocumentKind; fileName: string; mimeType: string; base64?: string; products: Product[]; storeId: StoreId; mode?: OcrMode; /** この書類に固有の注意 (仕入先ごとの読み取りの癖。src/lib/bills/reading-habits.ts) */ hint?: string }): Promise<OcrResult> {
   const { kind, fileName, mimeType, base64, products } = params;
   const mode = kind === "handwritten_quote" ? params.mode : undefined;
   if (!aiEnabled() || !base64) {
@@ -345,7 +345,7 @@ export async function extractDocument(params: { kind: DocumentKind; fileName: st
     return failed(kind, "このファイルは AI で読み取れません。写真 (JPEG・PNG) か PDF を取り込んでください。");
   }
   const document: AiPart = isPdf ? { type: "pdf", base64, fileName } : { type: "image", mediaType: mimeType === "image/jpg" ? "image/jpeg" : mimeType, base64 };
-  const ask = `書類の種類: ${kind}${mode === "calc" ? " (金額を書く前の見積書)" : ""}。この書類を読み取ってください。`;
+  const ask = `書類の種類: ${kind}${mode === "calc" ? " (金額を書く前の見積書)" : ""}。この書類を読み取ってください。${params.hint ? `\n\n${params.hint}` : ""}`;
   const request = (text: string) =>
     generateJson<Record<string, unknown>>({
       system: systemPrompt(kind, products, mode),

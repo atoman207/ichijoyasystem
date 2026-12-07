@@ -70,6 +70,8 @@ export interface BillInboxMeta {
   readAttempts?: number;
   readError?: string;
   readAt?: string;
+  /** 読み取りのときに AI に伝えた、この仕入先の読み取りの癖 (src/lib/bills/reading-habits.ts の HabitKind) */
+  habitsApplied?: string[];
   /** PDF の文字 (このページの範囲。先頭 3000 文字) */
   text?: string;
   discarded?: { at: string; by: string; reason: string; prevStatus: CapturedDocument["status"] };

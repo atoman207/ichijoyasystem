@@ -8,6 +8,8 @@ import { Card, Flash, Note, PageHeader } from "@/components/ui";
 import { PurchaseForm } from "@/components/features/PurchaseForm";
 import { billDuplicates, billFields, billMeta, canSeeBillDoc, matchSupplier, normRegistration } from "@/lib/bills/inbox";
 import { suggestFor } from "@/lib/bills/learn";
+import { readingHabits } from "@/lib/bills/reading-habits";
+import { HabitNote } from "@/components/bills/HabitNote";
 import { fixedDraft, fixedRows } from "@/lib/payables/fixed-lines";
 
 export default async function NewPurchasePage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
@@ -25,6 +27,8 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
   const supplierId = sp.supplierId ?? matched?.id;
   const sug = inbox ? suggestFor(db, supplierId, bill?.items, bill?.amount) : undefined;
   const dups = inbox && doc ? billDuplicates(db, doc, supplierId) : [];
+  // この仕入先で前回までに読み取りを直した点 (受信箱・書類取込のどちらの請求書でも)
+  const habits = doc && doc.kind === "supplier_invoice" && supplierId ? readingHabits(db, supplierId) : [];
   const regDiff = bill?.registration && matched?.registrationNumber && normRegistration(matched.registrationNumber) !== bill.registration;
   const original = inbox?.attachmentId;
   // 毎月定額の支払 (請求書なし。請求書の到着チェックの「定額分を登録」から ?fixed=<仕入先>&month=YYYY-MM)
@@ -50,6 +54,7 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
         </div>
       )}
       {sug && <div className="mt-3"><Note>{sug.reason}。違っていれば店舗・科目・内訳を直してください (直した振り分けが次の初期値になります)。</Note></div>}
+      {habits.length > 0 && doc && <div className="mt-3"><HabitNote habits={habits} doc={doc} applied={inbox?.habitsApplied} /></div>}
       {regDiff && <div className="mt-3"><Note tone="warn">請求書の登録番号 ({bill!.registration}) が、仕入先「{matched!.name}」の登録番号と違います。仕入先が正しいか確かめてください。</Note></div>}
       {dups.length > 0 && (
         <div className="mt-3" data-testid="bill-duplicates">

@@ -19,6 +19,7 @@ import { splitPages } from "./split";
 import { aiSplitPdf } from "./ai-split";
 import { billService, noticeIssuer, noticeLinks } from "./mail-kind";
 import { suggestFor } from "./learn";
+import { HABIT_TRUSTED_BY, habitPrompt, readingHabits } from "./reading-habits";
 import {
   addNotice,
   billDocs,
@@ -391,7 +392,10 @@ export async function readBillDoc(id: string, userId = "system"): Promise<{ ids:
       });
     }
   }
-  const result = await withAiContext({ kind: "bill_inbox", userId }, () => extractDocument({ kind: "supplier_invoice", fileName: att.fileName, mimeType: att.contentType, base64: bytes.toString("base64"), products: db0.products, storeId: doc.storeId }));
+  // 読み取る前に仕入先が確かに分かっていれば (登録番号・送信元・FAX 番号・手で選択)、その仕入先で担当者が直した点を AI に伝える
+  const habits = m.supplierId && m.supplierBy && HABIT_TRUSTED_BY.has(m.supplierBy) ? readingHabits(db0, m.supplierId) : [];
+  const hint = habitPrompt(habits);
+  const result = await withAiContext({ kind: "bill_inbox", userId }, () => extractDocument({ kind: "supplier_invoice", fileName: att.fileName, mimeType: att.contentType, base64: bytes.toString("base64"), products: db0.products, storeId: doc.storeId, ...(hint ? { hint } : {}) }));
   if (result.provider === "mock" || (result.provider === "error" && !result.error)) return fail(AI_FAIL_NO_KEY);
   await mutate((db) => {
     const x = db.documents.find((d) => d.id === id);
@@ -399,6 +403,8 @@ export async function readBillDoc(id: string, userId = "system"): Promise<{ ids:
     if (!x || !xm || x.status === "confirmed" || x.status === "discarded" || x.linkedId) return;
     const now = nowIso();
     const meta: BillInboxMeta = { ...xm, readAttempts: (xm.readAttempts ?? 0) + 1, readAt: now };
+    if (hint) meta.habitsApplied = habits.map((h) => h.kind);
+    else delete meta.habitsApplied;
     if (result.error) meta.readError = result.error;
     else delete meta.readError;
     x.extracted = { ...toExtracted(result), _inbox: meta };

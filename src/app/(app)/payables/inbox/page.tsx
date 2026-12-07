@@ -10,6 +10,8 @@ import { fmtDate, fmtDateTime, yen } from "@/lib/format";
 import { isActiveSupplier } from "@/lib/suppliers";
 import { BILL_INBOX_VIA_LABEL, BILL_SPLIT_LABEL, BILL_STATE, NOTICE_STATUS, SUPPLIER_BY_LABEL, billDocs, billDuplicates, billFields, billMeta, billNotices, billState, canSeeBillDoc, canSeeNotice, matchSupplier, type BillNotice } from "@/lib/bills/inbox";
 import { suggestFor } from "@/lib/bills/learn";
+import { readingHabits } from "@/lib/bills/reading-habits";
+import { HabitNote } from "@/components/bills/HabitNote";
 import { noticeLinkChecks, noticeSenderTrust } from "@/lib/bills/mail-kind";
 import { rangesLabel } from "@/lib/bills/split";
 import { discardBill, readBillNow, readWaitingBills, reopenNotice, resplitBillPages, restoreBill, setBillStore, setBillSupplier, setNoticeSupplier, skipNotice } from "@/lib/actions/bill-inbox";
@@ -136,6 +138,7 @@ function BillDetail({ db, user, d, returnTo, suppliers, supplierName, ai }: { db
   const dups = billDuplicates(db, d);
   const match = st !== "registered" ? matchSupplier(db, { registration: f.registration, text: m.text, fromAddress: m.fromAddress, senderKey: m.senderKey, supplierName: f.supplierName }) : undefined;
   const sug = m.supplierId && st !== "registered" ? suggestFor(db, m.supplierId, f.items, f.amount) : undefined;
+  const habits = m.supplierId && st !== "registered" ? readingHabits(db, m.supplierId) : [];
   const warnings = Array.isArray(d.extracted?._warnings) ? (d.extracted!._warnings as string[]) : [];
   const editable = st === "waiting" || st === "review";
   return (
@@ -182,6 +185,7 @@ function BillDetail({ db, user, d, returnTo, suppliers, supplierName, ai }: { db
           </p>
           {!m.supplierId && match && match.candidates.length > 0 && <p className="mt-0.5 text-ink-2">候補: {match.candidates.slice(0, 4).map((c) => `${c.supplier.name} (${c.reason})`).join(" / ")}</p>}
           {sug && <p className="mt-0.5 text-ink-2">{sug.reason}</p>}
+          {habits.length > 0 && <HabitNote habits={habits} doc={d.status === "extracted" ? d : undefined} applied={m.habitsApplied} compact />}
           {d.linkedId && <p className="mt-0.5"><Link href={`/purchases/${d.linkedId}`} className="text-accent hover:underline">登録した仕入請求書を開く</Link></p>}
         </div>
         {editable && (
