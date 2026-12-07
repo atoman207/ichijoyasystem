@@ -22,7 +22,7 @@ import type { InvoicePdfData, PdfBankAccount, PdfCompany, PdfLine, PurchaseOrder
  * ------------------------------------------------------------
  * Route Handler (Node ランタイム) から呼ぶ。ブラウザは使わず pdf-lib で A4 縦に描く。
  * - 1 ページ目: 表題 (中央)・番号と日付 (右上)・宛名と金額 (左)・会社と押印の余白 (右)
- *   請求書・納品書は窓付き封筒に合わせ、左上に宛名だけ・表題は右上 (windowFirstPage・window-envelope.ts)
+ *   見積書・請求書・納品書は窓付き封筒に合わせ、左上に宛名だけ・表題は右上 (windowFirstPage・window-envelope.ts。見積書は 2026-12-07 から)
  * - 明細表: 入りきらなければ次のページへ続け、見出し行を繰り返す (ページ上部に「(続き)」)
  * - 合計・税率別内訳・お振込先・施工内容・備考は明細のあと (入らなければ次のページ)
  * - 2 ページ以上のときは下中央に「1 / 2」。下書きの見積・無効の請求書は斜めの透かし
@@ -253,23 +253,6 @@ interface FirstPageSpec {
   staffName?: string;
 }
 
-/** 見積書の 1 ページ目の上部。下端を返す */
-function firstPage(s: Sheet, h: FirstPageSpec): number {
-  titleBlock(s, h.title, MARGIN + 30, 22, h.tag);
-  metaBlock(s, h.meta, MARGIN, RIGHT, 150);
-  const top = MARGIN + 64;
-  const leftW = 284;
-  let lt = customerBlock(s, LEFT, top, leftW, h.customerName, h.honorific, h.customerAddress, h.customerPostal);
-  lt += 20;
-  s.text(h.lead, LEFT, lt, { size: 9.5 });
-  lt = infoRows(s, LEFT, lt + 2, leftW, h.info);
-  lt = amountBox(s, LEFT, lt + 12, leftW, h.amountLabel, h.amount);
-  if (h.amountRows?.length) lt = amountRows(s, LEFT, lt, leftW, h.amountRows);
-  const rightW = 205;
-  const rt = companyBlock(s, RIGHT - rightW, top, rightW, h.company, { logoWidth: 150, seal: 40, staffName: h.staffName });
-  return Math.max(lt, rt);
-}
-
 const mm = (v: number): number => (v * 72) / 25.4;
 
 /**
@@ -310,7 +293,7 @@ function windowAddress(s: Sheet, name: string, honorific: string, address?: stri
 }
 
 /**
- * 請求書・納品書の 1 ページ目の上部 (窓付き封筒に合わせた配置)。下端を返す
+ * 見積書・請求書・納品書の 1 ページ目の上部 (窓付き封筒に合わせた配置)。下端を返す
  * - 左上 = 窓の宛名。窓から見えうるところ (windowReach) には宛名のほかを書かない
  * - 右 = 表題・番号と日付・会社 / 左の窓の下 = 冒頭の文・件名・金額 (窓から金額が見えない)
  */
@@ -583,6 +566,8 @@ export async function renderQuotePdf(data: QuotePdfData): Promise<Uint8Array> {
     subject: "御見積書",
     author: data.company.name,
   });
+  // 見積書も郵送するため、請求書と同じ窓付き封筒の配置 (お客様のご要望 2026-12-07「■4」)。印刷の倍率の初期値は実際のサイズ
+  s.printActualSize();
   s.onNewPage = () => continuationHeader(s, "御見積書", `見積番号 ${data.number}`, `${data.customerName} ${data.honorific}`);
   s.addPage();
 
@@ -592,7 +577,7 @@ export async function renderQuotePdf(data: QuotePdfData): Promise<Uint8Array> {
   if (data.validUntil) meta.push(["有効期限", fmtJpDate(data.validUntil)]);
 
   s.y =
-    firstPage(s, {
+    windowFirstPage(s, {
       title: "御見積書",
       meta,
       customerName: data.customerName,

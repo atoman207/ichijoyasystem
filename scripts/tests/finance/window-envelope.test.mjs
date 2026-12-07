@@ -3,7 +3,7 @@
  *   node scripts/tests/finance/window-envelope.test.mjs   (npm run test:finance)
  * 1. 窓の計算 (src/lib/pdf/window-envelope.ts): 3 つ折りの紙が封筒の中のどこに寄っても見えるところ・見えうるところ
  * 2. 宛名の行の分け方 (長い住所・長いお名前・敬称・建物名)
- * 3. PDF: 宛名の文字がすべて窓に入る・窓から見えうるところに宛名のほかのものがない・見積書は変わらない・印刷の倍率
+ * 3. PDF: 宛名の文字がすべて窓に入る・窓から見えうるところに宛名のほかのものがない (請求書・納品書・見積書 = 2026-12-07「■4」)・印刷の倍率
  * 名前・住所は架空
  */
 import fs from "node:fs";
@@ -87,6 +87,13 @@ const cases = {
   住所なし: { ...base, customerName: "架空", honorific: "様", customerAddress: undefined, customerPostal: undefined },
   納品書: { ...base, delivery: true, dueDate: undefined, number: "O-2031-0001" },
 };
+/** 見積書も郵送するため同じ窓の位置 (お客様のご要望 2026-12-07「■4」) */
+const quoteBase = { number: "Q-2031-0001", version: 1, issuedOn: "2031-12-03", validUntil: "2032-01-02", customerName: "架空 花子", honorific: "様", customerAddress: "架空市架空1-2", customerPostal: "861-0000", siteAddress: "架空市架空123-4", title: "畳表替え", items: base.items, subtotal: 54000, discount: 0, tax: 5400, total: 59400, company, staffName: "架空 太郎" };
+const quoteCases = {
+  見積書: quoteBase,
+  "見積書・第2版・下書き・長い住所": { ...quoteBase, version: 2, draft: true, customerName: "医療法人社団架空会 架空総合リハビリテーション病院 事務部", honorific: "御中", customerAddress: "福岡県架空市架空町大字長い住所の町名がつづく町1234番地56 架空ビルディング南館 12階 総務部経理課" },
+  "見積書・住所なし": { ...quoteBase, customerName: "架空", customerAddress: undefined, customerPostal: undefined },
+};
 let tools = true;
 try {
   execFileSync("pdftotext", ["-v"], { stdio: "ignore" });
@@ -114,9 +121,10 @@ function ink(file) {
 if (!tools) console.log("  (pdftotext・pdftoppm がないため PDF の確かめは省略)");
 else {
   let n = 0;
-  for (const [label, data] of Object.entries(cases)) {
+  const all = [...Object.entries(cases).map(([l, d]) => [l, d, "invoice"]), ...Object.entries(quoteCases).map(([l, d]) => [l, d, "quote"])];
+  for (const [label, data, kind] of all) {
     const f = path.join(work, `w${++n}.pdf`);
-    const bytes = await RN.renderInvoicePdf(data);
+    const bytes = kind === "quote" ? await RN.renderQuotePdf(data) : await RN.renderInvoicePdf(data);
     fs.writeFileSync(f, bytes);
     const dots = ink(f);
     const reach = dots.filter(([x, y]) => x < W.windowReach.right && y < W.windowReach.bottom);
@@ -130,10 +138,12 @@ else {
     const doc = await PDFDocument.load(bytes);
     eq([doc.getPageCount(), doc.catalog.getViewerPreferences()?.getPrintScaling()], [1, "None"], `${label}: 1 ページ・印刷の倍率の初期値は実際のサイズ`);
   }
-  const q = path.join(work, "q.pdf");
-  fs.writeFileSync(q, await RN.renderQuotePdf({ number: "Q-2031-0001", version: 1, issuedOn: "2031-12-03", customerName: "架空 花子", honorific: "様", customerAddress: "架空市架空1-2", customerPostal: "861-0000", title: "畳表替え", items: base.items, subtotal: 54000, discount: 0, tax: 5400, total: 59400, company }));
-  const t = words(q).find((x) => x.text.startsWith("見"));
-  ok(t && Math.abs((t.x0 + t.x1) / 2 - 105) < 30, "見積書の表題は今までどおり中央");
+  const qw = words(path.join(work, "w6.pdf"));
+  const t = qw.filter((x) => /^[御見積書]+$/.test(x.text) && x.y0 < W.windowReach.bottom);
+  ok(t.length > 0 && t.every((x) => x.x0 > W.windowReach.right), "見積書の表題は請求書と同じに右上 (窓から見えない)");
+  const amt = qw.find((x) => x.text.includes("59,400"));
+  ok(amt && amt.y0 > W.windowReach.bottom, "見積書の金額は窓の下 (窓から見えない)");
+  ok(qw.some((x) => x.text.includes("太郎") && x.x0 > W.windowReach.right), "見積書の担当者は会社の欄 (右) に載せる");
   const DP = await imp("lib/doc-print.ts");
   const merged = await PDFDocument.load(await DP.mergePdfs([fs.readFileSync(path.join(work, "w1.pdf")), fs.readFileSync(path.join(work, "w5.pdf"))]));
   eq([merged.getPageCount(), merged.catalog.getViewerPreferences()?.getPrintScaling()], [2, "None"], "まとめて印刷の PDF も印刷の倍率の初期値は実際のサイズ");

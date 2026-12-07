@@ -20,16 +20,20 @@ import { toDateKey } from "@/lib/format";
  * まとめた PDF のリンクを作る。書き込み (請求書・領収書の発行・案件ごとの領収書の設定) をしてから、/schedule/print の画面に PDF のリンク (docs) を出す。
  * PDF の出力の記録は PDF を開いたとき (/api/pdf/batch) に残す
  */
-export async function prepareDayDocs(formData: FormData) {
+type DayDocsResult = { ok: false; error: string; path: string } | { ok: true; docs: string[]; notes: string[]; msg: string; path: string; date: string };
+
+/** まとめる処理 (画面の 2 つの入口で共通)。日付・案件の誤りは ok = false (path = 戻る画面) */
+async function runDayDocs(formData: FormData): Promise<DayDocsResult> {
   const user = await requireActionUser();
   const date = str(formData, "date");
   const store = str(formData, "store") || "all";
-  const base = `/schedule/print?date=${encodeURIComponent(date)}&store=${encodeURIComponent(store)}`;
-  if (!isDateKey(date)) redirect(withErr("/schedule/print", "日付を選んでください。"));
+  const back = safeReturn(str(formData, "returnTo"), "");
+  const base = `/schedule/print?date=${encodeURIComponent(date)}&store=${encodeURIComponent(store)}${back ? `&returnTo=${encodeURIComponent(back)}` : ""}`;
+  if (!isDateKey(date)) return { ok: false, path: "/schedule/print", error: "日付を選んでください。" };
   const keys = formData.getAll("case").map(String);
-  if (!keys.length) redirect(withErr(base, "印刷する案件を選んでください。"));
+  if (!keys.length) return { ok: false, path: base, error: "印刷する案件を選んでください。" };
   if (BACKEND === "supabase" && missingTables().some((t) => t === "receipts" || t === "doc_outputs") && (await recheckMissingTables()).some((t) => t === "receipts" || t === "doc_outputs")) {
-    redirect(withErr(base, "領収書・帳票の出力記録のテーブルがまだデータベースにありません。システムの更新のあとに使えるようになります。"));
+    return { ok: false, path: base, error: "領収書・帳票の出力記録のテーブルがまだデータベースにありません。システムの更新のあとに使えるようになります。" };
   }
   const docs: string[] = [];
   const notes: string[] = [];
@@ -89,13 +93,34 @@ export async function prepareDayDocs(formData: FormData) {
   });
   revalidatePath("/schedule/print");
   const sp = new URLSearchParams({ date, store });
+  if (back) sp.set("returnTo", back);
   if (docs.length) sp.set("docs", docs.join(","));
-  const msg = docs.length ? `${docs.length} 枚の帳票をまとめました${issuedInvoices ? ` (請求書を ${issuedInvoices} 件発行)` : ""}${issuedReceipts ? ` (領収書を ${issuedReceipts} 件発行)` : ""}。「まとめて印刷 (PDF)」を押してください。` : "印刷する帳票がありません。";
-  const path = `/schedule/print?${sp.toString()}`;
-  if (notes.length) redirect(withErr(docs.length ? withMsg(path, msg) : path, `印刷できなかった帳票: ${notes.slice(0, 6).join(" / ")}${notes.length > 6 ? ` ほか ${notes.length - 6} 件` : ""}`));
-  redirect(withMsg(path, msg));
+  const msg = docs.length ? `${docs.length} 枚の帳票をまとめました${issuedInvoices ? ` (請求書を ${issuedInvoices} 件発行)` : ""}${issuedReceipts ? ` (領収書を ${issuedReceipts} 件発行)` : ""}。` : "印刷する帳票がありません。";
+  return { ok: true, docs, notes, msg, path: `/schedule/print?${sp.toString()}`, date };
 }
 
+const notesText = (notes: string[]) => `印刷できなかった帳票: ${notes.slice(0, 6).join(" / ")}${notes.length > 6 ? ` ほか ${notes.length - 6} 件` : ""}`;
+
+/** まとめた PDF の場所 (/api/pdf/batch) */
+const batchPdf = (docs: string[], date: string) => `/api/pdf/batch?docs=${encodeURIComponent(docs.join(","))}&date=${date}`;
+
+export async function prepareDayDocs(formData: FormData) {
+  const r = await runDayDocs(formData);
+  if (!r.ok) redirect(withErr(r.path, r.error));
+  const msg = r.docs.length ? `${r.msg}「まとめて印刷 (PDF)」を押してください。` : r.msg;
+  if (r.notes.length) redirect(withErr(r.docs.length ? withMsg(r.path, msg) : r.path, notesText(r.notes)));
+  redirect(withMsg(r.path, msg));
+}
+
+/**
+ * 「選んだ帳票をまとめる」を押したらそのまま印刷の画面 (まとめた PDF) を開く (お客様のご要望 2026-12-07「■2」)。
+ * 画面が PDF を開くので、ここは redirect せずに結果を返す (pdf = まとめた PDF・path = この画面の表示 (まとめた帳票つき)・error = 印刷できなかった帳票)
+ */
+export async function prepareDayDocsToPrint(formData: FormData): Promise<{ ok: boolean; pdf?: string; path?: string; msg?: string; error?: string }> {
+  const r = await runDayDocs(formData);
+  if (!r.ok) return { ok: false, error: r.error, path: r.path };
+  return { ok: r.docs.length > 0, pdf: r.docs.length ? batchPdf(r.docs, r.date) : undefined, path: r.path, msg: r.msg, error: r.notes.length ? notesText(r.notes) : r.docs.length ? undefined : r.msg };
+}
 
 /**
  * 案件の請求書を発行する (予定表の小さな画面の「帳票」。お客様のご要望 2026-11-25「⑥」)。施工完了の前でも納品・施工の日にお渡しする請求書として発行できる

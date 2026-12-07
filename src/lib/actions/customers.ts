@@ -26,6 +26,7 @@ import { postalForSave } from "@/lib/postal/lookup";
 import { addressForSave } from "@/lib/address-save";
 import { kanaForSave } from "@/lib/kana";
 import { hasLegalForm } from "@/lib/company-name";
+import { syncCustomerRequests } from "@/lib/inquiry-request-sync";
 
 function parseTags(s: string): string[] {
   return s.split(/[,、\s]+/).map((t) => t.trim()).filter(Boolean);
@@ -226,6 +227,8 @@ export async function updateCustomer(id: string, formData: FormData) {
     Object.assign(c, applied);
     // 住所が変わったら、施工場所がお客様の住所と同じ進行中の受注と、お客様の場所に合わせている今後の予定にも反映する
     if (before.address !== c.address) propagated = propagateCustomerAddress(db, user, c, before.address);
+    // お名前を直したら、このお客様の問い合わせの依頼 (チャットの「要対応」の太文字の件名) のお名前もそろえる (お客様のご要望 2026-12-07「■1」)
+    if (before.name !== c.name) syncCustomerRequests(db, c.id, before.name, user.id, nowIso());
     const changes = diffChanges(before, c, ["name", "kana", "type", "phone", "email", "lineId", "postalCode", "address", "storeId", "assignedUserId", "preferredChannel", "tags", "notes", "tradeStopped", "tradeStopNote", "representative"]);
     const contactsBefore = contactLines(before);
     const contactsAfter = contactLines(c);

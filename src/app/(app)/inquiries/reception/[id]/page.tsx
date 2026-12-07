@@ -36,6 +36,7 @@ import { toDateKey } from "@/lib/format";
 import { isCommonStaff } from "@/lib/staff-choices";
 import { receptionNewCustomerChecks } from "@/lib/reception-dup";
 import { addressRefine } from "@/lib/address-refine";
+import { basicsDiffRows } from "@/lib/reception-customer-sync";
 import { isPlaceholderCustomer } from "@/lib/placeholder-match";
 import { Badge, Card, CardHeader, Dl, Flash, Note, PageHeader } from "@/components/ui";
 import { activePersons, personOfPhone, personOption, phoneDigits } from "@/lib/customer-contacts";
@@ -96,7 +97,10 @@ export default async function ReceptionDetailPage({ params, searchParams }: { pa
     // 紐付けたお客様・この画面で登録した新規顧客 (選んだあとは選び直さない。お客様のご要望 2026-11-25「問い合わせ登録時の顧客登録・紐付け」)
     // 紐付けたお客様の登録の住所とメモの住所 (お客様のご要望 2026-12-04「■6」): 違えば「登録の住所を更新する」を出す
     const refine = preset && ex._customerCreated !== preset.id && !isPlaceholderCustomer(preset) && canEditCaseStore(user, preset.storeId) ? addressRefine(preset.address, f.address) : undefined;
-    chosen = preset ? { id: preset.id, ...view(preset), created: ex._customerCreated === preset.id, fromCustomer: !ex._customerCreated && ex._fromCustomer === true, ...(refine ? { addressUpdate: { kind: refine, memo: f.address } } : {}) } : undefined;
+    // 紐付けた既存のお客様の登録と違うお名前・フリガナ (お客様のご要望 2026-12-07「■5」): チェックした項目を顧客情報にも反映する
+    const aiRead = ex._ai && typeof ex._ai === "object" ? (ex._ai as Partial<Pick<typeof f, "customerName" | "companyName" | "kana">>) : undefined;
+    const basicsRows = preset && ex._customerCreated !== preset.id && !isPlaceholderCustomer(preset) && canEditCaseStore(user, preset.storeId) ? basicsDiffRows(preset, f, aiRead) : [];
+    chosen = preset ? { id: preset.id, ...view(preset), created: ex._customerCreated === preset.id, fromCustomer: !ex._customerCreated && ex._fromCustomer === true, ...(refine ? { addressUpdate: { kind: refine, memo: f.address } } : {}), ...(basicsRows.length ? { basicsUpdate: basicsRows } : {}) } : undefined;
     // 先方の担当者 (法人・施設): 前に選んだ人 → メモの電話番号の人 → メモのお名前の人
     const key = (t?: string) => (t ?? "").normalize("NFKC").replace(/[\s　]+|様$/g, "");
     const byName = preset ? activePersons(preset).filter((p) => key(p.name) && key(f.customerName) && (key(p.name) === key(f.customerName) || key(p.name).startsWith(key(f.customerName)))) : [];

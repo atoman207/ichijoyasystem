@@ -20,9 +20,9 @@ import { NEW_WORK, countsFromLines, countsFromText, emptyCounts, hasWork, isCoun
  * 移行した予定表の見積・現調・現場管理などの行の「襖 3」は実際の枚数ではなく 1 件の仕事量の目安 (お客様のご説明 2026-11-25) なので読まない
  */
 
-const CASE_KINDS = new Set(["pickup", "delivery", "survey", "site_survey", "onsite_quote", "measure", "visit", "inspection", "site"]);
+const CASE_KINDS = new Set(["pickup", "delivery", "survey", "site_survey", "onsite_quote", "measure", "visit", "inspection", "store_visit", "site"]);
 /** 予定表 (スプレッドシート) で 1 件の仕事量の目安として「襖 3」を書いていた種類 */
-const PLACEHOLDER_KINDS = new Set(["survey", "site_survey", "site", "visit", "inspection", "measure"]);
+const PLACEHOLDER_KINDS = new Set(["survey", "site_survey", "site", "visit", "inspection", "store_visit", "measure"]);
 const PLACEHOLDER_LINE = "襖 張替3";
 
 /** 移行した予定のメモの 1 行目が 1 件の仕事量の目安の「襖 張替3」(見積・現調・現場管理など) */

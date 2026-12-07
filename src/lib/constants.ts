@@ -299,6 +299,7 @@ export const SCHEDULE_KIND: Record<ScheduleKind, { label: string; short: string;
   reform: { label: "リフォーム", short: "リフォーム", tone: "accent", group: "case", minutes: 480 },
   visit: { label: "顧客訪問", short: "顧客訪問", tone: "serious", group: "case", minutes: 60 },
   inspection: { label: "点検", short: "点検", tone: "serious", group: "case", minutes: 60 },
+  store_visit: { label: "来店", short: "来店", tone: "info", group: "case", minutes: 60 },
   site: { label: "現場管理", short: "現場管理", tone: "accent", group: "case", minutes: 60 },
   purchase: { label: "発注", short: "発注", tone: "warn", group: "case", minutes: 30 },
   meeting: { label: "会議・打合せ", short: "会議", tone: "neutral", group: "internal", minutes: 60 },

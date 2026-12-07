@@ -13,6 +13,7 @@ import { followTitle } from "@/lib/doc-title-sync";
 import { syncHandoverMemo } from "@/lib/db/schedule";
 import { titleFromItems } from "@/lib/doc-title";
 import { newId } from "@/lib/db/store";
+import { requestWho, syncInquiryRequests } from "@/lib/inquiry-request-sync";
 import { assertCaseStore, choice, fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
 
 /**
@@ -32,6 +33,7 @@ export async function saveInquiryContent(formData: FormData) {
   const summaryTyped = str(formData, "summary");
   if (!summaryTyped) fail(back, "要件 (要約) を入力してください。");
   let changed = 0;
+  let requestsSynced = 0;
   await mutate((db) => {
     const inq = db.inquiries.find((x) => x.id === id);
     if (!inq || inq.deleted) fail(back, "問い合わせが見つかりません (削除済みの問い合わせは直せません)。");
@@ -41,6 +43,7 @@ export async function saveInquiryContent(formData: FormData) {
     const lock = order ? completedCaseLock(db, user, order) : undefined;
     if (lock?.locked) fail(back, completedLockMessage(lock.reason));
     const before = { ...inq, intake: inq.intake ? { ...inq.intake } : undefined };
+    const beforeWho = requestWho(db, inq);
     const siteEvents = caseSiteEvents(db, [inq.id]);
     if (summaryTyped !== inq.summary) inq.summary = summaryTyped.slice(0, 200);
     const detailTyped = str(formData, "detail");
@@ -68,6 +71,8 @@ export async function saveInquiryContent(formData: FormData) {
     changed = changes.length;
     if (!changed) return;
     inq.updatedAt = nowIso();
+    // この問い合わせの依頼 (チャットの「要対応」・依頼の画面の件名と内容) も直した内容に (お客様のご要望 2026-12-07「■1」)
+    requestsSynced = syncInquiryRequests(db, inq, { summary: before.summary, detail: before.detail, who: beforeWho }, user.id, inq.updatedAt);
     const noticeFields = changes.filter((c) => ["summary", "detail", "category", "siteAddress"].includes(c.field));
     if (noticeFields.length) addChangeNotice(db, user.id, caseTarget(db, inq.id), "問い合わせの内容の変更", noticeLines(db, "inquiry", noticeFields));
     addAudit(db, { userId: user.id, action: "update", entity: "inquiry", entityId: id, entityLabel: inq.number, summary: "問い合わせの内容を編集", storeId: inq.storeId, changes });
@@ -75,7 +80,8 @@ export async function saveInquiryContent(formData: FormData) {
   revalidatePath(`/inquiries/${id}`);
   revalidatePath("/inquiries");
   revalidatePath("/schedule");
-  redirect(withMsg(back, changed ? "問い合わせの内容を直しました。" : "変更はありませんでした。"));
+  if (requestsSynced) revalidatePath("/messages");
+  redirect(withMsg(back, changed ? `問い合わせの内容を直しました。${requestsSynced ? "チャット・依頼の画面の依頼の内容も直しました。" : ""}` : "変更はありませんでした。"));
 }
 
 /** 受注の内容 (件名・施工内容)。受注の画面の「案件情報」と同じ決まり (同じ件名の請求書もそろえる・予定のメモにも反映) */

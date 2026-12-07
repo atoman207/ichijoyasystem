@@ -467,6 +467,27 @@ section("8. 納品書 (請求書と同じ書式・内容で表題が「納品書
   const DDA2 = await imp("lib/actions/day-docs.ts");
   const rr = await act(u("u_rc_mgr"), () => DDA2.prepareDayDocs(form({ date: today, store: S, case: ["o_rc1"], "orderId:o_rc1": "o_rc1", "delivery:o_rc1": "1", "invoice:o_rc1": "1" })));
   eq((rr.sp?.get("docs") ?? "").split(",").map((d) => d.split(":")[0]), ["d", "i"], "まとめて印刷: 納品書 → 請求書");
+  // 「選んだ帳票をまとめる」を押したら、すぐ印刷の画面を開く (お客様のご要望 2026-12-07「■2」): 画面を移らずに PDF の場所を返す
+  const liveRc = () => (db().receipts ?? []).filter((r) => r.status !== "void").length;
+  const rcBefore = liveRc();
+  globalThis.__testUser = u("u_rc_mgr");
+  let pr;
+  try {
+    pr = await DDA2.prepareDayDocsToPrint(form({ date: today, store: S, case: ["o_rc1"], "orderId:o_rc1": "o_rc1", "invoice:o_rc1": "1", "receipt:o_rc1": "1", "rwDefault:o_rc1": "1", returnTo: "/schedule?store=" + S }));
+  } finally {
+    globalThis.__testUser = undefined;
+  }
+  ok(pr?.ok && /^\/api\/pdf\/batch\?docs=/.test(pr.pdf ?? ""), `まとめた PDF の場所を返す (${pr?.pdf ?? pr?.error})`);
+  ok((pr?.path ?? "").startsWith("/schedule/print?") && (pr?.path ?? "").includes("returnTo="), `まとめたあとの画面は予定表への戻り先つき (${pr?.path})`);
+  eq(liveRc(), rcBefore, "もう一度まとめても二重に発行しない");
+  globalThis.__testUser = u("u_rc_mgr");
+  let none;
+  try {
+    none = await DDA2.prepareDayDocsToPrint(form({ date: today, store: S }));
+  } finally {
+    globalThis.__testUser = undefined;
+  }
+  ok(!none?.pdf && Boolean(none?.error), `帳票を選ばなければ PDF を開かず理由を返す (${none?.error})`);
 }
 
 

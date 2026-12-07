@@ -56,7 +56,7 @@ export const dynamic = "force-dynamic";
 // 材料の発注の「手書きの発注一覧を撮影して読み取る」(AI) のため
 export const maxDuration = 60;
 
-const QUICK_KINDS: ScheduleKind[] = ["pickup", "delivery", "install", "reform", "site", "visit", "inspection", "measure", "survey", "onsite_quote", "site_survey", "purchase"];
+const QUICK_KINDS: ScheduleKind[] = ["pickup", "delivery", "install", "reform", "site", "visit", "inspection", "store_visit", "measure", "survey", "onsite_quote", "site_survey", "purchase"];
 
 export default async function CasePage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string | undefined>> }) {
   const { id } = await params;

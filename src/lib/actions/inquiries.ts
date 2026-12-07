@@ -15,6 +15,7 @@ import { candidateLabel, findDuplicateCustomers, linkCandidates, needsConfirmati
 import { linkInquiryLogs } from "@/lib/ai-intake";
 import { DUE_CHOICES, REQUEST_PURPOSE, canMarkHandled, dueAtFrom, dueLabel, flowIndex, inquiryFlow, isInquiryHandled, isInquiryOnly, type DueChoice } from "@/lib/inquiry-flow";
 import { closeScheduleRequests, createInquiryRequest } from "@/lib/inquiry-requests";
+import { syncInquiryRequests } from "@/lib/inquiry-request-sync";
 import { addInquiryPhone, canLinkToCustomer, detachFromOtherCustomerCase, isPlaceholderCustomer, moveInquiryToCustomer, moveWholeCaseToCustomer, relinkBlocker, wholeCaseOf } from "@/lib/customer-link";
 import { adoptPlaceholderCase } from "@/lib/placeholder-customer";
 import { addChangeNotice, caseTarget, noticeLines } from "@/lib/change-notices";
@@ -279,6 +280,8 @@ export async function updateInquiry(id: string, formData: FormData) {
       moved = !canEditCaseStore(user, inq.storeId);
     }
     inq.updatedAt = nowIso();
+    // 内容を直したら、この問い合わせの依頼 (チャット・依頼の画面) の内容もそろえる (お客様のご要望 2026-12-07「■1」)
+    if ((before.detail ?? "") !== (inq.detail ?? "")) syncInquiryRequests(db, inq, { summary: before.summary, detail: before.detail }, user.id, inq.updatedAt);
     const changes = diffChanges(before, inq, ["status", "assignedUserId", "category", "nextAction", "nextActionDue", "detail", "storeId", "media", "promotionId", "siteAddress"]);
     // 内容・施工現場の住所の変更は担当店舗・本部・管理者に知らせる (お客様のご要望 2026-11-25「⑥」)
     const noticeFields = changes.filter((c) => ["detail", "category", "siteAddress", "storeId"].includes(c.field));

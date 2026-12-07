@@ -55,6 +55,8 @@ export interface ChosenCustomer {
    * 登録の住所とメモの住所 (お客様のご要望 2026-12-04「■6」): fill = 登録の住所が空欄・番地なし (補う) / differs = 違う (確認のうえ更新)
    */
   addressUpdate?: { kind: "fill" | "differs"; memo: string };
+  /** 登録と違うお名前・フリガナ (お客様のご要望 2026-12-07「■5」。チェックした項目を顧客情報にも反映する) */
+  basicsUpdate?: { field: "name" | "kana"; label: string; registered: string; memo: string; corrected: boolean }[];
 }
 
 /** 「登録先 (詳しく選ぶ)」の「既存の案件に問い合わせを追加する」の候補 (お客様を決める前。記録ごと) */
@@ -546,6 +548,31 @@ function MatchPanel({ customers, confirmRequired, fields, chosen }: { customers:
               </PendingButton>
             </div>
           )}
+          {chosen.basicsUpdate && (
+            <div className="mt-2 rounded-lg border border-warn/50 bg-warn-soft/40 p-2 text-sm" data-testid="reception-basics-update">
+              <p className="font-medium text-warn-ink">登録の内容とメモの内容が違います</p>
+              <ul className="mt-1 space-y-1">
+                {chosen.basicsUpdate.map((r) => (
+                  <li key={r.field}>
+                    <label className="flex items-start gap-2 text-xs">
+                      <input type="checkbox" name="custSync" value={r.field} defaultChecked={r.corrected} className="mt-0.5 size-4" />
+                      <span>
+                        <span className="text-ink-3">{r.label}: </span>
+                        <span className="text-ink">{r.registered || "空欄"}</span>
+                        <span className="text-ink-3"> → </span>
+                        <span className="font-medium text-ink">{r.memo}</span>
+                      </span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-1 text-[11px] text-ink-2">読み取り違いを直した内容で顧客情報も直すときは、チェックを入れてください (「問い合わせとして登録する」「修正を保存」のときにも反映します)。登録のほうが正しければ、チェックを外したままにしてください。</p>
+              <PendingButton type="submit" name="quick" value="basics" formNoValidate className="mt-1 inline-flex min-h-9 items-center rounded-lg border border-accent/50 bg-panel px-3 text-sm font-medium text-accent-ink hover:bg-accent-soft">
+                チェックした項目で顧客情報を更新する
+              </PendingButton>
+            </div>
+          )}
+          {chosen.created && <p className="mt-2 text-[11px] text-ink-2">下の欄でお名前・住所・電話番号などを直すと、この新規顧客の登録も同じ内容に直ります (「修正を保存」「問い合わせとして登録する」のとき)。</p>}
           <button type="submit" name="quick" value="unlink" formNoValidate className="mt-2 text-xs text-ink-2 hover:underline">
             別のお客様にする (紐付けをやめる)
           </button>

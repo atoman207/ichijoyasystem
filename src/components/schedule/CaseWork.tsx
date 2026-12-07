@@ -294,6 +294,16 @@ export function CaseWorkSection({ work, order, eventId, returnTo: listReturn, on
         </div>
       )}
 
+      {/* 請求書・領収書まとめ印刷 (お客様のご要望 2026-12-07「■2」: ポスティングの上に置き、押すとすぐ「帳票をまとめて印刷」の画面へ。戻るとこの予定の小さな画面) */}
+      {docs && (
+        <div className="border-b border-line px-3 py-2">
+          <Link href={`${docs.batchHref}&returnTo=${encodeURIComponent(returnTo)}`} className={clsx(buttonClass("secondary", "md"), "w-full justify-center")} data-testid="case-batch-print">
+            <Printer />
+            請求書・領収書まとめ印刷
+          </Link>
+        </div>
+      )}
+
       {/* ポスティング (お客様のご要望 2026-12-01「■2」: 実際に配った現場の担当者がその場で入れる。売上確定・請求書発行の画面にそのまま入る) */}
       {work.posting && (
         <Block
@@ -351,8 +361,8 @@ export function CaseWorkSection({ work, order, eventId, returnTo: listReturn, on
         </Block>
       )}
 
-      {docs && (docs.receipt || docs.batchHref) && (
-        <Block title="領収書・まとめて印刷" icon={<ReceiptIcon className="h-3.5 w-3.5 text-accent" aria-hidden />} testId="case-docs">
+      {docs?.receipt && (
+        <Block title="領収書 (発行する・しない・発行済みの一覧)" icon={<ReceiptIcon className="h-3.5 w-3.5 text-accent" aria-hidden />} testId="case-docs">
           <div className="space-y-2.5 text-xs">
             {docs.receipt && (
               <div className="space-y-1.5 rounded-lg border border-line p-2">
@@ -423,10 +433,6 @@ export function CaseWorkSection({ work, order, eventId, returnTo: listReturn, on
                 )}
               </div>
             )}
-            <Link href={docs.batchHref} className="inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:underline">
-              <Printer className="h-3.5 w-3.5" aria-hidden />
-              この日の請求書・領収書をまとめて印刷
-            </Link>
           </div>
         </Block>
       )}

@@ -162,7 +162,7 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
   const caseOpts = customer && canLink && !quote && !inq.caseId ? caseOptionsForCustomer(db, user, customer.id, toDateKey(new Date()), { excludeCaseId: caseIdOf(db, inq.id), placeholders: true }) : undefined;
   const otherCases = caseOpts?.open ?? [];
   const pastCases = caseOpts?.past ?? [];
-  const scheduleKinds: ScheduleKind[] = order ? ["pickup", "delivery", "install", "reform", "site", "visit", "inspection", "measure", "purchase"] : ["survey", "onsite_quote", "site_survey", "measure", "visit", "inspection", "pickup", "delivery", "install", "reform", "site", "purchase"];
+  const scheduleKinds: ScheduleKind[] = order ? ["pickup", "delivery", "install", "reform", "site", "visit", "inspection", "store_visit", "measure", "purchase"] : ["survey", "onsite_quote", "site_survey", "measure", "visit", "inspection", "store_visit", "pickup", "delivery", "install", "reform", "site", "purchase"];
 
   return (
     <div>

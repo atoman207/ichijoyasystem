@@ -6,7 +6,8 @@ import { isDateKey } from "@/lib/calendar";
 import { toDateKey, yen } from "@/lib/format";
 import { defaultScheduleStore } from "@/lib/schedule-default";
 import { dayDocRows } from "@/lib/day-docs";
-import { prepareDayDocs } from "@/lib/actions/day-docs";
+import { DayDocsForm } from "@/components/schedule/DayDocsForm";
+import { isSitePath } from "@/lib/site-path";
 import { RECEIPT_METHODS, RECEIPT_METHOD_LABEL } from "@/lib/receipts";
 import { ORDER_STATUS } from "@/lib/constants";
 import { Button, Card, Flash, Note, PageHeader, StatusBadge, buttonClass } from "@/components/ui";
@@ -18,7 +19,8 @@ export const dynamic = "force-dynamic";
 /**
  * 帳票をまとめて印刷 (お客様のご要望 2026-11-25「⑦ 請求書・領収書の一括印刷」)
  * 日付・店舗を選ぶと、その日の納品・施工・現場見積の案件が並ぶ。案件ごとに 請求書・領収書 (発行する・しない)・見積書 を選び、
- * 「選んだ帳票をまとめる」→ 請求書・領収書がなければ発行 → 「まとめて印刷 (PDF)」で 1 つの PDF を開いて印刷する (src/lib/day-docs.ts)
+ * 「選んだ帳票をまとめる」→ 請求書・領収書がなければ発行 → そのまま 1 つの PDF (印刷の画面) を開く (お客様のご要望 2026-12-07「■2」。DayDocsForm。
+ * 上の「まとめて印刷 (PDF)」でもう一度開ける)。returnTo = 予定表の小さな画面から来たときの戻り先 (src/lib/day-docs.ts)
  */
 export default async function SchedulePrintPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
@@ -31,7 +33,9 @@ export default async function SchedulePrintPage({ searchParams }: { searchParams
   const docs = sp.docs ?? "";
   const docCount = docs ? docs.split(",").filter(Boolean).length : 0;
   // 予定表へ戻る: その日を含む週の表示 (お客様のご要望 2026-12-01「■1」)
-  const back = scheduleWeekHref(date, store);
+  // 予定表の小さな画面の「請求書・領収書まとめ印刷」から来たときは、その予定を開き直す (returnTo)
+  const returnTo = sp.returnTo && isSitePath(sp.returnTo) ? sp.returnTo : "";
+  const back = returnTo || scheduleWeekHref(date, store);
 
   return (
     <div>
@@ -41,16 +45,17 @@ export default async function SchedulePrintPage({ searchParams }: { searchParams
       {docCount > 0 && (
         <Card className="mb-4 border-accent/40 bg-accent-soft/30">
           <div className="flex flex-wrap items-center gap-3">
-            <PdfLink href={`/api/pdf/batch?docs=${encodeURIComponent(docs)}&date=${date}`} className={buttonClass("primary", "md")}>
+            <PdfLink href={`/api/pdf/batch?docs=${encodeURIComponent(docs)}&date=${date}`} returnTo={`/schedule/print?${new URLSearchParams({ date, store, docs, ...(returnTo ? { returnTo } : {}) })}`} className={buttonClass("primary", "md")} testId="day-docs-pdf">
               <Printer />
               まとめて印刷 (PDF {docCount} 枚)
             </PdfLink>
-            <span className="text-xs text-ink-2">PDF が開いたら、ブラウザーの印刷 (プリンターのアイコン) で印刷してください。開くたびに出力の記録が残ります (領収書に「再発行」とは印字しません)。</span>
+            <span className="text-xs text-ink-2">印刷の画面 (PDF) が開かなかったときや、もう一度印刷するときはこのボタンを押してください。PDF が開いたら、ブラウザーの印刷 (プリンターのアイコン) で印刷します。開くたびに出力の記録が残ります (領収書に「再発行」とは印字しません)。</span>
           </div>
         </Card>
       )}
 
       <form method="get" className="mb-4 flex flex-wrap items-end gap-2">
+        {returnTo && <input type="hidden" name="returnTo" value={returnTo} />}
         <label className="block">
           <span className="label">日付</span>
           <input type="date" name="date" defaultValue={date} className="field w-auto" />
@@ -78,9 +83,10 @@ export default async function SchedulePrintPage({ searchParams }: { searchParams
           <p className="py-6 text-center text-sm text-ink-3">この日の納品・施工・現場見積の予定はありません。</p>
         </Card>
       ) : (
-        <form action={prepareDayDocs} className="space-y-3" data-testid="day-docs-form">
+        <DayDocsForm className="space-y-3" testId="day-docs-form">
           <input type="hidden" name="date" value={date} />
           <input type="hidden" name="store" value={store} />
+          {returnTo && <input type="hidden" name="returnTo" value={returnTo} />}
           <Note>
             請求書・領収書がまだない案件は、ここで発行してから印刷します (請求書の発行は店長・本部・管理者。施工完了の前に発行した請求書は、売上・売掛には施工完了の日から入ります)。
             領収書は、現金払いの予定の案件は「発行する」、カード・電子決済はご希望があれば印を付けてください (案件ごとの設定として残ります)。支払方法を組み合わせるときは、請求書の画面で内訳を入れて発行してください。
@@ -214,10 +220,10 @@ export default async function SchedulePrintPage({ searchParams }: { searchParams
               選んだ帳票をまとめる (請求書・領収書がなければ発行)
             </Button>
             <span className="text-xs text-ink-3">
-              {rows.length} 件 · 押したあと、上に出る「まとめて印刷 (PDF)」で印刷します
+              {rows.length} 件 · 押すと、まとめた帳票の印刷の画面 (PDF) がすぐに開きます
             </span>
           </div>
-        </form>
+        </DayDocsForm>
       )}
       {rows.length > 0 && <p className="mt-6 text-[11px] text-ink-3">帳票の出力 (日時・出力者・案件・帳票の種類・何回目) は、請求書の画面の「領収書」の下の「帳票の出力記録」で確かめられます。</p>}
     </div>
