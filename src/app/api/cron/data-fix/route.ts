@@ -58,6 +58,9 @@ import { applySupplierMaster, planSupplierMaster, type SupplierMasterSpec } from
 import { payablesDataFix } from "@/lib/payables/ap-data-fix";
 import { applyCashlessSetup, planCashlessSetup, type CashlessSetupSpec } from "@/lib/cashless/setup";
 import { applyBankSetup, BankSetupError, planBankSetup, type BankSetupSpec } from "@/lib/bank/setup";
+import { lineCandidates, matchContext } from "@/lib/bank/match";
+import { applyBankAction } from "@/lib/bank/apply";
+import { bankLines } from "@/lib/bank/lines";
 import { MATERIAL_ITEMS_ID, materialItems, parseMaterialItems } from "@/lib/accountant/material-sheet";
 import { compassCheck, compassCheckSheets, normalizeCompassData } from "@/lib/compass-check";
 import { applyInquiryRehome, planInquiryRehome, type InquiryRehomeSpec } from "@/lib/inquiry-rehome";
@@ -216,6 +219,7 @@ export async function POST(req: Request) {
   if (task === "bank-setup") return bankSetupFix(url, req);
   if (task === "tatami-defaults") return tatamiDefaultsFix(url, req);
   if (task === "advance-hold") return advanceHoldFix(url, req);
+  if (task === "bank-match") return bankMatchFix(url, req);
   if (task === "internal-order") return internalOrderFix(url, req);
   if (task === "payee-master") return payeeMasterFix(url, req);
   if (task === "payables-setup") return payablesSetupFix(url, req);
@@ -1157,6 +1161,55 @@ async function advanceHoldFix(url: URL, req: Request) {
     return out;
   });
   return NextResponse.json({ ok: true, applied: true, done, at: now });
+}
+
+/**
+ * 銀行の明細の照合 (経理 → 銀行の明細 の「この内容で照合」と同じ処理。applyBankAction)。
+ * 本文 { lines: [{ line: 明細の行の ID, key: 候補の key }] }。確認 = 行ごとの候補の一覧 → apply=1 で選んだ候補を記録 (どれかが断られたら何も書かない)
+ */
+async function bankMatchFix(url: URL, req: Request) {
+  const body = (await req.json().catch(() => null)) as { lines?: { line: string; key?: string }[] } | null;
+  if (!Array.isArray(body?.lines) || !body.lines.length) return NextResponse.json({ error: "本文 (JSON) の lines を送ってください" }, { status: 400 });
+  const today = toDateKey(new Date());
+  const view = (db: Database) => {
+    const ctx = matchContext(db);
+    const all = bankLines(db.settings);
+    return body.lines!.map((x) => {
+      const line = all.find((l) => l.id === x.line);
+      if (!line) return { line: x.line, problem: "明細の行が見つかりません" };
+      if (line.match) return { line: x.line, date: line.date, amount: line.amount, problem: "もう照合しています" };
+      const cands = lineCandidates(ctx, line, 200);
+      const pick = x.key ? cands.find((c) => c.key === x.key) : undefined;
+      return {
+        line: x.line,
+        date: line.date,
+        dir: line.dir,
+        amount: line.amount,
+        payer: line.payer,
+        ...(x.key && !pick ? { problem: `候補 ${x.key} がありません` } : {}),
+        pick: pick ? { key: pick.key, title: pick.title, score: pick.score, reasons: pick.reasons, warn: pick.warn } : undefined,
+        candidates: cands.slice(0, 6).map((c) => ({ key: c.key, title: c.title, score: c.score, warn: c.warn })),
+        input: pick,
+      };
+    });
+  };
+  const db0 = await syncDb();
+  const plan = view(db0);
+  const problems = plan.flatMap((p) => ("problem" in p && p.problem ? [`${p.line}: ${p.problem}`] : []));
+  const out = plan.map((p) => ("input" in p ? { ...p, input: undefined } : p));
+  if (url.searchParams.get("apply") !== "1" || problems.length || plan.some((p) => !("pick" in p) || !p.pick)) return NextResponse.json({ ok: !problems.length, applied: false, lines: out, problems });
+  const done = await mutate((db) => {
+    const res: string[] = [];
+    for (const p of view(db)) {
+      const c = "input" in p ? p.input : undefined;
+      if (!c) throw new Error(`${p.line}: 候補が変わりました`);
+      const r = applyBankAction(db, SYSTEM_USER, p.line, { action: c.action, allocs: c.allocs, rest: c.rest, paymentIds: c.paymentIds, legacyTxnIds: c.legacyTxnIds, links: c.links, purchaseIds: c.purchaseIds, method: c.method, mode: c.mode, supplierId: c.supplierId, storeId: c.storeId, batchId: c.batchId, recurringKey: c.recurringKey, expenseIds: c.expenseIds, category: c.category, deductions: c.deductions, payoutId: c.payoutId, note: c.note ? `${c.note} (開発担当が照合)` : "開発担当が照合 (候補どおり)" }, today);
+      if (r.error) throw new Error(`${p.line}: ${r.error}`);
+      res.push(`${p.line}: ${r.summary}`);
+    }
+    return res;
+  });
+  return NextResponse.json({ ok: true, applied: true, done });
 }
 
 /** 受注の売上の帰属と内部受注 (管理会計 → 売上配分 の「売上の帰属」と同じ処理) */

@@ -3,7 +3,7 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { addAudit, mutate, newId, nowIso } from "@/lib/db/store";
-import { toDateKey } from "@/lib/format";
+import { toDateKey, yen } from "@/lib/format";
 import { CHANNEL_LABEL, PAYMENT_METHOD_LABEL } from "@/lib/constants";
 import { canManageFinance, isManagerOrAbove } from "@/lib/auth/permissions";
 import { invoiceOrderIds } from "@/lib/billing";
@@ -12,13 +12,17 @@ import { assertStore, choice, fail, numField, requireActionUser, safeReturn, str
 import { applyPayment } from "@/lib/payments";
 import { applyOrderHolds } from "@/lib/cashless/ops";
 import { paymentExtrasOf } from "@/lib/payment-form";
+import { DEDUCTIONS, DEDUCTION_LABEL, DEDUCTION_NOTE } from "@/lib/payment-deduction";
 import type { PaymentMethod } from "@/lib/db/types";
 
 export async function recordPayment(invoiceId: string, formData: FormData) {
   const user = await requireActionUser();
   const back = `/invoices/${invoiceId}`;
-  const amount = numField(formData, "amount");
-  if (amount <= 0) fail(back, "入金額を入力してください。");
+  const amount = Math.max(0, Math.round(numField(formData, "amount")));
+  // 振込のときに差し引かれた額 (回収値引 = 振込手数料・会費 = 安全協力会費など。お客様のご指示 2026-12-07。src/lib/payment-deduction.ts)
+  const ded = { collect_discount: Math.max(0, Math.round(numField(formData, "dedFee"))), dues: Math.max(0, Math.round(numField(formData, "dedDues"))) };
+  const dedTotal = ded.collect_discount + ded.dues;
+  if (amount <= 0 && dedTotal <= 0) fail(back, "入金額を入力してください。");
   let method = "transfer" as PaymentMethod;
   await mutate((db) => {
     const inv = db.invoices.find((x) => x.id === invoiceId);
@@ -31,16 +35,28 @@ export async function recordPayment(invoiceId: string, formData: FormData) {
     const extra = paymentExtrasOf(formData);
     // 自社の商品券は販売した額が要る (空欄だと額面で売れたことになり、現金・プレミアム分が合わない。2026-12-03)
     if (method === "voucher" && extra.voucher.kind === "own" && extra.voucher.bookAmount === undefined) fail(back, "商品券を販売した額 (お客様から受け取った額。例: 額面 6 万円を 5 万円で販売 → 50000) を入れてください。");
-    const err = applyPayment(db, user.id, inv, { date, amount, method, memo: str(formData, "memo") || undefined, voucher: method === "voucher" ? extra.voucher : undefined });
-    if (err) fail(back, err);
+    if (dedTotal > 0 && amount > 0 && method !== "transfer") fail(back, "差し引かれた額 (回収値引・会費) は、振込の入金と一緒に登録してください (差し引かれた額だけのときは、入金額を 0 にしてください)。");
+    const remaining = inv.total - inv.paidAmount;
+    if (amount + dedTotal > remaining) fail(back, `入金額と差し引かれた額の合計 (${yen(amount + dedTotal)}) が残高 (${yen(remaining)}) を超えています。`);
+    const memo = str(formData, "memo") || undefined;
+    if (amount > 0) {
+      const err = applyPayment(db, user.id, inv, { date, amount, method, memo, voucher: method === "voucher" ? extra.voucher : undefined });
+      if (err) fail(back, err);
+    }
+    for (const kind of DEDUCTIONS) {
+      if (!ded[kind]) continue;
+      const err = applyPayment(db, user.id, inv, { date, amount: ded[kind], method: "other", deduction: kind, memo: `${DEDUCTION_LABEL[kind]} (${DEDUCTION_NOTE[kind]})${memo ? ` ${memo}` : ""}`.slice(0, 200) });
+      if (err) fail(back, err);
+    }
     // 請求書の発行の前に予約した PayPay の決済・カードの控え: いま記録した同じ額の入金とひも付ける
     if (method === "card" || method === "paypay") applyOrderHolds(db, nowIso(), invoiceOrderIds(inv));
   });
   revalidatePath("/invoices");
   revalidatePath("/cashbook");
   revalidatePath("/");
-  const cashNote = method !== "cash" ? "" : " 現金は現金出納帳に記帳し、入金を確定しました。";
-  redirect(withMsg(back, `入金を登録しました。売掛残高と案件の状態に反映されています。${cashNote}`));
+  const cashNote = method !== "cash" || amount <= 0 ? "" : " 現金は現金出納帳に記帳し、入金を確定しました。";
+  const dedNote = dedTotal ? ` 差し引かれた額 ${[ded.collect_discount ? `回収値引 ${yen(ded.collect_discount)}` : "", ded.dues ? `会費 ${yen(ded.dues)}` : ""].filter(Boolean).join("・")} を消し込みました。` : "";
+  redirect(withMsg(back, `${amount > 0 ? "入金を登録しました" : "差し引かれた額を登録しました"}。売掛残高と案件の状態に反映されています。${cashNote}${dedNote}`));
 }
 
 /** 送付・督促の記録 */

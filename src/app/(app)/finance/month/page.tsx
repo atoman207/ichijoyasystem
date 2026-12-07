@@ -255,6 +255,7 @@ export default async function MonthPage({ searchParams }: { searchParams: Promis
               <tbody>
                 {r.rows.map((x) => <Tr key={x.kind}><Td>{RECEIPT_KIND_LABEL[x.kind]}</Td><Td align="right">{x.count}</Td>{stores.map((s) => <Td key={s.id} align="right">{yen(x.byStore[s.id] ?? 0)}</Td>)}<Td align="right" className="font-medium">{yen(x.total)}</Td><Td align="right">{x.settledGross ? yen(x.settledGross) : "-"}</Td></Tr>)}
                 <Tr><Td className="font-semibold">合計</Td><Td align="right" className="font-semibold">{r.rows.reduce((a, x) => a + x.count, 0)}</Td>{stores.map((s) => <Td key={s.id} align="right" className="font-semibold">{yen(r.rows.reduce((a, x) => a + (x.byStore[s.id] ?? 0), 0))}</Td>)}<Td align="right" className="font-semibold">{yen(r.total)}</Td><Td align="right" className="font-semibold">{yen(r.rows.reduce((a, x) => a + x.settledGross, 0))}</Td></Tr>
+                {r.deductions.filter((x) => x.count).map((x) => <Tr key={x.kind}><Td className="text-ink-2">差し引かれた額: {RECEIPT_KIND_LABEL[x.kind]}</Td><Td align="right">{x.count}</Td>{stores.map((s) => <Td key={s.id} align="right">{yen(x.byStore[s.id] ?? 0)}</Td>)}<Td align="right">{yen(x.total)}</Td><Td align="right">-</Td></Tr>)}
               </tbody>
             </Table>
           </div>

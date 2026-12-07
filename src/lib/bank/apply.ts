@@ -14,8 +14,10 @@ import { BANK_MATCH_LABEL, BANK_PAYERS_ID, bankPayers, findBankLine, isLinked, l
 import { FEE_SLACK, payeeOf, type BankActionKind, type PurchasePayMode } from "./match";
 import { recordPrepaid, splitPurchase, undoPartialPay, voidPrepaid } from "@/lib/payables/ap-ops";
 import { partialIndex } from "@/lib/payables/partial";
-import { legacyOfLines, openLegacyLines } from "@/lib/cashless/match";
-import { touchTxn } from "@/lib/cashless/model";
+import { legacyOfLines, openLegacyLines, payoutLines } from "@/lib/cashless/match";
+import { settlePayout } from "@/lib/cashless/ops";
+import { DEDUCTION_LABEL, DEDUCTION_NOTE, isDeductionKind, type DeductionAlloc } from "@/lib/payment-deduction";
+import { cashlessPayouts, PROVIDER_LABEL, touchTxn } from "@/lib/cashless/model";
 
 /**
  * 銀行の明細 1 行の照合を記録する・取り消す (mutate の中で呼ぶ。問題があれば error に理由の文を返す。呼ぶ側は error のときに mutate を止める)
@@ -48,6 +50,10 @@ export interface BankActionInput {
   expenseIds?: string[];
   category?: ManualCategory;
   note?: string;
+  /** 入金の登録: 振込のときに差し引かれた額 (回収値引・会費。src/lib/payment-deduction.ts) */
+  deductions?: DeductionAlloc[];
+  /** 消込: 決済会社の入金 (振込) の明細どおりに消し込む (cashless の payout) */
+  payoutId?: string;
 }
 
 const yen = (n: number) => `¥${n.toLocaleString("ja-JP")}`;
@@ -147,28 +153,56 @@ export function applyBankAction(db: Database, userId: string, lineId: string, in
       const total = sum(allocs.map((a) => a.amount)) + rest;
       if (total !== line.amount) return { error: `請求書に割り当てた額の合計 (${yen(total)}) が通帳の入金額 (${yen(line.amount)}) と違います。` };
       if (rest && !note) return { error: `請求書のない ${yen(rest)} の理由 (例: 前受け・次回の請求分・返金の予定) を入れてください。` };
-      for (const a of allocs) {
-        const inv = db.invoices.find((i) => i.id === a.invoiceId);
-        if (!inv) return { error: "請求書が見つかりません。" };
-        if (a.amount > inv.total - inv.paidAmount) return { error: `${inv.number} の残り (${yen(inv.total - inv.paidAmount)}) より多い額を割り当てています。` };
+      // 振込のときに差し引かれた額 (回収値引・会費): 選んだ請求書だけ・振込の割り当てと合わせて請求の残りまで
+      const deds = (input.deductions ?? []).filter((d) => d.amount > 0);
+      if (deds.some((d) => !isDeductionKind(d.kind) || !Number.isInteger(d.amount))) return { error: "差し引かれた額 (回収値引・会費) の内容が正しくありません。" };
+      for (const id of new Set([...allocs.map((a) => a.invoiceId), ...deds.map((d) => d.invoiceId)])) {
+        const inv = db.invoices.find((i) => i.id === id);
+        if (!inv || inv.status === "void") return { error: "請求書が見つかりません。" };
+        const a = sum(allocs.filter((x) => x.invoiceId === id).map((x) => x.amount));
+        const d = sum(deds.filter((x) => x.invoiceId === id).map((x) => x.amount));
+        if (a + d > inv.total - inv.paidAmount) return { error: `${inv.number} の残り (${yen(inv.total - inv.paidAmount)}) より多い額を割り当てています${d ? ` (差し引かれた額 ${yen(d)} を含む)` : ""}。` };
       }
       const refs: BankRef[] = [];
+      const customerOf = (inv: { customerId: string }) => db.customers.find((c) => c.id === inv.customerId)?.name ?? "";
       for (const a of allocs) {
         const inv = db.invoices.find((i) => i.id === a.invoiceId)!;
         const err = applyPayment(db, userId, inv, { date: line.date, amount: a.amount, method: "transfer", memo });
         if (err) return { error: `${inv.number}: ${err}` };
         const p = db.payments[db.payments.length - 1];
-        refs.push({ type: "payment", id: p.id, label: `${inv.number} ${db.customers.find((c) => c.id === inv.customerId)?.name ?? ""} 様への入金`, amount: a.amount });
+        refs.push({ type: "payment", id: p.id, label: `${inv.number} ${customerOf(inv)} 様への入金`, amount: a.amount });
+      }
+      for (const d of deds) {
+        const inv = db.invoices.find((i) => i.id === d.invoiceId)!;
+        const err = applyPayment(db, userId, inv, { date: line.date, amount: d.amount, method: "other", deduction: d.kind, memo: `${DEDUCTION_LABEL[d.kind]} (${DEDUCTION_NOTE[d.kind]}) ${memo}`.slice(0, 200) });
+        if (err) return { error: `${inv.number}: ${err}` };
+        const p = db.payments[db.payments.length - 1];
+        refs.push({ type: "payment", id: p.id, label: `${inv.number} ${customerOf(inv)} 様の${DEDUCTION_LABEL[d.kind]} (差し引かれた額)`, amount: d.amount });
       }
       const customers = new Set(allocs.map((a) => db.invoices.find((i) => i.id === a.invoiceId)!.customerId));
       if (customers.size === 1) learn(db, "customers", line, [...customers][0], userId, now);
       match = { kind: "payment", refs, created: true, ...(note ? { note } : {}), by: userId, at: now };
-      summary = `入金を登録 (請求書 ${allocs.length} 件 ${yen(total - rest)}${rest ? ` · 請求書のない ${yen(rest)}` : ""})`;
+      const dedSum = sum(deds.map((d) => d.amount));
+      summary = `入金を登録 (請求書 ${allocs.length} 件 ${yen(total - rest)}${rest ? ` · 請求書のない ${yen(rest)}` : ""}${dedSum ? ` · 差し引かれた額 ${deds.map((d) => `${DEDUCTION_LABEL[d.kind]} ${yen(d.amount)}`).join("・")}` : ""})`;
       break;
     }
     case "settle": {
       const e = dirErr("in");
       if (e) return { error: e };
+      // 決済会社の入金 (振込) の明細どおり (PayPay・カードの照合の画面の「入金と手数料」と同じ消込。明細の取引は振込日で決まる)
+      if (input.payoutId) {
+        const payout = cashlessPayouts(db).find((p) => p.id === input.payoutId);
+        if (!payout) return { error: "決済会社の入金 (振込) の明細が見つかりません。画面を開き直してください。" };
+        if (payout.deposit !== line.amount) return { error: `明細の振込金額 (${yen(payout.deposit)}) と通帳の入金額 (${yen(line.amount)}) が違います。` };
+        const picked = payoutLines(db, payout).filter((x) => x.picked);
+        const r = settlePayout(db, userId, payout.id, picked.map((x) => x.txn.id), now);
+        if (r.error) return { error: r.error };
+        const batch = settlementsOf(db.settings).find((b) => b.id === payout.settleId);
+        if (!batch) return { error: "消込の記録を作れませんでした。" };
+        match = { kind: "settlement", refs: [{ type: "settlement", id: batch.id, label: `${PROVIDER_LABEL[payout.provider]} ${payout.date} の入金 ${r.count ?? 0} 件 (対象 ${yen(r.amount ?? 0)}・手数料 ${yen(r.fee ?? 0)})`, amount: line.amount }], created: true, ...(note ? { note } : {}), by: userId, at: now };
+        summary = `${PROVIDER_LABEL[payout.provider]}の入金を明細どおりに消込 (${picked.length} 件 · 対象 ${yen(r.amount ?? 0)} · 手数料 ${yen(r.fee ?? 0)})`;
+        break;
+      }
       const ids = [...new Set(input.paymentIds ?? [])];
       const lgIds = [...new Set(input.legacyTxnIds ?? [])];
       const picked = ids.map((id) => db.payments.find((p) => p.id === id));

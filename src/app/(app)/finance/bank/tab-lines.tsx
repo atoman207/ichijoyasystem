@@ -145,7 +145,7 @@ function ManualForms({ ctx, l, back }: { ctx: MatchContext; l: BankLine; back: s
       {l.dir === "in" && (
         <>
           <Card>
-            <CardHeader title="請求書を選んで入金を登録" description={`チェックした請求書に、通帳の入金 ${yen(l.amount)} を振込の入金として登録します (入金日 = 通帳の日付)。金額の合計を通帳の金額に合わせてください`} />
+            <CardHeader title="請求書を選んで入金を登録" description={`チェックした請求書に、通帳の入金 ${yen(l.amount)} を振込の入金として登録します (入金日 = 通帳の日付)。金額の合計を通帳の金額に合わせてください。お客様が差し引いて振り込んだ額は、下の「回収値引」「会費」に入れると請求書の残りを消し込みます`} />
             {choices.invoices.length ? (
               <form action={recordBankMatch} className="space-y-2">
                 {hidden}
@@ -161,6 +161,10 @@ function ManualForms({ ctx, l, back }: { ctx: MatchContext; l: BankLine; back: s
                 <div className="grid grid-cols-1 gap-2 @xl:grid-cols-3">
                   <Field label="請求書のない額 (多く振り込まれた分など)"><Input name="rest" inputMode="numeric" placeholder="0" /></Field>
                   <Field label="メモ・理由" className="@xl:col-span-2"><Input name="note" /></Field>
+                </div>
+                <div className="grid grid-cols-1 gap-2 @xl:grid-cols-2" data-testid="bank-deductions">
+                  <Field label="回収値引 (お客様が差し引いた振込手数料)" hint="請求の残りより少なく振り込まれた分のうち振込手数料"><Input name="dedFee" inputMode="numeric" placeholder="例: 440" /></Field>
+                  <Field label="会費 (安全協力会費などで差し引かれた分)" hint="振込手数料を超えて差し引かれた分"><Input name="dedDues" inputMode="numeric" placeholder="例: 495" /></Field>
                 </div>
                 <Button type="submit" size="sm">入金を登録</Button>
               </form>

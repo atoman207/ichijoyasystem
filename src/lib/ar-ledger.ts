@@ -1,4 +1,5 @@
-import type { Customer, Database, PaymentMethod, StoreId } from "@/lib/db/types";
+import type { Customer, Database, PaymentDeduction, PaymentMethod, StoreId } from "@/lib/db/types";
+import { isDeduction } from "@/lib/payment-deduction";
 import type { ArMonthly } from "@/lib/ar-monthly";
 import { awaitsCompletion, invoiceOrderIds, isRecognizedSale } from "@/lib/billing";
 import { openingInMonth, openingLabel, type ArOpening } from "@/lib/ar-opening";
@@ -82,8 +83,8 @@ export function arLedgerRows(rows: ArLedgerRow[], month: string): (string | numb
 
 /* ---------------- 入金の種類ごとの集計 ---------------- */
 
-export type ReceiptKindKey = "cash" | "transfer" | "card" | "paypay" | "voucher_own" | "voucher_external" | "other";
-export const RECEIPT_KIND_LABEL: Record<ReceiptKindKey, string> = { cash: "現金", transfer: "振込", card: "カード", paypay: "PayPay (電子決済)", voucher_own: "商品券 (自社)", voucher_external: "商品券 (自治体など)", other: "その他" };
+export type ReceiptKindKey = "cash" | "transfer" | "card" | "paypay" | "voucher_own" | "voucher_external" | "other" | "collect_discount" | "dues";
+export const RECEIPT_KIND_LABEL: Record<ReceiptKindKey, string> = { cash: "現金", transfer: "振込", card: "カード", paypay: "PayPay (電子決済)", voucher_own: "商品券 (自社)", voucher_external: "商品券 (自治体など)", other: "その他", collect_discount: "回収値引 (差し引かれた振込手数料)", dues: "会費 (差し引かれた安全協力会費など)" };
 
 export interface ReceiptKindRow {
   kind: ReceiptKindKey;
@@ -95,9 +96,9 @@ export interface ReceiptKindRow {
   settledGross: number;
 }
 
-export function receiptKinds(db: Pick<Database, "payments" | "invoices" | "settings">, month: string, inScope: (storeId: StoreId) => boolean): { rows: ReceiptKindRow[]; total: number; fee: number; deposit: number; gross: number } {
+export function receiptKinds(db: Pick<Database, "payments" | "invoices" | "settings">, month: string, inScope: (storeId: StoreId) => boolean): { rows: ReceiptKindRow[]; total: number; deductions: ReceiptKindRow[]; deducted: number; fee: number; deposit: number; gross: number } {
   const inv = new Map(db.invoices.map((i) => [i.id, i]));
-  const keyOf = (p: { method: PaymentMethod; voucher?: { kind: "own" | "external" } }): ReceiptKindKey => (p.method === "voucher" ? (p.voucher?.kind === "own" ? "voucher_own" : "voucher_external") : p.method);
+  const keyOf = (p: { method: PaymentMethod; voucher?: { kind: "own" | "external" }; deduction?: PaymentDeduction }): ReceiptKindKey => (p.method === "voucher" ? (p.voucher?.kind === "own" ? "voucher_own" : "voucher_external") : isDeduction(p) ? p.deduction! : p.method);
   const rows = new Map<ReceiptKindKey, ReceiptKindRow>((Object.keys(RECEIPT_KIND_LABEL) as ReceiptKindKey[]).map((kind) => [kind, { kind, byStore: {}, count: 0, total: 0, settledGross: 0 }]));
   for (const p of db.payments) {
     const i = inv.get(p.invoiceId);
@@ -114,7 +115,11 @@ export function receiptKinds(db: Pick<Database, "payments" | "invoices" | "setti
   // 以前の売上 (このシステムを使い始める前の決済) の銀行への入金も、種類ごとの対象額に入れる (対象額 − 手数料 = 入金額 がそろうように)
   for (const b of batches) for (const x of b.legacy?.parts ?? []) if (inScope(x.storeId ?? "hq")) rows.get(x.kind)!.settledGross += x.amount;
   const list = [...rows.values()];
-  return { rows: list, total: list.reduce((a, r) => a + r.total, 0), fee: batches.reduce((a, b) => a + b.fee, 0), deposit: batches.reduce((a, b) => a + batchDeposit(b), 0), gross: batches.reduce((a, b) => a + batchGrossAll(b), 0) };
+  // お客様から受け取った額 (差し引かれた額 = 回収値引・会費 はお金を受け取っていないので別に数える)
+  const isDed = (k: ReceiptKindKey) => k === "collect_discount" || k === "dues";
+  const money = list.filter((r) => !isDed(r.kind));
+  const deductions = list.filter((r) => isDed(r.kind));
+  return { rows: money, total: money.reduce((a, r) => a + r.total, 0), deductions, deducted: deductions.reduce((a, r) => a + r.total, 0), fee: batches.reduce((a, b) => a + b.fee, 0), deposit: batches.reduce((a, b) => a + batchDeposit(b), 0), gross: batches.reduce((a, b) => a + batchGrossAll(b), 0) };
 }
 
 /** 売上の照合: 売上計上の対象 (売掛一覧・月別売上集計表で共通) の月の売上 */

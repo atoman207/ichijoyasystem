@@ -1,6 +1,7 @@
 import type { CashEntry, Database, Invoice, PurchasePayMethod, StoreId } from "@/lib/db/types";
 import { manualSlipRows, manualSlipsIn } from "@/lib/manual-slips";
 import { openAdvanceHolds } from "@/lib/advance-holds";
+import { DEDUCTION_LABEL, isDeduction } from "@/lib/payment-deduction";
 import { bookAmountOf, premiumWaitOf, uncollectedAmount, uncollectedKind, UNCOLLECTED_LABEL, type UncollectedKind } from "@/lib/payment-status";
 import { isOpeningPurchase } from "@/lib/payables/opening";
 import { prepaidList, prepaidUseIndex } from "@/lib/payables/prepaid";
@@ -68,6 +69,11 @@ export interface AccountingSettings {
   taxSales: string;
   taxPurchase: string;
   taxNone: string;
+  /** お客様が振込のときに差し引いた振込手数料 (回収値引)・安全協力会費など (会費) の科目と税区分 (お客様のご指示 2026-12-07。src/lib/payment-deduction.ts) */
+  collectDiscount: string;
+  dues: string;
+  taxCollectDiscount: string;
+  taxDues: string;
   /** 決済手数料の税区分 (お客様のご回答 2026-12-03: PayPay = 課税仕入 10% / カード = 非課税仕入) */
   taxFeePaypay: string;
   taxFeeCard: string;
@@ -112,6 +118,10 @@ export const DEFAULT_ACCOUNTING: AccountingSettings = {
   taxSales: "課税売上10%",
   taxPurchase: "課対仕入10%",
   taxNone: "対象外",
+  collectDiscount: "売上値引高",
+  dues: "諸会費",
+  taxCollectDiscount: "課税売上10%",
+  taxDues: "対象外",
   taxFeePaypay: "課対仕入10%",
   taxFeeCard: "非課税仕入",
   storeAsDepartment: true,
@@ -143,6 +153,10 @@ export const ACCOUNTING_LABEL: Record<Exclude<keyof AccountingSettings, Accounti
   taxNone: "税区分: 対象外 (入金・支払・振替)",
   taxFeePaypay: "税区分: 電子決済 (PayPay など) の手数料",
   taxFeeCard: "税区分: カードの手数料",
+  collectDiscount: "回収値引 (お客様が振込手数料を差し引いて振り込んだ分)",
+  dues: "会費 (お客様が安全協力会費などを差し引いて振り込んだ分)",
+  taxCollectDiscount: "税区分: 回収値引",
+  taxDues: "税区分: 会費",
 };
 
 export function accountingSettings(db: Pick<Database, "settings">): AccountingSettings {
@@ -224,7 +238,7 @@ export interface JournalSide {
  * 振替伝票の種類 (現金出納帳にも預金通帳にも出ない仕訳。src/lib/transfer-slips.ts)
  * voucher = 商品券の使用 / advance = 前受金の売掛金への充当 / card = カード・電子決済の 売掛金 → 未収入金
  */
-export type SlipKind = "voucher" | "advance" | "card" | "prepaid";
+export type SlipKind = "voucher" | "advance" | "card" | "prepaid" | "deduction";
 
 export interface JournalRow {
   date: string;
@@ -343,6 +357,13 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
         }
         // その場で販売した商品券: 受け取った現金 (販売した額) を 現金 / 商品券 で受ける (現金出納帳の「商品券」の入金と同じ。お客様のご説明 2026-12-02「■5」)
         if (p.voucher?.soldCash && book > 0) rows.push({ date: p.date, kind: "receipt", ref: inv.number, partner: name, memo: `${inv.number} ${name} 様 商品券の販売 (現金)`, debit: side(s.cash, s.taxNone, book, inv.storeId), credit: side(s.voucherOwn, s.taxNone, book, inv.storeId) });
+      } else if (isDeduction(p)) {
+        // 振込のときに差し引かれた額 (回収値引・会費。お金は受け取っていない = 現金出納帳・通帳に出ない振替伝票)
+        const dues = p.deduction === "dues";
+        const account = dues ? s.dues : s.collectDiscount;
+        const tax = dues ? s.taxDues : s.taxCollectDiscount;
+        const taxAmount = tax !== s.taxNone && /10\s*%/.test(tax) ? (p.amount * 10) / 110 : undefined;
+        rows.push({ date: p.date, kind: "receipt", ref: inv.number, partner: name, memo: `${inv.number} ${name} 様 ${DEDUCTION_LABEL[p.deduction!]} (${dues ? "差し引かれた会費" : "差し引かれた振込手数料"})${advance ? " 前受" : ""}`, slip: "deduction", key: p.id, invoiceId: inv.id, debit: side(account, tax, p.amount, inv.storeId, taxAmount), credit: side(cr, s.taxNone, p.amount, inv.storeId) });
       } else {
         const dr = p.method === "cash" ? s.cash : card ? s.cardReceivable : extVoucher ? s.voucherReceivable : p.method === "transfer" ? s.bank : s.suspenseIn;
         rows.push({ date: p.date, kind: "receipt", ref: inv.number, partner: name, memo, debit: side(dr, s.taxNone, p.amount, inv.storeId), credit: side(cr, s.taxNone, p.amount, inv.storeId), ...(extVoucher ? { slip: "voucher" as const, key: p.id, invoiceId: inv.id } : card ? { slip: "card" as const, key: p.id, invoiceId: inv.id } : {}) });
@@ -551,7 +572,7 @@ export function cashJournalAccountOf(db: Database): (c: CashEntry) => string {
 
 export const GENERIC_HEADER = ["日付", "伝票番号", "区分", "借方勘定科目", "借方補助科目", "借方部門", "借方税区分", "借方金額", "借方税額", "貸方勘定科目", "貸方補助科目", "貸方部門", "貸方税区分", "貸方金額", "貸方税額", "摘要", "取引先", "元の番号", "振替伝票"];
 
-export const SLIP_KIND_LABEL: Record<SlipKind, string> = { voucher: "商品券の使用", advance: "前受金の充当", card: "カード・電子決済", prepaid: "仕入先への前払金の充当" };
+export const SLIP_KIND_LABEL: Record<SlipKind, string> = { voucher: "商品券の使用", advance: "前受金の充当", card: "カード・電子決済", prepaid: "仕入先への前払金の充当", deduction: "回収値引・会費 (振込のときの差し引き)" };
 
 /** 振替伝票にする仕訳か (カード・電子決済は設定で外せる) */
 export const isSlip = (r: Pick<JournalRow, "slip">, s: Pick<AccountingSettings, "slipCards">): boolean => Boolean(r.slip) && (r.slip !== "card" || s.slipCards);

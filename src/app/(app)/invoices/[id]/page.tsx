@@ -17,6 +17,7 @@ import { PaymentMethodFields } from "@/components/invoices/PaymentFields";
 import { settlePayment } from "@/lib/actions/cases";
 import { fmtDate, toDateKey, yen } from "@/lib/format";
 import { BILLING_SEND_LABEL, CHANNEL_LABEL, INVOICE_STATUS, PAYMENT_METHOD_LABEL } from "@/lib/constants";
+import { paymentKindLabel } from "@/lib/payment-deduction";
 import { Badge, Button, Card, CardHeader, Dl, Field, Flash, Input, LinkButton, Note, PageHeader, Select, StatusBadge, StoreTag, Textarea, buttonClass } from "@/components/ui";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { HistoryCard, RecordStamp } from "@/components/features/History";
@@ -113,9 +114,17 @@ export default async function InvoiceDetailPage({ params, searchParams }: { para
               <form action={recordPayment.bind(null, inv.id)} className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @5xl:grid-cols-4">
                 <NoEnterSubmit />
                 <Field label="入金日"><Input type="date" name="date" defaultValue={today} /></Field>
-                <Field label="金額"><Input type="number" name="amount" defaultValue={inv.expectedAmount ?? remaining} min={1} max={remaining} /></Field>
+                <Field label="金額"><Input type="number" name="amount" defaultValue={inv.expectedAmount ?? remaining} min={0} max={remaining} /></Field>
                 <PaymentMethodFields defaultMethod={customer?.type === "corporate" ? "transfer" : "cash"} />
                 <Field label="メモ"><Input name="memo" placeholder="例: 内金 / 振込名義" /></Field>
+                <details className="rounded-lg border border-line px-3 py-2 @xl:col-span-2 @5xl:col-span-4" data-testid="payment-deductions">
+                  <summary className="cursor-pointer text-sm text-accent">振込のときに差し引かれた額がある (回収値引・会費)</summary>
+                  <p className="mt-2 text-xs text-ink-2">お客様が請求額から差し引いて振り込んだときに入れます。振込手数料の分は「回収値引」、安全協力会費などの分は「会費」として売掛金を消し込みます (お金は受け取っていないので、現金出納帳・領収書には入りません)。差し引かれた額だけを登録するときは、上の金額を 0 にしてください。</p>
+                  <div className="mt-2 grid grid-cols-1 gap-3 @xl:grid-cols-2">
+                    <Field label="回収値引 (振込手数料)"><Input type="number" name="dedFee" min={0} max={remaining} placeholder="例: 440" /></Field>
+                    <Field label="会費 (安全協力会費など)"><Input type="number" name="dedDues" min={0} max={remaining} placeholder="例: 495" /></Field>
+                  </div>
+                </details>
                 <div className="@xl:col-span-2 @5xl:col-span-4"><Button type="submit">入金を登録する</Button></div>
               </form>
             </Card>
@@ -142,7 +151,7 @@ export default async function InvoiceDetailPage({ params, searchParams }: { para
               {payments.map((p) => (
                 <li key={p.id} className="py-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span><span className="tnum text-ink-2">{fmtDate(p.date)}</span> · {PAYMENT_METHOD_LABEL[p.method]}{p.method === "voucher" ? (p.voucher?.kind === "own" ? ` (自社${p.voucher.bookAmount !== undefined ? `・会計上 ${yen(p.voucher.bookAmount)}` : ""})` : p.voucher?.issuer ? ` (${p.voucher.issuer})` : " (自治体など)") : ""}{p.memo ? ` · ${p.memo}` : ""} <span className="text-xs text-ink-3">({userName(p.recordedBy)})</span>
+                  <span><span className="tnum text-ink-2">{fmtDate(p.date)}</span> · {paymentKindLabel(p, PAYMENT_METHOD_LABEL)}{p.method === "voucher" ? (p.voucher?.kind === "own" ? ` (自社${p.voucher.bookAmount !== undefined ? `・会計上 ${yen(p.voucher.bookAmount)}` : ""})` : p.voucher?.issuer ? ` (${p.voucher.issuer})` : " (自治体など)") : ""}{p.memo ? ` · ${p.memo}` : ""} <span className="text-xs text-ink-3">({userName(p.recordedBy)})</span>
                     {/* 入金の状況 (src/lib/payment-status.ts) */}
                     <span className={`ml-1 text-xs ${PAYMENT_STATE[paymentState(p)].done ? "text-good-ink" : "text-warn-ink"}`}>
                       {PAYMENT_STATE[paymentState(p)].label}

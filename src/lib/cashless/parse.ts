@@ -54,7 +54,11 @@ const CARD_TXN = {
   payPlan: ["支払方法", "支払区分", "支払回数"],
   approvalNo: ["承認番号"],
   terminal: ["端末番号", "端末id"],
-  payoutDate: ["入金予定日", "振込予定日", "入金日"],
+  payoutDate: ["入金予定日", "振込予定日", "入金日", "お振込日", "振込日"],
+  // タイムズペイの「振込明細」(取引ごとに 手数料・支払金額・お振込日・集計期間 のある利用明細。2026-12-07 にお預かりした形)
+  fee: ["手数料", "決済手数料"],
+  net: ["支払金額", "お支払金額", "振込金額", "入金金額"],
+  period: ["集計期間", "対象期間"],
 } satisfies ColumnSpec<string>;
 
 const PAYOUT = {
@@ -201,6 +205,9 @@ function parseCard(rows: string[][], f: Found<keyof typeof CARD_TXN>, opts: { na
   const problems: string[] = [];
   const seen = new Map<string, number>();
   let count = 0;
+  // 取引ごとに 支払金額 (振込される額)・お振込日 のある明細は、振込日ごとの入金 (振込) の記録も作る (タイムズペイの振込明細)
+  const withPayout = f.cols.payoutDate !== undefined && f.cols.net !== undefined;
+  const payoutGroups = new Map<string, { date: string; gross: number; fee: number; deposit: number; count: number; from?: string; to?: string; feeMissing: boolean }>();
   for (let r = f.headerRow + 1; r < rows.length; r++) {
     const row = rows[r];
     if (!row || row.every((x) => !(x ?? "").trim())) continue;
@@ -220,7 +227,8 @@ function parseCard(rows: string[][], f: Found<keyof typeof CARD_TXN>, opts: { na
     const storeId = cell(row, f, "storeId");
     const signed = k.kind === "sale" ? Math.abs(amount) : -Math.abs(amount);
     let key: string;
-    if (txnNo) key = `card:${storeId}:${txnNo}:${k.kind}`;
+    // 店舗 ID は先頭の 0 を外す (Excel で開いて保存した明細は「003411」が「3411」になる。同じ取引を 2 件にしない)
+    if (txnNo) key = `card:${clean(storeId).replace(/^0+(?=\d)/, "")}:${txnNo}:${k.kind}`;
     else {
       const base = `card:fp:${rowFingerprint([dt.date, dt.time, signed, storeName, storeId, cell(row, f, "cardNo"), k.kind])}`;
       const n = (seen.get(base) ?? 0) + 1;
@@ -254,8 +262,45 @@ function parseCard(rows: string[][], f: Found<keyof typeof CARD_TXN>, opts: { na
       ...(k.unknown ? { needsCheck: `処理内容「${status}」が分かりません` } : {}),
     });
     if (k.reversed) txns.push(reversal(txns[txns.length - 1]));
+    if (withPayout && payout) {
+      const net = parseYen(cell(row, f, "net"));
+      const fee = parseYen(cell(row, f, "fee"));
+      if (net === undefined) problems.push(`${r + 1} 行目: 支払金額が読めません`);
+      else {
+        const g = payoutGroups.get(payout) ?? { date: payout, gross: 0, fee: 0, deposit: 0, count: 0, feeMissing: false };
+        // 返金・取消の行は売上から差し引く (支払金額・手数料も符号をそろえる)
+        const sign = k.kind === "sale" ? 1 : -1;
+        g.gross += signed;
+        g.deposit += sign * Math.abs(net);
+        if (fee === undefined) g.feeMissing = true;
+        else g.fee += sign * Math.abs(fee);
+        g.count += 1;
+        const p = cell(row, f, "period") ? splitPeriod(cell(row, f, "period"), opts.refDate) : {};
+        if (p.from && (!g.from || p.from < g.from)) g.from = p.from;
+        if (p.to && (!g.to || p.to > g.to)) g.to = p.to;
+        payoutGroups.set(payout, g);
+      }
+    }
   }
-  return { kind: "card_txn", provider: "card", txns, payouts: [], headers: f.headers, problems, period: periodOf(txns.map((t) => t.date)), rows: count };
+  const payouts: ParsedStatement["payouts"] = [];
+  for (const g of payoutGroups.values()) {
+    // 売上金額 − 手数料 = 支払金額 になっているか (なっていなければ確かめる)
+    const check = !g.feeMissing && g.gross - g.fee !== g.deposit ? `売上金額 ${g.gross.toLocaleString("ja-JP")} 円 − 手数料 ${g.fee.toLocaleString("ja-JP")} 円 が支払金額 ${g.deposit.toLocaleString("ja-JP")} 円と合いません` : g.deposit <= 0 ? "振込金額が 0 円以下です" : undefined;
+    payouts.push({
+      provider: "card",
+      date: g.date,
+      deposit: g.deposit,
+      gross: g.gross,
+      ...(g.feeMissing ? {} : { fee: g.fee }),
+      count: g.count,
+      ...(g.from ? { periodFrom: g.from } : {}),
+      ...(g.to ? { periodTo: g.to } : {}),
+      source: "statement",
+      key: `card:payout:${g.date}`,
+      ...(check ? { needsCheck: check } : {}),
+    });
+  }
+  return { kind: "card_txn", provider: "card", txns, payouts: payouts.sort((a, b) => a.date.localeCompare(b.date)), headers: f.headers, problems, period: periodOf(txns.map((t) => t.date)), rows: count };
 }
 
 /** 「2026/11/01～2026/11/15」のような期間 */

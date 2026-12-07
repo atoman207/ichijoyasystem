@@ -1,5 +1,6 @@
 import type { Database, Invoice, StoreId } from "@/lib/db/types";
 import { openAdvanceHolds } from "@/lib/advance-holds";
+import { isDeduction } from "@/lib/payment-deduction";
 import { awaitsCompletion, invoiceOrderIds, isRecognizedSale } from "@/lib/billing";
 import { receivablesAsOf } from "@/lib/ar-ap";
 import { UNCOLLECTED_LABEL, bookAmountOf, premiumWaitOf, uncollectedAmount, uncollectedKind, type UncollectedKind } from "@/lib/payment-status";
@@ -28,7 +29,8 @@ export interface ArMonthly {
   sales: number;
   receipts: { cash: number; transfer: number; other: number; voucherCash: number; settled: number; total: number };
   /** legacy = 以前の売上 (このシステムを使い始める前のカード・PayPay の決済) の銀行への入金 (マイナス = 銀行入金・手数料に入っているが、このシステムの残高には入っていない分を戻す) */
-  adjust: { fee: number; voucherUsed: number; premium: number; legacy: number; total: number };
+  /** deduction = お客様が振込のときに差し引いた額 (回収値引・会費。お金は受け取っていない。src/lib/payment-deduction.ts) */
+  adjust: { fee: number; voucherUsed: number; premium: number; legacy: number; deduction: number; total: number };
   advance: { received: number; applied: number };
   /** 売掛金 → 未収入金 に振り替えた額 (当月。入金には数えない) と、当月に銀行へ入金された対象額 */
   uncollected: { added: Record<UncollectedKind, number>; settledGross: Record<UncollectedKind, number>; closing: Record<UncollectedKind, number>; closingItems: ReturnType<typeof uncollectedAsOf>["items"] };
@@ -107,7 +109,7 @@ export function arMonthly(db: Pick<Database, "orders" | "invoices" | "payments" 
   }
 
   const receipts = { cash: 0, transfer: 0, other: 0, voucherCash: 0, settled: 0, total: 0 };
-  const adjust = { fee: 0, voucherUsed: 0, premium: 0, legacy: 0, total: 0 };
+  const adjust = { fee: 0, voucherUsed: 0, premium: 0, legacy: 0, deduction: 0, total: 0 };
   const advance = { received: 0, applied: 0 };
   const added = zero();
   const settledGross = zero();
@@ -131,6 +133,7 @@ export function arMonthly(db: Pick<Database, "orders" | "invoices" | "payments" 
       if (!eff || eff > to) advance.received += p.amount;
       if (p.method === "cash") receipts.cash += p.amount;
       else if (p.method === "transfer") receipts.transfer += p.amount;
+      else if (isDeduction(p)) adjust.deduction += p.amount;
       else if (p.method === "other") receipts.other += p.amount;
       else if (p.method === "voucher" && p.voucher?.kind === "own") {
         const book = bookAmountOf(p);
@@ -168,7 +171,7 @@ export function arMonthly(db: Pick<Database, "orders" | "invoices" | "payments" 
   }
   receipts.settled += looseSettled;
   receipts.total = receipts.cash + receipts.transfer + receipts.other + receipts.voucherCash + receipts.settled;
-  adjust.total = adjust.fee + adjust.voucherUsed + adjust.premium + adjust.legacy;
+  adjust.total = adjust.fee + adjust.voucherUsed + adjust.premium + adjust.legacy + adjust.deduction;
 
   const opening = { receivable: arPrev.totals.balance, uncollected: ucPrev.total, total: arPrev.totals.balance + ucPrev.total };
   const closing = { receivable: arEnd.totals.balance, uncollected: ucEnd.total, total: arEnd.totals.balance + ucEnd.total };
@@ -230,6 +233,7 @@ export function arMonthlyCsv(r: ArMonthly, name: (customerId: string) => string)
     ["調整: 販売済みの自社の商品券の充当", r.adjust.voucherUsed],
     ["調整: 商品券のプレミアム分 (入金待ちにしないもの)", r.adjust.premium],
     ["調整: 以前の売上 (12/1 より前のカード・PayPay の決済) の入金", r.adjust.legacy],
+    ["調整: 振込のときに差し引かれた額 (回収値引・会費)", r.adjust.deduction],
     ["前受金: 当月に受け取った売上計上前の入金", r.advance.received],
     ["前受金: 当月の売上に充当", r.advance.applied],
     ["計算した月末残高 (売掛金 + 未収入金)", r.expected],

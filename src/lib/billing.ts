@@ -1,6 +1,7 @@
 import type { BillingSendBy, Customer, CustomerBillingTerms, Database, Invoice, InvoiceOrderLine, Order, StoreId } from "@/lib/db/types";
 import { dueDateFor } from "@/lib/suppliers";
 import { compareStoreIds } from "@/lib/store-order";
+import { duesRateOf } from "@/lib/payment-deduction";
 
 /**
  * 売上計上と請求 (法人のお客様のまとめ請求)
@@ -139,6 +140,7 @@ export function normalizeTerms(t: Partial<CustomerBillingTerms> | undefined): Cu
     sendBy: SEND_BY.includes(t?.sendBy as BillingSendBy) ? t!.sendBy : undefined,
     sendTo: t?.sendTo?.trim() ? t.sendTo.trim().slice(0, 200) : undefined,
     sendMemo: t?.sendMemo?.trim() ? t.sendMemo.trim().slice(0, 500) : undefined,
+    duesRate: duesRateOf(t?.duesRate),
   };
 }
 

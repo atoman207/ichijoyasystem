@@ -76,6 +76,8 @@ export function receiptKindsSheet(db: Database, c: SheetCtx): XSheet {
       head(["種類", "件数", ...stores.map((s) => s.name), "合計", "当月に銀行へ入金 (対象額)"]),
       ...r.rows.map((x) => row([RECEIPT_KIND_LABEL[x.kind], x.count, ...stores.map((s) => x.byStore[s.id] ?? 0), x.total, x.settledGross])),
       row(["合計", r.rows.reduce((a, x) => a + x.count, 0), ...stores.map((s) => r.rows.reduce((a, x) => a + (x.byStore[s.id] ?? 0), 0)), r.total, r.rows.reduce((a, x) => a + x.settledGross, 0)], T),
+      // 振込のときに差し引かれた額 (回収値引・会費。お金は受け取っていない。売掛金の消込)
+      ...(r.deducted ? [[], head(["振込のときに差し引かれた額", "件数", ...stores.map((s) => s.name), "合計", ""]), ...r.deductions.filter((x) => x.count).map((x) => row([RECEIPT_KIND_LABEL[x.kind], x.count, ...stores.map((s) => x.byStore[s.id] ?? 0), x.total, ""]))] : []),
       [],
       head(["決済会社などからの入金", "", "対象額", "支払手数料など", "実際の銀行入金額"]),
       row(["当月の合計", "", r.gross, r.fee, r.deposit]),

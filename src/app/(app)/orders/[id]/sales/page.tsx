@@ -16,6 +16,7 @@ import { staffChoiceGroups } from "@/lib/staff-choices";
 import { WORK_ROLES, deliveryStaffOf, workStaffOf } from "@/lib/work-staff";
 import { taxModeOf } from "@/lib/quote-calc";
 import { CHANNEL_LABEL, ORDER_STATUS, PAYMENT_METHOD_LABEL } from "@/lib/constants";
+import { paymentKindLabel } from "@/lib/payment-deduction";
 import { accountingSettings } from "@/lib/accounting";
 import { documentSettings } from "@/lib/doc-settings";
 import { fmtDate, fmtDateTime, toDateKey, yen } from "@/lib/format";
@@ -167,7 +168,7 @@ export default async function SalesClosePage({ params, searchParams }: { params:
       {paidBefore.length > 0 && (
         <div className="mb-4" data-testid="sales-advance">
           <Note tone="accent">
-            売上確定の前に受け取った入金 (前受金) があります: {paidBefore.map((p) => `${fmtDate(p.date)} ${PAYMENT_METHOD_LABEL[p.method]} ${yen(p.amount)}`).join("・")}。
+            売上確定の前に受け取った入金 (前受金) があります: {paidBefore.map((p) => `${fmtDate(p.date)} ${paymentKindLabel(p, PAYMENT_METHOD_LABEL)} ${yen(p.amount)}`).join("・")}。
             売上確定すると、この入金は自動で売掛金に充当されます (残り {yen(Math.max(0, (invoice?.total ?? o.total) - paidBefore.reduce((a, p) => a + p.amount, 0)))})。
             {acc.advanceAcrossMonths ? `売上日が受け取った月より後の月なら、売上日の振替伝票「${acc.advance} / ${acc.receivable}」も自動でできます (同じ月のうちの売上なら、はじめから${acc.receivable}の回収になるため振替伝票は要りません)。` : `売上日の振替伝票「${acc.advance} / ${acc.receivable}」も自動でできます。`}
           </Note>

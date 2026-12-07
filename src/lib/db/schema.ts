@@ -379,6 +379,7 @@ export const TABLES: TableDef[] = [
       ["settleNote", "text"],
       ["settleId", "text"],
       ["voucher", "jsonb"],
+      ["deduction", "text"],
       ["heldBy", "text"],
       ["depositedAt", ts],
       ["depositedBy", "text"],

@@ -1,5 +1,6 @@
 import "server-only";
-import type { Database, Invoice, Payment, PaymentMethod, PaymentVoucher } from "@/lib/db/types";
+import type { Database, Invoice, Payment, PaymentDeduction, PaymentMethod, PaymentVoucher } from "@/lib/db/types";
+import { isDeductionKind } from "@/lib/payment-deduction";
 import { addAudit, newId, nowIso } from "@/lib/db/store";
 import { PAYMENT_METHOD_LABEL } from "@/lib/constants";
 import { bookStartOf, inBook, postCash } from "@/lib/cashbook";
@@ -24,11 +25,13 @@ export function applyPayment(
   db: Database,
   userId: string,
   inv: Invoice,
-  p: { date: string; amount: number; method: PaymentMethod; memo?: string; voucher?: PaymentVoucher; heldBy?: string; adoptCashId?: string; adoptSaleCashId?: string },
+  p: { date: string; amount: number; method: PaymentMethod; memo?: string; voucher?: PaymentVoucher; heldBy?: string; adoptCashId?: string; adoptSaleCashId?: string; deduction?: PaymentDeduction },
 ): string | undefined {
   if (inv.status === "void") return "無効化された請求書には入金できません。";
   const { amount, method, date } = p;
   if (!(amount > 0)) return "入金額を入力してください。";
+  // 差し引かれた額 (回収値引・会費。src/lib/payment-deduction.ts) は method = other の印。お金は受け取っていない
+  if (p.deduction && (!isDeductionKind(p.deduction) || method !== "other")) return "差し引かれた額 (回収値引・会費) の記録が正しくありません。";
   const remaining = inv.total - inv.paidAmount;
   if (amount > remaining) return `入金額が残高 (${yen(remaining)}) を超えています。`;
   if (method === "voucher" && p.voucher?.kind === "own" && p.voucher.bookAmount !== undefined && (!(p.voucher.bookAmount >= 0) || p.voucher.bookAmount > amount)) return "自社の商品券の会計上の金額 (販売した額) は、0 円から額面までで入れてください。";
@@ -52,7 +55,7 @@ export function applyPayment(
           ...(own && p.voucher?.premiumWait && p.voucher.bookAmount !== undefined && p.voucher.bookAmount < amount ? { premiumWait: true } : {}),
         }
       : undefined;
-  db.payments.push({ id: paymentId, invoiceId: inv.id, date, amount, method, memo: p.memo, ...(voucher ? { voucher } : {}), ...(held ? { heldBy: held } : {}), recordedBy: userId, createdAt: now });
+  db.payments.push({ id: paymentId, invoiceId: inv.id, date, amount, method, memo: p.memo, ...(voucher ? { voucher } : {}), ...(p.deduction ? { deduction: p.deduction } : {}), ...(held ? { heldBy: held } : {}), recordedBy: userId, createdAt: now });
   // 現金の入金は店舗の現金出納帳に記帳する (現場で受け取った現金は、店舗で確認したときに記帳する)
   if (method === "cash" && !held) {
     const name = db.customers.find((c) => c.id === inv.customerId)?.name;

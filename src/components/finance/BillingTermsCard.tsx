@@ -27,6 +27,7 @@ export function BillingTermsCard({ customer: c, user }: { customer: Customer; us
         </p>
       )}
       {terms?.note && <p className="mb-2 text-xs text-ink-2">{terms.note}</p>}
+      {c.billingTerms?.duesRate ? <p className="mb-2 text-xs text-ink-2">振込のときに差し引かれる会費 (安全協力会費など): 請求額の {c.billingTerms.duesRate}% (銀行の明細の照合で、振込手数料は「回収値引」・この分は「会費」として消し込みます)</p> : null}
       {canEdit && (
         <details className="rounded-lg border border-line px-3 py-2" open={!c.billingTerms && c.type === "corporate"}>
           <summary className="cursor-pointer text-sm font-medium text-accent">{c.billingTerms ? "締め日・支払期限・請求の方法を変更する" : "まとめ請求・請求の方法を設定する"}</summary>
@@ -60,6 +61,7 @@ export function BillingTermsCard({ customer: c, user }: { customer: Customer; us
               <Field label="送り先 (任意)" hint="メールのときは送り先のアドレス。空欄はお客様のメール"><Input name="sendTo" defaultValue={form.sendTo} maxLength={200} placeholder="例: 経理部 ○○様 / keiri@example.co.jp" /></Field>
             </div>
             <Field label="専用の請求書・Web の受付の手順 (任意)" hint="「今日の請求・送付」の一覧に出ます。パスワードは書かないでください"><Input name="sendMemo" defaultValue={form.sendMemo} maxLength={500} placeholder="例: 指定の請求書に現場名と担当者を記入して郵送" /></Field>
+            <Field label="振込のときに差し引かれる会費 (任意・請求額の %)" hint="安全協力会費などを請求額から差し引いて振り込まれるお客様だけ。例: 0.5 (銀行の明細の照合で、差し引かれた額を「会費」と「回収値引 (振込手数料)」に分けた候補を出します)"><Input name="duesRate" defaultValue={form.duesRate !== undefined ? String(form.duesRate) : ""} inputMode="decimal" className="w-32" placeholder="例: 0.5" /></Field>
             <Field label="メモ (任意)" hint="例: 請求書は経理部 ○○様宛て・郵送"><Input name="note" defaultValue={form.note} maxLength={200} /></Field>
             <Button type="submit" size="sm" variant="secondary">保存する</Button>
           </form>

@@ -186,6 +186,8 @@ export interface CustomerBillingTerms {
   sendTo?: string;
   /** 専用の請求書・Web の受付の手順のメモ */
   sendMemo?: string;
+  /** 振込のときに差し引かれる会費 (安全協力会費など) の率 = 請求額の %。銀行の明細の照合で 回収値引 + 会費 の候補を出す (src/lib/payment-deduction.ts) */
+  duesRate?: number;
 }
 
 export type BillingSendBy = "mail" | "email" | "form" | "web" | "visit";
@@ -828,6 +830,12 @@ export interface InvoiceOrderLine {
 export type PaymentMethod = "cash" | "transfer" | "card" | "paypay" | "voucher" | "other";
 
 /**
+ * お客様が振込のときに請求額から差し引いた額 (お客様のご指示 2026-12-07: 振込手数料は「回収値引」、それを超える安全協力会費などは「会費」で消し込む)。
+ * 入金の記録 (method = other) の印。src/lib/payment-deduction.ts
+ */
+export type PaymentDeduction = "collect_discount" | "dues";
+
+/**
  * 商品券で受け取った入金の内容 (src/lib/payment-status.ts・accounting.ts)
  * - own = 自社で事前に販売した商品券 (プレミアム付き)。会計上の金額 bookAmount = 販売した額 (例: 額面 12 万円を 10 万円で販売)。換金はない
  * - external = 自治体・他社の商品券。発行元に換金する (換金した日 = Payment.settledOn)
@@ -862,6 +870,8 @@ export interface Payment {
   settleNote?: string;
   /** 商品券の内容 (method = voucher) */
   voucher?: PaymentVoucher;
+  /** 差し引かれた額の消込 (method = other。回収値引 = 振込手数料 / 会費 = 安全協力会費など)。お金は受け取っていない */
+  deduction?: PaymentDeduction;
   /** 現場で受け取った現金を持っている社員 (店舗に持ち帰って確認するまで現金出納帳に入れない。お客様のご要望 2026-11-29「■1 現金の入金処理」) */
   heldBy?: string;
   /** 店舗で現金を確認した日時・確認した人 (この時点で現金出納帳に記帳する) */

@@ -75,6 +75,7 @@ export function MonthlyTab({ db, user, sp }: { db: Database; user: User; sp: Rec
               {row("販売済みの自社の商品券の充当", r.adjust.voucherUsed, { sub: true })}
               {row("商品券のプレミアム分 (入金待ちにしないもの)", r.adjust.premium, { sub: true })}
               {r.adjust.legacy !== 0 && row("以前の売上 (12/1 より前のカード・PayPay の決済) の入金", r.adjust.legacy, { sub: true })}
+              {r.adjust.deduction !== 0 && row("振込のときに差し引かれた額 (回収値引・会費)", r.adjust.deduction, { sub: true })}
               {(r.advance.received > 0 || r.advance.applied > 0) && row("前受金: 当月に受け取った売上計上前の入金", r.advance.received, { sign: "+" })}
               {(r.advance.received > 0 || r.advance.applied > 0) && row("前受金: 当月の売上に充当", r.advance.applied, { sign: "−" })}
               {row("計算した月末残高", r.expected, { strong: true })}

@@ -1,4 +1,5 @@
 import type { Customer, Database, Invoice, Order, PaymentMethod, Receipt, ReceiptMethod, ReceiptPart } from "@/lib/db/types";
+import { deductedTotal, isDeduction } from "@/lib/payment-deduction";
 
 /**
  * 領収書の発行台帳 (お客様のご要望 2026-11-25「⑦ 一括印刷」「⑧ 領収書の支払内訳」)
@@ -37,7 +38,7 @@ export function activeReceipts(db: Pick<Database, "receipts">, invoiceId: string
 export function unrecordedByMethod(db: Pick<Database, "receipts" | "payments">, invoiceId: string): Map<PaymentMethod, number> {
   const m = new Map<PaymentMethod, number>();
   for (const r of activeReceipts(db, invoiceId)) for (const p of r.parts) m.set(RECEIPT_TO_PAYMENT[p.method], (m.get(RECEIPT_TO_PAYMENT[p.method]) ?? 0) + p.amount);
-  for (const p of db.payments) if (p.invoiceId === invoiceId && m.has(p.method)) m.set(p.method, (m.get(p.method) ?? 0) - p.amount);
+  for (const p of db.payments) if (p.invoiceId === invoiceId && !isDeduction(p) && m.has(p.method)) m.set(p.method, (m.get(p.method) ?? 0) - p.amount);
   for (const [k, v] of m) if (v <= 0) m.delete(k);
   return m;
 }
@@ -98,12 +99,14 @@ export interface ReceiptDraft {
 export function receiptDraft(db: Pick<Database, "receipts" | "payments">, inv: Pick<Invoice, "id" | "total" | "paidAmount">, order?: Pick<Order, "plannedPayment">): ReceiptDraft {
   const done = activeReceipts(db, inv.id);
   const receipted = done.reduce((a, r) => a + r.amount, 0);
-  const remaining = Math.max(0, inv.total - receipted);
-  const paidLeft = Math.max(0, Math.min(remaining, inv.paidAmount - receipted));
+  // 振込のときに差し引かれた額 (回収値引・会費) はお金を受け取っていないので領収書に入れない
+  const deducted = deductedTotal(db.payments, inv.id);
+  const remaining = Math.max(0, inv.total - deducted - receipted);
+  const paidLeft = Math.max(0, Math.min(remaining, inv.paidAmount - deducted - receipted));
   if (paidLeft > 0) {
     // 支払方法ごとの入金 − 支払方法ごとの発行済み
     const left = new Map<ReceiptMethod, number>();
-    for (const p of db.payments.filter((x) => x.invoiceId === inv.id)) left.set(PAYMENT_TO_RECEIPT[p.method], (left.get(PAYMENT_TO_RECEIPT[p.method]) ?? 0) + p.amount);
+    for (const p of db.payments.filter((x) => x.invoiceId === inv.id && !isDeduction(x))) left.set(PAYMENT_TO_RECEIPT[p.method], (left.get(PAYMENT_TO_RECEIPT[p.method]) ?? 0) + p.amount);
     for (const r of done) for (const part of r.parts) left.set(part.method, (left.get(part.method) ?? 0) - part.amount);
     const parts = [...left].filter(([, v]) => v > 0).map(([method, amount]) => ({ method, amount }));
     const sum = parts.reduce((a, p) => a + p.amount, 0);
@@ -128,7 +131,7 @@ export function cleanParts(raw: unknown): ReceiptPart[] {
 }
 
 /** 領収書の内容の確かめ (合計の一致・二重発行)。問題がなければ undefined */
-export function receiptError(input: { amount: number; parts: ReceiptPart[] }, inv: Pick<Invoice, "id" | "total" | "status">, db: Pick<Database, "receipts">, opts: { replacing?: string } = {}): string | undefined {
+export function receiptError(input: { amount: number; parts: ReceiptPart[] }, inv: Pick<Invoice, "id" | "total" | "status">, db: Pick<Database, "receipts"> & Partial<Pick<Database, "payments">>, opts: { replacing?: string } = {}): string | undefined {
   if (inv.status === "void") return "無効にした請求書の領収書は発行できません。";
   if (!Number.isInteger(input.amount) || input.amount <= 0) return "領収金額を 1 円以上で入力してください。";
   if (!input.parts.length) return "支払方法ごとの金額 (内訳) を入力してください。";
@@ -138,6 +141,11 @@ export function receiptError(input: { amount: number; parts: ReceiptPart[] }, in
   if (sum !== input.amount) return `内訳の合計 (¥${sum.toLocaleString("ja-JP")}) が領収金額 (¥${input.amount.toLocaleString("ja-JP")}) と合いません。`;
   const others = activeReceipts(db, inv.id).filter((r) => r.id !== opts.replacing);
   const issued = others.reduce((a, r) => a + r.amount, 0);
+  // 振込のときに差し引かれた額 (回収値引・会費) は受け取っていないので、領収書は 請求額 − 差し引かれた額 まで
+  const deducted = deductedTotal(db.payments ?? [], inv.id);
+  if (deducted > 0 && issued + input.amount > inv.total - deducted) {
+    return `この請求書は振込のときに ¥${deducted.toLocaleString("ja-JP")} が差し引かれています (回収値引・会費)。領収書は受け取った額 ¥${(inv.total - deducted).toLocaleString("ja-JP")} まで${issued ? ` (発行済み ¥${issued.toLocaleString("ja-JP")}・残り ¥${Math.max(0, inv.total - deducted - issued).toLocaleString("ja-JP")})` : ""}にしてください。`;
+  }
   if (issued + input.amount > inv.total) {
     return `この請求書 (¥${inv.total.toLocaleString("ja-JP")}) にはすでに領収書 ¥${issued.toLocaleString("ja-JP")} (${others.map((r) => r.number).join("・")}) を発行しています。二重発行にならないよう、残り ¥${Math.max(0, inv.total - issued).toLocaleString("ja-JP")} までにしてください (作り直すときは前の領収書を取り消してから)。`;
   }
@@ -156,29 +164,31 @@ export function receiptChecks(db: Pick<Database, "receipts" | "payments">, inv: 
   const done = activeReceipts(db, inv.id);
   const receipted = done.reduce((a, r) => a + r.amount, 0);
   const out: ReceiptCheck[] = [];
-  if (receipted > inv.paidAmount) {
+  // 受け取った額 (振込のときに差し引かれた額 = 回収値引・会費 を除く。領収書はこの額まで)
+  const received = inv.paidAmount - deductedTotal(db.payments, inv.id);
+  if (receipted > received) {
     const cash = pendingReceiptCash(db, inv);
     const voucher = pendingReceiptVoucher(db, inv);
-    const rest = receipted - inv.paidAmount - cash - voucher;
+    const rest = receipted - received - cash - voucher;
     const book = [cash > 0 ? `現金 ${yen(cash)}` : "", voucher > 0 ? `商品券 ${yen(voucher)}` : ""].filter(Boolean).join("・");
     if (book) out.push({ tone: "warn", text: `領収書の${book} は入金予定です (まだ入金は確定していません)。お預かりした${voucher > 0 ? (cash > 0 ? "現金・商品券" : "商品券") : "現金"}を現金出納帳に記帳すると、入金が確定して売掛金が消し込まれます。` });
-    if (rest > 0) out.push({ tone: "warn", text: `領収書 ${yen(receipted)} を発行済みですが、入金の記録は ${yen(inv.paidAmount)} です (${book ? `${voucher > 0 ? (cash > 0 ? "現金・商品券" : "商品券") : "現金"}のほかに未記録 ${yen(rest)}` : `未記録 ${yen(rest)}`})。お預かりしたら入金を記録してください。` });
+    if (rest > 0) out.push({ tone: "warn", text: `領収書 ${yen(receipted)} を発行済みですが、入金の記録は ${yen(received)} です (${book ? `${voucher > 0 ? (cash > 0 ? "現金・商品券" : "商品券") : "現金"}のほかに未記録 ${yen(rest)}` : `未記録 ${yen(rest)}`})。お預かりしたら入金を記録してください。` });
   }
-  if (receipted > 0 && inv.paidAmount >= receipted) {
+  if (receipted > 0 && received >= receipted) {
     const byMethod = (pairs: [ReceiptMethod, number][]) => {
       const m = new Map<PaymentMethod, number>();
       for (const [k, v] of pairs) m.set(RECEIPT_TO_PAYMENT[k], (m.get(RECEIPT_TO_PAYMENT[k]) ?? 0) + v);
       return m;
     };
     const rec = byMethod(done.flatMap((r) => r.parts.map((p) => [p.method, p.amount] as [ReceiptMethod, number])));
-    const pay = byMethod(db.payments.filter((p) => p.invoiceId === inv.id).map((p) => [PAYMENT_TO_RECEIPT[p.method], p.amount] as [ReceiptMethod, number]));
+    const pay = byMethod(db.payments.filter((p) => p.invoiceId === inv.id && !isDeduction(p)).map((p) => [PAYMENT_TO_RECEIPT[p.method], p.amount] as [ReceiptMethod, number]));
     const diff = [...rec].filter(([k, v]) => (pay.get(k) ?? 0) < v);
     if (diff.length) {
       const label = (k: PaymentMethod) => RECEIPT_METHOD_LABEL[PAYMENT_TO_RECEIPT[k]];
       out.push({ tone: "warn", text: `領収書の支払方法と入金の記録が合いません (領収書: ${[...rec].map(([k, v]) => `${label(k)} ${yen(v)}`).join("・")} / 入金: ${[...pay].map(([k, v]) => `${label(k)} ${yen(v)}`).join("・") || "なし"})。` });
     }
   }
-  if (inv.paidAmount > receipted && receiptWanted(order).wanted) out.push({ tone: "info", text: `入金 ${yen(inv.paidAmount)} のうち ${yen(inv.paidAmount - receipted)} は領収書が未発行です。` });
+  if (received > receipted && receiptWanted(order).wanted) out.push({ tone: "info", text: `入金 ${yen(received)} のうち ${yen(received - receipted)} は領収書が未発行です。` });
   return out;
 }
 

@@ -9,8 +9,9 @@ import { recurringOf, recurringRows } from "@/lib/payables/recurring";
 import { isLiveBatch, liveTransferOf, transferBatches } from "@/lib/payables/transfer";
 import { dayDiff, nameKey, nameScore } from "@/lib/statements/read";
 import { BANK_FEES } from "./parse";
-import { cashlessSettings, feeRateOf, feeTaxOf, FEE_TAX_RATE, PROVIDER_LABEL } from "@/lib/cashless/model";
-import { openLegacyLines } from "@/lib/cashless/match";
+import { cashlessPayouts, cashlessSettings, feeRateOf, feeTaxOf, FEE_TAX_RATE, PROVIDER_LABEL, type CashlessPayout } from "@/lib/cashless/model";
+import { openLegacyLines, payoutLines, payoutSettled, type PayoutLine } from "@/lib/cashless/match";
+import { assignDeductions, DEDUCTION_LABEL, duesCandidates, duesRateOf, type DeductionAlloc } from "@/lib/payment-deduction";
 import { prepaidUseIndex } from "@/lib/payables/prepaid";
 import { bankPayers, isLinked, linkedRefs, MANUAL_CATEGORY_LABEL, type BankLine, type BankMatchKind, type BankRef, type ManualCategory } from "./lines";
 
@@ -68,6 +69,10 @@ export interface Candidate {
   category?: ManualCategory;
   /** 分類: 照合に残すメモ (人が書いたメモがなければこれ) */
   note?: string;
+  /** 入金の登録: 振込のときに差し引かれた額 (回収値引・会費。src/lib/payment-deduction.ts) */
+  deductions?: DeductionAlloc[];
+  /** 消込: 決済会社の入金 (振込) の明細の記録 (cashless の payout。明細どおりの取引で消し込む) */
+  payoutId?: string;
 }
 
 const yen = (n: number) => `¥${n.toLocaleString("ja-JP")}`;
@@ -148,6 +153,8 @@ export interface MatchContext {
   feeRate: Record<UncollectedKind, number>;
   /** 前払金の充当で支払完了にした仕入請求書 */
   prepaidPaid: Set<string>;
+  /** まだ消し込んでいない決済会社の入金 (振込) の明細と、明細どおりの取引 (picked) */
+  payouts: { payout: CashlessPayout; lines: PayoutLine[] }[];
 }
 
 function feeRates(db: Database): Record<UncollectedKind, number> {
@@ -187,6 +194,9 @@ export function matchContext(db: Database): MatchContext {
     openByCustomer,
     approvedBySupplier,
     awaiting: db.payments.filter((p) => awaitsSettlement(p)).sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt)),
+    payouts: cashlessPayouts(db)
+      .filter((p) => !payoutSettled(db, p) && p.deposit > 0)
+      .map((payout) => ({ payout, lines: payoutLines(db, payout).filter((x) => x.picked) })),
     legacy: openLegacyLines(db).map((x) => ({ txnId: x.txn.id, date: x.txn.date, amount: x.amount, kind: x.txn.method === "card" ? "card" : "paypay", ...(x.storeId ? { storeId: x.storeId } : {}), label: `${x.txn.date}${x.txn.time ? ` ${x.txn.time}` : ""} · ${PROVIDER_LABEL[x.txn.provider]} · 以前の売上 (12/1 より前の決済)${x.storeId ? ` · ${db.stores.find((s) => s.id === x.storeId)?.name ?? ""}` : ""}` })),
     invoiceById: new Map(db.invoices.map((i) => [i.id, i])),
     customerName: new Map(db.customers.map((c) => [c.id, c.name])),
@@ -262,27 +272,32 @@ function customerCandidates(ctx: MatchContext, l: BankLine): Candidate[] {
     const rems = invs.map((i) => i.total - i.paidAmount);
     const total = rems.reduce((a, b) => a + b, 0);
     const dateOk = (list: Invoice[]) => list.every((i) => i.issueDate <= l.date) ? 0 : -6;
-    const push = (kind: string, picked: number[], points: number, reasons: string[], opts: { fee?: number; partial?: boolean; rest?: number } = {}) => {
+    const push = (kind: string, picked: number[], points: number, reasons: string[], opts: { partial?: boolean; rest?: number; deduct?: { collect_discount?: number; dues?: number } } = {}) => {
       const list = picked.map((i) => invs[i]);
       let left = amt - (opts.rest ?? 0);
-      const allocs = list.map((inv) => {
+      const filled = list.map((inv) => {
         const a = Math.min(inv.total - inv.paidAmount, left);
         left -= a;
-        return { invoiceId: inv.id, amount: a };
-      }).filter((a) => a.amount > 0);
+        return { invoiceId: inv.id, amount: a, remaining: inv.total - inv.paidAmount };
+      });
+      const allocs = filled.filter((a) => a.amount > 0).map(({ invoiceId, amount }) => ({ invoiceId, amount }));
+      // 振込のときに差し引かれた額 (回収値引 = 振込手数料・会費 = 安全協力会費など。お客様のご指示 2026-12-07)
+      const deductions = opts.deduct ? assignDeductions(filled.map((f) => ({ invoiceId: f.invoiceId, remaining: f.remaining, alloc: f.amount })), opts.deduct) : undefined;
+      if (opts.deduct && !deductions) return;
       const k = `pay:${customerId}:${list.map((i) => i.id).join("+")}:${kind}`;
       if (out.some((x) => x.key === k)) return;
+      const dedText = (deductions ?? []).length ? `差し引かれた額は ${(["collect_discount", "dues"] as const).filter((kd) => opts.deduct?.[kd]).map((kd) => `${DEDUCTION_LABEL[kd]} ${yen(opts.deduct![kd]!)}`).join("・")} として消し込み (請求書の残りは 0 円)` : "";
       out.push({
         key: k,
         action: "payment",
         matchKind: "payment",
-        title: `${c.name} 様の請求書 ${allocs.length} 件に入金を登録`,
+        title: `${c.name} 様の請求書 ${allocs.length} 件に入金を登録${deductions?.length ? ` (${deductions.map((d) => DEDUCTION_LABEL[d.kind]).filter((v, i, a) => a.indexOf(v) === i).join("・")}つき)` : ""}`,
         score: Math.round(nm.score * 60 + points + dateOk(list)),
-        reasons: [...(nm.why ? [nm.why] : []), ...reasons],
-        ...(opts.fee ? { warn: `差額 ${yen(opts.fee)} は振込手数料の可能性があります (お客様が差し引いて振り込んだ)。請求書には ${yen(opts.fee)} の残りが残ります` } : {}),
+        reasons: [...(nm.why ? [nm.why] : []), ...reasons, ...(dedText ? [dedText] : [])],
         ...(opts.rest ? { warn: `請求の残りより ${yen(opts.rest)} 多い入金です。残りは請求書のない入金として理由を残します`, rest: opts.rest } : {}),
         refs: allocs.map((a) => invoiceRef(ctx, ctx.invoiceById.get(a.invoiceId)!, a.amount)),
         allocs,
+        ...(deductions?.length ? { deductions } : {}),
       });
     };
     const strong = nm.score >= 0.6;
@@ -297,11 +312,39 @@ function customerCandidates(ctx: MatchContext, l: BankLine): Candidate[] {
       if (i > 0 && run === amt) push("sum", invs.slice(0, i + 1).map((_, k) => k), 36, [`古い請求書 ${i + 1} 件の残りの合計 ${yen(amt)} と同じ`]);
     }
     for (const set of combos(rems, amt)) if (set.length > 1) push("combo", set, 32, [`請求書 ${set.length} 件の残りの合計 ${yen(amt)} と同じ`]);
-    // 振込手数料を差し引いた額
+    // 振込手数料を差し引いた額 → 差額は「回収値引」(お客様のご指示 2026-12-07)
     for (const f of BANK_FEES) {
       const sets = combos(rems, amt + f, 3);
-      for (const set of sets) push(`fee${f}`, set, 30, [`請求の残り ${yen(amt + f)} から ${yen(f)} 少ない (振込手数料の差し引き)`], { fee: f });
+      for (const set of sets) push(`fee${f}`, set, 30, [`請求の残り ${yen(amt + f)} から ${yen(f)} 少ない (振込手数料の差し引き)`], { deduct: { collect_discount: f } });
       if (sets.length) break;
+    }
+    // 安全協力会費など (請求額の %。お客様の請求の条件 duesRate) と振込手数料を差し引いた額 → 「会費」+「回収値引」
+    const rate = duesRateOf(c.billingTerms?.duesRate);
+    if (rate) {
+      // 請求書の組: 古い順の 1 件目から n 件目まで・1 件ずつ・2 件の組 (14 件まで)
+      const n = Math.min(invs.length, 14);
+      const seen = new Set<string>();
+      const sets: number[][] = [];
+      const add = (set: number[]) => {
+        const key = set.join(",");
+        if (seen.has(key)) return;
+        seen.add(key);
+        sets.push(set);
+      };
+      for (let i = 0; i < n; i++) add(Array.from({ length: i + 1 }, (_, k) => k));
+      for (let i = 0; i < n; i++) add([i]);
+      for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) add([i, j]);
+      for (const set of sets) {
+        const t = set.reduce((a, i) => a + rems[i], 0);
+        const short = t - amt;
+        if (short <= 0) continue;
+        for (const dues of duesCandidates(t, rate)) {
+          const fee = short - dues;
+          if (fee !== 0 && !BANK_FEES.includes(fee)) continue;
+          push(`dues${dues}`, set, 34, [`請求の残り ${yen(t)} から 会費 ${yen(dues)} (請求額の ${rate}%)${fee ? ` と振込手数料 ${yen(fee)}` : ""} を差し引いた額`], { deduct: { dues, ...(fee ? { collect_discount: fee } : {}) } });
+          break;
+        }
+      }
     }
     // 一部の入金・多い入金
     if (amt < total && !out.some((x) => x.key.startsWith(`pay:${customerId}:`))) push("partial", invs.map((_, i) => i), 12, [`請求の残り (合計 ${yen(total)}) の一部の入金`], { partial: true });
@@ -393,6 +436,50 @@ function settlementCandidates(ctx: MatchContext, l: BankLine): Candidate[] {
       void sig;
       return rest;
     });
+}
+
+/**
+ * 決済会社の入金 (振込) の明細 (PayPay・タイムズペイの明細の取込で作った記録) と同じ額の銀行の入金: 明細どおりの取引でまとめて消し込む。
+ * 明細の振込日と通帳の日付が近く (前 2 日〜後 3 日)、明細の取引 (振込日の同じ取引) の合計 − 振込金額 = 手数料 が 0 円以上で、明細の手数料と同じか近いもの
+ */
+function payoutCandidates(ctx: MatchContext, l: BankLine): Candidate[] {
+  const out: Candidate[] = [];
+  const text = `${textOf(l)} ${payeeOf(l).toUpperCase()}`;
+  for (const { payout, lines } of ctx.payouts) {
+    if (payout.deposit !== l.amount || !within(l.date, payout.date, 2, 3) || !lines.length) continue;
+    const gross = lines.reduce((a, x) => a + x.amount, 0);
+    const fee = gross - payout.deposit;
+    if (fee < 0) continue;
+    const kind: UncollectedKind = payout.provider === "paypay" ? "paypay" : "card";
+    const hinted = HINT[kind].test(text);
+    // 明細に書かれた売上金額・手数料と合うか (合わなければ明細の取引が足りない・多い)
+    const grossOk = payout.gross === undefined || payout.gross === gross;
+    const feeOk = payout.fee === undefined || payout.fee + (payout.transferFee ?? 0) === fee;
+    const legacy = lines.filter((x) => x.legacy);
+    // 決済会社の明細に書かれた振込どおりなので、合計が近いだけの組み合わせ (settlementCandidates) より上にする
+    let score = 96 + (hinted ? 6 : 0) - Math.abs(dayDiff(payout.date, l.date)) * 2;
+    if (grossOk && feeOk) score += 8;
+    else score -= 30;
+    out.push({
+      key: `pout:${payout.id}`,
+      action: "settle",
+      matchKind: "settlement",
+      title: `${PROVIDER_LABEL[payout.provider]}の入金 (${payout.date}) を明細どおりに消込 (${lines.length} 件${legacy.length ? `・うち以前の売上 ${legacy.length} 件` : ""})`,
+      score: Math.round(score),
+      reasons: [
+        `${PROVIDER_LABEL[payout.provider]}の入金の明細 ${payout.date} 振込金額 ${yen(payout.deposit)} と同じ`,
+        `明細の取引 ${lines.length} 件の合計 ${yen(gross)}・手数料 ${yen(fee)}${gross ? ` (${((fee / gross) * 100).toFixed(2)}%)` : ""}`,
+        ...(hinted ? ["摘要が決済会社と合う"] : ["振込人の名前に決済会社の言葉がない"]),
+        ...(legacy.length ? ["12/1 より前の決済は以前のシステムで計上した売上の入金として記録"] : []),
+      ],
+      ...(!grossOk || !feeOk ? { warn: `明細の${!grossOk ? `売上金額 ${yen(payout.gross!)}` : ""}${!grossOk && !feeOk ? "・" : ""}${!feeOk ? `手数料 ${yen((payout.fee ?? 0) + (payout.transferFee ?? 0))}` : ""} と、取り込んだ取引の合計が合いません。PayPay・カードの照合の画面で取引を確かめてください` } : {}),
+      refs: lines.map((x) => (x.payment ? { type: "payment", id: x.payment.id, label: `${x.invoice?.number ?? ""} ${ctx.customerName.get(x.invoice?.customerId ?? "") ?? ""} 様 ${x.txn.date}`, amount: x.amount } : { type: "cashless_txn", id: x.txn.id, label: `${x.txn.date}${x.txn.time ? ` ${x.txn.time}` : ""} · 以前の売上 (12/1 より前の決済)`, amount: x.amount })),
+      paymentIds: lines.flatMap((x) => (x.payment ? [x.payment.id] : [])),
+      ...(legacy.length ? { legacyTxnIds: legacy.map((x) => x.txn.id) } : {}),
+      payoutId: payout.id,
+    });
+  }
+  return out;
 }
 
 function depositLinks(ctx: MatchContext, l: BankLine): Candidate[] {
@@ -688,7 +775,13 @@ function classifySuggestions(l: BankLine): Candidate[] {
 /** 1 行の照合の候補 (点数の高い順。max 件まで) */
 export function lineCandidates(ctx: MatchContext, l: BankLine, max = 6): Candidate[] {
   let list: Candidate[];
-  if (l.dir === "in") list = [...depositLinks(ctx, l), ...settlementCandidates(ctx, l), ...customerCandidates(ctx, l), ...classifySuggestions(l)];
+  if (l.dir === "in") {
+    const payouts = payoutCandidates(ctx, l);
+    // 明細どおりの消込と同じ取引の組み合わせは、合計からの推測の候補 (stl:) として重ねて出さない
+    const same = new Set(payouts.map((c) => [...(c.paymentIds ?? []).map((id) => `p:${id}`), ...(c.legacyTxnIds ?? []).map((id) => `l:${id}`)].sort().join("+")));
+    const settles = settlementCandidates(ctx, l).filter((c) => !same.has([...(c.paymentIds ?? []).map((id) => `p:${id}`), ...(c.legacyTxnIds ?? []).map((id) => `l:${id}`)].sort().join("+")));
+    list = [...depositLinks(ctx, l), ...payouts, ...settles, ...customerCandidates(ctx, l), ...classifySuggestions(l)];
+  }
   else {
     const purchases = purchaseCandidates(ctx, l);
     const taken = new Set(purchases.map((c) => c.supplierId).filter((x): x is string => Boolean(x)));
@@ -710,6 +803,8 @@ export const BULK_MAX = 100;
 function targetKeys(c: Candidate): string[] {
   return [
     ...(c.allocs ?? []).map((a) => `inv:${a.invoiceId}`),
+    ...(c.deductions ?? []).map((a) => `inv:${a.invoiceId}`),
+    ...(c.payoutId ? [`payout:${c.payoutId}`] : []),
     ...(c.paymentIds ?? []).map((id) => `pay:${id}`),
     ...(c.legacyTxnIds ?? []).map((id) => `lgc:${id}`),
     ...(c.links ?? []).map((x) => `${x.type}:${x.id}`),
@@ -737,7 +832,8 @@ export function bulkCandidates(ctx: MatchContext, lines: BankLine[], today: stri
   for (const l of lines) {
     if (l.match || l.date > today) continue;
     const [top, next] = lineCandidates(ctx, l, 2);
-    if (!top || top.score < BULK_MIN_SCORE || top.warn || top.rest || top.action === "classify") continue;
+    // 差し引かれた額 (回収値引・会費) のある候補は売上値引・会費の仕訳になるので、人が 1 件ずつ確かめる
+    if (!top || top.score < BULK_MIN_SCORE || top.warn || top.rest || top.deductions?.length || top.action === "classify") continue;
     if (next && next.score > top.score - BULK_GAP) continue;
     if (!targetKeys(top).length) continue;
     picks.push({ line: l, cand: top, ...(next ? { second: next.score } : {}) });

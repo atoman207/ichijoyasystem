@@ -1,4 +1,5 @@
 import type { Database, Payment, StoreId } from "@/lib/db/types";
+import { isDeduction } from "@/lib/payment-deduction";
 import { arOpeningOf, openingLabel } from "@/lib/ar-opening";
 import { openAdvanceHolds } from "@/lib/advance-holds";
 import { invoiceOrderIds } from "@/lib/billing";
@@ -167,6 +168,6 @@ export function depositReport(db: Database, month: string, inScope: (storeId: St
   list.sort((a, b) => a.date.localeCompare(b.date) || order.indexOf(a.kind) - order.indexOf(b.kind) || who(a).localeCompare(who(b), "ja") || a.id.localeCompare(b.id));
   const sum = (rows: Deposit[]) => rows.reduce((t, d) => ({ count: t.count + 1, gross: t.gross + d.gross, fee: t.fee + d.fee, deposit: t.deposit + d.deposit }), { count: 0, gross: 0, fee: 0, deposit: 0 });
   const byKind = Object.fromEntries(order.map((k) => [k, sum(list.filter((d) => d.kind === k))])) as DepositReport["byKind"];
-  const others = db.payments.filter((p) => p.method === "other" && inMonth(p.date) && inScope(invoices.get(p.invoiceId)?.storeId ?? "") && invoices.get(p.invoiceId)?.status !== "void");
+  const others = db.payments.filter((p) => p.method === "other" && !isDeduction(p) && inMonth(p.date) && inScope(invoices.get(p.invoiceId)?.storeId ?? "") && invoices.get(p.invoiceId)?.status !== "void");
   return { month, list, byKind, total: sum(list), other: { count: others.length, amount: others.reduce((a, p) => a + p.amount, 0) } };
 }

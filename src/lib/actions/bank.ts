@@ -3,7 +3,8 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { addAudit, getDb, mutate, nowIso } from "@/lib/db/store";
-import type { PurchasePayMethod, StoreId } from "@/lib/db/types";
+import type { Database, PurchasePayMethod, StoreId } from "@/lib/db/types";
+import { assignDeductions, type DeductionAlloc } from "@/lib/payment-deduction";
 import { canManageBank } from "@/lib/auth/permissions";
 import { toDateKey } from "@/lib/format";
 import { BANK_IMPORTS_ID, bankAccounts, bankImports, bankLines, linesRowId, saveSettingRow, type BankLine, type ManualCategory } from "@/lib/bank/lines";
@@ -132,6 +133,20 @@ const ACTIONS: BankActionKind[] = ["payment", "settle", "link", "pay_purchase", 
 const all = (fd: FormData, key: string) => [...new Set(fd.getAll(key).map(String).filter(Boolean))];
 
 /** 照合を記録する: 候補 (cand) を選ぶか、手で選んだ記録 */
+/** 手で選んだ請求書への差し引かれた額の割り当て (入りきらなければ断る) */
+function manualDeductions(db: Database, allocs: { invoiceId: string; amount: number }[], amounts: { collect_discount: number; dues: number }, back: string): DeductionAlloc[] | undefined {
+  if (amounts.collect_discount < 0 || amounts.dues < 0) fail(back, "差し引かれた額 (回収値引・会費) にマイナスは入れられません。");
+  if (!amounts.collect_discount && !amounts.dues) return undefined;
+  if (!allocs.length) fail(back, "差し引かれた額 (回収値引・会費) を割り当てる請求書を選んでください。");
+  const rows = allocs.map((a) => {
+    const inv = db.invoices.find((i) => i.id === a.invoiceId);
+    return { invoiceId: a.invoiceId, remaining: inv ? inv.total - inv.paidAmount : 0, alloc: Math.max(0, a.amount) };
+  });
+  const out = assignDeductions(rows, amounts);
+  if (!out) fail(back, "差し引かれた額 (回収値引・会費) が、選んだ請求書の残り (振込の割り当てを引いたあと) より多くなっています。");
+  return out;
+}
+
 export async function recordBankMatch(formData: FormData) {
   const user = await requireActionUser();
   const back = safeReturn(str(formData, "returnTo"), `${BASE}?tab=unmatched`);
@@ -148,7 +163,7 @@ export async function recordBankMatch(formData: FormData) {
       if (!line) fail(back, "明細の行が見つかりません。");
       const c = lineCandidates(matchContext(db), line, 200).find((x) => x.key === cand);
       if (!c) fail(back, "候補の内容が変わりました (ほかの画面で記録した可能性があります)。画面を開き直してください。");
-      input = { action: c.action, allocs: c.allocs, rest: c.rest, paymentIds: c.paymentIds, legacyTxnIds: c.legacyTxnIds, links: c.links, purchaseIds: c.purchaseIds, method: c.method, mode: c.mode, supplierId: c.supplierId, storeId: c.storeId, batchId: c.batchId, recurringKey: c.recurringKey, expenseIds: c.expenseIds, category: c.category, note: note || c.note || undefined };
+      input = { action: c.action, allocs: c.allocs, rest: c.rest, paymentIds: c.paymentIds, legacyTxnIds: c.legacyTxnIds, links: c.links, purchaseIds: c.purchaseIds, method: c.method, mode: c.mode, supplierId: c.supplierId, storeId: c.storeId, batchId: c.batchId, recurringKey: c.recurringKey, expenseIds: c.expenseIds, category: c.category, deductions: c.deductions, payoutId: c.payoutId, note: note || c.note || undefined };
     } else {
       const actionRaw = str(formData, "action");
       const action = ACTIONS.includes(actionRaw as BankActionKind) ? (actionRaw as BankActionKind) : undefined;
@@ -158,6 +173,8 @@ export async function recordBankMatch(formData: FormData) {
         action,
         allocs: invoices.map((id) => ({ invoiceId: id, amount: Math.round(numField(formData, `amt:${id}`)) })),
         rest: Math.round(numField(formData, "rest")),
+        // 振込のときに差し引かれた額 (回収値引・会費): チェックした請求書の 残り − 振込の割り当て に順に入れる
+        deductions: manualDeductions(db, invoices.map((id) => ({ invoiceId: id, amount: Math.round(numField(formData, `amt:${id}`)) })), { collect_discount: Math.round(numField(formData, "dedFee")), dues: Math.round(numField(formData, "dedDues")) }, back),
         paymentIds: all(formData, "pay"),
         legacyTxnIds: all(formData, "lgc"),
         links: all(formData, "ref").map((x) => {
@@ -219,7 +236,7 @@ export async function recordBankBulk(formData: FormData) {
     });
     let total = 0;
     for (const { lineId, c } of plan) {
-      const r = applyBankAction(db, user.id, lineId, { action: c.action, allocs: c.allocs, rest: c.rest, paymentIds: c.paymentIds, legacyTxnIds: c.legacyTxnIds, links: c.links, purchaseIds: c.purchaseIds, method: c.method, mode: c.mode, supplierId: c.supplierId, storeId: c.storeId, batchId: c.batchId, recurringKey: c.recurringKey, expenseIds: c.expenseIds, category: c.category, note: c.note ? `${c.note} (まとめて照合)` : "まとめて照合 (候補どおり)" }, today);
+      const r = applyBankAction(db, user.id, lineId, { action: c.action, allocs: c.allocs, rest: c.rest, paymentIds: c.paymentIds, legacyTxnIds: c.legacyTxnIds, links: c.links, purchaseIds: c.purchaseIds, method: c.method, mode: c.mode, supplierId: c.supplierId, storeId: c.storeId, batchId: c.batchId, recurringKey: c.recurringKey, expenseIds: c.expenseIds, category: c.category, deductions: c.deductions, payoutId: c.payoutId, note: c.note ? `${c.note} (まとめて照合)` : "まとめて照合 (候補どおり)" }, today);
       if (r.error) fail(back, `${r.line?.date ?? ""} ${c.title}: ${r.error} (何も記録していません)`);
       total += r.line?.amount ?? 0;
     }

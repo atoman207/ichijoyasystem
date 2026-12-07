@@ -320,10 +320,14 @@ section("4. お客様の入金の照合 (候補・入金の登録・取り消し
   // 振込手数料を差し引いた入金
   const l2 = lineBy((l) => l.amount === 109780);
   const c2 = cands(l2)[0];
-  ok(c2.action === "payment" && /差額 ¥220 は振込手数料の可能性/.test(c2.warn ?? ""), `差額 ¥220 は振込手数料の可能性 (${c2.warn})`);
+  ok(c2.action === "payment" && !c2.warn && c2.reasons.some((x) => /回収値引 ¥220/.test(x)), `差額 ¥220 は振込手数料 = 回収値引として消し込む (${c2.reasons.join(" / ")})`);
+  eq(c2.deductions, [{ invoiceId: "i3", kind: "collect_discount", amount: 220 }], "候補に回収値引 ¥220");
   r = await act(office, () => A.recordBankMatch(form({ line: l2.id, cand: c2.key })));
+  ok(/回収値引 ¥220/.test(r.msg ?? ""), `結果の知らせに回収値引 (${r.msg ?? r.err})`);
   const i3 = db().invoices.find((i) => i.id === "i3");
-  eq([i3.paidAmount, i3.status], [109780, "partially_paid"], "入金は通帳の額・手数料の分は請求書に残る");
+  eq([i3.paidAmount, i3.status], [110000, "paid"], "入金は通帳の額 + 回収値引で請求書は入金済み");
+  const p3 = db().payments.filter((p) => p.invoiceId === "i3").map((p) => [p.method, p.amount, p.deduction ?? null]);
+  eq(p3, [["transfer", 109780, null], ["other", 220, "collect_discount"]], "入金の記録は振込 109,780 と回収値引 220 の 2 件");
 
   // 法人の 2 枚の請求書の合計 (略号 ｶ) を外して比べる)
   const l3 = lineBy((l) => l.amount === 66000 && /ﾐﾅﾄ/.test(l.description));
