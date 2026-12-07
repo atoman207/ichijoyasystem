@@ -4,8 +4,11 @@ import { storeKeyOf, type CashlessMethod, type CashlessProvider, type NewPayout,
 /**
  * 決済会社の明細のファイルの読み取り (PayPay の取引明細・タイムズペイのカード利用明細・入金 (振込・支払) の明細)
  * ------------------------------------------------------------
- * 列は見出しの言葉で見分ける (並びに頼らない。src/lib/statements/read.ts)。入金の明細は見本がまだ届いていないため、
- * 入金日・振込日・支払日 と 振込金額・入金金額・支払金額 の列があれば入金の明細として読み、見つけた列を知らせる。
+ * 列は見出しの言葉で見分ける (並びに頼らない。src/lib/statements/read.ts)。入金の明細は
+ * - PayPay の入金データ (加盟店の管理画面の「入金データのダウンロード」) の「サービスの内訳 (YYYY年M月D日 入金分).csv」:
+ *   入金 1 回の 取引額・返金額・売上額・サービス利用料・サービス利用料の税・振込手数料・サービスごとの合計 (= 入金額)・取引回数。
+ *   入金日はファイル名にだけある (parsePayPayBreakdown)。同じダウンロードの取引の明細 (その入金の取引) とは model.ts の pairPayoutTxns で組にする
+ * - そのほかの形は、入金日・振込日・支払日 と 振込金額・入金金額・支払金額 の列があれば入金の明細として読み、見つけた列を知らせる。
  * - PayPay の取引番号は Excel で開くと「5.11899E+18」のように崩れて同じ値になるので、崩れた番号は使わず 日時・金額・店舗・端末・レシート番号 の印にする
  *   (同じ印の行がファイルの中に 2 つあれば 2 つ目に番号を付ける = 同じファイルを取り込み直しても増えない)
  * - 返金・取消は負の金額 (元の売上から差し引く。model.ts の resolveRefunds)
@@ -75,6 +78,40 @@ const PAYOUT = {
   storeName: ["店舗名"],
 } satisfies ColumnSpec<string>;
 
+/**
+ * PayPay の入金データの「サービスの内訳」(入金 1 回の内訳。サービス (オフライン決済など) ごとの行 + 「その他」(サービス利用料の税など) + 合計の行)。
+ * 金額は手数料などがマイナス。入金日の列はない (ファイル名の「(2026年11月4日 入金分)」)
+ */
+const PAYPAY_BREAKDOWN = {
+  service: ["サービス名/入金額内訳", "入金額内訳", "サービス名"],
+  txnAmount: ["取引額"],
+  refund: ["返金額"],
+  sales: ["売上額"],
+  fee: ["サービス利用料"],
+  feeTax: ["サービス利用料の税"],
+  other: ["その他（非課税)", "その他"],
+  points: ["ポイント付与原資"],
+  adjust: ["調整額"],
+  funding: ["資金調達精算"],
+  transferFee: ["振込手数料"],
+  transferFeeTax: ["振込手数料の税"],
+  instantFee: ["都度振込利用料"],
+  instantFeeTax: ["都度振込利用料の税"],
+  total: ["サービスごとの合計"],
+  count: ["取引回数"],
+  refundCount: ["返金回数"],
+} satisfies ColumnSpec<string>;
+
+/**
+ * ファイル名の入金日 (「サービスの内訳 (2026年11月4日 入金分).csv」「PayPay_入金の内訳_2026.11.4入金分.csv」)。
+ * 「入金」「振込」の言葉の前の日付だけを読む (ほかの日付は入金日にしない)
+ */
+export function payoutDateOfName(name: string): string | undefined {
+  const s = name.normalize("NFKC");
+  const m = /(\d{4})\s*[年./\-]\s*(\d{1,2})\s*[月./\-]\s*(\d{1,2})\s*日?\s*(?:分\s*)?[)）]?\s*(?:の\s*)?(?:入金|振込)/.exec(s);
+  return m ? parseDate(`${m[1]}/${m[2]}/${m[3]}`) : undefined;
+}
+
 /** ファイル名・見出しから決済会社 (分からなければ undefined) */
 export function providerHint(name: string, headers: string[] = []): CashlessProvider | undefined {
   const s = `${name} ${headers.join(" ")}`.normalize("NFKC");
@@ -134,7 +171,10 @@ export function parseStatementTable(table: StatementTable, opts: { name: string;
   // ② PayPay の取引明細 (取引ステータスのある明細)
   const pay = findColumns(rows, PAYPAY_TXN, { required: ["datetime", "amount", "status"] });
   if (pay) return parsePayPay(rows, pay, opts);
-  // ③ 入金 (振込・支払) の明細
+  // ③ PayPay の入金データの「サービスの内訳」(入金日はファイル名)
+  const bd = findColumns(rows, PAYPAY_BREAKDOWN, { required: ["service", "sales", "fee", "total"] });
+  if (bd) return parsePayPayBreakdown(rows, bd, opts);
+  // ④ 入金 (振込・支払) の明細
   const po = findColumns(rows, PAYOUT, { required: ["date", "deposit"] });
   if (po) return parsePayout(rows, po, opts);
   return out({ headers: guessHeaders(), problems: ["取引の明細・入金の明細の見出し (取引日時・取引金額・取引ステータス / 処理内容、入金日・振込金額 など) が見つかりませんでした"] });
@@ -301,6 +341,66 @@ function parseCard(rows: string[][], f: Found<keyof typeof CARD_TXN>, opts: { na
     });
   }
   return { kind: "card_txn", provider: "card", txns, payouts: payouts.sort((a, b) => a.date.localeCompare(b.date)), headers: f.headers, problems, period: periodOf(txns.map((t) => t.date)), rows: count };
+}
+
+/**
+ * PayPay の「サービスの内訳」を入金 1 件にする: 合計の行 (なければサービスの行の合計) の
+ * 売上額 = 対象の取引の合計 (返金を差し引いた額)・サービス利用料 + その税 = 手数料・振込手数料と都度振込利用料 (+ 税) = 振込手数料・サービスごとの合計 = 入金額・取引回数。
+ * 内訳の計算 (売上額 − 手数料 − 振込手数料 ± 調整など) が入金額と合わないとき・調整額などがあるときは要確認にする (推測で直さない)
+ */
+function parsePayPayBreakdown(rows: string[][], f: Found<keyof typeof PAYPAY_BREAKDOWN>, opts: { name: string; refDate?: string }): ParsedStatement {
+  const problems: string[] = [];
+  type K = Exclude<keyof typeof PAYPAY_BREAKDOWN, "service">;
+  const NUM: K[] = ["txnAmount", "refund", "sales", "fee", "feeTax", "other", "points", "adjust", "funding", "transferFee", "transferFeeTax", "instantFee", "instantFeeTax", "total", "count", "refundCount"];
+  const zero = () => Object.fromEntries(NUM.map((k) => [k, 0])) as Record<K, number>;
+  const sum = zero();
+  let totalRow: Record<K, number> | undefined;
+  let count = 0;
+  for (let r = f.headerRow + 1; r < rows.length; r++) {
+    const row = rows[r];
+    if (!row || row.every((x) => !(x ?? "").trim())) continue;
+    const name = clean(cell(row, f, "service"));
+    const v = zero();
+    // 「-」(該当なし) や空欄は 0
+    for (const k of NUM) v[k] = parseYen(cell(row, f, k)) ?? 0;
+    if (/^(合計|総合計|計)$/.test(name)) {
+      totalRow = v;
+      continue;
+    }
+    count += 1;
+    for (const k of NUM) sum[k] += v[k];
+  }
+  const t = totalRow ?? sum;
+  if (totalRow && (["sales", "fee", "feeTax", "total"] as K[]).some((k) => totalRow![k] !== sum[k])) problems.push("合計の行と、サービスごとの行の合計が合いません。合計の行の金額で読みました");
+  const date = payoutDateOfName(opts.name);
+  if (!date) problems.push("入金日が分かりません。PayPay からダウンロードしたときのファイル名「サービスの内訳 (YYYY年M月D日 入金分).csv」のまま (入金日を消さずに) 取り込んでください");
+  const fee = Math.abs(t.fee) + Math.abs(t.feeTax);
+  const transferFee = Math.abs(t.transferFee) + Math.abs(t.transferFeeTax) + Math.abs(t.instantFee) + Math.abs(t.instantFeeTax);
+  // 調整など (プラスもマイナスもある): その他 (非課税)・ポイント付与原資・調整額・資金調達精算
+  const adjust = t.other + t.points + t.adjust + t.funding;
+  const deposit = t.total;
+  const checks: string[] = [];
+  if (t.sales - fee - transferFee + adjust !== deposit) checks.push(`明細の内訳 (売上額 ${t.sales.toLocaleString("ja-JP")} 円 − 手数料など) が入金額 ${deposit.toLocaleString("ja-JP")} 円と合いません`);
+  if (adjust) checks.push(`調整額など (その他・ポイント付与原資・調整額・資金調達精算) が ${adjust.toLocaleString("ja-JP")} 円あります。消し込むときの手数料に入ります`);
+  if (deposit <= 0) checks.push("振込金額が 0 円以下です");
+  const payouts: ParsedStatement["payouts"] = date
+    ? [
+        {
+          provider: "paypay",
+          date,
+          deposit,
+          gross: t.sales,
+          fee,
+          ...(Math.abs(t.feeTax) ? { feeTax: Math.abs(t.feeTax) } : {}),
+          ...(transferFee ? { transferFee } : {}),
+          ...(t.count ? { count: t.count } : {}),
+          source: "statement",
+          key: `paypay:payout:${date}`,
+          ...(checks.length ? { needsCheck: checks.join("。") } : {}),
+        },
+      ]
+    : [];
+  return { kind: "payout", provider: "paypay", txns: [], payouts, headers: f.headers, problems, ...(date ? { period: { from: date, to: date } } : {}), rows: count };
 }
 
 /** 「2026/11/01～2026/11/15」のような期間 */

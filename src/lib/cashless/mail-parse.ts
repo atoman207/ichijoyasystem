@@ -5,7 +5,7 @@ import { parseDate, parseDateTime, parseYen } from "@/lib/statements/read";
  * PayPay のお知らせのメールの見分け方と読み取り (import は型と statements/read.ts だけ。テストで使う)
  * ------------------------------------------------------------
  * 見分け方: 差出人が PayPay のドメイン (paypay.ne.jp・paypay-corp.co.jp とそのサブドメイン)、または件名に「PayPay」と 決済・支払・入金・振込 の言葉。
- * キャンペーン・お知らせ (件名に決済・入金の言葉がない) は取り込まない。
+ * キャンペーン・お知らせ (件名に決済・入金の言葉がない) と、管理画面の操作のお知らせ (入金データのダウンロード完了・ログインなど) は取り込まない。
  * 読み取り: 「項目名: 値」「【項目名】値」「項目名 (改行) 値」の形を、項目名の言葉で探す。読めない項目は推測せず、要確認にする
  */
 
@@ -13,6 +13,12 @@ const PAYPAY_DOMAIN = /(^|\.)(paypay\.ne\.jp|paypay-corp\.co\.jp)$/i;
 const PAY_WORDS = /(決済|支払|支払い|入金|振込|振り込み|売上|返金|取消|取り消し|キャンセル)/;
 const DEAL_WORDS = /(決済(完了|通知|のお知らせ|が完了)|支払(い)?(完了|を受け付け|がありました|通知)|入金|振込|売上金|返金|取消|取り消し|キャンセル)/;
 const PROMO_WORDS = /(キャンペーン|還元|お得|クーポン|セミナー|アンケート|新機能|メンテナンス|利用規約|規約の改定|プレゼント|ご紹介|メールマガジン|ニュース)/;
+/**
+ * 管理画面の操作のお知らせ (「【PayPay】入金データダウンロード完了のご連絡」= 入金データをダウンロードした、のお知らせ。入金・決済の内容はない)。
+ * 件名に「入金」があっても取り込まない (取り込むと、入金額・入金日の読めないメールとして取込の記録に残っていた。2026-12-07)。
+ * 入金の内容はダウンロードしたファイル (サービスの内訳・取引の明細) を「取込」で取り込む
+ */
+const DASHBOARD_WORDS = /(ダウンロード|ログイン|パスワード|認証コード|確認コード|登録情報の変更|メールアドレスの変更)/;
 
 const domainOf = (addr?: string) => (addr ?? "").trim().toLowerCase().split("@")[1] ?? "";
 
@@ -25,6 +31,7 @@ export function isPayPayMailLike(m: FinanceMailLike): boolean {
   const fromPayPay = isPayPaySender(m.fromAddress);
   const named = /paypay|ペイペイ/i.test(subject) || /paypay|ペイペイ/i.test(m.fromName ?? "");
   if (!fromPayPay && !(named && /paypay|ペイペイ/i.test(subject) && PAY_WORDS.test(subject))) return false;
+  if (DASHBOARD_WORDS.test(subject)) return false;
   // キャンペーン・お知らせ: 件名に取引の言葉がなければ取り込まない
   if (!DEAL_WORDS.test(subject)) {
     if (PROMO_WORDS.test(subject)) return false;

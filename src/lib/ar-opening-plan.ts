@@ -238,11 +238,18 @@ export function planArOpening(db: PlanDb, parsed: { month?: string; rows: Compas
   for (const [, list] of byCustomer) if (list.length > 1) for (const x of list) x.checks.push(`同じお客様の行がほかにもあります (${list.filter((y) => y !== x).map((y) => y.compass.code || y.compass.name).join("・")})。`);
 
   // 以前の売上 (12/1 より前のカード・PayPay の決済)。コンパスの残高に入っている分を未収入金の行に分ける。
-  // 月末までに銀行に入った (このシステムで消し込んだ) 決済も、コンパスが入金を処理していなければ残高に入っているので行に分け、消込の日の回収で 0 になる (arOpeningOf)
+  // 月末までに銀行に入った (このシステムで消し込んだ・入金の明細の入金日が月末まで) 決済も、コンパスが入金を処理していなければ残高に入っているので行に分け、消込の日の回収で 0 になる (arOpeningOf)。
+  // ただし残高は、月末にまだ入金されていない決済から先に分ける (前の月の決済が月内に入金されたあと、同じお客様の新しい決済の残高を取らないように)。
+  // 月末までに銀行に入った決済で、どの行にも分けられないものは入金済み (確かめることに出さない = openingChecks と同じ)
   const unassigned: ArOpeningPlan["unassigned"] = [];
+  const paidIn = (v: { txn: { payoutDate?: string }; legacySettle?: { date: string } }): boolean => {
+    const d = v.legacySettle?.date ?? v.txn.payoutDate;
+    return !!d && d <= monthEnd;
+  };
   const views = cashlessMatch(db)
     .views.filter((v) => v.state === "legacy" && v.txn.kind === "sale" && v.effective > 0 && v.txn.date <= monthEnd)
-    .sort((a, b) => a.txn.date.localeCompare(b.txn.date) || a.txn.id.localeCompare(b.txn.id));
+    .sort((a, b) => Number(paidIn(a)) - Number(paidIn(b)) || a.txn.date.localeCompare(b.txn.date) || a.txn.id.localeCompare(b.txn.id));
+  const settledIds = new Set(views.filter(paidIn).map((v) => v.txn.id));
   const takeWaiting = (row: PlanRow, t: PlanTxn, provider: "card" | "paypay", by: PlanWaiting["by"]) => {
     const amount = Math.min(t.amount, row.receivable);
     const w = row.waiting.find((x) => x.kind === provider && x.by === by && x.storeId === (t.storeId ?? row.storeId)) ?? (row.waiting[row.waiting.push({ kind: provider, amount: 0, storeId: t.storeId ?? row.storeId, txns: [], by }) - 1] as PlanWaiting);
@@ -260,7 +267,7 @@ export function planArOpening(db: PlanDb, parsed: { month?: string; rows: Compas
     if (cids.length === 1) {
       const target = (byCustomer.get(cids[0]) ?? []).find((x) => x.receivable > 0);
       if (target) takeWaiting(target, t, provider, "order");
-      else unassigned.push({ ...t, provider, reason: byCustomer.has(cids[0]) ? "お客様のコンパスの残高は、ほかの決済でうまっています (入金済みとみなします)。" : "お客様のコンパスの残高がありません (月末までに入金済みとみなします)。" });
+      else if (!settledIds.has(t.id)) unassigned.push({ ...t, provider, reason: byCustomer.has(cids[0]) ? "お客様のコンパスの残高は、ほかの決済でうまっています (入金済みとみなします)。" : "お客様のコンパスの残高がありません (月末までに入金済みとみなします)。" });
       continue;
     }
     later.push({ t, provider });
@@ -270,7 +277,7 @@ export function planArOpening(db: PlanDb, parsed: { month?: string; rows: Compas
     const same = rows.filter((x) => x.receivable === t.amount && x.receivable > 0);
     const pick = same.length === 1 ? same : same.filter((x) => t.storeId && x.storeId === t.storeId);
     if (pick.length === 1) takeWaiting(pick[0], t, provider, "amount");
-    else unassigned.push({ ...t, provider, reason: same.length ? `残高が同じ額のお客様が ${same.length} 人います。どのお客様の決済か選んでください。` : "お客様を決められません (売上日・金額の同じ移行した受注も、同じ額の残高もありません)。" });
+    else if (!settledIds.has(t.id)) unassigned.push({ ...t, provider, reason: same.length ? `残高が同じ額のお客様が ${same.length} 人います。どのお客様の決済か選んでください。` : "お客様を決められません (売上日・金額の同じ移行した受注も、同じ額の残高もありません)。" });
   }
 
   const systemOnly: ArOpeningPlan["systemOnly"] = [];
@@ -399,7 +406,7 @@ export function openingChecks(db: PlanDb, o: ArOpening): {
   }
   const taken = new Set(o.rows.flatMap((r) => (r.txns ?? []).map((t) => t.id)));
   const unassigned = cashlessMatch(db)
-    .views.filter((v) => v.state === "legacy" && v.txn.kind === "sale" && v.effective > 0 && v.txn.date <= monthEnd && !(v.legacySettle && v.legacySettle.date <= monthEnd) && !taken.has(v.txn.id))
+    .views.filter((v) => v.state === "legacy" && v.txn.kind === "sale" && v.effective > 0 && v.txn.date <= monthEnd && !((v.legacySettle?.date ?? v.txn.payoutDate ?? "9999") <= monthEnd) && !taken.has(v.txn.id))
     .map((v) => ({ id: v.txn.id, date: v.txn.date, amount: v.effective, provider: (v.txn.provider === "paypay" ? "paypay" : "card") as "card" | "paypay", ...(v.storeId ? { storeId: v.storeId } : {}) }))
     .sort((a, b) => a.date.localeCompare(b.date));
   return { changed, unassigned, totals };

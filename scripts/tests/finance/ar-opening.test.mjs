@@ -253,6 +253,24 @@ section("5b. 月末までに銀行に入った決済 (コンパスが入金を�
   });
 }
 
+section("5c. 前の月の決済で月内に銀行に入ったもの (入金の明細の入金日)");
+{
+  // 10 月の決済 (11/4 に入金。入金の明細で入金日が分かる) は、同じお客様の 11 月の入金待ちの決済より後に分け、分けられなければ入金済み
+  await store.mutate((x) => {
+    x.orders.push(order("oi102b", "c_s102", 5500, "2026-10-15", { status: "paid", source: "import" }));
+    x.settings.push({ id: "cashless_txns:2026-10", value: { list: [{ ...txn("txo1", "card", "2026-10-15", 5500, KEY_CARD), payoutDate: "2026-11-04" }, { ...txn("txo2", "card", "2026-10-20", 3300, KEY_CARD), payoutDate: "2026-11-04" }] }, updatedBy: "u_admin", updatedAt: at });
+  });
+  const p = PLAN.planArOpening(db(), IMP.readCompassCsv(bytes(makeCsv(rowsCsv))), "2026-11");
+  const r = p.rows.find((x) => x.compass.code === "102");
+  eq([r.waiting.map((w) => [w.kind, w.amount, w.txns.map((t) => t.id)]), r.checks.some((c) => /のうち/.test(c))], [[["card", 27500, ["tx102"]]], false], "残高は月末に入金待ちの決済 (11/25) から分ける (前の月の入金済みの決済に取られない)");
+  eq(p.unassigned.map((t) => t.id), ["tx110"], "月末までに入金された決済で分けられないものは入金済み (確かめることに出さない)");
+  eq(PLAN.openingChecks(db(), ARO.arOpeningOf(db().settings)).unassigned.map((t) => t.id), ["tx110"], "取込のあとの確かめにも出さない");
+  await store.mutate((x) => {
+    x.orders = x.orders.filter((o) => o.id !== "oi102b");
+    x.settings = x.settings.filter((s) => s.id !== "cashless_txns:2026-10");
+  });
+}
+
 section("6. 取込のあとの確かめ");
 {
   let ck = PLAN.openingChecks(db(), ARO.arOpeningOf(db().settings));

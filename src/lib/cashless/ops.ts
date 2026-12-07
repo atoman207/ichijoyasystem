@@ -5,6 +5,9 @@ import { applyPayment, settlePayments, unsettleBatch } from "@/lib/payments";
 import { liveInvoicesOfOrder } from "@/lib/billing";
 import { applyAdvanceHolds } from "@/lib/advance-holds-apply";
 import { addEvidence, linkEvidence, type EvidenceFile } from "@/lib/evidence/evidence";
+import { settlementsOf } from "@/lib/settlements";
+import { isLinked, linkedRefs } from "@/lib/bank/lines";
+import { dayDiff } from "@/lib/statements/read";
 import { cashlessMatch, HOLDABLE_ORDER, legacyOfLines, payoutLines, payoutSettled } from "./match";
 import { addSlip, addSlipHold, cashlessPayouts, cashlessSlipHolds, cashlessSlips, cashlessTxns, effectiveAmounts, PROVIDER_LABEL, touchPayout, touchSlipHold, touchTxn, type CashlessPayout, type CashlessSlipHold, type CashlessTxn } from "./model";
 
@@ -399,6 +402,8 @@ export function cancelPayoutSettle(db: Database, userId: string, payoutId: strin
   if (!payout) return { error: "入金 (振込) の記録が見つかりません。" };
   if (!reason.trim()) return { error: "取り消す理由を入れてください。" };
   let count = 0;
+  // 銀行の明細と照合した消込は、銀行の明細の画面で照合を取り消す (ここで消すと、通帳の行が消えた消込を指したままになる)
+  if (payout.settleId && payoutSettled(db, payout) && isLinked(linkedRefs(db.settings), "settlement", payout.settleId)) return { error: "銀行の明細と照合した入金です。先に「銀行の明細」の画面で、この入金の行の照合を取り消してください。" };
   if (payout.settleId && payoutSettled(db, payout)) {
     const r = unsettleBatch(db, userId, payout.settleId, reason.trim());
     if (r.error) return { error: r.error };
@@ -414,6 +419,62 @@ export function cancelPayoutSettle(db: Database, userId: string, payoutId: strin
     touchTxn(db, t, userId, now);
   }
   return { count };
+}
+
+/**
+ * 銀行の明細の照合で決済会社からの入金を消し込んだとき (bank/apply.ts の settle)、同じ入金 (振込) の記録 (決済会社の明細・お知らせのメールから取り込んだ入金) があれば、
+ * その記録も同じ消込にする (「入金 (振込) と手数料」のタブで消込済みとして出し、取引に振込の印を付ける。あとでもう一度消し込めないように)。
+ * 対象: 消込に入れた取引 (以前の売上・入金の記録とひも付いた取引) の決済会社が 1 つで、その会社のまだ消し込んでいない入金のうち
+ * 振込金額が通帳の入金額と同じで、入金日が通帳の日の前後 5 日以内のものが 1 件だけのとき。決まらなければ何もしない
+ */
+export function markPayoutSettledByBank(db: Database, userId: string, batchId: string, bank: { date: string; amount: number }, now: string): CashlessPayout | undefined {
+  const batch = settlementsOf(db.settings).find((b) => b.id === batchId);
+  if (!batch) return undefined;
+  const legacyIds = new Set(batch.legacy?.txnIds ?? []);
+  const payIds = new Set(batch.paymentIds);
+  const txns = cashlessTxns(db).filter((t) => legacyIds.has(t.id) || (t.paymentId && payIds.has(t.paymentId)));
+  const providers = new Set(txns.map((t) => t.provider));
+  if (providers.size !== 1) return undefined;
+  const provider = [...providers][0];
+  const cands = cashlessPayouts(db).filter((p) => p.provider === provider && !payoutSettled(db, p) && p.deposit === bank.amount && Math.abs(dayDiff(p.date, bank.date)) <= 5);
+  if (cands.length !== 1) return undefined;
+  const payout = cands[0];
+  payout.settleId = batch.id;
+  payout.settledAt = now;
+  delete payout.needsCheck;
+  touchPayout(db, payout, userId, now);
+  for (const t of txns) {
+    t.payoutId = payout.id;
+    touchTxn(db, t, userId, now);
+  }
+  for (const id of payout.evidenceIds) linkEvidence(db, id, { type: "settlement", id: batch.id, label: `${PROVIDER_LABEL[payout.provider]} ${payout.date}` }, userId, now);
+  return payout;
+}
+
+/**
+ * 銀行の明細の照合を取り消して消込 (batchId) を消したとき、その消込にした入金 (振込) の記録と取引の振込の印を外す (入金待ちに戻す)。
+ * 以前の売上の取引の消込の印 (legacySettleId) も外す (消込の記録がなければ使われない印だが、PayPay・カードの画面の取消しと同じにそろえる)
+ */
+export function clearPayoutSettle(db: Database, userId: string, batchId: string, now: string): number {
+  let n = 0;
+  const payoutIds = new Set<string>();
+  for (const p of cashlessPayouts(db)) {
+    if (p.settleId !== batchId) continue;
+    delete p.settleId;
+    delete p.settledAt;
+    touchPayout(db, p, userId, now);
+    payoutIds.add(p.id);
+    n += 1;
+  }
+  for (const t of cashlessTxns(db)) {
+    const byPayout = !!t.payoutId && payoutIds.has(t.payoutId);
+    const byBatch = t.legacySettleId === batchId;
+    if (!byPayout && !byBatch) continue;
+    if (byPayout) delete t.payoutId;
+    if (byBatch) delete t.legacySettleId;
+    touchTxn(db, t, userId, now);
+  }
+  return n;
 }
 
 export interface SlipInput {

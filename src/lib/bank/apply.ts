@@ -15,7 +15,7 @@ import { FEE_SLACK, payeeOf, type BankActionKind, type PurchasePayMode } from ".
 import { recordPrepaid, splitPurchase, undoPartialPay, voidPrepaid } from "@/lib/payables/ap-ops";
 import { partialIndex } from "@/lib/payables/partial";
 import { legacyOfLines, openLegacyLines, payoutLines } from "@/lib/cashless/match";
-import { settlePayout } from "@/lib/cashless/ops";
+import { clearPayoutSettle, markPayoutSettledByBank, settlePayout } from "@/lib/cashless/ops";
 import { DEDUCTION_LABEL, DEDUCTION_NOTE, isDeductionKind, type DeductionAlloc } from "@/lib/payment-deduction";
 import { cashlessPayouts, PROVIDER_LABEL, touchTxn } from "@/lib/cashless/model";
 
@@ -223,8 +223,10 @@ export function applyBankAction(db: Database, userId: string, lineId: string, in
         x!.txn.legacySettleId = batch.id;
         touchTxn(db, x!.txn, userId, now);
       }
+      // 決済会社の明細・メールから取り込んだ同じ入金 (振込) の記録も、この消込にする
+      const payout = markPayoutSettledByBank(db, userId, batch.id, { date: line.date, amount: line.amount }, now);
       match = { kind: "settlement", refs: [{ type: "settlement", id: batch.id, label: `${line.date} の消込 ${r.count} 件 (対象 ${yen(gross)}・手数料 ${yen(fee)})`, amount: line.amount }], created: true, ...(note ? { note } : {}), by: userId, at: now };
-      summary = `入金待ち ${r.count} 件をまとめて消込 (対象 ${yen(gross)} · 手数料 ${yen(fee)}${legacy ? ` · うち以前の売上 ${legacy.count} 件 ${yen(legacy.gross)}` : ""})`;
+      summary = `入金待ち ${r.count} 件をまとめて消込 (対象 ${yen(gross)} · 手数料 ${yen(fee)}${legacy ? ` · うち以前の売上 ${legacy.count} 件 ${yen(legacy.gross)}` : ""}${payout ? ` · ${PROVIDER_LABEL[payout.provider]}の入金の明細 (${payout.date}) も消込済み` : ""})`;
       break;
     }
     case "link": {
@@ -411,6 +413,7 @@ export function undoBankMatch(db: Database, userId: string, lineId: string, reas
           if (r.type !== "settlement" || !settlementsOf(db.settings).some((b) => b.id === r.id)) continue;
           const u = unsettleBatch(db, userId, r.id, why);
           if (u.error) return { error: u.error };
+          clearPayoutSettle(db, userId, r.id, nowIso());
           summary = `消込 ${u.count} 件を取り消し、入金待ちに戻した`;
         }
         if (!summary) summary = "消込はもう取り消してあります";

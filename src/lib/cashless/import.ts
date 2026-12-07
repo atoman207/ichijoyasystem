@@ -7,7 +7,7 @@ import { addEvidence, evidenceDocs, monthOf, type EvidenceFile } from "@/lib/evi
 import { putEvidenceFiles } from "@/lib/evidence/store";
 import { parseStatementTables, STATEMENT_KIND_LABEL, type ParsedStatement } from "./parse";
 import { applyAutoLinks, autoSummary } from "./ops";
-import { PROVIDER_LABEL, recordImport, upsertPayouts, upsertTxns, type CashlessImport, type CashlessImportFile, type CashlessProvider } from "./model";
+import { pairPayoutTxns, PROVIDER_LABEL, recordImport, upsertPayouts, upsertTxns, type CashlessImport, type CashlessImportFile, type CashlessProvider } from "./model";
 
 /**
  * 決済会社の明細の取込 (サーバー): 読む → ファイルを証憑 (settlement_statement) として保存 → 取引・入金を足す (同じ取引は増えない) → 自動でひも付け
@@ -103,6 +103,8 @@ export async function importCashlessFiles(userId: string, files: ImportInput[], 
         problems: p.problems.slice(0, 10),
       });
     }
+    // 入金 (振込) の明細と、その入金の取引の明細を組にする (PayPay の入金データ: サービスの内訳 + 取引の明細)
+    const paired = pairPayoutTxns(db, userId, now);
     const auto = applyAutoLinks(db, userId, now);
     const imp: CashlessImport = { id: newId("cim"), at: now, by: userId, files: fileRows, linked: auto.linked, ...(auto.recorded ? { recorded: auto.recorded } : {}), ...(auto.held ? { held: auto.held } : {}), ...(auto.applied ? { applied: auto.applied } : {}) };
     recordImport(db, imp, userId, now);
@@ -116,6 +118,7 @@ export async function importCashlessFiles(userId: string, files: ImportInput[], 
         `${fileRows.length} 個のファイルを取り込みました: 新しい取引 ${added} 件`,
         same ? `取込済みの取引 ${same} 件` : "",
         payouts ? `入金 (振込) ${payouts} 件` : "",
+        paired ? `入金 (振込) ${paired} 件に、その入金の取引を組にしました` : "",
         autoSummary(auto),
         bad.length ? `読めなかったファイル ${bad.map((f) => f.name).join("・")}` : "",
       ]

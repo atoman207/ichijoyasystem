@@ -111,8 +111,10 @@ export interface CashlessPayout {
   deposit: number;
   /** 明細の売上金額 (手数料を引く前) */
   gross?: number;
-  /** 明細の手数料 */
+  /** 明細の手数料 (PayPay のサービスの内訳は サービス利用料 + その消費税) */
   fee?: number;
+  /** 手数料のうち消費税 (PayPay のサービスの内訳の「サービス利用料の税」。画面に出すだけ) */
+  feeTax?: number;
   /** 明細の振込手数料 (自動振込利用料など) */
   transferFee?: number;
   periodFrom?: string;
@@ -353,6 +355,22 @@ export const txnIdOf = (key: string) => `ctx_${rowFingerprint([key])}`;
 
 const sameMinute = (a?: string, b?: string) => !a || !b || a === b;
 
+/**
+ * 明細どうしの同じ決済 (同じ決済を、Excel で保存して取引番号の崩れた明細と、決済会社からそのまま保存した取引番号のある明細の両方で受け取った):
+ * 片方だけに取引番号があり、同じ会社・種類・日・時刻 (両方にある)・金額・店舗 (と両方にあれば端末)。
+ * 番号のない側の決済が番号のある決済とすでに組になっていれば (番号を入れた・番号のない印を足した) 使わない (1 対 1)
+ */
+function sameStatementDeal(t: CashlessTxn, n: NewTxn): boolean {
+  if (!t.sources.includes("statement") || n.source !== "statement") return false;
+  if (Boolean(t.txnNo) === Boolean(n.txnNo)) return false;
+  if (t.provider !== n.provider || t.kind !== n.kind || t.date !== n.date || t.amount !== n.amount || t.storeKey !== n.storeKey) return false;
+  if (!t.time || !n.time || t.time !== n.time) return false;
+  if (t.terminal && n.terminal && t.terminal !== n.terminal) return false;
+  // 番号のない明細 (Excel) の印 (paypay:fp: など) をもう持っている決済は、ほかの Excel の行と組にしない
+  if (!n.txnNo && t.keys.some((k) => k.includes(":fp:"))) return false;
+  return true;
+}
+
 /** 統合してよい (同じ決済をメールと明細の両方で受け取った): 同じ会社・日・金額・時刻 (両方あれば)・取引番号 (両方あれば) */
 function sameDeal(a: Pick<CashlessTxn, "provider" | "date" | "time" | "amount" | "txnNo" | "kind">, b: Pick<CashlessTxn, "provider" | "date" | "time" | "amount" | "txnNo" | "kind">): boolean {
   if (a.provider !== b.provider || a.kind !== b.kind) return false;
@@ -420,8 +438,11 @@ export function upsertTxns(db: Settings, incoming: NewTxn[], userId: string, now
       if (changed) touchRow(db, txnRowId(hit), userId, now);
       continue;
     }
-    // メールと明細の同じ決済
-    const other = n.source === "statement" ? all.find((t) => !t.sources.includes("statement") && sameDeal(t, n)) : all.find((t) => t.sources.includes("statement") && sameDeal(t, n) && !(t.mailKeys ?? []).length);
+    // メールと明細の同じ決済・取引番号のある明細と Excel で番号の崩れた明細の同じ決済
+    const other =
+      n.source === "statement"
+        ? (all.find((t) => !t.sources.includes("statement") && sameDeal(t, n)) ?? all.find((t) => sameStatementDeal(t, n)))
+        : all.find((t) => t.sources.includes("statement") && sameDeal(t, n) && !(t.mailKeys ?? []).length);
     if (other) {
       merged += 1;
       other.keys.push(n.key);
@@ -510,11 +531,12 @@ export function upsertPayouts(db: Settings, incoming: NewPayout[], userId: strin
       const diff = hit.deposit !== n.deposit || (n.gross !== undefined && hit.gross !== n.gross) || (n.fee !== undefined && hit.fee !== n.fee);
       if (diff && hit.key === n.key) {
         if (hit.settleId) hit.needsCheck = `消し込んだあとに届いた明細の金額が違います (振込金額 ${n.deposit.toLocaleString("ja-JP")} 円)`;
-        else Object.assign(hit, { deposit: n.deposit, gross: n.gross ?? hit.gross, fee: n.fee ?? hit.fee, transferFee: n.transferFee ?? hit.transferFee, count: n.count ?? hit.count, periodFrom: n.periodFrom ?? hit.periodFrom, periodTo: n.periodTo ?? hit.periodTo });
+        else Object.assign(hit, { deposit: n.deposit, gross: n.gross ?? hit.gross, fee: n.fee ?? hit.fee, feeTax: n.feeTax ?? hit.feeTax, transferFee: n.transferFee ?? hit.transferFee, count: n.count ?? hit.count, periodFrom: n.periodFrom ?? hit.periodFrom, periodTo: n.periodTo ?? hit.periodTo });
+        for (const k of Object.keys(hit) as (keyof CashlessPayout)[]) if (hit[k] === undefined) delete (hit as unknown as Record<string, unknown>)[k];
         updated += 1;
         changed = true;
       } else {
-        for (const k of ["gross", "fee", "transferFee", "periodFrom", "periodTo", "count"] as const) {
+        for (const k of ["gross", "fee", "feeTax", "transferFee", "periodFrom", "periodTo", "count"] as const) {
           if (hit[k] === undefined && n[k] !== undefined) {
             (hit as unknown as Record<string, unknown>)[k] = n[k];
             changed = true;
@@ -535,6 +557,48 @@ export function upsertPayouts(db: Settings, incoming: NewPayout[], userId: strin
     added.push(p);
   }
   return { added, same, updated };
+}
+
+/**
+ * 入金 (振込) と、その入金の取引の明細を組にする (PayPay の入金データのダウンロード = 入金 1 回の「サービスの内訳」と、その入金に入った取引の明細のファイル):
+ * まだ消し込んでいない入金のうち、売上額 (gross) があり、入金日の決まった取引がまだないものごとに、
+ * 明細のファイル (証憑) ごとの取引 (入金日の決まっていない・その入金日より前の取引) の 売上の合計 (返金・取消を差し引く) と 売上の件数 (入金に取引回数があれば) が
+ * 入金と同じものが 1 組だけなら、その取引に入金日 (payoutDate) を入れ、入金に取引の期間を入れる (消込の画面の初めの選択・期間)。
+ * 決まらなければ何もしない (消込の画面で取引を選ぶ)。組にした入金の数を返す
+ */
+export function pairPayoutTxns(db: Settings, userId: string, now: string): number {
+  const all = cashlessTxns(db);
+  // 消込の記録 (src/lib/settlements.ts の SETTLEMENTS_ID。このファイルは型と statements/read.ts だけを import するため id を書く)
+  const settled = new Set(((db.settings ?? []).find((x) => x.id === "payment_settlements")?.value as { list?: { id: string }[] } | undefined)?.list?.map((b) => b.id) ?? []);
+  let paired = 0;
+  for (const p of cashlessPayouts(db)) {
+    if (p.gross === undefined || (p.settleId && settled.has(p.settleId))) continue;
+    if (all.some((t) => t.provider === p.provider && t.payoutDate === p.date)) continue;
+    // 明細のファイル (証憑) ごとの取引。同じ取引の組 (同じファイルを 2 回保存したなど) は 1 つに数える
+    const groups = new Map<string, CashlessTxn[]>();
+    for (const t of all) {
+      if (t.provider !== p.provider || !t.sources.includes("statement") || t.payoutDate || t.ignored || t.date >= p.date) continue;
+      for (const e of t.evidenceIds) groups.set(e, [...(groups.get(e) ?? []), t]);
+    }
+    const fits = new Map<string, CashlessTxn[]>();
+    for (const list of groups.values()) {
+      const sales = list.filter((t) => t.kind === "sale");
+      const net = list.reduce((a, t) => a + t.amount, 0);
+      if (!sales.length || net !== p.gross || (p.count !== undefined && sales.length !== p.count)) continue;
+      fits.set(list.map((t) => t.id).sort().join("+"), list);
+    }
+    if (fits.size !== 1) continue;
+    const list = [...fits.values()][0];
+    for (const t of list) {
+      t.payoutDate = p.date;
+      touchRow(db, txnRowId(t), userId, now);
+    }
+    const dates = list.map((t) => t.date).sort();
+    if (!p.periodFrom && !p.periodTo) Object.assign(p, { periodFrom: dates[0], periodTo: dates[dates.length - 1] });
+    touchRow(db, payoutRowId(p), userId, now);
+    paired += 1;
+  }
+  return paired;
 }
 
 export function removePayout(db: Settings, id: string, userId: string, now: string): CashlessPayout | undefined {

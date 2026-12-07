@@ -115,6 +115,7 @@ export function PayoutsTab({ db, user, sp, set, base, hq, inScope }: CashlessCtx
               {(sel.gross !== undefined || sel.fee !== undefined) && (
                 <p className="text-xs text-ink-2">
                   明細: 売上 {sel.gross !== undefined ? yen(sel.gross) : "-"} · 手数料 {sel.fee !== undefined ? yen(sel.fee) : "-"}
+                  {sel.feeTax ? ` (うち消費税 ${yen(sel.feeTax)})` : ""}
                   {sel.transferFee ? ` · 振込手数料 ${yen(sel.transferFee)}` : ""}
                   {sel.count !== undefined ? ` · ${sel.count} 件` : ""}
                 </p>
