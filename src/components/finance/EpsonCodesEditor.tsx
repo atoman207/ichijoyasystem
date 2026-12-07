@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { Download, FileUp } from "lucide-react";
 import { Button, Field, Textarea, buttonClass } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import type { MergeReport } from "@/lib/accounting-epson-master";
 
 /**
@@ -48,6 +49,7 @@ export function EpsonCodesEditor({ action, initialAccounts, initialDepartments }
   const guessed = report?.added.filter((a) => a.guessed) ?? [];
   return (
     <form action={action} className="space-y-3" data-testid="epson-codes">
+      <NoEnterSubmit />
       <div className="flex flex-wrap items-center gap-2">
         <input ref={fileRef} type="file" accept=".xlsx,.xlsm,.csv,.txt,.tsv" multiple className="hidden" onChange={(e) => void readMaster(e.currentTarget.files)} data-testid="epson-master-file" />
         <Button type="button" size="sm" variant="secondary" disabled={reading} onClick={() => fileRef.current?.click()}>

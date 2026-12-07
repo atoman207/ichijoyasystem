@@ -509,6 +509,12 @@ section("10. 月末の確認・税理士への一括出力");
   r = await act(admin, () => A_ACC.markClose(form({ month: "2026-11", id: "purchase_late", label: "x" })));
   eq(CLOSE.closeMarks(store.getDb().settings, "2026-11").purchase_late.by, "u_admin", "確認した人が残る");
   ok(CLOSE.monthClose(store.getDb(), mgr, "2026-11", "2026-12-15").length > 10, "店長も自店舗の確認ができる");
+  {
+    // 月の途中で開いたとき: 今日より後の予定日・期限は「もれ」に数えない (月末を過ぎたら数える)
+    const lateEnd = CLOSE.monthClose(store.getDb(), admin, "2026-11", "2026-12-15").find((c) => c.id === "purchase_late").count;
+    const lateMid = CLOSE.monthClose(store.getDb(), admin, "2026-11", "2026-11-02").find((c) => c.id === "purchase_late");
+    ok(lateMid.count < lateEnd && /今日の時点/.test(lateMid.label), `月の途中は今日の時点で数える (${lateMid.count} / 月末 ${lateEnd})`);
+  }
   r = await act(admin, () => A_ACC.savePriorSummary(form({ priorMonth: "2026-09", tatami: 8348140, fusuma: 3134847, other: 1777228 })));
   eq(SUM.summaryYear(store.getDb(), "2026-11", ALL).find((x) => x.month === "2026-09").total, 13260215, "以前の月の売上集計");
   const csv = new File([new TextEncoder().encode("得意先区分,ID,得意先コード,得意先名（漢字）,得意先名（カナ）,前残,当月入金,当月売上,当残,対象年月\r\n個人,,662,個人 花子,ﾊﾅｺ,0,0,0,3000,2026 年 11 月\r\n")], "a.csv");

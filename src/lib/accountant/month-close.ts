@@ -56,6 +56,8 @@ const MAX_ITEMS = 8;
 export function monthClose(db: Database, user: User, month: string, today: string, storeId?: StoreId): CloseCheck[] {
   const inScope = (id: StoreId) => canAccessStore(user, id) && (!storeId || id === storeId);
   const to = monthEnd(month);
+  // 月の途中で開いたときは、日が過ぎたもの・期限を過ぎたものを今日の時点で数える (これからの予定・期限前の請求書を「もれ」にしない)
+  const passed = today < to ? today : to;
   const customers = new Map(db.customers.map((c) => [c.id, c]));
   const name = (id: string) => customers.get(id)?.name ?? "";
   const orderMap = new Map(db.orders.map((o) => [o.id, o]));
@@ -65,7 +67,7 @@ export function monthClose(db: Database, user: User, month: string, today: strin
   const push = (c: Omit<CloseCheck, "state" | "items"> & { state?: CloseCheck["state"]; items?: CloseCheck["items"] }) => out.push({ ...c, state: c.state ?? (c.count ? "todo" : "ok"), items: (c.items ?? []).slice(0, MAX_ITEMS) });
 
   // 売上・請求
-  const unconfirmed = db.orders.filter((o) => o.source !== "import" && ["confirmed", "scheduled", "in_progress"].includes(o.status) && Boolean(o.scheduledEnd) && o.scheduledEnd! <= to && inScope(o.storeId));
+  const unconfirmed = db.orders.filter((o) => o.source !== "import" && ["confirmed", "scheduled", "in_progress"].includes(o.status) && Boolean(o.scheduledEnd) && (passed < to ? o.scheduledEnd! < passed : o.scheduledEnd! <= to) && inScope(o.storeId));
   push({ id: "unconfirmed", group: "sales", label: "売上の確定もれ (引取・納品・施工の日が過ぎて、施工完了の登録がない案件)", count: unconfirmed.length, amount: unconfirmed.reduce((a, o) => a + o.total, 0), detail: unconfirmed.length ? "施工が終わっていれば売上を確定してください。終わっていなければ日程を直してください" : "ありません", href: "/orders?status=in_progress", items: unconfirmed.map((o) => ({ label: `${o.number} ${name(o.customerId)} ${o.title} (${o.scheduledEnd!.slice(5).replace("-", "/")}) ${yen(o.total)}`, href: `/orders/${o.id}/sales` })) });
   const covered = new Set<string>();
   for (const i of db.invoices) if (i.status !== "void") for (const id of invoiceOrderIds(i)) covered.add(id);
@@ -89,8 +91,8 @@ export function monthClose(db: Database, user: User, month: string, today: strin
   push({ id: "sales_match", group: "receivable", label: "月別売上集計表と売掛一覧の当月売上の一致", count: s.arGross === m.sales ? 0 : 1, amount: s.total.gross, detail: (s.arGross === m.sales ? `一致 (税込 ${yen(m.sales)})` : `集計表 (移行した売上を除く) ${yen(s.arGross)} / 売掛一覧 ${yen(m.sales)}`) + migratedNote, href: `/finance/month?month=${month}&view=sales${q}` });
   const paidUntil = new Map<string, number>();
   for (const p of db.payments) if (p.date <= to) paidUntil.set(p.invoiceId, (paidUntil.get(p.invoiceId) ?? 0) + p.amount);
-  const overdue = db.invoices.filter((i) => i.status !== "void" && i.status !== "draft" && inScope(i.storeId) && i.dueDate <= to && i.total - (paidUntil.get(i.id) ?? 0) > 0 && !awaitsCompletion(i, (id) => orderMap.get(id)));
-  push({ id: "unpaid", group: "receivable", label: "支払期限を過ぎた未入金 (月末の時点)", count: overdue.length, amount: overdue.reduce((a, i) => a + i.total - (paidUntil.get(i.id) ?? 0), 0), detail: overdue.length ? "入金の登録もれ・督促を確かめてください" : "ありません", href: "/invoices?status=overdue", items: overdue.map((i) => ({ label: `${i.number} ${name(i.customerId)} ${yen(i.total - (paidUntil.get(i.id) ?? 0))} (期限 ${i.dueDate.slice(5).replace("-", "/")})`, href: `/invoices/${i.id}` })) });
+  const overdue = db.invoices.filter((i) => i.status !== "void" && i.status !== "draft" && inScope(i.storeId) && (passed < to ? i.dueDate < passed : i.dueDate <= to) && i.total - (paidUntil.get(i.id) ?? 0) > 0 && !awaitsCompletion(i, (id) => orderMap.get(id)));
+  push({ id: "unpaid", group: "receivable", label: passed < to ? "支払期限を過ぎた未入金 (今日の時点)" : "支払期限を過ぎた未入金 (月末の時点)", count: overdue.length, amount: overdue.reduce((a, i) => a + i.total - (paidUntil.get(i.id) ?? 0), 0), detail: overdue.length ? "入金の登録もれ・督促を確かめてください" : "ありません", href: "/invoices?status=overdue", items: overdue.map((i) => ({ label: `${i.number} ${name(i.customerId)} ${yen(i.total - (paidUntil.get(i.id) ?? 0))} (期限 ${i.dueDate.slice(5).replace("-", "/")})`, href: `/invoices/${i.id}` })) });
   // 決済会社などの入金待ち: 受け取りから 45 日を過ぎたものは要確認
   const oldest = new Date(Date.parse(`${to}T00:00:00Z`) - 45 * 86_400_000).toISOString().slice(0, 10);
   const late = m.uncollected.closingItems.filter((x) => x.payment.date < oldest);
@@ -117,14 +119,14 @@ export function monthClose(db: Database, user: User, month: string, today: strin
   const canView = (p: Parameters<typeof canViewPurchase>[1]) => canViewPurchase(user, p) && (!storeId || p.storeId === storeId);
   if (!storeId) {
     const arrival = arrivalRows(db, month, today);
-    const missing = arrival.filter((r) => r.state === "missing" || r.state === "waiting" || r.state === "arrived");
+    const missing = arrival.filter((r) => r.state === "missing" || (r.state === "waiting" && passed >= to) || r.state === "arrived");
     push({ id: "bills", group: "payable", label: "毎月届く請求書の未着・到着前", count: missing.length, detail: arrival.length ? (missing.length ? "登録するか、「取引なし」「確認済み」にしてください" : `${arrival.length} 社すべて確認できています`) : "毎月届く仕入先が未登録です (仕入先の「いつもの請求の時期」)", href: `/payables?tab=arrival&month=${month}`, items: missing.map((r) => ({ label: `${r.supplier.name} (${r.state === "missing" ? "未着" : r.state === "arrived" ? "届いた・未登録" : "到着前"})`, href: r.state === "arrived" ? r.arrived![0].href : `/suppliers/${r.supplier.id}` })) });
   }
   const pending = db.purchases.filter((p) => canView(p) && p.invoiceDate <= to && ["received", "disputed"].includes(p.status));
   push({ id: "purchase_pending", group: "payable", label: "支払依頼をしていない仕入請求書", count: pending.length, amount: pending.reduce((a, p) => a + p.amount, 0), detail: pending.length ? "内容を確かめて支払依頼をしてください" : "ありません", href: "/purchases?view=list&status=received", items: pending.map((p) => ({ label: `${p.number} ${db.suppliers.find((x) => x.id === p.supplierId)?.name ?? ""} ${yen(p.amount)}`, href: `/purchases/${p.id}` })) });
-  const lateP = db.purchases.filter((p) => canView(p) && p.invoiceDate <= to && p.status !== "rejected" && payDateOf(p) <= to && !(p.status === "paid" && p.paidAt && p.paidAt <= to));
-  push({ id: "purchase_late", group: "payable", label: "支払予定日を過ぎて、支払済みになっていない請求書 (月末の時点)", count: lateP.length, amount: lateP.reduce((a, p) => a + p.amount, 0), detail: lateP.length ? "支払ったものは支払完了に、まだのものは支払予定日を直してください" : "ありません", href: "/payables?state=late", items: lateP.map((p) => ({ label: `${p.number} ${db.suppliers.find((x) => x.id === p.supplierId)?.name ?? ""} ${yen(p.amount)} (予定 ${payDateOf(p).slice(5).replace("-", "/")})`, href: `/purchases/${p.id}` })) });
-  const rec = recurringRows(db, month, month, inScope).filter((r) => r.status === "planned" && !r.purchase && r.date <= to);
+  const lateP = db.purchases.filter((p) => canView(p) && p.invoiceDate <= to && p.status !== "rejected" && (passed < to ? payDateOf(p) < passed : payDateOf(p) <= to) && !(p.status === "paid" && p.paidAt && p.paidAt <= to));
+  push({ id: "purchase_late", group: "payable", label: `支払予定日を過ぎて、支払済みになっていない請求書 (${passed < to ? "今日" : "月末"}の時点)`, count: lateP.length, amount: lateP.reduce((a, p) => a + p.amount, 0), detail: lateP.length ? "支払ったものは支払完了に、まだのものは支払予定日を直してください" : "ありません", href: "/payables?state=late", items: lateP.map((p) => ({ label: `${p.number} ${db.suppliers.find((x) => x.id === p.supplierId)?.name ?? ""} ${yen(p.amount)} (予定 ${payDateOf(p).slice(5).replace("-", "/")})`, href: `/purchases/${p.id}` })) });
+  const rec = recurringRows(db, month, month, inScope).filter((r) => r.status === "planned" && !r.purchase && (passed < to ? r.date < passed : r.date <= to));
   push({ id: "recurring", group: "payable", label: "定期の支払 (口座振替など) の記録もれ", count: rec.length, amount: rec.reduce((a, r) => a + r.amount, 0), detail: rec.length ? "引き落とされた日と金額を記録してください" : "ありません", href: `/payables?tab=recurring&month=${month}`, items: rec.map((r) => ({ label: `${r.item.name} ${r.date.slice(5).replace("-", "/")} ${r.amount ? yen(r.amount) : "(金額は毎回)"}`, href: `/payables?tab=recurring&month=${month}` })) });
   const ap = apMonthly(db, month, { scope: "payable", storeId, canView: (p) => canViewPurchase(user, p) });
   push({ id: "ap_check", group: "payable", label: "買掛一覧の月末残と未払いの一覧の一致", count: ap.check.diff === 0 ? 0 : 1, amount: ap.check.closing, detail: ap.check.diff === 0 ? `一致 (${yen(ap.check.closing)})` : `差 ${yen(ap.check.diff)}`, href: `/payables?tab=ap&month=${month}${q}` });
