@@ -721,6 +721,17 @@ section("11. 初めの設定 (開発担当の data-fix: 店舗の対応 + お預
   const n = txns().length;
   const r2 = await SETUP.applyCashlessSetup(spec, "system", "2026-12-05");
   eq([r2.stores, txns().length], [0, n], "2 回目は何も増えない");
+  // 手数料率 (お客様の明細で確かめた率。送った項目だけ変える)
+  const before = MODEL.cashlessSettings(db());
+  eq(SETUP.planCashlessSetup(db(), { rates: { card: 25 } }, "2026-12-07").problems.length, 1, "手数料率は 0〜20 (%)");
+  eq(SETUP.planCashlessSetup(db(), { rates: { cardTax: "no" } }, "2026-12-07").problems.length, 1, "消費税を足すかは true / false");
+  const rp = SETUP.planCashlessSetup(db(), { rates: { card: 2.9, cardTax: false, paypay: before.paypayRate } }, "2026-12-07");
+  eq([rp.problems, rp.rates.map((x) => [x.field, x.after])], [[], [["cardRate", 2.9]]], "確認: 変わる率だけ (同じ値は入れない)");
+  const r3 = await SETUP.applyCashlessSetup({ rates: { card: 2.9, cardTax: false } }, "system", "2026-12-07");
+  const after = MODEL.cashlessSettings(db());
+  eq([r3.stores, after.cardRate, after.cardTax, after.paypayRate, after.paypayTax, JSON.stringify(after.stores) === JSON.stringify(before.stores)], [1, 2.9, false, before.paypayRate, before.paypayTax, true], "カードの手数料率だけを登録 (店舗の対応・PayPay の率はそのまま)");
+  ok(db().auditLogs.some((a) => a.entityId === "cashless_settings" && /手数料率を登録 \(カードの手数料率 2\.9%\)/.test(a.summary) && a.changes?.length), "変更履歴に変更の前後");
+  eq((await SETUP.applyCashlessSetup({ rates: { card: 2.9 } }, "system", "2026-12-07")).stores, 0, "同じ率は何もしない");
 }
 
 fs.rmSync(work, { recursive: true, force: true });

@@ -11,17 +11,57 @@ import { cashlessSettings, PROVIDER_LABEL, saveCashlessSettings, storeKeyOf, typ
  * PayPay・カードの照合の初めの設定 (開発担当の /api/cron/data-fix?task=cashless-setup。確認 → apply=1、何度でも同じ):
  * 決済会社の店舗 (明細の店舗名) → システムの店舗の対応と、お預かりした明細のファイルの取込を 1 回で行う。
  * 画面 (経理 → PayPay・カードの照合 の「設定」「取込」) と同じ処理 (取込は importCashlessFiles = 証憑に保存・自動のひも付け)。
- * 店舗名・明細の中身はコードに書かず、本文で送る。すでに別の店舗に決めてある対応は変えない (画面で直す)
+ * 店舗名・明細の中身はコードに書かず、本文で送る。すでに別の店舗に決めてある対応は変えない (画面で直す)。
+ * 手数料率 rates (画面の「設定」の手数料率と同じ。お客様の明細で確かめた率を入れる。送った項目だけ変える)
  */
 export interface CashlessSetupSpec {
   files?: { name: string; base64: string }[];
   stores?: { provider: CashlessProvider; name: string; storeId: StoreId }[];
+  rates?: CashlessRates;
 }
+
+/** 手数料率 (%)・消費税を足すか。送った項目だけ変える */
+export interface CashlessRates {
+  paypay?: number;
+  paypayTax?: boolean;
+  card?: number;
+  cardTax?: boolean;
+}
+
+type RateChange = { field: "paypayRate" | "paypayTax" | "cardRate" | "cardTax"; before?: number | boolean; after: number | boolean };
 
 export interface CashlessSetupPlan {
   files: { name: string; kind: string; provider?: CashlessProvider; rows: number; txns: number; payouts: number; period?: { from: string; to: string }; problems: string[] }[];
   stores: { provider: CashlessProvider; name: string; key: string; storeId: StoreId; before?: StoreId; action: "set" | "same" | "keep" }[];
+  /** 変わる手数料率 (同じ値は入れない) */
+  rates: RateChange[];
   problems: string[];
+}
+
+/** 画面の保存と同じ決まり: 0〜20 (%)・小数 3 桁 */
+function rateChanges(set: ReturnType<typeof cashlessSettings>, r: CashlessRates | undefined, problems: string[]): RateChange[] {
+  if (r === undefined) return [];
+  if (!r || typeof r !== "object") {
+    problems.push("rates は { paypay?, paypayTax?, card?, cardTax? } で送ってください");
+    return [];
+  }
+  const out: RateChange[] = [];
+  const num = (field: "paypayRate" | "cardRate", v: unknown) => {
+    if (v === undefined) return;
+    if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v >= 20) return void problems.push(`${field}: 手数料率は 0〜20 (%) の数で送ってください`);
+    const after = Math.round(v * 1000) / 1000;
+    if (set[field] !== after) out.push({ field, ...(set[field] !== undefined ? { before: set[field] } : {}), after });
+  };
+  const flag = (field: "paypayTax" | "cardTax", v: unknown) => {
+    if (v === undefined) return;
+    if (typeof v !== "boolean") return void problems.push(`${field}: true か false で送ってください`);
+    if (set[field] !== v) out.push({ field, before: set[field], after: v });
+  };
+  num("paypayRate", r.paypay);
+  flag("paypayTax", r.paypayTax);
+  num("cardRate", r.card);
+  flag("cardTax", r.cardTax);
+  return out;
 }
 
 const MAX_FILES = 20;
@@ -70,7 +110,8 @@ export function planCashlessSetup(db: Pick<Database, "settings" | "stores">, spe
     }
   });
   for (const f of out) if (f.kind === STATEMENT_KIND_LABEL.unknown) problems.push(`${f.name}: 決済会社の明細として読めません`);
-  return { files: out, stores, problems };
+  const rates = rateChanges(set, spec.rates, problems);
+  return { files: out, stores, rates, problems };
 }
 
 export async function applyCashlessSetup(spec: CashlessSetupSpec, userId: string, today: string): Promise<{ stores: number; outcome?: ImportOutcome; states: Partial<Record<TxnState, number>> }> {
@@ -78,7 +119,9 @@ export async function applyCashlessSetup(spec: CashlessSetupSpec, userId: string
   let changed = 0;
   // 1. 店舗の対応 (取込の前に決めておくと、取込のあとの自動のひも付けが店舗で絞れる)
   await mutate((db) => {
-    const plan = planCashlessSetup(db, { stores: spec.stores }, today);
+    const plan = planCashlessSetup(db, { stores: spec.stores, rates: spec.rates }, today);
+    if (plan.problems.length) return;
+    const cur = cashlessSettings(db);
     const set = cashlessSettings(db);
     const done: string[] = [];
     for (const s of plan.stores) {
@@ -86,10 +129,17 @@ export async function applyCashlessSetup(spec: CashlessSetupSpec, userId: string
       set.stores[s.key] = s.storeId;
       done.push(`${PROVIDER_LABEL[s.provider]} ${s.name} → ${db.stores.find((x) => x.id === s.storeId)?.name ?? s.storeId}`);
     }
+    const RATE_LABEL = { paypayRate: "PayPay の手数料率", paypayTax: "PayPay の手数料に消費税を足す", cardRate: "カードの手数料率", cardTax: "カードの手数料に消費税を足す" } as const;
+    for (const r of plan.rates) {
+      if (r.field === "paypayRate") set.paypayRate = r.after as number;
+      else if (r.field === "cardRate") set.cardRate = r.after as number;
+      else set[r.field] = r.after as boolean;
+      done.push(`${RATE_LABEL[r.field]} ${typeof r.after === "number" ? `${r.after}%` : r.after ? "する" : "しない"}`);
+    }
     changed = done.length;
     if (!done.length) return;
     saveCashlessSettings(db, set, userId, nowIso());
-    addAudit(db, { userId, action: "update", entity: "cashless", entityId: "cashless_settings", entityLabel: "PayPay・カードの照合の設定", summary: `決済会社の店舗とシステムの店舗の対応を登録 (${done.join("・")})`.slice(0, 500), storeId: "hq" });
+    addAudit(db, { userId, action: "update", entity: "cashless", entityId: "cashless_settings", entityLabel: "PayPay・カードの照合の設定", summary: `${[plan.stores.some((s) => s.action === "set") ? "決済会社の店舗とシステムの店舗の対応" : "", plan.rates.length ? "手数料率" : ""].filter(Boolean).join("・")}を登録 (${done.join("・")})`.slice(0, 500), storeId: "hq", ...(plan.rates.length ? { changes: [{ field: "cashless_settings", before: cur, after: set }] } : {}) });
   });
   // 2. 明細の取込 (取込済みの取引は増えない)
   const outcome = files.length ? await importCashlessFiles(userId, files, { today }) : undefined;

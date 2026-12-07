@@ -99,6 +99,7 @@ const BL = await imp("lib/bank/lines.ts");
 const BM = await imp("lib/bank/match.ts");
 const BA = await imp("lib/bank/apply.ts");
 const A = await imp("lib/actions/cashless.ts");
+const MAILM = await imp("lib/cashless/mail.ts");
 
 const at = "2026-10-01T00:00:00.000Z";
 const u = (id, role, storeId) => ({ id, name: id, kana: id, role, storeId, active: true, email: `${id}@example.test`, createdAt: at, updatedAt: at });
@@ -249,6 +250,88 @@ section("5. 銀行の明細の照合で消し込むと、PayPay の入金の記�
   // 入金の記録のない消込 (銀行で手で選んだほかの組み合わせ) には印を付けない
   await store.mutate((x) => void (res = OPS.markPayoutSettledByBank(x, admin.id, "stl_none", { date: "2026-10-05", amount: 19565 }, "2026-12-07T00:00:00.000Z")));
   eq(res, undefined, "消込の記録がなければ何もしない");
+}
+
+section("6. PayPay の決済通知メール (加盟店あての「取引が完了しました」。2026-12 の実物と同じ並び)");
+{
+  // 本文の並び: 屋号 店舗名 / 端末ID / 決済が完了しました / 金額だけの行 / 取引番号 / 決済日時 (項目名と値が別の行)
+  const notice = (store, terminal, amount, txnNo, when) => ({
+    fromAddress: "info@paypay-corp.co.jp",
+    fromName: "",
+    subject: `【PayPay】取引が完了しました (取引番号：${txnNo})`,
+    text: `PayPayロゴ [https://image.example.test/logo.png]\n\n${store}\n\n端末ID ${terminal}\n\n決済が完了しました\n\nアイコン [https://image.example.test/payment_complete.png]\n\n${amount}円\n\n\n\n取引番号\n\n${txnNo}\n\n\n\n決済日時\n\n${when}\n\n\n\n詳細を確認する [https://dashboard.example.test]\n`,
+    fileNames: [],
+    bulk: false,
+  });
+  const m1 = notice("みどり畳 玉名店", "05-TestTamana001", 12800, "09000000000000000101", "2026年12月02日9時05分");
+  ok(MP.isPayPayMailLike(m1), "件名「取引が完了しました」の PayPay のメールを決済のお知らせとして読む");
+  eq(MP.readPayPayMail({ subject: m1.subject, text: m1.text, receivedAt: "2026-12-02" }), { kind: "sale", date: "2026-12-02", time: "09:05", amount: 12800, txnNo: "09000000000000000101", storeName: "みどり畳 玉名店", terminal: "05-TestTamana001", missing: [] }, "金額だけの行・「9時05分」・端末ID・端末の上の行の店舗を読む");
+  for (const subject of ["【PayPay】週間レポート 2026年11月29日 - 2026年12月05日", "【PayPay】月間レポート2026-11", "PayPay資金調達 今月は100万円のオファーが届いています", "【障害】【復旧報】一部の決済・チャージ等がご利用いただけませんでした"])
+    ok(!MP.isPayPayMailLike({ ...m1, subject, text: "今週の売上の概要をお知らせします。\n詳細を確認する" }), `取り込まない: ${subject}`);
+
+  // 明細の店舗名は「玉名店」(屋号は別の欄)。同じ端末の明細の取引があれば、その店舗にそろえる
+  const st1 = sjis([TX_HEAD, ["09000000000000000102", "900001", "みどり畳", "S003", "玉名店", "05-TestTamana001", "取引完了", "2026/12/01 08:30:00", 3300, "", "PayPay残高", detail("PayPay残高", 3300), "", 1.98, "", "オフライン決済"]]);
+  await IMPORT.importCashlessFiles(admin.id, [{ name: "PayPay_取引明細_12月.csv", bytes: st1 }], { today: "2026-12-07" });
+  const tamanaKey = MODEL.storeKeyOf("paypay", "玉名店");
+  eq(MAILM.resolveMailStore(db(), "みどり畳 玉名店", "05-TestTamana001"), { storeKey: tamanaKey, storeName: "玉名店" }, "端末が同じ明細の取引の店舗にそろえる");
+  await store.mutate((x) => {
+    const row = x.settings.find((r) => r.id === MODEL.CASHLESS_SETTINGS_ID);
+    const value = { ...(row?.value ?? {}), stores: { ...(row?.value?.stores ?? {}), [MODEL.storeKeyOf("paypay", "西店")]: "nishi" } };
+    if (row) row.value = value;
+    else x.settings.push({ id: MODEL.CASHLESS_SETTINGS_ID, value, updatedBy: admin.id, updatedAt: at });
+  });
+  eq(MAILM.resolveMailStore(db(), "みどり畳 西店", "05-Unknown"), { storeKey: MODEL.storeKeyOf("paypay", "西店"), storeName: "西店" }, "端末が分からなければ、店舗の対応表のうち名前の終わりが同じもの (1 つだけのとき)");
+  eq(MAILM.resolveMailStore(db(), "みどり畳 本店", undefined), { storeKey: MODEL.storeKeyOf("paypay", "みどり畳 本店"), storeName: "みどり畳 本店" }, "決まらなければメールのまま (店舗の対応表で選ぶ)");
+
+  // 取り込む → 明細の店舗の取引になる → あとから同じ決済の明細を取り込んでも 1 件
+  const input = { sourceKey: "mail_1_101", receivedAt: "2026-12-02T00:05:30.000Z", fromAddress: m1.fromAddress, subject: m1.subject, text: m1.text };
+  const before = MAILM.planPayPayMail(db(), input);
+  eq([before.accepted, before.seen, before.read?.amount, before.storeKey], [true, false, 12800, tamanaKey], "取り込む前の確かめ (読み取った内容と店舗)");
+  await MAILM.intakePayPayMail({ kind: "paypay", ...input, links: [], files: [] });
+  const t1 = txns().find((t) => t.txnNo === "09000000000000000101");
+  eq([t1?.storeKey, t1?.storeName, t1?.terminal, t1?.date, t1?.time, t1?.amount, t1?.sources], [tamanaKey, "玉名店", "05-TestTamana001", "2026-12-02", "09:05", 12800, ["mail"]], "メールの決済を明細と同じ店舗の取引として記録");
+  eq(MAILM.planPayPayMail(db(), input).seen, true, "同じメールは 2 回取り込まない (もう取り込んだ)");
+  const n = txns().length;
+  await MAILM.intakePayPayMail({ kind: "paypay", ...input, links: [], files: [] });
+  eq(txns().length, n, "もう一度取り込んでも増えない");
+  const st2 = sjis([TX_HEAD, ["09000000000000000101", "900001", "みどり畳", "S003", "玉名店", "05-TestTamana001", "取引完了", "2026/12/02 09:05:12", 12800, "", "PayPay残高", detail("PayPay残高", 12800), "", 1.98, "", "オフライン決済"]]);
+  const r = await IMPORT.importCashlessFiles(admin.id, [{ name: "PayPay_取引明細_12月2.csv", bytes: st2 }], { today: "2026-12-07" });
+  const t2 = txns().filter((t) => t.txnNo === "09000000000000000101");
+  eq([r.import.files[0].added, t2.length, t2[0]?.sources.sort()], [0, 1, ["mail", "statement"]], "あとから取り込んだ明細の同じ決済とは 1 件");
+}
+
+section("7. 決済の数日後の日付で記録した入金 (12/1 の決済を 12/5 に記録。人が確かめてひも付ける)");
+{
+  const tamanaKey = MODEL.storeKeyOf("paypay", "玉名店");
+  await store.mutate((x) => {
+    const row = x.settings.find((r) => r.id === MODEL.CASHLESS_SETTINGS_ID);
+    row.value = { ...row.value, stores: { ...row.value.stores, [tamanaKey]: "tamana" } };
+    const inv = (id, number, storeId, total, issueDate) => ({ id, number, storeId, customerId: `cu_${id}`, orderId: `o_${id}`, status: "paid", title: "", total, subtotal: Math.round(total / 1.1), taxAmount: total - Math.round(total / 1.1), paidAmount: total, issueDate, dueDate: "2026-12-31", items: [], createdAt: at, updatedAt: at });
+    // 12/2 の決済 12,800 円 (メールの取引)。入金の記録は 12/6 (4 日後)・ほかの店舗の 12/6・12/12 (10 日後)
+    x.invoices.push(inv("i_late", "INV-2026-9001", "tamana", 12800, "2026-12-02"), inv("i_far", "INV-2026-9002", "tamana", 12800, "2026-12-02"), inv("i_oth", "INV-2026-9003", "koshi", 12800, "2026-12-02"));
+    x.payments.push(
+      { id: "p_late", invoiceId: "i_late", recordedBy: admin.id, createdAt: at, method: "paypay", amount: 12800, date: "2026-12-06" },
+      { id: "p_far", invoiceId: "i_far", recordedBy: admin.id, createdAt: at, method: "paypay", amount: 12800, date: "2026-12-12" },
+      { id: "p_oth", invoiceId: "i_oth", recordedBy: admin.id, createdAt: at, method: "paypay", amount: 12800, date: "2026-12-06" },
+    );
+  });
+  const t = txns().find((x) => x.txnNo === "09000000000000000101");
+  const m = MATCH.cashlessMatch(db());
+  const v = m.views.find((x) => x.txn.id === t.id);
+  eq([v.state, v.paymentCands.map((c) => [c.paymentId, c.late ?? 0])], ["candidate", [["p_late", 4]]], "同じ店舗の 3〜7 日後の入金の記録だけを候補にする (ほかの店舗・10 日後は候補にしない)");
+  ok(!m.autoLinks.some((l) => l.txnId === t.id) && !m.autoRecords.some((l) => l.txnId === t.id), "自動ではひも付けない・新しい入金も作らない");
+  ok(v.issues.some((x) => /4 日後/.test(x)), `理由を出す (${v.issues.join(" / ")})`);
+  const up = m.unmatchedPayments.find((x) => x.payment.id === "p_late");
+  ok(!up || /4 日後/.test(up.reason), "明細に決済のない入金の記録の理由も同じ");
+  const r = await act(admin, () => A.linkCashlessTxn(form({ txn: t.id, payment: "p_late", returnTo: "/finance/cashless?tab=match" })));
+  ok(/ひも付けました/.test(r.msg ?? ""), `人が選べばひも付ける (${r.msg ?? r.err})`);
+  eq([txns().find((x) => x.id === t.id)?.paymentId, MATCH.cashlessMatch(db()).views.find((x) => x.txn.id === t.id)?.state], ["p_late", "linked"], "ひも付いた");
+  // 12/1 より前の決済は数日後の記録を候補にしない (以前の売上のまま)
+  const old = txns().find((x) => x.date < MODEL.CASHLESS_START && x.storeKey === tamanaKey);
+  if (old) {
+    const ov = MATCH.cashlessMatch(db()).views.find((x) => x.txn.id === old.id);
+    ok(!ov.paymentCands.some((c) => c.late), "12/1 より前の決済には数日後の入金の記録を候補にしない");
+  }
 }
 
 fs.rmSync(work, { recursive: true, force: true });

@@ -11,7 +11,7 @@ import { parseDate, parseDateTime, parseYen } from "@/lib/statements/read";
 
 const PAYPAY_DOMAIN = /(^|\.)(paypay\.ne\.jp|paypay-corp\.co\.jp)$/i;
 const PAY_WORDS = /(決済|支払|支払い|入金|振込|振り込み|売上|返金|取消|取り消し|キャンセル)/;
-const DEAL_WORDS = /(決済(完了|通知|のお知らせ|が完了)|支払(い)?(完了|を受け付け|がありました|通知)|入金|振込|売上金|返金|取消|取り消し|キャンセル)/;
+const DEAL_WORDS = /(決済(完了|通知|のお知らせ|が完了)|取引(完了|が完了)|支払(い)?(完了|を受け付け|がありました|通知)|入金|振込|売上金|返金|取消|取り消し|キャンセル)/;
 const PROMO_WORDS = /(キャンペーン|還元|お得|クーポン|セミナー|アンケート|新機能|メンテナンス|利用規約|規約の改定|プレゼント|ご紹介|メールマガジン|ニュース)/;
 /**
  * 管理画面の操作のお知らせ (「【PayPay】入金データダウンロード完了のご連絡」= 入金データをダウンロードした、のお知らせ。入金・決済の内容はない)。
@@ -38,7 +38,7 @@ export function isPayPayMailLike(m: FinanceMailLike): boolean {
     if (!fromPayPay) return false;
     // PayPay のドメインからで件名に取引の言葉がない: 本文に金額の項目があるときだけ
     const body = (m.text ?? "").normalize("NFKC");
-    return /(決済金額|支払金額|お支払い金額|入金金額|振込金額|入金額|返金金額|取引金額)/.test(body);
+    return /(決済金額|支払金額|お支払い金額|入金金額|振込金額|入金額|返金金額|取引金額|決済が完了しました)/.test(body);
   }
   return true;
 }
@@ -93,6 +93,9 @@ const countOf = (v?: string) => {
   return m ? Number(m[1]) : undefined;
 };
 
+/** 「2026年12月01日17時08分」→「2026年12月01日 17:08」(日付と時刻の間に区切りのない書き方。parseDateTime が時刻を読めるように) */
+const jaTime = (v?: string) => v?.normalize("NFKC").replace(/日\s*(\d{1,2})\s*時\s*(\d{1,2})\s*分?/, (_, h: string, m: string) => `日 ${h}:${m.padStart(2, "0")}`);
+
 /** 取引番号 (数字・英字・ハイフン。8 文字以上) */
 const idOf = (v?: string) => {
   const m = v ? /([0-9A-Za-z][0-9A-Za-z\-]{7,})/.exec(v.normalize("NFKC")) : null;
@@ -140,11 +143,14 @@ export function readPayPayMail(m: { subject?: string; text?: string; receivedAt?
   const isSale = /(決済|支払|お支払い|売上)/.test(all);
   if (!isRefund && !isSale) return { kind: "unknown", missing: ["メールの種類"] };
   const amountText = isRefund ? (labeled(lines, /(返金金額|取消金額|キャンセル金額|返金額)/) ?? labeled(lines, /(決済金額|支払金額|お支払い金額|取引金額|金額)/)) : labeled(lines, /(決済金額|支払金額|お支払い金額|お支払金額|取引金額|ご利用金額|金額)/);
-  const amount = yenOf(amountText);
-  const dt = parseDateTime(labeled(lines, isRefund ? /(返金日時|取消日時|キャンセル日時|返金日|取消日|決済日時|取引日時|日時)/ : /(決済日時|支払日時|お支払い日時|取引日時|ご利用日時|決済日|日時)/) ?? "", { refDate });
+  // PayPay の加盟店への決済通知 (2026-12 の実物): 項目名がなく「決済が完了しました」の下の行に「53400円」だけ
+  const amount = yenOf(amountText) ?? (!isRefund && /決済が完了しました/.test(text) ? yenOf(lines.find((l) => /^[¥￥]?\s*[\d,]+\s*円$/.test(l.trim()))) : undefined);
+  const dt = parseDateTime(jaTime(labeled(lines, isRefund ? /(返金日時|取消日時|キャンセル日時|返金日|取消日|決済日時|取引日時|日時)/ : /(決済日時|支払日時|お支払い日時|取引日時|ご利用日時|決済日|日時)/)) ?? "", { refDate });
   const txnNo = idOf(labeled(lines, /(取引番号|決済番号|決済ID|取引ID|支払番号|お支払い番号|注文番号)/));
-  const storeName = labeled(lines, /(店舗名|加盟店名|ご利用店舗|お店の名前|屋号)/)?.slice(0, 60);
-  const terminal = labeled(lines, /(端末番号|端末|PosID|POS ?ID)/i)?.slice(0, 40);
+  const terminalAt = lines.findIndex((l) => /^(端末ID|端末番号|PosID|POS ?ID)/i.test(l.trim()));
+  // 店舗: 項目名があればその値。PayPay の決済通知は端末 ID の上の行が「屋号 店舗名」(一畳屋 玉名店。照合は cashless/mail.ts が明細の店舗名にそろえる)
+  const storeName = (labeled(lines, /(店舗名|加盟店名|ご利用店舗|お店の名前|屋号)/) ?? (terminalAt > 0 ? lines.slice(0, terminalAt).reverse().find((l) => l.trim() && !/(https?:|ロゴ|\[)/.test(l))?.trim() : undefined))?.slice(0, 60);
+  const terminal = labeled(lines, /(端末ID|端末番号|端末|PosID|POS ?ID)/i)?.slice(0, 40);
   const payDetail = labeled(lines, /(支払い方法|支払方法|お支払い方法)/)?.slice(0, 40);
   const missing = [...(amount === undefined ? ["金額"] : []), ...(!dt ? ["日時"] : []), ...(!storeName ? ["店舗"] : [])];
   return {

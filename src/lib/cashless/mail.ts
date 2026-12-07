@@ -5,7 +5,8 @@ import { addEvidence, evidenceDocs, monthOf } from "@/lib/evidence/evidence";
 import { putEvidenceFiles, textFile } from "@/lib/evidence/store";
 import { isPayPayMailLike, isPayPaySender, readPayPayMail, type PayPayMailRead } from "./mail-parse";
 import { applyAutoLinks } from "./ops";
-import { cashlessPayouts, cashlessTxns, recordImport, storeKeyOf, upsertPayouts, upsertTxns, type NewTxn } from "./model";
+import { cashlessPayouts, cashlessSettings, cashlessTxns, recordImport, storeKeyOf, upsertPayouts, upsertTxns, type NewTxn } from "./model";
+import { nameKey } from "@/lib/statements/read";
 
 /**
  * PayPay の決済完了・入金のお知らせのメール (経理の第 2 段階)
@@ -28,13 +29,64 @@ const jstDay = (iso: string) => {
   return Number.isFinite(t) ? new Date(t + 9 * 3600000).toISOString().slice(0, 10) : iso.slice(0, 10);
 };
 
+/**
+ * メールの店舗をそろえる: PayPay の決済通知は「屋号 店舗名」(一畳屋 玉名店)、明細の店舗名の欄は「玉名店」。
+ * 明細の取引と同じ店舗 (店舗の対応表) にするため、① 同じ端末の明細の取引の店舗 (端末 ID は店舗ごと) → ② 同じ店舗名 → ③ 店舗の対応表・明細の店舗名のうち、メールの店舗名の終わりと同じものが 1 つだけ → ④ メールのまま
+ */
+export function resolveMailStore(db: Pick<Database, "settings">, storeName: string | undefined, terminal: string | undefined): { storeKey: string; storeName?: string } {
+  const own = storeKeyOf("paypay", storeName, terminal);
+  const txns = cashlessTxns(db).filter((t) => t.provider === "paypay" && t.sources.includes("statement"));
+  const known = new Map<string, string | undefined>();
+  for (const k of Object.keys(cashlessSettings(db).stores)) if (k.startsWith("paypay:")) known.set(k, undefined);
+  for (const t of txns) known.set(t.storeKey, t.storeName ?? known.get(t.storeKey));
+  const term = terminal ? nameKey(terminal) : "";
+  const byTerminal = term ? [...new Set(txns.filter((t) => t.terminal && nameKey(t.terminal) === term).map((t) => t.storeKey))] : [];
+  if (byTerminal.length === 1) return { storeKey: byTerminal[0], storeName: known.get(byTerminal[0]) ?? storeName };
+  if (known.has(own)) return { storeKey: own, ...(storeName ? { storeName } : {}) };
+  const full = nameKey(storeName);
+  if (full) {
+    const tails = [...known.keys()].filter((k) => {
+      const name = k.slice("paypay:".length);
+      return name.length >= 2 && name !== full && full.endsWith(name);
+    });
+    if (tails.length === 1) return { storeKey: tails[0], storeName: known.get(tails[0]) ?? tails[0].slice("paypay:".length) };
+  }
+  return { storeKey: own, ...(storeName ? { storeName } : {}) };
+}
+
 const MISSING_NOTE = (r: PayPayMailRead) => (r.missing.length ? `メールから読めなかった項目: ${r.missing.join("・")}` : undefined);
+
+/** このメール (sourceKey) はもう取り込んだか */
+export function payPayMailSeen(db: Pick<Database, "settings">, sourceKey: string): boolean {
+  const ref = `mail:${sourceKey}`;
+  return evidenceDocs(db).some((d) => d.sourceRef === ref) || cashlessTxns(db).some((t) => (t.mailKeys ?? []).includes(sourceKey)) || cashlessPayouts(db).some((p) => (p.mailKeys ?? []).includes(sourceKey));
+}
+
+/** メールボックスから読み直したメール (取り込む前の確かめ。データの手直し paypay-mail) */
+export interface PayPayMailInput {
+  /** mail_<UIDVALIDITY>_<UID> (メールボックスの読み取りと同じ印 = 2 回取り込まない) */
+  sourceKey: string;
+  receivedAt: string;
+  fromAddress?: string;
+  fromName?: string;
+  subject?: string;
+  text: string;
+}
+
+export function planPayPayMail(db: Pick<Database, "settings">, m: PayPayMailInput): { sourceKey: string; subject?: string; accepted: boolean; seen: boolean; read?: PayPayMailRead; storeKey?: string; storeName?: string; storeId?: string } {
+  const accepted = isPayPayMail({ fromAddress: m.fromAddress, fromName: m.fromName, subject: m.subject, text: m.text, fileNames: [], bulk: false });
+  const seen = payPayMailSeen(db, m.sourceKey);
+  if (!accepted) return { sourceKey: m.sourceKey, subject: m.subject, accepted, seen };
+  const read = readPayPayMail({ subject: m.subject, text: m.text, receivedAt: jstDay(m.receivedAt) });
+  const store = read.kind === "sale" || read.kind === "refund" ? resolveMailStore(db, read.storeName, read.terminal) : undefined;
+  const storeId = store ? cashlessSettings(db).stores[store.storeKey] : undefined;
+  return { sourceKey: m.sourceKey, subject: m.subject, accepted, seen, read, ...(store ? { storeKey: store.storeKey, ...(store.storeName ? { storeName: store.storeName } : {}) } : {}), ...(storeId ? { storeId } : {}) };
+}
 
 /** 取り込む (サーバーで呼ぶ) */
 export async function intakePayPayMail(job: FinanceMailJob): Promise<void> {
   const ref = `mail:${job.sourceKey}`;
-  const seen = (db: Pick<Database, "settings">) =>
-    evidenceDocs(db).some((d) => d.sourceRef === ref) || cashlessTxns(db).some((t) => (t.mailKeys ?? []).includes(job.sourceKey)) || cashlessPayouts(db).some((p) => (p.mailKeys ?? []).includes(job.sourceKey));
+  const seen = (db: Pick<Database, "settings">) => payPayMailSeen(db, job.sourceKey);
   if (seen(getDb())) return;
   const r = readPayPayMail({ subject: job.subject, text: job.text, receivedAt: jstDay(job.receivedAt) });
   const month = monthOf(job.receivedAt);
@@ -89,8 +141,7 @@ export async function intakePayPayMail(job: FinanceMailJob): Promise<void> {
         ...(r.time ? { time: r.time } : {}),
         amount: signed,
         kind,
-        storeKey: storeKeyOf("paypay", r.storeName, r.terminal),
-        ...(r.storeName ? { storeName: r.storeName } : {}),
+        ...resolveMailStore(db, r.storeName, r.terminal),
         ...(r.terminal ? { terminal: r.terminal } : {}),
         ...(r.payDetail ? { payDetail: r.payDetail } : {}),
         ...(needs.length ? { needsCheck: `メールから取り込みました: ${needs.join("・")}。明細を取り込むと確かめられます` } : {}),

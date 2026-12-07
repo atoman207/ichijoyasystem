@@ -37,6 +37,11 @@ export interface PaymentCandidate {
   slip?: boolean;
   /** ほかの店舗の請求書の入金 (同じ日だけ。端末をほかの店舗で使った決済。自動ではひも付けない) */
   otherStore?: boolean;
+  /**
+   * 決済の 3〜7 日後の日付で記録した入金 (同じ店舗。決済の日ではなく、入金を登録した日を入れていた。2026-12-07: 12/1 の決済を 12/5 に記録)。
+   * 12/1 からの決済だけ。人が確かめてひも付ける (自動ではひも付けない)
+   */
+  late?: number;
 }
 
 export interface InvoiceCandidate {
@@ -111,6 +116,8 @@ export interface MatchResult {
 export const PAY_EVENT_KINDS: ScheduleKind[] = ["delivery", "install", "onsite_quote", "reform", "pickup", "site"];
 
 const OPEN_INVOICE = new Set(["issued", "partially_paid", "overdue"]);
+/** 決済の何日後の日付の入金の記録まで、人が確かめてひも付ける候補にするか (入金を登録した日を入れていた記録) */
+const LATE_RECORD_DAYS = 7;
 /** 予約できる受注 (契約の承認のあと・取消でない) */
 export const HOLDABLE_ORDER = new Set(["confirmed", "scheduled", "in_progress", "completed", "invoiced"]);
 
@@ -281,13 +288,16 @@ export function cashlessMatch(db: MatchDb): MatchResult {
       if (q.method !== t.method || linkedPay.has(q.id) || q.amount !== effective) continue;
       const inv = invById.get(q.invoiceId)!;
       const dd = Math.abs(dayDiff(t.date, q.date));
-      if (dd > 2) continue;
+      // 決済の 3〜7 日後の日付の入金の記録 (同じ店舗・12/1 からの決済) は、人が確かめてひも付ける候補
+      const lateDays = dayDiff(t.date, q.date);
+      const late = dd > 2 && lateDays <= LATE_RECORD_DAYS && lateDays > 0 && t.date >= CASHLESS_START && Boolean(storeId) && inv.storeId === storeId;
+      if (dd > 2 && !late) continue;
       // 店舗の対応が決まっていれば同じ店舗 (2 日以内)。ほかの店舗の請求書は同じ日だけ (店舗の端末をほかの店舗のお客様に使った決済)
       const other = Boolean(storeId && inv.storeId !== storeId);
-      if (storeId ? other && dd !== 0 : dd !== 0) continue;
+      if (storeId ? other && dd !== 0 : dd !== 0 && !late) continue;
       const c = cardOk(t, q);
       if (!c.ok) continue;
-      v.paymentCands.push({ paymentId: q.id, invoiceId: inv.id, invoiceNumber: inv.number, date: q.date, amount: q.amount, ...(c.strong ? { slip: true } : {}), ...(other ? { otherStore: true } : {}) });
+      v.paymentCands.push({ paymentId: q.id, invoiceId: inv.id, invoiceNumber: inv.number, date: q.date, amount: q.amount, ...(c.strong ? { slip: true } : {}), ...(other ? { otherStore: true } : {}), ...(late ? { late: lateDays } : {}) });
     }
     // 未入金の請求書の候補
     for (const inv of db.invoices) {
@@ -363,21 +373,24 @@ export function cashlessMatch(db: MatchDb): MatchResult {
 
   // 自動のひも付け: 取引から見ても入金から見ても相手が 1 つ (カードの控えの下 4 桁・承認番号が合う入金があればそれ)
   const back = new Map<string, string[]>();
-  for (const v of views) for (const c of v.paymentCands) back.set(c.paymentId, [...(back.get(c.paymentId) ?? []), v.txn.id]);
+  // 決済の数日後の日付の入金の記録 (late) は人が選ぶ: 自動のひも付けでは数えない
+  const nearCands = (v: TxnView) => v.paymentCands.filter((c) => !c.late);
+  for (const v of views) for (const c of nearCands(v)) back.set(c.paymentId, [...(back.get(c.paymentId) ?? []), v.txn.id]);
   const autoLinks: MatchResult["autoLinks"] = [];
   for (const v of views) {
-    if (v.state !== "candidate" || !v.paymentCands.length) continue;
+    const near = nearCands(v);
+    if (v.state !== "candidate" || !near.length) continue;
     // メールだけで受け取った要確認の取引 (転送されたメール・読めなかった項目) は人が選ぶ
     if (v.txn.needsCheck && !v.txn.sources.includes("statement")) continue;
     // ほかの店舗の請求書の入金は人が選ぶ (同じ店舗の候補があれば、そちらだけで決める)
-    const own = v.paymentCands.filter((c) => !c.otherStore);
+    const own = near.filter((c) => !c.otherStore);
     if (!own.length) continue;
     const strong = own.filter((c) => c.slip);
-    const pick = strong.length === 1 ? strong[0] : own.length === 1 && v.paymentCands.length === 1 ? own[0] : undefined;
+    const pick = strong.length === 1 ? strong[0] : own.length === 1 && near.length === 1 ? own[0] : undefined;
     if (!pick) continue;
     const others = (back.get(pick.paymentId) ?? []).filter((id) => id !== v.txn.id);
     // ほかの取引も同じ入金の候補: カードの控えで強く合うのがこの取引だけならこれ
-    if (others.length && !(pick.slip && !others.some((id) => views.find((x) => x.txn.id === id)?.paymentCands.some((c) => c.paymentId === pick.paymentId && c.slip)))) continue;
+    if (others.length && !(pick.slip && !others.some((id) => views.find((x) => x.txn.id === id) && nearCands(views.find((x) => x.txn.id === id)!).some((c) => c.paymentId === pick.paymentId && c.slip)))) continue;
     autoLinks.push({ txnId: v.txn.id, paymentId: pick.paymentId, ...(pick.slip ? { slip: true } : {}) });
   }
 
@@ -410,6 +423,7 @@ export function cashlessMatch(db: MatchDb): MatchResult {
     else if (v.state === "candidate" && !autoLinks.some((l) => l.txnId === v.txn.id)) {
       if (v.paymentCands.length && v.paymentCands.every((c) => c.otherStore)) v.issues.push(`ほかの店舗の請求書に同じ日・同じ金額の入金の記録があります (${v.paymentCands.map((c) => c.invoiceNumber).join("・")})。この店舗の端末で決済したか確かめて選んでください`);
       else if (v.paymentCands.length > 1) v.issues.push(`同じ金額の入金の記録が ${v.paymentCands.length} 件あります。どれか選んでください`);
+      else if (v.paymentCands.length === 1 && v.paymentCands[0].late) v.issues.push(`入金の記録 (${v.paymentCands[0].invoiceNumber}) の日付が決済の ${v.paymentCands[0].late} 日後のため、自動ではひも付けていません。同じお支払いなら「この入金とひも付ける」を押してください`);
       else if (!v.paymentCands.length && !v.best) v.issues.push(v.invoiceCands.length ? `入金の記録がありません (候補の請求書 ${v.invoiceCands.length} 件。選んで記録してください)` : "請求書がまだありません (受注の入金として予約すると、請求書を発行したときに記録します)");
     }
   }
@@ -420,7 +434,12 @@ export function cashlessMatch(db: MatchDb): MatchResult {
   const providerOfMethod = (m: CashlessMethod): CashlessProvider => (m === "card" ? "card" : "paypay");
   const unmatchedPayments: UnmatchedPayment[] = [];
   const candOf = new Map<string, number>();
-  for (const v of views) for (const c of v.paymentCands) candOf.set(c.paymentId, (candOf.get(c.paymentId) ?? 0) + 1);
+  const lateOf = new Map<string, number>();
+  for (const v of views)
+    for (const c of v.paymentCands) {
+      candOf.set(c.paymentId, (candOf.get(c.paymentId) ?? 0) + 1);
+      if (c.late) lateOf.set(c.paymentId, c.late);
+    }
   const auto = new Set(autoLinks.map((l) => l.paymentId));
   for (const p of cardPayments) {
     if (linkedPay.has(p.id) || auto.has(p.id) || p.settledOn) continue;
@@ -428,7 +447,7 @@ export function cashlessMatch(db: MatchDb): MatchResult {
     if (!periods.some((x) => x.provider === provider && p.date >= x.from && p.date <= x.to)) continue;
     const inv = invById.get(p.invoiceId)!;
     const n = candOf.get(p.id) ?? 0;
-    unmatchedPayments.push({ payment: p, invoice: inv, provider, reason: n > 1 ? `候補の取引が ${n} 件あります。取引の照合のタブで選んでください` : n === 1 ? "候補の取引はありますが、ほかの入金の記録とも合うため自動でひも付けていません" : `取り込んだ${provider === "paypay" ? " PayPay の" : "カードの"}明細の期間の中ですが、同じ金額の決済が見つかりません (支払方法・金額・日付の誤りか、別の決済会社の決済)` });
+    unmatchedPayments.push({ payment: p, invoice: inv, provider, reason: n > 1 ? `候補の取引が ${n} 件あります。取引の照合のタブで選んでください` : n === 1 && lateOf.has(p.id) ? `候補の取引はありますが、入金の記録の日付が決済の ${lateOf.get(p.id)} 日後のため自動でひも付けていません。取引の照合のタブで確かめてひも付けてください` : n === 1 ? "候補の取引はありますが、ほかの入金の記録とも合うため自動でひも付けていません" : `取り込んだ${provider === "paypay" ? " PayPay の" : "カードの"}明細の期間の中ですが、同じ金額の決済が見つかりません (支払方法・金額・日付の誤りか、別の決済会社の決済)` });
   }
   unmatchedPayments.sort((a, b) => a.payment.date.localeCompare(b.payment.date));
   views.sort((a, b) => b.txn.date.localeCompare(a.txn.date) || (b.txn.time ?? "").localeCompare(a.txn.time ?? ""));

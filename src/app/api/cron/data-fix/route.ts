@@ -57,6 +57,7 @@ import { applyPersonMigrate, personMigrateCsv, type PersonMigrateSpec } from "@/
 import { applySupplierMaster, planSupplierMaster, type SupplierMasterSpec } from "@/lib/payables/supplier-master";
 import { payablesDataFix } from "@/lib/payables/ap-data-fix";
 import { applyCashlessSetup, planCashlessSetup, type CashlessSetupSpec } from "@/lib/cashless/setup";
+import { intakePayPayMail, planPayPayMail, type PayPayMailInput } from "@/lib/cashless/mail";
 import { cashlessMatch } from "@/lib/cashless/match";
 import { findTxn, markTxnLegacy, txnLabel } from "@/lib/cashless/ops";
 import { cashlessSettings, txnStore } from "@/lib/cashless/model";
@@ -224,6 +225,7 @@ export async function POST(req: Request) {
   if (task === "advance-hold") return advanceHoldFix(url, req);
   if (task === "bank-match") return bankMatchFix(url, req);
   if (task === "cashless-legacy") return cashlessLegacyFix(url, req);
+  if (task === "paypay-mail") return paypayMailFix(url, req);
   if (task === "internal-order") return internalOrderFix(url, req);
   if (task === "payee-master") return payeeMasterFix(url, req);
   if (task === "payables-setup") return payablesSetupFix(url, req);
@@ -1217,6 +1219,39 @@ async function bankMatchFix(url: URL, req: Request) {
 }
 
 /**
+ * PayPay の決済・入金のお知らせのメールを取り込み直す (経理のメールを読む前に届いていたメール・読み方を直す前に読み飛ばしたメール。2026-12-07)。
+ * 本文 { mails: [{ sourceKey (mail_<UIDVALIDITY>_<UID>), receivedAt, fromAddress, fromName?, subject, text }] } = メールボックスを読み取り専用で読んだ内容。
+ * 確認 (読み取った内容・店舗・もう取り込んだか) → apply=1 で、メールボックスの読み取りと同じ処理 (intakePayPayMail) で取り込む。同じメールは 2 回取り込まない
+ */
+async function paypayMailFix(url: URL, req: Request) {
+  const body = (await req.json().catch(() => null)) as { mails?: PayPayMailInput[] } | null;
+  const mails = Array.isArray(body?.mails) ? body.mails : [];
+  if (!mails.length || mails.length > 50) return NextResponse.json({ error: "本文 (JSON) の mails (50 通まで) を送ってください" }, { status: 400 });
+  for (const m of mails) {
+    if (typeof m?.sourceKey !== "string" || !/^mail_\d+_\d+$/.test(m.sourceKey)) return NextResponse.json({ error: "sourceKey は mail_<UIDVALIDITY>_<UID> の形で送ってください" }, { status: 400 });
+    if (typeof m.receivedAt !== "string" || !Number.isFinite(Date.parse(m.receivedAt))) return NextResponse.json({ error: `${m.sourceKey}: receivedAt (受信の日時) を送ってください` }, { status: 400 });
+    if (typeof m.text !== "string" || !m.text.trim()) return NextResponse.json({ error: `${m.sourceKey}: text (本文) を送ってください` }, { status: 400 });
+  }
+  const db0 = await syncDb();
+  const plan = mails.map((m) => planPayPayMail(db0, m));
+  if (url.searchParams.get("apply") !== "1") return NextResponse.json({ ok: true, applied: false, plan });
+  let added = 0;
+  for (const m of mails) {
+    const p = plan.find((x) => x.sourceKey === m.sourceKey);
+    if (!p?.accepted || p.seen) continue;
+    await intakePayPayMail({ kind: "paypay", sourceKey: m.sourceKey, receivedAt: new Date(Date.parse(m.receivedAt)).toISOString(), ...(m.fromAddress ? { fromAddress: m.fromAddress.trim().toLowerCase() } : {}), ...(m.fromName ? { fromName: m.fromName } : {}), ...(m.subject ? { subject: m.subject } : {}), text: m.text.slice(0, 20000), links: [], files: [] });
+    added++;
+  }
+  // 取り込んだあとの状態 (照合の画面と同じ見方)
+  const db1 = await syncDb();
+  const keys = new Set(mails.map((m) => m.sourceKey));
+  const result = cashlessMatch(db1)
+    .views.filter((v) => (v.txn.mailKeys ?? []).some((k) => keys.has(k)))
+    .map((v) => ({ id: v.txn.id, date: v.txn.date, time: v.txn.time, amount: v.txn.amount, storeKey: v.txn.storeKey, storeId: v.storeId, state: v.state, paymentId: v.txn.paymentId, holdOrderId: v.txn.holdOrderId, linkedBy: v.txn.linkedBy }));
+  return NextResponse.json({ ok: true, applied: true, added, plan, result, at: nowIso() });
+}
+
+/**
  * 12/1 より前のカード・PayPay の決済を「以前の売上」にする (PayPay・カードの照合の画面の「どの候補でもない (以前の売上にする)」と同じ処理)。
  * 本文 { txns: [{ id, reason }] }。確認 (状態と候補の一覧) → apply=1 (1 件でも断られたら何もしない)
  */
@@ -1468,7 +1503,7 @@ async function supplierMasterFix(url: URL, req: Request) {
 /** PayPay・カードの照合の初めの設定: 決済会社の店舗の対応と、お預かりした明細の取込 (本文 = { stores, files }。src/lib/cashless/setup.ts) */
 async function cashlessSetupFix(url: URL, req: Request) {
   const spec = (await req.json().catch(() => null)) as CashlessSetupSpec | null;
-  if (!spec || typeof spec !== "object" || (!Array.isArray(spec.files) && !Array.isArray(spec.stores))) return NextResponse.json({ error: "本文 (JSON) の stores か files を送ってください" }, { status: 400 });
+  if (!spec || typeof spec !== "object" || (!Array.isArray(spec.files) && !Array.isArray(spec.stores) && !spec.rates)) return NextResponse.json({ error: "本文 (JSON) の stores・files・rates のどれかを送ってください" }, { status: 400 });
   const today = toDateKey(new Date());
   const plan = planCashlessSetup(await syncDb(), spec, today);
   if (url.searchParams.get("apply") !== "1" || plan.problems.length) return NextResponse.json({ ok: !plan.problems.length, applied: false, ...plan });

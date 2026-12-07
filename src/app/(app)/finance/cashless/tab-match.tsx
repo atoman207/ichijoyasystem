@@ -274,6 +274,7 @@ function Candidates({ v, here, canAct }: { v: TxnView; here: string; canAct: (st
             入金の記録 <Link href={`/invoices/${c.invoiceId}#payment`} className="font-mono text-accent hover:underline">{c.invoiceNumber}</Link> {fmtDate(c.date)} {yen(c.amount)}
             {c.slip ? <span className="ml-1 text-good-ink">(控えと一致)</span> : null}
             {c.otherStore ? <span className="ml-1 text-warn-ink">(ほかの店舗の請求書)</span> : null}
+            {c.late ? <span className="ml-1 text-warn-ink">(決済の {c.late} 日後の日付で記録)</span> : null}
           </span>
           <Button type="submit" variant="secondary" size="sm">この入金とひも付ける</Button>
         </form>
