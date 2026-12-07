@@ -105,7 +105,7 @@ export interface SourceFolder {
 export const SOURCE_FOLDERS: SourceFolder[] = [
   { folder: "01_社内ルール・マニュアル", label: "社内ルール・マニュアル", holds: "社内総合マニュアル・顧客対応マニュアル・事務改善シート・書類の保管期限・旅費規程", action: "materials", category: "社内ルール", visibility: "manager" },
   { folder: "02_お客様対応・アンケート", label: "お客様対応・アンケート", holds: "アンケートはがき・アンケートの集計・TEL待ちリスト・点検とテレアポ・電話の着信履歴 (CTI)", action: "materials", category: "お客様対応", visibility: "manager" },
-  { folder: "03_売上・実績", label: "売上・実績", holds: "店舗別の売上台帳・販売管理ソフトの売上明細 (CSV) と月別売上合計・税理士送付の売掛一覧・月別売上集計・税理士送付の通帳 (銀行の入出金明細)・出納帳 (通帳の仕訳)・クレジットカード (タイムズペイ) と PayPay の利用明細", action: "materials", category: "売上・実績", visibility: "hq" },
+  { folder: "03_売上・実績", label: "売上・実績", holds: "店舗別の売上台帳・販売管理ソフトの売上明細 (CSV) と月別売上合計・税理士送付の売掛一覧・月別売上集計・法人のお客様の請求の締め日 (締め日.xlsx)・税理士送付の通帳 (銀行の入出金明細)・出納帳 (通帳の仕訳)・これまでの現金出納帳・金種表 (タブ別 CSV)・クレジットカード (タイムズペイ) と PayPay の利用明細", action: "materials", category: "売上・実績", visibility: "hq" },
   { folder: "04_予定表・作業日報", label: "予定表・作業日報", holds: "予定スプレッド (月ごと・過去分)・店舗の作業日報・休日カレンダー", action: "materials", category: "予定・作業日報", visibility: "manager" },
   { folder: "05_販促・広告", label: "販促・広告", holds: "チラシ・折込とポスティング・DM・口コミ・パンフレット・SNS・YouTube・イベント・名刺・看板・販促の計画と分析", action: "materials", category: "販促・広告", visibility: "manager" },
   { folder: "06_研修・教育", label: "研修・教育", holds: "研修・教育カリキュラムとその進み具合", action: "materials", category: "研修・教育", visibility: "manager" },
@@ -179,8 +179,10 @@ export const RULES: RegistryRule[] = [
   // 税理士へ毎月送る通帳・出納帳 (2026-12-03 お客様の資料: 2026 年 9 月分)。9 月までは Excel で仕訳し、10 月からエプソンの財務会計 (ベーシック Ver.26.10) を税理士事務所と共同で使う
   { id: "bank-statement", test: /^03_売上・実績\/税理士送付\/通帳・出納帳\/.+\.(pdf|csv)$/i, action: "materials", category: "経理・会計", visibility: "hq", note: "銀行の入出金明細 (肥後銀行のインターネットバンキング・商工中金。PDF と店舗・口座ごとの CSV)。メインの通帳 (肥後銀行 上通支店の普通預金) は毎月ほぼ同じ仕訳のため、いまは税理士事務所がエプソンの会計ソフトで仕訳する。振込の入金 (カード・PayPay・畳プレミアム商品券) の突き合わせと、買掛金・未払金の区分の確認に使う。PDF の文字が読めない場合は台帳の場所だけ" },
   { id: "cashbook-accountant", test: /出納帳\d{4}\.\d+[^/]*\.xlsx$/, action: "materials", category: "経理・会計", visibility: "hq", note: "本部・店舗の出納帳 (月ごと)。シート = 預金ごとの通帳の仕訳 (勘定科目・店番・税率つき。9 月まで Excel で仕訳していたもの)・振替伝票 (商品券・前受金)・店舗ごとの現金出納帳。システムの現金出納帳・会計データ (仕訳・振替伝票) の照合に使う。給与・社会保険料は合計の行だけで個人別の内訳は含まない" },
+  { id: "cashbook-sheet", test: /^03_売上・実績\/現金出納帳・金種表/, action: "materials", category: "経理・会計", visibility: "hq", note: "これまでの現金出納帳・金種表 (Google スプレッドシートのタブ別 CSV。店舗別の出納帳・金種表・勘定科目・摘要マスター・振替伝票)。システムの現金出納帳 (/cashbook) と金種表に移行済み。勘定科目・摘要は /cashbook/accounts の「これまでの現金出納帳から引き継ぐ」で候補に足せる" },
   { id: "tatami-cost-sheet", test: /畳材料原価|新原本含む/, action: "materials", category: "商品・価格", visibility: "hq", note: "畳材料原価の単価表 (新原本)。管理会計 → 材料・単価・材料構成 で取込・一覧管理。単価変更は適用開始日以降の受注だけに効く" },
   { id: "monthly-sales-summary", test: /月別売上集計/, action: "materials", category: "売上・実績", visibility: "hq", note: "月別売上集計表 (税理士・社内集計の控え)" },
+  { id: "customer-closing-days", test: /(^|\/)締め日\.xlsx$/i, action: "materials", category: "売上・実績", visibility: "hq", note: "法人のお客様の請求の締め日・支払日 (まとめ請求の条件の控え。お客様の画面の「請求の締め」で設定。売掛・税理士送付とあわせて参照)" },
   { id: "sales-ledger", test: /^03_売上・実績\/.*売上\.xlsx$/, action: "structured", category: "売上・実績", visibility: "hq", importedTo: "orders・customers (売上台帳)", note: "店舗別の売上台帳。受注・顧客として取込済み。シート「新原本」右上の畳材料原価単価表は管理会計 → 材料・単価で取込" },
   { id: "sales-monthly-total", test: /^03_売上・実績\/販売管理ソフトの集計\//, action: "materials", category: "売上・実績", visibility: "hq", note: "以前の販売管理ソフトの集計 (月別の売上合計。全店の数字のため本部以上)。いまの売上は経営ダッシュボード (/reports)・売上の照合 (/data/sales-check)" },
   // カード・PayPay の決済会社の明細 (2026-12-04 お客様の資料)。売上明細の CSV (sales-csv) より先に見る

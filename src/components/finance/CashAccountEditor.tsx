@@ -29,12 +29,14 @@ export function CashAccountEditor({ initial, usage, canEdit, returnTo }: { initi
   const [reading, setReading] = useState(false);
   const [imported, setImported] = useState<string[]>([]);
 
-  /** これまでの現金出納帳 (.xlsx・.csv) の科目・摘要を読み取って、編集の欄に足す (保存はまだ) */
-  const importFile = async (file: File) => {
+  /** これまでの現金出納帳 (.xlsx・.csv。複数可) の科目・摘要を読み取って、編集の欄に足す (保存はまだ) */
+  const importFiles = async (files: FileList | File[]) => {
+    const list = [...files].filter((f) => f.size > 0);
+    if (!list.length) return;
     setReading(true);
     try {
       const body = new FormData();
-      body.set("file", file);
+      for (const f of list) body.append("files", f);
       const res = await fetch("/api/cashbook/accounts-import", { method: "POST", body });
       const data = (await res.json().catch(() => ({}))) as Partial<ImportRead> & { error?: string };
       if (!res.ok || !data.pairs) {
@@ -50,8 +52,9 @@ export function CashAccountEditor({ initial, usage, canEdit, returnTo }: { initi
       setLists(m.lists);
       setDirty(true);
       const label = (d: CashDirection) => (d === "in" ? "入金" : "出金");
+      const names = list.map((f) => f.name).join("・");
       setImported([
-        `「${file.name}」から読み取りました (${(data.sheets ?? []).length} シート)。内容を確かめて、下の「保存する」を押すと登録されます。`,
+        `「${names}」から読み取りました (${(data.sheets ?? []).length} シート)。内容を確かめて、下の「保存する」を押すと登録されます。`,
         ...(m.addedAccounts.length ? [`足した科目: ${m.addedAccounts.map((a) => `${a.name} (${label(a.direction)})`).join("、")}`] : []),
         ...(descs ? [`摘要を足した科目: ${m.addedDescriptions.map((a) => `${a.name} +${a.count}`).join("、")}`] : []),
         ...(m.guessed.length ? [`入金・出金が分からず出金の科目にしたもの: ${m.guessed.join("、")} (入金の科目なら、削除して入金の科目に追加してください)`] : []),
@@ -175,9 +178,9 @@ export function CashAccountEditor({ initial, usage, canEdit, returnTo }: { initi
           <div className="rounded-xl border border-dashed border-line p-3">
             <p className="label">これまでの現金出納帳から引き継ぐ</p>
             <p className="mt-0.5 text-xs text-ink-3">
-              これまで使っていた現金出納帳 (Excel の .xlsx・CSV。Google スプレッドシートは「ファイル → ダウンロード → Microsoft Excel」) を選ぶと、「科目」と「摘要」の列を読み取り、まだ登録のない科目・摘要を欄に足します。金額・日付は取り込みません。店舗ごとのファイルは続けて読み込めます。
+              これまで使っていた現金出納帳 (Excel の .xlsx・CSV。Google スプレッドシートのタブ別 CSV も可) を選ぶと、「科目」と「摘要」の列を読み取り、まだ登録のない科目・摘要を欄に足します。金額・日付・金種表は取り込みません。店舗ごとの出納帳と「勘定科目・摘要マスター」をまとめて選べます。
             </p>
-            <input ref={fileRef} type="file" accept=".xlsx,.xlsm,.csv,.txt" className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => e.target.files?.[0] && importFile(e.target.files[0])} />
+            <input ref={fileRef} type="file" accept=".xlsx,.xlsm,.csv,.txt" multiple className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => e.target.files?.length && importFiles(e.target.files)} />
             <button type="button" disabled={reading} onClick={() => fileRef.current?.click()} className={`${buttonClass("secondary", "sm")} mt-2`}>
               <FileUp className="h-4 w-4" aria-hidden />
               {reading ? "読み取っています…" : "出納帳のファイルを選ぶ"}

@@ -29,20 +29,62 @@ export interface ImportRead {
 }
 
 const norm = (s: unknown) => String(s ?? "").normalize("NFKC").replace(/[\s　]+/g, " ").trim();
+/** 見出しの照合用 (「摘　要」→「摘要」) */
+const headKey = (s: unknown) => norm(s).replace(/[\s　]+/g, "");
 const ACCOUNT_HEAD = /科目/;
-const DESC_HEAD = /摘要/;
-const DESC_HEAD_LOOSE = /内容|備考|適用/;
+const DESC_HEAD_EXACT = /^(摘要|内容|備考|適用)$/;
+const DESC_HEAD_LOOSE = /摘要|内容|備考|適用/;
+const DESC_HEAD_SKIP = /候補|自動|プルダウン|一覧/;
 const IN_HEAD = /入金|収入|受入|預り/;
 const OUT_HEAD = /出金|支出|支払/;
 /** 科目の欄にあっても科目ではない言葉 (繰越・合計の行) */
-const NOT_ACCOUNT = /繰越|合計|小計|^計$|残高|^科目$|勘定科目/;
+const NOT_ACCOUNT = /繰越|合計|小計|^計$|残高|^科目$|勘定科目|摘要候補/;
 const amountOf = (s: unknown) => {
   const n = Number(norm(s).replace(/[,¥円\s]/g, ""));
   return Number.isFinite(n) ? n : 0;
 };
 
+/**
+ * 「勘定科目・摘要マスター」形式 (1 行目の説明・2 行目に勘定科目を横に並べ、その下に摘要の候補)。
+ * 現金出納帳・金種表の Google スプレッドシートのタブ
+ */
+/** 出納帳の金額列の見出し (「雑収入」「支払手数料」などの科目名に反応しない) */
+const isAmountHead = (key: string) => /^(入金|収入|受入|預り|出金|支出|支払)$/.test(key);
+
+export function readAccountMasterSheet(rows: string[][]): ImportedPair[] | null {
+  let head = -1;
+  for (let i = 0; i < Math.min(rows.length, 10); i++) {
+    const keys = rows[i].map(headKey);
+    // 行ごとの出納帳 (科目・摘要・入金・出金) はマスターではない
+    if (keys.some((c) => DESC_HEAD_EXACT.test(c) || isAmountHead(c))) continue;
+    // 「勘定科目 →」の行 (タイトル「勘定科目・摘要マスター」は除く)
+    if (keys.some((c) => c === "勘定科目" || /^勘定科目[→\-−ｰー:：]?$/.test(c))) {
+      head = i;
+      break;
+    }
+  }
+  if (head < 0) return null;
+  // 科目行の右隣に「全摘要」などの自動列があるので、勘定科目の言葉そのものは飛ばす
+  const accounts = rows[head].map((c, j) => ({ j, name: norm(c).slice(0, ACCOUNT_NAME_MAX) })).filter((x) => x.name && x.j > 0 && !/勘定科目|全摘要|摘要|一覧|自動|編集不要/.test(x.name));
+  if (accounts.length < 2) return null;
+  const counts = new Map<string, ImportedPair>();
+  for (const { j, name } of accounts) {
+    for (let i = head + 1; i < rows.length; i++) {
+      const description = norm(rows[i]?.[j]).slice(0, DESCRIPTION_MAX);
+      if (!description || /繰越|自動|編集不要/.test(description)) continue;
+      const key = `\u0000${name}\u0000${description}`;
+      const hit = counts.get(key);
+      if (hit) hit.count += 1;
+      else counts.set(key, { account: name, description, count: 1 });
+    }
+  }
+  return counts.size ? [...counts.values()] : null;
+}
+
 /** 1 つのシート (行 × 列の文字) から 科目・摘要 の組を数える。見出しがなければ null */
 export function readCashbookSheet(rows: string[][]): ImportedPair[] | null {
+  const master = readAccountMasterSheet(rows);
+  if (master) return master;
   let head = -1;
   let colAccount = -1;
   let colDesc = -1;
@@ -50,16 +92,18 @@ export function readCashbookSheet(rows: string[][]): ImportedPair[] | null {
   let colOut = -1;
   for (let i = 0; i < Math.min(rows.length, 30) && head < 0; i++) {
     const cells = rows[i].map(norm);
-    const a = cells.findIndex((c) => ACCOUNT_HEAD.test(c) && c.length <= 12);
+    const keys = rows[i].map(headKey);
+    const a = keys.findIndex((c, j) => ACCOUNT_HEAD.test(c) && cells[j].length <= 12 && !/摘要|候補/.test(c));
     if (a < 0) continue;
-    let d = cells.findIndex((c, j) => j !== a && DESC_HEAD.test(c) && c.length <= 12);
-    if (d < 0) d = cells.findIndex((c, j) => j !== a && DESC_HEAD_LOOSE.test(c) && c.length <= 12);
+    // 「摘要」「摘　要」を最優先。「摘要の候補（自動）」は出納帳のプルダウン用の列なので使わない
+    let d = keys.findIndex((c, j) => j !== a && DESC_HEAD_EXACT.test(c));
+    if (d < 0) d = keys.findIndex((c, j) => j !== a && DESC_HEAD_LOOSE.test(c) && !DESC_HEAD_SKIP.test(c) && cells[j].length <= 12);
     if (d < 0) continue;
     head = i;
     colAccount = a;
     colDesc = d;
-    colIn = cells.findIndex((c, j) => j !== a && j !== d && IN_HEAD.test(c) && c.length <= 12);
-    colOut = cells.findIndex((c, j) => j !== a && j !== d && OUT_HEAD.test(c) && c.length <= 12);
+    colIn = keys.findIndex((c, j) => j !== a && j !== d && isAmountHead(c) && IN_HEAD.test(c));
+    colOut = keys.findIndex((c, j) => j !== a && j !== d && isAmountHead(c) && OUT_HEAD.test(c));
   }
   if (head < 0) return null;
   const counts = new Map<string, ImportedPair>();
@@ -80,14 +124,19 @@ export function readCashbookSheet(rows: string[][]): ImportedPair[] | null {
   return [...counts.values()];
 }
 
-/** 何枚かのシートをまとめて読む (月ごとのシート・店舗ごとのシートの出納帳) */
+/** 何枚かのシートをまとめて読む (月ごとのシート・店舗ごとのシートの出納帳・勘定科目・摘要マスター) */
 export function readCashbookSheets(sheets: { name: string; rows: string[][] }[]): ImportRead {
   const total = new Map<string, ImportedPair>();
   const read: ImportRead["sheets"] = [];
   const skipped: string[] = [];
   for (const s of sheets) {
+    // 金種表・振替伝票は科目・摘要の引き継ぎの対象外 (空の枠だけのシートも飛ばす)
+    if (/金種表|振替伝票/.test(s.name) && !/マスター|出納帳/.test(s.name)) {
+      skipped.push(s.name);
+      continue;
+    }
     const pairs = readCashbookSheet(s.rows);
-    if (!pairs) {
+    if (!pairs || !pairs.length) {
       skipped.push(s.name);
       continue;
     }
@@ -107,8 +156,40 @@ const baseName = (s: string) => norm(s).replace(/[((][^))]*[))]/g, "").replace(/
 
 /** これまでの出納帳でよく使う書き方 → 既定の科目 (向きごと) */
 const ALIASES: Record<CashDirection, Record<string, string>> = {
-  in: { 売掛金: "売掛金回収 (現金入金)", 売掛金回収: "売掛金回収 (現金入金)", 売掛回収: "売掛金回収 (現金入金)", 普通預金: "銀行引出", 預金: "銀行引出", 預金引出: "銀行引出", 小口現金: "小口現金補充" },
-  out: { 普通預金: "銀行預入", 預金: "銀行預入", 預金預入: "銀行預入", 仕入: "仕入 (現金払い)", 仕入高: "仕入 (現金払い)", 車両費: "車両費 (ガソリン代)", 小口現金: "小口現金返却" },
+  in: {
+    売掛金: "売掛金回収 (現金入金)",
+    売掛金回収: "売掛金回収 (現金入金)",
+    売掛回収: "売掛金回収 (現金入金)",
+    普通預金: "銀行引出",
+    預金: "銀行引出",
+    預金引出: "銀行引出",
+    小口現金: "小口現金補充",
+    "肥/中": "銀行引出",
+    "肥/西": "銀行引出",
+    "肥/玉": "銀行引出",
+    "肥後/上": "銀行引出",
+    "肥後/フ": "銀行引出",
+    商工中金: "銀行引出",
+  },
+  out: {
+    普通預金: "銀行預入",
+    預金: "銀行預入",
+    預金預入: "銀行預入",
+    仕入: "仕入 (現金払い)",
+    仕入高: "仕入 (現金払い)",
+    車両費: "車両費 (ガソリン代)",
+    車両経費: "車両費 (ガソリン代)",
+    小口現金: "小口現金返却",
+    消耗品: "消耗品費",
+    交際費: "接待交際費",
+    広告費: "広告宣伝費",
+    "肥/中": "銀行預入",
+    "肥/西": "銀行預入",
+    "肥/玉": "銀行預入",
+    "肥後/上": "銀行預入",
+    "肥後/フ": "銀行預入",
+    商工中金: "銀行預入",
+  },
 };
 
 type Lists = Record<CashDirection, CashAccountDef[]>;

@@ -148,6 +148,39 @@ console.log("\n■ これまでの現金出納帳から科目・摘要を引き�
   const noAmt = IM.readCashbookSheet([["科目", "摘要"], ["雑収入", "自販機"], ["会場費", "展示会"]]);
   const m2 = IM.mergeImported({ in: def2.in, out: def2.out }, noAmt);
   eq([m2.lists.in.find((a) => a.name === "雑収入").descriptions.includes("自販機"), m2.addedAccounts, m2.guessed], [true, [{ direction: "out", name: "会場費" }], ["会場費"]], "入金・出金の分からない科目は出金にして知らせる");
+  // 現金出納帳・金種表 (Google スプレッドシート): 「摘　要」と「摘要の候補（自動）」が並ぶ出納帳・横並びの勘定科目・摘要マスター
+  const sheetTab = [
+    ["合志店　現金出納帳"],
+    ["説明"],
+    ["処理済", "月", "日", "勘定科目", "摘　要", "税率", "入金", "出金", "差引残高", "備　考", "照合日", "キー", "摘要の候補（自動）", "合志店へ"],
+    ["", "2026年12月", "", "", "", "", "0", "0", "1000", "", "", "T|2026|12"],
+    ["", "", "", "", "前月繰越", "", "", "", "1000"],
+    ["", "", "1", "消耗品", "インクカートリッジ", "", "", "1,100", ""],
+    ["", "", "2", "売掛金", "田中", "", "5,000", "", ""],
+    ["", "", "3", "肥/中", "預入", "", "", "20,000", ""],
+  ];
+  const tabPairs = IM.readCashbookSheet(sheetTab);
+  eq(tabPairs.find((p) => p.account === "消耗品"), { direction: "out", account: "消耗品", description: "インクカートリッジ", count: 1 }, "摘　要の列を摘要にする (摘要の候補の列は使わない)");
+  const tabMerge = IM.mergeImported({ in: def2.in, out: def2.out }, tabPairs);
+  ok(tabMerge.lists.out.find((a) => a.name === "消耗品費").descriptions.includes("インクカートリッジ"), "消耗品 → 消耗品費");
+  ok(tabMerge.lists.out.find((a) => a.name === "銀行預入").descriptions.includes("預入"), "肥/中 の出金 → 銀行預入");
+  ok(tabMerge.lists.in.find((a) => a.name === "売掛金回収 (現金入金)").descriptions.includes("田中"), "売掛金の入金");
+  const masterTab = [
+    ["勘定科目・摘要マスター（全店舗共通）"],
+    ["説明"],
+    ["勘定科目 →", "売掛金", "小口現金", "消耗品", "肥/中"],
+    ["摘要候補 ↓", "集金", "合志店へ", "インクカートリッジ", "預入"],
+    ["", "", "合志店より", "トイレットペーパー", ""],
+  ];
+  const masterPairs = IM.readAccountMasterSheet(masterTab);
+  ok(masterPairs.some((p) => p.account === "消耗品" && p.description === "トイレットペーパー"), "マスター: 科目の下の摘要候補");
+  const masterRead = IM.readCashbookSheets([
+    { name: "勘定科目・摘要マスター", rows: masterTab },
+    { name: "合志店金種表", rows: [["金種表"], ["説明"]] },
+    { name: "合志店出納帳", rows: sheetTab },
+  ]);
+  eq(masterRead.skipped, ["合志店金種表"], "金種表は引き継ぎの対象外");
+  ok(masterRead.sheets.some((x) => x.name === "勘定科目・摘要マスター") && masterRead.sheets.some((x) => x.name === "合志店出納帳"), "マスターと出納帳を読む");
 }
 
 console.log(`\n${pass} passed, ${fails.length} failed`);
