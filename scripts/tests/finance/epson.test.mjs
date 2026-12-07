@@ -96,4 +96,39 @@ section("設定");
   eq([e.accounts.get("現金")?.code, e.departments.size], ["111", 0], "保存した対応表を使う (部門を空にして保存したら初期値に戻さない)");
 }
 
+section("科目マスターの読み込みと突き合わせ (accounting-epson-master.ts)");
+{
+  const M = await imp("lib/accounting-epson-master.ts");
+  // エプソンから書き出したような一覧 (見出しの上に会社名の行・補助科目の列)。コードと名前は架空
+  const master = M.readEpsonMasterTables([
+    [["架空商事 科目一覧"], [], ["科目コード", "科目名", "補助コード", "正式科目名"], ["111", "現金", "", "現金"], ["131", "普通預金", "", "普通預金"], ["151", "売掛金", "", ""], ["152", "未収金", "", ""], ["511", "売上", "", ""], ["515", "売上値引及び戻り高", "", ""], ["741", "支払手数料", "", ""], ["811", "車両費", "", ""], ["X9", "", "", ""]],
+    [["部門コード", "部門名"], ["10", "合志"], ["20", "中央"], ["50", "本部"]],
+  ]);
+  eq(master.accounts.map((m) => m.code), ["111", "131", "151", "152", "511", "515", "741", "811"], "見出しの行を探して コード と 名前 を読む (名前のない行は読まない)");
+  eq(master.departments.length, 3, "部門の一覧は「部門」の見出しで分ける");
+  eq(M.matchMasterName("普通預金", master.accounts), { code: "131", epsonName: "普通預金", guessed: false }, "名前が同じ = 推定ではない");
+  eq(M.matchMasterName("売上高", master.accounts)?.code, "511", "売上高 = 売上 (呼び方の違い)");
+  eq(M.matchMasterName("未収入金", master.accounts)?.code, "152", "未収入金 = 未収金");
+  eq(M.matchMasterName("売上値引高", master.accounts)?.code, "515", "売上値引高 = 売上値引及び戻り高");
+  eq(M.matchMasterName("車両経費", master.accounts)?.guessed, true, "車両経費 → 車両費 は推定として知らせる");
+  eq(M.matchMasterName("地代家賃", master.accounts), undefined, "一覧にない科目は決めない");
+  eq(M.matchDepartment("本部・ショールーム", master.departments)?.code, "50", "本部・ショールーム = 本部");
+  const r = M.mergeEpsonMaster({ accountsText: "現金,999", departmentsText: "合志店,1" }, master, { accounts: ["現金", "普通預金", "売上高", "地代家賃"], departments: ["合志店", "中央店"] });
+  ok(r.accountsText.split("\n")[0] === "現金,999", "すでに入っているコードは変えない");
+  ok(r.accountsText.includes("売上高,511,売上"), "名前が違うときは 3 つ目に会計ソフトの名前");
+  ok(r.accountsText.includes("# 地代家賃,"), "見つからない科目は # の行で残す");
+  eq(EP.parseCodeTable(r.accountsText).errors, [], "作った文はそのまま保存できる (# の行は読まない)");
+  eq(EP.parseCodeTable(r.accountsText).map.has("地代家賃"), false, "見つからない科目はコードなし");
+  ok(r.departmentsText.includes("中央店,20") && r.departmentsText.startsWith("合志店,1"), "部門も足す (今の部門コードは変えない)");
+  const again = M.mergeEpsonMaster({ accountsText: r.accountsText, departmentsText: r.departmentsText }, master, { accounts: ["現金", "普通預金", "売上高", "地代家賃"], departments: ["合志店", "中央店"] });
+  eq(again.accountsText.split("\n").filter((l) => l.includes("地代家賃")).length, 1, "2 回読み込んでも # の行は重ならない");
+  eq(M.matchMasterName("小口現金", master.accounts), undefined, "小口現金を現金に当てない (一覧の名前が短いときは決めない)");
+  // 記入用の一覧 → 記入して読み込む
+  const sheet = M.epsonCodeSheet(EP.epsonSettingsFromText("現金,111", ""), { accounts: ["現金", "地代家賃"], departments: ["合志店"] });
+  eq(sheet[0], ["区分", "システムの名前", "コード", "エプソンの名前"], "記入用の一覧の見出し");
+  sheet[2][2] = "821"; sheet[3][2] = "1";
+  const filled = M.readEpsonMasterTables([sheet]);
+  eq([M.matchMasterName("地代家賃", filled.accounts)?.code, M.matchDepartment("合志店", filled.departments)?.code], ["821", "1"], "記入した一覧を読み込むと、そのコードが入る");
+}
+
 summary();
