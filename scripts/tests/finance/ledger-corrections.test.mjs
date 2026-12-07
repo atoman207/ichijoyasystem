@@ -117,7 +117,9 @@ section("2. 断るもの");
   ok(/残高/.test(bad({ payments: [{ invoice: "I-3", date: "2031-02-27", amount: 10000, method: "cash", reason: "x" }] })), "請求の残りより多い入金は断る");
   ok(/見つかりません/.test(bad({ payments: [{ invoice: "I-9", date: "2031-02-27", amount: 100, method: "card", reason: "x" }] })), "ない請求書は断る");
   ok(/この請求書にありません/.test(bad({ payments: [{ invoice: "I-3", date: "2031-02-27", amount: 9900, method: "cash", replace: "p_old", reason: "x" }] })), "ほかの請求書の入金は取り消さない");
-  ok(/ここでは登録しません/.test(bad({ payments: [{ invoice: "I-3", date: "2031-02-27", amount: 9900, method: "voucher", reason: "x" }] })), "商品券はここでは登録しない (現金出納帳で)");
+  ok(/voucher/.test(bad({ payments: [{ invoice: "I-3", date: "2031-02-27", amount: 9900, method: "voucher", reason: "x" }] })), "商品券は内容 (voucher) がないと断る");
+  ok(/現金出納帳の画面/.test(bad({ payments: [{ invoice: "I-3", date: "2031-02-27", amount: 9900, method: "voucher", voucher: { kind: "own", bookAmount: 8000, soldCash: true }, reason: "x" }] })), "その場で現金で販売した商品券は断る (現金出納帳で)");
+  ok(/ここでは登録しません/.test(bad({ payments: [{ invoice: "I-3", date: "2031-02-27", amount: 9900, method: "other", reason: "x" }] })), "その他の支払方法はここでは登録しない");
   db.cashEntries.push({ id: "cash_x", number: "CASH-2", storeId: "koshi", date: "2031-03-02", direction: "in", amount: 22000, account: "売掛金回収 (現金入金)", description: "I-1 の入金", source: "payment", sourceId: "p_old", recordedBy: "u_admin", createdAt: at, updatedAt: at });
   ok(/現金出納帳に記帳済み/.test(bad({ payments: [{ invoice: "I-1", date: "2031-02-28", amount: 22000, method: "cash", replace: "p_old", reason: "x" }] })), "現金出納帳に記帳済みの入金は取り消さない (画面の訂正で)");
   const before = JSON.stringify(db);
@@ -142,6 +144,33 @@ section("3. 振込の入金日の訂正と銀行の明細の行 (前受金にな
   const line = db.settings.find((x) => x.id === "bank_lines:bka_t:2031-02").value.lines[0];
   eq([line.match?.kind, line.match?.refs[0]?.id, line.match?.created], ["payment", p.id, false], "銀行の明細の行を新しい入金に結び付ける");
   eq(L.planLedgerCorrections(db, spec).skipped.length, 1, "もう一度実行しても同じ");
+}
+
+section("4. 自社の商品券 + 商品券の代金を含む振込 (清田様の例。お客様のご回答 2026-12-07: 6 万円分を 5 万円で購入・差額 1 万円はプレミアム分)");
+{
+  const db = makeDb();
+  db.invoices[1].total = 70000;
+  db.orders[1].total = 70000;
+  // 請求 70,000 = 商品券 60,000 (額面) + 振込の入金 10,000。振込 60,000 = 請求の入金 10,000 + 商品券の代金 50,000
+  db.settings.push({ id: "bank_lines:bka_t:2031-02", value: { lines: [{ id: "bl_v", accountId: "bka_t", date: "2031-02-25", dir: "in", amount: 60000, description: "振込", payer: "ﾃｽﾄ", seq: 1, fp: "f", importId: "bi" }] }, updatedBy: "u_admin", updatedAt: at });
+  const voucher = { invoice: "I-2", date: "2031-02-25", amount: 60000, method: "voucher", voucher: { kind: "own", bookAmount: 50000, premiumWait: true }, reason: "商品券 6 万円分 (5 万円で販売)", memo: "畳プレミアム商品券" };
+  const transfer = { invoice: "I-2", date: "2031-02-25", amount: 10000, method: "transfer", bankLine: "bl_v", bankRest: 55000, bankNote: "商品券の代金", reason: "振込" };
+  ok(/合いません/.test(L.planLedgerCorrections(db, { payments: [voucher, transfer] }).problems.join(" / ")), "明細の行の金額 ≠ 入金額 + 請求書のない額 は断る");
+  ok(/bankNote/.test(L.planLedgerCorrections(db, { payments: [{ ...transfer, amount: 15000, bankRest: 50000, bankNote: "" }] }).problems.join(" / ")), "請求書のない額には理由が要る");
+  ok(/残高/.test(L.planLedgerCorrections(db, { payments: [voucher, { ...transfer, amount: 15000, bankRest: 50000 }, { invoice: "I-2", date: "2031-02-26", amount: 1000, method: "card", reason: "x" }] }).problems.join(" / ")), "同じ請求書の入金は合わせて残りまで");
+  ok(/販売した額/.test(L.planLedgerCorrections(db, { payments: [{ ...voucher, voucher: { kind: "own", premiumWait: true } }] }).problems.join(" / ")), "プレミアム分は後日入金なのに販売した額がなければ断る");
+  const spec = { payments: [voucher, { ...transfer, amount: 10000, bankRest: 50000 }] };
+  db.invoices[1].total = 70000;
+  const r = L.applyLedgerCorrections(db, "u_admin", spec, "2031-03-05");
+  eq(r.problems, [], "問題なし");
+  const ps = db.payments.filter((x) => x.invoiceId === "i2");
+  eq(ps.map((p) => [p.method, p.amount, p.voucher ?? null]), [["voucher", 60000, { kind: "own", bookAmount: 50000, premiumWait: true }], ["transfer", 10000, null]], "商品券 (額面・販売した額・プレミアム分は後日入金) と振込の入金");
+  eq([db.invoices[1].paidAmount, db.invoices[1].status], [70000, "paid"], "請求書は入金済み");
+  eq(db.cashEntries.length, 1, "現金出納帳には記帳しない (販売の代金は振込)");
+  const line = db.settings.find((x) => x.id === "bank_lines:bka_t:2031-02").value.lines[0];
+  eq([line.match?.refs.map((x) => x.amount), /請求書のない 50000 円: 商品券の代金/.test(line.match?.note ?? "")], [[10000], true], "銀行の明細の行に振込の入金を結び付け、残りの理由を残す");
+  eq(S.uncollectedAmount(ps[0]), 10000, "プレミアム分 1 万円は入金待ち (未収入金)");
+  eq(L.planLedgerCorrections(db, spec).skipped.length, 2, "もう一度実行しても同じ");
 }
 
 console.log(`\n${pass} passed, ${fails.length} failed`);

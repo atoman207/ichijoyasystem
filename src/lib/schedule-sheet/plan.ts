@@ -35,6 +35,16 @@ export interface SheetImportSettings {
   written?: Record<string, string>;
 }
 
+/**
+ * スプレッドシートの予定表から移行した予定か (お客様のご要望 2026-12-07「移行した予定か判別できない」)。
+ * 予定表の取込の予定 (sheet:・以前の移行の .xlsx#) と、取込のあと受注の引取・納品の予定にまとめた予定 (ID が取込の印 written に残る)
+ */
+export function isSheetMigratedEvent(db: Pick<Database, "settings">, e: Pick<ScheduleEvent, "id" | "sourceRef">): boolean {
+  const ref = e.sourceRef ?? "";
+  if ((ref.startsWith(SHEET_REF_PREFIX) && !ref.startsWith(`${SHEET_REF_PREFIX}case:`)) || LEGACY_REF_RE.test(ref)) return true;
+  return Boolean(sheetSettings(db).written?.[e.id]);
+}
+
 export function sheetSettings(db: Pick<Database, "settings">): SheetImportSettings {
   const v = ((db.settings ?? []).find((s) => s.id === SHEET_SETTINGS_ID)?.value ?? {}) as Partial<SheetImportSettings>;
   const obj = (x: unknown) => (x && typeof x === "object" && !Array.isArray(x) ? (x as Record<string, string>) : {});

@@ -54,6 +54,8 @@ export interface EventQuickData {
   inquiryHref?: string;
   /** 受注と連動する予定 (種類は変えられない) */
   synced: boolean;
+  /** スプレッドシートの予定表から移行した予定 (お客様のひも付けを確かめる目印。src/lib/schedule-sheet/plan.ts の isSheetMigratedEvent) */
+  migrated?: boolean;
   /** 受注の引取・納品の日程と連動 */
   handover: boolean;
   /** この予定にまとめた品目 (受注の引取・納品の日程の行。2 つ以上なら日時の変更で品目を選べる) */

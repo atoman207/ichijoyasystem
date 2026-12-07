@@ -38,6 +38,7 @@ import { caseCashlessIndex, HOLDABLE_ORDER, plannedMethod } from "@/lib/cashless
 import { invoiceAccessInfo, orderAccessInfo, quoteAccessInfo } from "@/lib/case-access";
 import { addresseeLooksPartial, partLabel, receiptChecks, receiptDraft, receiptHeading, receiptWanted } from "@/lib/receipts";
 import { outputsOf } from "@/lib/doc-outputs";
+import { isSheetMigratedEvent } from "@/lib/schedule-sheet/plan";
 import { quoteOrderPlan } from "@/lib/quote-order-plan";
 import { QUOTE_STATUS, ORDER_STATUS } from "@/lib/constants";
 import { toDateKey } from "@/lib/format";
@@ -121,6 +122,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     contactPhone: !customer && inq ? inq.contactPhone || inq.intake?.phone : undefined,
     inquiryHref: inq && !customer ? `/inquiries/${inq.id}#link-customer` : isPlaceholderCustomer(customer) && inq ? `/inquiries/${inq.id}#link-customer` : undefined,
     synced,
+    migrated: isSheetMigratedEvent(db, e) || undefined,
     handover,
     // この予定にまとめた品目 (2 つ以上なら、日時の変更で品目を選べる。お客様のご要望 2026-11-29「■4」)
     handoverItems: handover ? handoverItemsOf(order, e) : undefined,

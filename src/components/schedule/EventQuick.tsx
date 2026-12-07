@@ -153,6 +153,11 @@ function EventQuickDialog({ id, returnTo, onClose, onOpenEvent }: { id: string; 
                   <KindMark kind={data.kind} size="md" />
                   <span className="text-xs text-ink-2">{data.storeName}</span>
                   <span className="text-xs font-medium text-ink tnum">{data.period}</span>
+                  {data.migrated && (
+                    <span className="rounded bg-info-soft px-1.5 text-[10px] text-info-ink" title="スプレッドシートの予定表から移行した予定です。お客様のひも付けが正しいか確かめてください。" data-testid="event-migrated">
+                      スプレッドシートから移行
+                    </span>
+                  )}
                 </div>
                 <h2 className="mt-0.5 truncate text-base leading-snug font-semibold text-ink">{data.label}</h2>
               </>

@@ -352,6 +352,15 @@ const settings = PL.sheetSettings(db());
 ok(settings.lastImport?.summary.includes("追加") && Object.keys(settings.written).length > 5, "取込の記録と、書いた予定の印を残す");
 ok(db().auditLogs.some((a) => a.action === "import" && a.entity === "schedule"), "変更履歴に取込の記録");
 ok(!(await B.readBatchIndex(batch)), "取り込んだら読み込んだ内容を消す");
+// 移行した予定の目印 (予定表の小さな画面の「スプレッドシートから移行」。お客様のご要望 2026-12-07)
+{
+  const d = db();
+  const sheetEv = d.schedule.find((e) => e.sourceRef?.startsWith("sheet:"));
+  ok(sheetEv && PL.isSheetMigratedEvent(d, sheetEv), "取り込んだ予定は「移行した予定」");
+  ok(PL.isSheetMigratedEvent(d, { id: "ev_x", sourceRef: "予定表 2026.xlsx#3!12" }), "以前の移行 (予定表の .xlsx) の予定も「移行した予定」");
+  ok(PL.isSheetMigratedEvent(d, { id: sheetEv.id, sourceRef: "handover:pickup:hv_1" }), "受注の予定にまとめたあとも、取込の印が残っていれば「移行した予定」");
+  ok(!PL.isSheetMigratedEvent(d, { id: "ev_new", sourceRef: "handover:pickup:hv_1" }) && !PL.isSheetMigratedEvent(d, { id: "ev_new2" }), "新システムで登録した予定は「移行した予定」ではない");
+}
 
 section("3b. 取り込み直し");
 plan = PL.planSheetImport(db(), [month], { from: D(1) });

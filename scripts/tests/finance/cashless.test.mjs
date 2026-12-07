@@ -684,28 +684,49 @@ section("9. 以前の売上 (このシステムを使い始める前の決済) �
   ok(!res.error && BM.matchContext(db()).legacy.length === 2, `照合を取り消すと以前の売上はまた候補に出る (${res.error ?? res.summary})`);
 }
 
-section("10. ほかの店舗の端末で決済した入金 (同じ日だけ候補・自動ではひも付けない)");
+section("10. 端末とは別の店舗の案件 (決済端末は店舗の間で入れ替わる。予定表の店舗を正として照合する。お客様のご指示 2026-12-07)");
 {
   await store.mutate((x) => {
     x.invoices.push({ id: "i_x", number: "INV-X-0001", storeId: "chuo", customerId: "cu5", orderId: "o5", status: "paid", title: "", total: 7150, subtotal: 6500, taxAmount: 650, paidAmount: 7150, issueDate: "2026-12-03", dueDate: "2026-12-31", items: [], createdAt: at, updatedAt: at });
     x.payments.push({ id: "p_x", invoiceId: "i_x", method: "paypay", amount: 7150, date: "2026-12-03", recordedBy: "u_admin", createdAt: at });
     x.invoices.push({ id: "i_y", number: "INV-Y-0001", storeId: "chuo", customerId: "cu6", orderId: "o6", status: "paid", title: "", total: 3850, subtotal: 3500, taxAmount: 350, paidAmount: 3850, issueDate: "2026-12-01", dueDate: "2026-12-31", items: [], createdAt: at, updatedAt: at });
     x.payments.push({ id: "p_y", invoiceId: "i_y", method: "paypay", amount: 3850, date: "2026-12-01", recordedBy: "u_admin", createdAt: at });
+    // 3 日離れた別の店舗の入金の記録 (候補にしない)
+    x.invoices.push({ id: "i_z", number: "INV-Z-0001", storeId: "chuo", customerId: "cu7", orderId: "o7", status: "paid", title: "", total: 2750, subtotal: 2500, taxAmount: 250, paidAmount: 2750, issueDate: "2026-12-06", dueDate: "2026-12-31", items: [], createdAt: at, updatedAt: at });
+    x.payments.push({ id: "p_z", invoiceId: "i_z", method: "paypay", amount: 2750, date: "2026-12-06", recordedBy: "u_admin", createdAt: at });
+    // 別の店舗の未入金の請求書: その日に予定のある案件 (i_ev) と予定のない案件 (i_noev)
+    x.invoices.push({ id: "i_ev", number: "INV-EV-0001", storeId: "chuo", customerId: "cu8", orderId: "o8", status: "issued", title: "", total: 5500, subtotal: 5000, taxAmount: 500, paidAmount: 0, issueDate: "2026-12-03", dueDate: "2026-12-31", items: [], createdAt: at, updatedAt: at });
+    x.invoices.push({ id: "i_noev", number: "INV-NE-0001", storeId: "chuo", customerId: "cu9", orderId: "o9", status: "issued", title: "", total: 6600, subtotal: 6000, taxAmount: 600, paidAmount: 0, issueDate: "2026-12-03", dueDate: "2026-12-31", items: [], createdAt: at, updatedAt: at });
+    x.schedule.push({ id: "ev_x8", kind: "delivery", date: "2026-12-03", orderId: "o8", customerId: "cu8", storeId: "chuo", title: "納品", assigneeIds: [], createdAt: at, updatedAt: at });
   });
   const rows = [
     ["2026/12/03 13:00:00", "7,150", "取引完了", "PZ00000101", "S001", SHOP.koshi, "T1", "X1", "PayPay残高"],
     ["2026/12/03 15:00:00", "3,850", "取引完了", "PZ00000102", "S001", SHOP.koshi, "T1", "X2", "PayPay残高"],
+    ["2026/12/03 16:00:00", "2,750", "取引完了", "PZ00000103", "S001", SHOP.koshi, "T1", "X3", "PayPay残高"],
+    ["2026/12/03 17:00:00", "5,500", "取引完了", "PZ00000104", "S001", SHOP.koshi, "T1", "X4", "PayPay残高"],
+    ["2026/12/03 18:00:00", "6,600", "取引完了", "PZ00000105", "S001", SHOP.koshi, "T1", "X5", "PayPay残高"],
   ];
   await IMPORT.importCashlessFiles(admin.id, [{ name: "PayPay_取引明細_2026-12.csv", bytes: iconv.encode(csv([PAYPAY_HEAD, ...rows]), "Shift_JIS") }], { today: "2026-12-05" });
-  const x1 = txnBy((t) => t.txnNo === "PZ00000101");
-  const x2 = txnBy((t) => t.txnNo === "PZ00000102");
-  const v1 = MATCH.cashlessMatch(db()).views.find((v) => v.txn.id === x1.id);
-  const v2 = MATCH.cashlessMatch(db()).views.find((v) => v.txn.id === x2.id);
-  eq([v1.state, v1.paymentCands.map((c) => [c.paymentId, c.otherStore]), x1.paymentId], ["candidate", [["p_x", true]], undefined], "合志店の端末の決済に、同じ日の中央店の請求書の入金の記録を候補に出す (自動ではひも付けない)");
-  ok(v1.issues.some((m) => /ほかの店舗の請求書/.test(m)), "理由: ほかの店舗の請求書");
-  eq([v2.paymentCands.length], [0], "ほかの店舗の請求書は日付が違えば候補にしない");
-  const r = await act(admin, () => A.linkCashlessTxn(form({ txn: x1.id, payment: "p_x" })));
-  ok(/ひも付けました/.test(r.msg ?? "") && txnBy((t) => t.id === x1.id).paymentId === "p_x", "人が選べばひも付けられる");
+  const t = (no) => txnBy((x) => x.txnNo === no);
+  const view = (no) => MATCH.cashlessMatch(db()).views.find((v) => v.txn.id === t(no).id);
+  eq([t("PZ00000101").paymentId, t("PZ00000101").linkedBy], ["p_x", "auto"], "合志店の端末の決済を、同じ日の中央店の請求書の入金の記録と自動でひも付ける (相手が 1 つ)");
+  eq([t("PZ00000102").paymentId], ["p_y"], "2 日以内なら別の店舗の入金の記録とも自動でひも付ける");
+  eq([view("PZ00000103").paymentCands.length], [0], "3 日離れた別の店舗の入金の記録は候補にしない");
+  // PayPay: その日に予定表の予定のある同じ金額の案件が 1 件だけなら、端末とは別の店舗の案件でも自動で入金を記録する
+  const v4 = view("PZ00000104");
+  eq([v4.state, v4.invoice?.number, t("PZ00000104").linkedBy], ["linked", "INV-EV-0001", "auto_record"], "別の店舗の未入金の請求書は、その日に予定表の予定があれば候補 (PayPay で 1 件だけなら自動で記録)");
+  {
+    // 候補の理由 (記録を外した状態で確かめる)
+    const plain = MATCH.cashlessMatch({ ...db(), payments: db().payments.filter((p) => p.invoiceId !== "i_ev"), invoices: db().invoices.map((i) => (i.id === "i_ev" ? { ...i, paidAmount: 0, status: "issued" } : i)) });
+    const c = plain.views.find((v) => v.txn.id === t("PZ00000104").id)?.invoiceCands[0];
+    ok(Boolean(c?.event) && c.reasons.some((r) => /別の店舗/.test(r)), `理由: 端末とは別の店舗の案件・その日の予定 (${c?.reasons.join(" / ")})`);
+  }
+  eq([view("PZ00000105").invoiceCands.length], [0], "予定のない別の店舗の請求書は候補にしない");
+  // 人が外して、選び直すこともできる
+  const u = await act(admin, () => A.unlinkCashlessTxn(form({ txn: t("PZ00000101").id })));
+  ok(!t("PZ00000101").paymentId, `ひも付けを外せる (${u.msg ?? u.err})`);
+  const r = await act(admin, () => A.linkCashlessTxn(form({ txn: t("PZ00000101").id, payment: "p_x" })));
+  ok(/ひも付けました/.test(r.msg ?? "") && t("PZ00000101").paymentId === "p_x", "人が選べばひも付けられる");
 }
 
 section("11. 初めの設定 (開発担当の data-fix: 店舗の対応 + お預かりした明細の取込)");

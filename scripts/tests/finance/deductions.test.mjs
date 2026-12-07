@@ -237,6 +237,19 @@ section("6. 請求の条件の「差し引かれる会費の率」");
   ok(db().auditLogs.some((a) => a.entity === "customer" && a.changes?.some((c) => c.field === "billingTerms.duesRate" && c.after === 0.5)), "変更履歴");
   r = await act(mgr, () => A_BILL.updateBillingTerms("c2", form({ duesRate: "20" })));
   ok(/10 以下/.test(r.err ?? ""), "10% を超える率は断る");
+  // 開発担当の data-fix (dues-rate): 率だけを変え、ほかの請求の条件はそのまま
+  await reset();
+  const FIX = await imp("lib/data-fix/client-1207.ts");
+  const call = async (q, body) => (await FIX.duesRateFix(new URL(`http://x/api/cron/data-fix?task=dues-rate${q}`), new Request("http://x", { method: "POST", body: JSON.stringify(body) }))).json();
+  const body = { customers: [{ customer: "c2", rate: 0.5, reason: "お客様のご回答" }] };
+  const dry = await call("", body);
+  eq([dry.ok, dry.applied, dry.customers[0].after, db().customers.find((c) => c.id === "c2").billingTerms?.duesRate], [true, false, 0.5, undefined], "確認だけでは書かない");
+  eq((await call("", { customers: [{ customer: "c2", rate: 30, reason: "x" }] })).problems.length, 1, "範囲外の率は断る");
+  eq((await call("", { customers: [{ customer: "c2", rate: 0.5 }] })).problems.length, 1, "理由がなければ断る");
+  const done = await call("&apply=1", body);
+  const c2 = db().customers.find((c) => c.id === "c2");
+  eq([done.applied, c2.billingTerms?.duesRate, c2.billingTerms?.batch], [true, 0.5, false], "率 0.5% を登録 (まとめ請求にはしない)");
+  eq((await call("&apply=1", body)).done.length, 0, "もう一度実行しても同じ");
 }
 
 section("7. タイムズペイの振込明細 (取引ごとの手数料・支払金額・お振込日) → 入金 (振込) の記録 → 銀行の明細から明細どおりに消込");

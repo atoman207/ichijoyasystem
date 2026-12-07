@@ -35,7 +35,7 @@ export interface PaymentCandidate {
   date: string;
   amount: number;
   slip?: boolean;
-  /** ほかの店舗の請求書の入金 (同じ日だけ。端末をほかの店舗で使った決済。自動ではひも付けない) */
+  /** 端末の店舗とは別の店舗の請求書の入金 (決済端末は店舗の間で入れ替わるため、照合は予定表の店舗で行う。表示の印だけ) */
   otherStore?: boolean;
   /**
    * 決済の 3〜7 日後の日付で記録した入金 (同じ店舗。決済の日ではなく、入金を登録した日を入れていた。2026-12-07: 12/1 の決済を 12/5 に記録)。
@@ -292,9 +292,9 @@ export function cashlessMatch(db: MatchDb): MatchResult {
       const lateDays = dayDiff(t.date, q.date);
       const late = dd > 2 && lateDays <= LATE_RECORD_DAYS && lateDays > 0 && t.date >= CASHLESS_START && Boolean(storeId) && inv.storeId === storeId;
       if (dd > 2 && !late) continue;
-      // 店舗の対応が決まっていれば同じ店舗 (2 日以内)。ほかの店舗の請求書は同じ日だけ (店舗の端末をほかの店舗のお客様に使った決済)
+      // 決済端末は店舗の間で入れ替わるため、端末の店舗では絞らない (お客様のご指示 2026-12-07「端末の登録店舗ではなく、予定表の店舗を正として処理」)。
+      // 店舗が違うことは印 (otherStore) だけ。2 日以内ならどの店舗の入金の記録も候補
       const other = Boolean(storeId && inv.storeId !== storeId);
-      if (storeId ? other && dd !== 0 : dd !== 0 && !late) continue;
       const c = cardOk(t, q);
       if (!c.ok) continue;
       v.paymentCands.push({ paymentId: q.id, invoiceId: inv.id, invoiceNumber: inv.number, date: q.date, amount: q.amount, ...(c.strong ? { slip: true } : {}), ...(other ? { otherStore: true } : {}), ...(late ? { late: lateDays } : {}) });
@@ -304,11 +304,14 @@ export function cashlessMatch(db: MatchDb): MatchResult {
       if (!OPEN_INVOICE.has(inv.status)) continue;
       const remaining = inv.total - inv.paidAmount;
       if (remaining !== effective) continue;
-      if (storeId && inv.storeId !== storeId) continue;
       const lag = dayDiff(t.date, inv.issueDate);
       if (lag > 31 || lag < -180) continue;
       const orderIds = invoiceOrderIds(inv);
       const order = orderIds.length === 1 ? orderById.get(orderIds[0]) : undefined;
+      const event = hasEvent(t.date, orderIds, inv.customerId);
+      // 端末の店舗と違う店舗の請求書は、その日に予定表の予定 (納品・施工・現見など) があるときだけ (予定表の店舗を正とする)
+      const otherStore = Boolean(storeId && inv.storeId !== storeId);
+      if (otherStore && !event) continue;
       const reasons: string[] = ["請求の残りが同じ金額"];
       let score = 10;
       const plan = plannedMethod(db, order, t.method);
@@ -316,11 +319,11 @@ export function cashlessMatch(db: MatchDb): MatchResult {
         score += 20;
         reasons.push(`支払予定方法が${t.method === "card" ? "カード" : "PayPay"}`);
       } else if (plan === "other") score -= 5;
-      const event = hasEvent(t.date, orderIds, inv.customerId);
       if (event) {
         score += 30;
         reasons.push("その日に納品・施工・現見の予定");
       }
+      if (otherStore) reasons.push("端末の店舗とは別の店舗の案件 (予定表の店舗で照合)");
       if (Math.abs(lag) <= 3) {
         score += 5;
         reasons.push("請求書の発行日が近い");
@@ -333,7 +336,7 @@ export function cashlessMatch(db: MatchDb): MatchResult {
     const evOrders: OrderCandidate[] = [];
     for (const o of db.orders) {
       if (o.deleted || o.total !== effective || !HOLDABLE_ORDER.has(o.status)) continue;
-      if (storeId && o.storeId !== storeId) continue;
+      // その日に予定のある受注だけなので、端末の店舗では絞らない (予定表の店舗を正とする)
       if (liveInvoicesOfOrder(db.invoices, o).length || !hasEvent(t.date, [o.id], o.customerId)) continue;
       const plan = plannedMethod(db, o, t.method);
       evOrders.push({ orderId: o.id, number: o.number, customerId: o.customerId, storeId: o.storeId, total: o.total, event: true, ...(plan ? { plan } : {}) });
@@ -343,10 +346,10 @@ export function cashlessMatch(db: MatchDb): MatchResult {
     if (!v.invoiceCands.length && !v.paymentCands.length) {
       for (const o of db.orders) {
         if (o.deleted || o.total !== effective || !["confirmed", "scheduled", "in_progress", "completed"].includes(o.status)) continue;
-        if (storeId && o.storeId !== storeId) continue;
         if (liveInvoicesOfOrder(db.invoices, o).length) continue;
         const ev = hasEvent(t.date, [o.id], o.customerId);
-        if (!ev && !storeId) continue;
+        // 予定のない受注は、端末の店舗と同じ店舗だけ (端末の店舗と違う店舗の受注は、その日に予定表の予定があるときだけ)
+        if (!ev && (!storeId || o.storeId !== storeId)) continue;
         const plan = plannedMethod(db, o, t.method);
         v.orderCands.push({ orderId: o.id, number: o.number, customerId: o.customerId, storeId: o.storeId, total: o.total, event: ev, ...(plan ? { plan } : {}) });
       }
@@ -382,11 +385,9 @@ export function cashlessMatch(db: MatchDb): MatchResult {
     if (v.state !== "candidate" || !near.length) continue;
     // メールだけで受け取った要確認の取引 (転送されたメール・読めなかった項目) は人が選ぶ
     if (v.txn.needsCheck && !v.txn.sources.includes("statement")) continue;
-    // ほかの店舗の請求書の入金は人が選ぶ (同じ店舗の候補があれば、そちらだけで決める)
-    const own = near.filter((c) => !c.otherStore);
-    if (!own.length) continue;
-    const strong = own.filter((c) => c.slip);
-    const pick = strong.length === 1 ? strong[0] : own.length === 1 && near.length === 1 ? own[0] : undefined;
+    // 決済端末は店舗の間で入れ替わるため、端末の店舗と違う店舗の入金の記録でも、相手が 1 つならひも付ける (予定表の店舗を正とする。お客様のご指示 2026-12-07)
+    const strong = near.filter((c) => c.slip);
+    const pick = strong.length === 1 ? strong[0] : near.length === 1 ? near[0] : undefined;
     if (!pick) continue;
     const others = (back.get(pick.paymentId) ?? []).filter((id) => id !== v.txn.id);
     // ほかの取引も同じ入金の候補: カードの控えで強く合うのがこの取引だけならこれ
@@ -421,8 +422,7 @@ export function cashlessMatch(db: MatchDb): MatchResult {
   for (const v of views) {
     if (v.state === "none") v.issues.push("入金の記録も、同じ金額の未入金の請求書も見つかりません");
     else if (v.state === "candidate" && !autoLinks.some((l) => l.txnId === v.txn.id)) {
-      if (v.paymentCands.length && v.paymentCands.every((c) => c.otherStore)) v.issues.push(`ほかの店舗の請求書に同じ日・同じ金額の入金の記録があります (${v.paymentCands.map((c) => c.invoiceNumber).join("・")})。この店舗の端末で決済したか確かめて選んでください`);
-      else if (v.paymentCands.length > 1) v.issues.push(`同じ金額の入金の記録が ${v.paymentCands.length} 件あります。どれか選んでください`);
+      if (v.paymentCands.length > 1) v.issues.push(`同じ金額の入金の記録が ${v.paymentCands.length} 件あります。どれか選んでください`);
       else if (v.paymentCands.length === 1 && v.paymentCands[0].late) v.issues.push(`入金の記録 (${v.paymentCands[0].invoiceNumber}) の日付が決済の ${v.paymentCands[0].late} 日後のため、自動ではひも付けていません。同じお支払いなら「この入金とひも付ける」を押してください`);
       else if (!v.paymentCands.length && !v.best) v.issues.push(v.invoiceCands.length ? `入金の記録がありません (候補の請求書 ${v.invoiceCands.length} 件。選んで記録してください)` : "請求書がまだありません (受注の入金として予約すると、請求書を発行したときに記録します)");
     }
