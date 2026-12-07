@@ -10,7 +10,6 @@ import { isLinked, linkedRefs } from "@/lib/bank/lines";
 import { dayDiff } from "@/lib/statements/read";
 import { cashlessMatch, HOLDABLE_ORDER, legacyOfLines, payoutLines, payoutSettled } from "./match";
 import { addSlip, addSlipHold, CASHLESS_START, cashlessPayouts, cashlessSlipHolds, cashlessSlips, cashlessTxns, effectiveAmounts, PROVIDER_LABEL, touchPayout, touchSlipHold, touchTxn, type CashlessPayout, type CashlessSlipHold, type CashlessTxn } from "./model";
-import { settlementsOf } from "@/lib/settlements";
 
 /**
  * PayPay・カードの取引の書き込み (mutate の中で呼ぶ。問題があれば理由の文を返し、何も書かない)
