@@ -316,7 +316,8 @@ export const feeTaxOf = (set: CashlessSettings, provider: CashlessProvider): boo
 export function expectedFeeOf(rate: number | undefined, tax: boolean, gross: number): number | undefined {
   if (rate === undefined) return undefined;
   const fee = Math.round((gross * rate) / 100);
-  return tax ? fee + Math.round(fee * FEE_TAX_RATE) : fee;
+  // 消費税は 1 円未満を切り捨て (PayPay の入金の内訳の「サービス利用料の税」と同じ。2026-12-07 に 11/4・12/2 の入金で確かめた)
+  return tax ? fee + Math.floor(fee * FEE_TAX_RATE) : fee;
 }
 
 /** 手数料率の書き方 (例: 1.98% + 消費税) */

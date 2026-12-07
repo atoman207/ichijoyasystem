@@ -36,7 +36,7 @@ export function CashlessPayoutPicker({ payoutId, deposit, statementGross, rate, 
   const actualFee = gross - deposit;
   // 手数料 (税抜の率) + 消費税 (設定。model.ts の expectedFeeOf と同じ計算)
   const base = rate !== undefined ? Math.round((gross * rate) / 100) : undefined;
-  const expectedFee = base !== undefined ? (tax ? base + Math.round(base * 0.1) : base) : undefined;
+  const expectedFee = base !== undefined ? (tax ? base + Math.floor(base * 0.1) : base) : undefined;
   const diff = expectedFee !== undefined ? actualFee - expectedFee : undefined;
   const allOn = rows.length > 0 && rows.every((r) => !r.canSettle || picked.has(r.txnId));
   const toggle = (id: string) =>

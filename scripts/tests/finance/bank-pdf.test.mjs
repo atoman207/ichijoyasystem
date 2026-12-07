@@ -380,7 +380,8 @@ section("4. 取込 (PDF・写真 → AI の代わり → 口座ごとに取り�
   r = await act(office, () => A.importBankFiles(upload({ accountId: accA.id }, [["scan.pdf", scan]])));
   ok(/AI で読み取り/.test(r.msg ?? "") && /新しい明細 4 行/.test(r.msg ?? ""), `AI で読み取って取り込む (${r.msg ?? r.err})`);
   ok(/口座ごと: .*\*\*\*\*1234 3 行、.*\*\*\*\*5678 1 行/.test(r.msg ?? ""), "どの口座に何行取り込んだか");
-  eq(calls.map((c) => [c.page, c.pageCount, c.mediaType, c.png, c.userId]), [[1, 2, "image/png", "PNG", "u_office"], [2, 2, "image/png", "PNG", "u_office"]], "ページを画像 (PNG) にして 1 ページずつ読む");
+  // ページは並べて読む (同時に 2 つまで) ので、呼ばれた順は決まらない。結果はページの順にそろえる (pdf.ts の pool)
+  eq(calls.map((c) => [c.page, c.pageCount, c.mediaType, c.png, c.userId]).sort((a, b) => a[0] - b[0]), [[1, 2, "image/png", "PNG", "u_office"], [2, 2, "image/png", "PNG", "u_office"]], "ページを画像 (PNG) にして 1 ページずつ読む");
   eq([L.bankLines(db().settings, { accountId: accA.id }).length, L.bankLines(db().settings, { accountId: accB.id }).length], [3, 1], "口座ごとに保存");
   const imps = L.bankImports(db().settings);
   eq([imps.length, new Set(imps.map((x) => x.accountId)).size, imps.every((x) => x.fileName === "scan.pdf"), new Set(imps.map((x) => x.evidenceId)).size], [2, 2, true, 1], "取込の記録は口座ごと・元のファイル (証憑) は 1 つ");

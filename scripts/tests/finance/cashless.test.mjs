@@ -292,6 +292,7 @@ section("4. 入金 (振込) と手数料の消込");
   const sum = MATCH.payoutSummary(MODEL.cashlessSettings(db()), payout, 18700);
   eq([sum.actualFee, sum.expectedFee, sum.diff, sum.grossDiff, sum.tax], [370, 407, -37, 0, true], "PayPay の手数料は 1.98% + 消費税 (既定) で計算して、実際の差額と比べる");
   eq([MODEL.expectedFeeOf(1.98, true, 18700), MODEL.expectedFeeOf(1.98, false, 18700), MODEL.expectedFeeOf(undefined, true, 18700), MODEL.feeRateLabel(1.98, true)], [407, 370, undefined, "1.98% + 消費税"], "手数料の計算 (税抜の率 + 消費税 10%)");
+  eq(MODEL.expectedFeeOf(1.98, true, 66414), 1315 + 131, "手数料の消費税は 1 円未満を切り捨て (PayPay の入金の内訳と同じ)");
   let r = await act(mgr, () => A.settleCashlessPayout(form({ payout: payout.id, txn: lines.map((l) => l.txn.id) })));
   ok(/ほかの店舗/.test(r.err ?? ""), "店長はほかの店舗の入金を含む振込を消し込めない");
   r = await act(admin, () => A.settleCashlessPayout(form({ payout: payout.id, txn: lines.map((l) => l.txn.id) })));
