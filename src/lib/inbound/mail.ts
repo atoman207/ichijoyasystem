@@ -7,7 +7,8 @@ import { isBulkMail, recordMail, type MailLike } from "@/lib/inbound/mail-record
 import { hasQuoteWords, isQuoteMail } from "@/lib/costing/inbox";
 import { intakeQuote, INBOX_FILE_MAX, pdfToText, type IncomingQuote } from "@/lib/costing/inbox-intake";
 import { htmlLinks, type FinanceMailJob, type FinanceMailKind } from "@/lib/finance-mail";
-import { intakePayPayMail, isPayPayMail } from "@/lib/cashless/mail";
+import { intakePayPayMail, intakeTimesPayMail, isPayPayMail, isTimesPayMail } from "@/lib/cashless/mail";
+import { authResultsOf, authservList, senderAuth, type SenderAuthResult } from "@/lib/inbound/mail-auth";
 import { billMailKind, hasBillWords, intakeBillMail } from "@/lib/bills/mail";
 import { supplierBySender } from "@/lib/bills/senders";
 
@@ -199,7 +200,9 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
       }
       const parsed: { uid: number; at: string; mail: MailLike }[] = [];
       const quoteMails: { uid: number; at: string; mail: MailLike; needsWords?: boolean }[] = [];
-      const financeMails: { uid: number; at: string; mail: MailLike; kind: FinanceMailKind; links: string[] }[] = [];
+      const financeMails: { uid: number; at: string; mail: MailLike; kind: FinanceMailKind; links: string[]; auth: SenderAuthResult }[] = [];
+      // 送信元の確認 (なりすまし): 会社のメールサーバー (INBOUND_MAIL_AUTHSERV。既定は Xserver) が付けた Authentication-Results
+      const authserv = authservList(env("INBOUND_MAIL_AUTHSERV"));
       const customerAddrs = new Set(db0.customers.map((c) => (c.email ?? "").trim().toLowerCase()).filter(Boolean));
       if (uids.length) {
         for await (const m of client.fetch(uids.join(","), { uid: true, internalDate: true, bodyStructure: true, source: { maxLength: SOURCE_MAX } }, { uid: true })) {
@@ -216,8 +219,8 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
             let fin: FinanceMailKind | undefined;
             if (financeOn && !baseline && !fromSelf && financeMails.length < FINANCE_PER_RUN) {
               const like = { ...mail, fileNames, bulk: isBulkMail(mail) };
-              fin = isPayPayMail(like) ? "paypay" : billMailKind(like, db0.suppliers);
-              if (fin) financeMails.push({ uid: m.uid, at, mail, kind: fin, links: htmlLinks(typeof p.html === "string" ? p.html : undefined) });
+              fin = isPayPayMail(like) ? "paypay" : isTimesPayMail(like) ? "timespay" : billMailKind(like, db0.suppliers);
+              if (fin) financeMails.push({ uid: m.uid, at, mail, kind: fin, links: htmlLinks(typeof p.html === "string" ? p.html : undefined), auth: senderAuth(authResultsOf(p.headerLines), mail.fromAddress, authserv) });
             }
             if (!fin && (quotesOn || financeOn) && !baseline && !fromSelf && quoteMails.length < QUOTE_PER_RUN) {
               const bulk = isBulkMail(mail);
@@ -245,13 +248,14 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
           console.warn("[inbound-mail] quote attachments failed:", q.uid, (err as Error).message);
         }
       }
-      // 経理のメール: 請求書は 1 通まるごと読み直して添付ファイルを取り出す。PayPay の知らせ・Web の請求書のお知らせは本文だけ
+      // 経理のメール: 請求書・タイムズペイのお知らせは 1 通まるごと読み直して添付ファイルを取り出す。PayPay の知らせ・Web の請求書のお知らせは本文だけ
       for (const f of financeMails) {
         const addr = (f.mail.fromAddress ?? "").trim().toLowerCase();
         // 仕入先のメール・「請求書・領収書の受け取り方」で登録した送信元 (src/lib/bills/senders.ts)
         const supplier = addr ? supplierBySender(db0.suppliers, addr)?.supplier : undefined;
-        const job: FinanceMailJob = { kind: f.kind, sourceKey: `mail_${uidValidity}_${f.uid}`, receivedAt: f.at, fromAddress: addr || undefined, fromName: f.mail.fromName, subject: f.mail.subject, text: (f.mail.text ?? "").slice(0, 20000), links: f.links, files: [], ...(supplier ? { supplierId: supplier.id } : {}) };
-        if (f.kind === "bill") {
+        const job: FinanceMailJob = { kind: f.kind, sourceKey: `mail_${uidValidity}_${f.uid}`, receivedAt: f.at, fromAddress: addr || undefined, fromName: f.mail.fromName, subject: f.mail.subject, text: (f.mail.text ?? "").slice(0, 20000), links: f.links, files: [], auth: f.auth, ...(supplier ? { supplierId: supplier.id } : {}) };
+        // 請求書・タイムズペイのお知らせ (振込明細などの添付) は 1 通まるごと読み直して添付ファイルを取り出す。なりすましの疑いのあるメールは読み直さない
+        if (f.kind === "bill" || (f.kind === "timespay" && f.auth.result !== "fail")) {
           try {
             const full = await client.fetchOne(String(f.uid), { uid: true, source: { maxLength: QUOTE_SOURCE_MAX } }, { uid: true });
             if (!full || !full.source) continue;
@@ -310,6 +314,7 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
 /** 経理のメールをそれぞれの取り込みに渡す */
 async function intakeFinanceMail(job: FinanceMailJob): Promise<void> {
   if (job.kind === "paypay") await intakePayPayMail(job);
+  else if (job.kind === "timespay") await intakeTimesPayMail(job);
   else await intakeBillMail(job);
 }
 

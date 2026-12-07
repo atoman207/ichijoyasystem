@@ -5,10 +5,14 @@
  * - paypay = PayPay の決済完了・入金のお知らせ (src/lib/cashless/mail.ts)
  * - bill = 仕入先・業者からの請求書 (PDF・写真の添付。src/lib/bills/mail.ts)
  * - bill_notice = Web で受け取る請求書 (ZAC・Bill One・Web 帳票など) の発行のお知らせ (添付なし。リンクだけ。src/lib/bills/mail.ts)
+ * - timespay = タイムズペイ (カード決済) の振込・明細のお知らせ (証憑に保存するだけ。src/lib/cashless/mail.ts)
  * 見分け方の関数は import のないモジュールに置く (テストで使う)
+ * 決済会社を名乗るメールは、会社のメールサーバーの送信元の確認 (src/lib/inbound/mail-auth.ts) の結果 auth で、なりすましを記録しない
  */
 
-export type FinanceMailKind = "paypay" | "bill" | "bill_notice";
+import type { SenderAuthResult } from "@/lib/inbound/mail-auth";
+
+export type FinanceMailKind = "paypay" | "bill" | "bill_notice" | "timespay";
 
 export interface FinanceMailLike {
   fromAddress?: string;
@@ -37,6 +41,11 @@ export interface FinanceMailJob {
   files: { name: string; bytes: Buffer }[];
   /** 差出人のアドレスが仕入先に登録されていれば、その仕入先 */
   supplierId?: string;
+  /**
+   * 送信元の確認の結果 (メールボックスの読み取り = メールの Authentication-Results・データの手直し = 送られたヘッダー)。
+   * fail のメールは決済会社のお知らせとして記録しない・none は自動でひも付けない。入れていない呼び出し (単体テスト) は確かめ済みとして扱う
+   */
+  auth?: SenderAuthResult;
 }
 
 /** HTML の本文からリンク (http・https) を取り出す (20 個まで) */

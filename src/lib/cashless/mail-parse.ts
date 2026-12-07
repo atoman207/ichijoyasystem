@@ -43,6 +43,21 @@ export function isPayPayMailLike(m: FinanceMailLike): boolean {
   return true;
 }
 
+/**
+ * タイムズペイ (カード決済) の振込・明細のお知らせ (お客様のご連絡 2026-12-07: 差出人「タイムズペイ <noreply@timespay.jp>」)。
+ * 本文の形はまだ分からないため読み取らず、証憑に保存するだけ (明細は「取込」で取り込む)。
+ * 差出人が timespay.jp (とそのサブドメイン) で、件名に振込・入金・明細などの言葉があるもの。キャンペーン・管理画面の操作のお知らせは除く
+ */
+const TIMESPAY_DOMAIN = /(^|\.)timespay\.jp$/i;
+const TIMESPAY_WORDS = /(振込|振り込み|入金|支払|明細|売上|精算|決済|利用)/;
+export const isTimesPaySender = (addr?: string): boolean => TIMESPAY_DOMAIN.test(domainOf(addr));
+export function isTimesPayMailLike(m: FinanceMailLike): boolean {
+  if (!isTimesPaySender(m.fromAddress)) return false;
+  const subject = (m.subject ?? "").normalize("NFKC");
+  if (DASHBOARD_WORDS.test(subject) || PROMO_WORDS.test(subject)) return false;
+  return TIMESPAY_WORDS.test(subject);
+}
+
 export type PayPayMailKind = "sale" | "refund" | "payout" | "unknown";
 
 export interface PayPayMailRead {

@@ -58,6 +58,7 @@ import { applySupplierMaster, planSupplierMaster, type SupplierMasterSpec } from
 import { payablesDataFix } from "@/lib/payables/ap-data-fix";
 import { applyCashlessSetup, planCashlessSetup, type CashlessSetupSpec } from "@/lib/cashless/setup";
 import { intakePayPayMail, planPayPayMail, type PayPayMailInput } from "@/lib/cashless/mail";
+import { authservList, senderAuth } from "@/lib/inbound/mail-auth";
 import { cashlessMatch } from "@/lib/cashless/match";
 import { findTxn, markTxnLegacy, txnLabel } from "@/lib/cashless/ops";
 import { cashlessSettings, txnStore } from "@/lib/cashless/model";
@@ -1220,11 +1221,13 @@ async function bankMatchFix(url: URL, req: Request) {
 
 /**
  * PayPay の決済・入金のお知らせのメールを取り込み直す (経理のメールを読む前に届いていたメール・読み方を直す前に読み飛ばしたメール。2026-12-07)。
- * 本文 { mails: [{ sourceKey (mail_<UIDVALIDITY>_<UID>), receivedAt, fromAddress, fromName?, subject, text }] } = メールボックスを読み取り専用で読んだ内容。
- * 確認 (読み取った内容・店舗・もう取り込んだか) → apply=1 で、メールボックスの読み取りと同じ処理 (intakePayPayMail) で取り込む。同じメールは 2 回取り込まない
+ * 本文 { mails: [{ sourceKey (mail_<UIDVALIDITY>_<UID>), receivedAt, fromAddress, fromName?, subject, text, authenticationResults }] } = メールボックスを読み取り専用で読んだ内容。
+ * authenticationResults = メールの Authentication-Results の値 (上から順。文字 1 つか配列)。メールボックスの読み取りと同じく送信元を確かめ
+ * (src/lib/inbound/mail-auth.ts)、fail (なりすましの疑い) は取り込まない・送らなかった / 確かめられないメールは要確認 (自動でひも付けない) で取り込む。
+ * 確認 (読み取った内容・店舗・送信元の確認・もう取り込んだか) → apply=1 で、メールボックスの読み取りと同じ処理 (intakePayPayMail) で取り込む。同じメールは 2 回取り込まない
  */
 async function paypayMailFix(url: URL, req: Request) {
-  const body = (await req.json().catch(() => null)) as { mails?: PayPayMailInput[] } | null;
+  const body = (await req.json().catch(() => null)) as { mails?: (PayPayMailInput & { authenticationResults?: string | string[] })[] } | null;
   const mails = Array.isArray(body?.mails) ? body.mails : [];
   if (!mails.length || mails.length > 50) return NextResponse.json({ error: "本文 (JSON) の mails (50 通まで) を送ってください" }, { status: 400 });
   for (const m of mails) {
@@ -1232,14 +1235,20 @@ async function paypayMailFix(url: URL, req: Request) {
     if (typeof m.receivedAt !== "string" || !Number.isFinite(Date.parse(m.receivedAt))) return NextResponse.json({ error: `${m.sourceKey}: receivedAt (受信の日時) を送ってください` }, { status: 400 });
     if (typeof m.text !== "string" || !m.text.trim()) return NextResponse.json({ error: `${m.sourceKey}: text (本文) を送ってください` }, { status: 400 });
   }
+  const authserv = authservList(process.env.INBOUND_MAIL_AUTHSERV);
+  const authOf = (m: (typeof mails)[number]) => {
+    const raw = m.authenticationResults;
+    const list = (Array.isArray(raw) ? raw : raw ? [raw] : []).filter((x): x is string => typeof x === "string");
+    return senderAuth(list, m.fromAddress, authserv);
+  };
   const db0 = await syncDb();
-  const plan = mails.map((m) => planPayPayMail(db0, m));
+  const plan = mails.map((m) => planPayPayMail(db0, m, authOf(m)));
   if (url.searchParams.get("apply") !== "1") return NextResponse.json({ ok: true, applied: false, plan });
   let added = 0;
   for (const m of mails) {
     const p = plan.find((x) => x.sourceKey === m.sourceKey);
-    if (!p?.accepted || p.seen) continue;
-    await intakePayPayMail({ kind: "paypay", sourceKey: m.sourceKey, receivedAt: new Date(Date.parse(m.receivedAt)).toISOString(), ...(m.fromAddress ? { fromAddress: m.fromAddress.trim().toLowerCase() } : {}), ...(m.fromName ? { fromName: m.fromName } : {}), ...(m.subject ? { subject: m.subject } : {}), text: m.text.slice(0, 20000), links: [], files: [] });
+    if (!p?.accepted || p.seen || p.auth?.result === "fail") continue;
+    await intakePayPayMail({ kind: "paypay", auth: authOf(m), sourceKey: m.sourceKey, receivedAt: new Date(Date.parse(m.receivedAt)).toISOString(), ...(m.fromAddress ? { fromAddress: m.fromAddress.trim().toLowerCase() } : {}), ...(m.fromName ? { fromName: m.fromName } : {}), ...(m.subject ? { subject: m.subject } : {}), text: m.text.slice(0, 20000), links: [], files: [] });
     added++;
   }
   // 取り込んだあとの状態 (照合の画面と同じ見方)

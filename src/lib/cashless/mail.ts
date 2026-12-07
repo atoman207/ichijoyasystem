@@ -3,9 +3,10 @@ import type { Database } from "@/lib/db/types";
 import { getDb, mutate, newId } from "@/lib/db/store";
 import { addEvidence, evidenceDocs, monthOf } from "@/lib/evidence/evidence";
 import { putEvidenceFiles, textFile } from "@/lib/evidence/store";
-import { isPayPayMailLike, isPayPaySender, readPayPayMail, type PayPayMailRead } from "./mail-parse";
+import { isPayPayMailLike, isPayPaySender, isTimesPayMailLike, readPayPayMail, type PayPayMailRead } from "./mail-parse";
+import type { SenderAuthResult } from "@/lib/inbound/mail-auth";
 import { applyAutoLinks } from "./ops";
-import { cashlessPayouts, cashlessSettings, cashlessTxns, recordImport, storeKeyOf, upsertPayouts, upsertTxns, type NewTxn } from "./model";
+import { cashlessImports, cashlessPayouts, cashlessSettings, cashlessTxns, recordImport, storeKeyOf, upsertPayouts, upsertTxns, type CashlessProvider, type NewTxn } from "./model";
 import { nameKey } from "@/lib/statements/read";
 
 /**
@@ -14,6 +15,9 @@ import { nameKey } from "@/lib/statements/read";
  * src/lib/inbound/mail.ts が会社のメールボックスで見つけたメールを、取引 (決済・返金) か入金 (振込) として記録する。
  * メールは必ず証憑 (paypay_mail) として保存する (本文の文字のファイル)。読めない項目は推測せず要確認 (取込のタブの「確かめること」)。
  * 同じメール (sourceKey) は 2 回取り込まない。あとで取り込んだ明細の同じ決済とは 1 件にまとまる
+ * 送信元の確認 (FinanceMailJob.auth = 会社のメールサーバーの DKIM・SPF・DMARC。src/lib/inbound/mail-auth.ts):
+ * fail = なりすましの疑い → 記録しない (証憑にも入れない。取込のタブの「確かめること」に件名だけ) /
+ * none = 確かめられない → 取引は要確認 (unsure) で、自動のひも付け・入金の記録・予約をしない
  */
 
 /** PayPay の決済・入金のメールか */
@@ -73,21 +77,68 @@ export interface PayPayMailInput {
   text: string;
 }
 
-export function planPayPayMail(db: Pick<Database, "settings">, m: PayPayMailInput): { sourceKey: string; subject?: string; accepted: boolean; seen: boolean; read?: PayPayMailRead; storeKey?: string; storeName?: string; storeId?: string } {
+export function planPayPayMail(db: Pick<Database, "settings">, m: PayPayMailInput, auth?: SenderAuthResult): { sourceKey: string; subject?: string; accepted: boolean; seen: boolean; auth?: SenderAuthResult; read?: PayPayMailRead; storeKey?: string; storeName?: string; storeId?: string } {
   const accepted = isPayPayMail({ fromAddress: m.fromAddress, fromName: m.fromName, subject: m.subject, text: m.text, fileNames: [], bulk: false });
-  const seen = payPayMailSeen(db, m.sourceKey);
-  if (!accepted) return { sourceKey: m.sourceKey, subject: m.subject, accepted, seen };
+  const seen = payPayMailSeen(db, m.sourceKey) || mailRejected(db, m.sourceKey);
+  if (!accepted) return { sourceKey: m.sourceKey, subject: m.subject, accepted, seen, ...(auth ? { auth } : {}) };
+  if (auth?.result === "fail") return { sourceKey: m.sourceKey, subject: m.subject, accepted, seen, auth };
   const read = readPayPayMail({ subject: m.subject, text: m.text, receivedAt: jstDay(m.receivedAt) });
   const store = read.kind === "sale" || read.kind === "refund" ? resolveMailStore(db, read.storeName, read.terminal) : undefined;
   const storeId = store ? cashlessSettings(db).stores[store.storeKey] : undefined;
-  return { sourceKey: m.sourceKey, subject: m.subject, accepted, seen, read, ...(store ? { storeKey: store.storeKey, ...(store.storeName ? { storeName: store.storeName } : {}) } : {}), ...(storeId ? { storeId } : {}) };
+  return { sourceKey: m.sourceKey, subject: m.subject, accepted, seen, ...(auth ? { auth } : {}), read, ...(store ? { storeKey: store.storeKey, ...(store.storeName ? { storeName: store.storeName } : {}) } : {}), ...(storeId ? { storeId } : {}) };
 }
+
+/** 送信元を確かめられずに取り込まなかったメール (取込の記録の ID) */
+const rejectedImportId = (sourceKey: string) => `cim_rejected_${sourceKey}`;
+const mailRejected = (db: Pick<Database, "settings">, sourceKey: string) => cashlessImports(db).some((i) => i.id === rejectedImportId(sourceKey));
+
+/**
+ * なりすましの疑いのあるメール (送信元の確認 = fail) を記録しない。取込のタブの「確かめること」に件名と理由だけを残す
+ * (本文・リンクは残さない = 偽のリンクを画面に出さない)。同じメールは 1 回だけ
+ */
+async function rejectMail(job: FinanceMailJob, provider: CashlessProvider, label: string): Promise<void> {
+  const now = new Date().toISOString();
+  await mutate((db) => {
+    if (mailRejected(db, job.sourceKey)) return;
+    recordImport(
+      db,
+      {
+        id: rejectedImportId(job.sourceKey),
+        at: now,
+        by: SYSTEM,
+        linked: 0,
+        files: [
+          {
+            name: (job.subject || `${label} のお知らせ`).slice(0, 120),
+            kind: "mail",
+            provider,
+            rows: 0,
+            added: 0,
+            same: 0,
+            merged: 0,
+            payouts: 0,
+            problems: [
+              `${label}を名乗るメール (差出人 ${job.fromAddress ?? "不明"}・${jstDay(job.receivedAt)} 受信) は、送信元を確かめられなかったため取り込んでいません (なりすましの可能性があります)。${job.auth?.reason ?? ""}`,
+              `メールのリンクは開かず、${label}の管理画面で取引・入金を確かめてください`,
+            ],
+          },
+        ],
+      },
+      SYSTEM,
+      now,
+    );
+  });
+}
+
+/** 送信元を確かめられなかった (会社のメールサーバーの結果がない) ときの注記 */
+const unverifiedNote = (job: FinanceMailJob) => (job.auth?.result === "none" ? `送信元を確かめられませんでした (${job.auth.reason})` : "");
 
 /** 取り込む (サーバーで呼ぶ) */
 export async function intakePayPayMail(job: FinanceMailJob): Promise<void> {
   const ref = `mail:${job.sourceKey}`;
-  const seen = (db: Pick<Database, "settings">) => payPayMailSeen(db, job.sourceKey);
+  const seen = (db: Pick<Database, "settings">) => payPayMailSeen(db, job.sourceKey) || mailRejected(db, job.sourceKey);
   if (seen(getDb())) return;
+  if (job.auth?.result === "fail") return rejectMail(job, "paypay", "PayPay");
   const r = readPayPayMail({ subject: job.subject, text: job.text, receivedAt: jstDay(job.receivedAt) });
   const month = monthOf(job.receivedAt);
   const id = newId("evd");
@@ -120,7 +171,8 @@ export async function intakePayPayMail(job: FinanceMailJob): Promise<void> {
     const evidenceId = ev.doc.id;
     const problems: string[] = [];
     // 差出人が PayPay でないメール (転送など) は、だれでも同じ件名で送れるため要確認 (自動ではひも付けない。match.ts)
-    const forwarded = isPayPaySender(job.fromAddress) ? "" : "差出人が PayPay のアドレスではありません (転送されたメールなど)";
+    // 送信元を確かめられなかったメール (会社のメールサーバーの結果がない) も同じ
+    const forwarded = [isPayPaySender(job.fromAddress) ? "" : "差出人が PayPay のアドレスではありません (転送されたメールなど)", unverifiedNote(job)].filter(Boolean).join("・");
     if ((r.kind === "sale" || r.kind === "refund") && r.amount !== undefined) {
       const kind = r.kind;
       const signed = kind === "refund" ? -r.amount : r.amount;
@@ -181,5 +233,78 @@ export async function intakePayPayMail(job: FinanceMailJob): Promise<void> {
       recordImport(db, { id: newId("cim"), at: now, by: SYSTEM, linked: 0, files: [{ name: (job.subject || "PayPay のお知らせ").slice(0, 120), kind: "mail", provider: "paypay", rows: 0, added: 0, same: 0, merged: 0, payouts: 0, evidenceId, problems: [...problems, "メールを開いて内容を確かめ、必要なら請求書の画面で入金を記録してください"] }] }, SYSTEM, now);
     }
     applyAutoLinks(db, SYSTEM, now);
+  });
+}
+
+/** タイムズペイ (カード決済) の振込・明細のお知らせのメールか (src/lib/cashless/mail-parse.ts) */
+export function isTimesPayMail(m: FinanceMailLike): boolean {
+  return isTimesPayMailLike(m);
+}
+
+/**
+ * タイムズペイのお知らせのメールを証憑 (決済会社の取引・入金の明細) に保存する。
+ * 本文の形がまだ分からないため取引・入金は作らず、取込のタブの「確かめること」で明細の取り込みを案内する。
+ * なりすましの疑い (送信元の確認 = fail) は保存しない。同じメール (sourceKey) は 1 回だけ
+ */
+export async function intakeTimesPayMail(job: FinanceMailJob): Promise<void> {
+  const ref = `mail:${job.sourceKey}`;
+  const seen = (db: Pick<Database, "settings">) => evidenceDocs(db).some((d) => d.sourceRef === ref) || mailRejected(db, job.sourceKey);
+  if (seen(getDb())) return;
+  if (job.auth?.result === "fail") return rejectMail(job, "card", "タイムズペイ");
+  const month = monthOf(job.receivedAt);
+  const id = newId("evd");
+  const body = [`件名: ${job.subject ?? ""}`, `差出人: ${job.fromName ? `${job.fromName} ` : ""}<${job.fromAddress ?? ""}>`, `受信: ${job.receivedAt}`, "", job.text].join("\n");
+  const stored = await putEvidenceFiles(id, month, [textFile("mail.txt", body), ...job.files]);
+  const now = new Date().toISOString();
+  const unverified = unverifiedNote(job);
+  await mutate((db) => {
+    if (seen(db)) return;
+    const ev = addEvidence(
+      db,
+      {
+        id,
+        month,
+        kind: "settlement_statement",
+        title: (job.subject || "タイムズペイのお知らせ").slice(0, 200),
+        counterparty: "タイムズペイ",
+        source: "mail",
+        sourceRef: ref,
+        receivedAt: job.receivedAt,
+        files: stored.files,
+        ...(unverified ? { note: unverified } : {}),
+      },
+      SYSTEM,
+      now,
+    );
+    const files = job.files.map((f) => f.name);
+    recordImport(
+      db,
+      {
+        id: newId("cim"),
+        at: now,
+        by: SYSTEM,
+        linked: 0,
+        files: [
+          {
+            name: (job.subject || "タイムズペイのお知らせ").slice(0, 120),
+            kind: "mail",
+            provider: "card",
+            rows: 0,
+            added: 0,
+            same: 0,
+            merged: 0,
+            payouts: 0,
+            evidenceId: ev.doc.id,
+            problems: [
+              `タイムズペイからのメールを証憑に保存しました${files.length ? ` (添付: ${files.join("・").slice(0, 200)})` : ""}。メールの内容は自動では読み取りません`,
+              "振込明細・利用明細は、タイムズペイの管理画面からダウンロードしたファイル (またはメールの添付) を「取込」で取り込んでください",
+              ...(unverified ? [unverified] : []),
+            ],
+          },
+        ],
+      },
+      SYSTEM,
+      now,
+    );
   });
 }

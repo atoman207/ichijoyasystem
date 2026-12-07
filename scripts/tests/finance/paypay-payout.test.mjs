@@ -100,6 +100,8 @@ const BM = await imp("lib/bank/match.ts");
 const BA = await imp("lib/bank/apply.ts");
 const A = await imp("lib/actions/cashless.ts");
 const MAILM = await imp("lib/cashless/mail.ts");
+const AUTH = await imp("lib/inbound/mail-auth.ts");
+const EVD = await imp("lib/evidence/evidence.ts");
 
 const at = "2026-10-01T00:00:00.000Z";
 const u = (id, role, storeId) => ({ id, name: id, kana: id, role, storeId, active: true, email: `${id}@example.test`, createdAt: at, updatedAt: at });
@@ -332,6 +334,108 @@ section("7. 決済の数日後の日付で記録した入金 (12/1 の決済を 
     const ov = MATCH.cashlessMatch(db()).views.find((x) => x.txn.id === old.id);
     ok(!ov.paymentCands.some((c) => c.late), "12/1 より前の決済には数日後の入金の記録を候補にしない");
   }
+}
+
+section("8. 送信元の確認 (なりすまし): 会社のメールサーバーの Authentication-Results で、決済会社のドメインから届いたかを確かめる");
+{
+  // 会社のメールサーバーが付ける結果 (架空のサーバー名・署名)。本物の PayPay の知らせ = DKIM・SPF が pass、偽のメール = dkim=none・spf=none・dmarc=fail
+  const real = "mx1.xserver.jp; dkim=pass header.d=paypay-corp.co.jp header.s=sel1 header.b=abc; dkim=pass header.d=amazonses.com header.s=sel2 header.b=def; spf=pass (mx1.xserver.jp: domain of 0106@from-ap.paypay-corp.co.jp designates 192.0.2.10 as permitted sender) smtp.mailfrom=0106@from-ap.paypay-corp.co.jp";
+  const fake = 'mx1.xserver.jp; dkim=none; spf=none (mx1.xserver.jp: domain of noreply@paypay.ne.jp has no SPF policy when checking 192.0.2.99) smtp.mailfrom=noreply@paypay.ne.jp; dmarc=fail reason="No valid SPF, No valid DKIM" header.from=paypay.ne.jp (policy=quarantine)';
+  eq(AUTH.senderAuth([real], "info@paypay-corp.co.jp").result, "pass", "PayPay のドメインの DKIM が pass なら本物");
+  eq(AUTH.senderAuth([fake], "noreply@paypay.ne.jp").result, "fail", "DMARC が fail ならなりすまし");
+  eq(AUTH.senderAuth(["mx1.xserver.jp; dkim=pass header.d=example.test; spf=pass smtp.mailfrom=x@example.test"], "info@paypay-corp.co.jp").result, "fail", "ほかのドメインの署名・SPF は数えない");
+  eq(AUTH.senderAuth(["mx1.xserver.jp; spf=pass smtp.mailfrom=bounce@mail.paypay-corp.co.jp"], "info@paypay-corp.co.jp").result, "pass", "差出人のサブドメインからの SPF は pass");
+  eq(AUTH.senderAuth(["mx1.xserver.jp; dmarc=pass header.from=paypay-corp.co.jp"], "info@paypay-corp.co.jp").result, "pass", "DMARC が pass");
+  eq(AUTH.senderAuth([], "info@paypay-corp.co.jp").result, "none", "結果がなければ確かめられない");
+  eq(AUTH.senderAuth(["evil.example.test; dkim=pass header.d=paypay-corp.co.jp"], "info@paypay-corp.co.jp").result, "none", "会社のメールサーバー以外が付けた結果は使わない");
+  eq(AUTH.senderAuth([fake, "mx1.xserver.jp; dkim=pass header.d=paypay.ne.jp"], "noreply@paypay.ne.jp").result, "fail", "メールの中に書いた偽の結果 (下の行) は使わない = いちばん上だけ");
+  eq(AUTH.senderAuth(["mx9.example.test; dkim=pass header.d=paypay-corp.co.jp"], "info@paypay-corp.co.jp", AUTH.authservList("mx9.example.test")).result, "pass", "会社のメールサーバーの名前は設定で変えられる");
+  ok(!AUTH.alignedDomain("paypay-corp.co.jp.example.test", "paypay-corp.co.jp"), "似たドメインは同じ組織にしない");
+  eq(AUTH.authResultsOf([{ key: "received", line: "Received: from x" }, { key: "authentication-results", line: `Authentication-Results: ${real}` }, { key: "authentication-results", line: "Authentication-Results: other; dkim=none" }]), [real, "other; dkim=none"], "メールのヘッダーの上から順に取り出す");
+
+  const tamanaKey = MODEL.storeKeyOf("paypay", "玉名店");
+  const notice = (amount, txnNo, when) => ({
+    subject: `【PayPay】取引が完了しました (取引番号：${txnNo})`,
+    text: `みどり畳 玉名店\n\n端末ID 05-TestTamana001\n\n決済が完了しました\n\n${amount}円\n\n取引番号\n\n${txnNo}\n\n決済日時\n\n${when}\n`,
+  });
+  // 12/3 の玉名店の請求書の PayPay の入金 (同じ日・同じ金額 = 本物の知らせなら自動でひも付く)
+  await store.mutate((x) => {
+    const inv = (id, number, total) => ({ id, number, storeId: "tamana", customerId: `cu_${id}`, orderId: `o_${id}`, status: "paid", title: "", total, subtotal: Math.round(total / 1.1), taxAmount: total - Math.round(total / 1.1), paidAmount: total, issueDate: "2026-12-03", dueDate: "2026-12-31", items: [], createdAt: at, updatedAt: at });
+    x.invoices.push(inv("i_auth1", "INV-2026-9101", 7700), inv("i_auth2", "INV-2026-9102", 9900), inv("i_auth3", "INV-2026-9103", 5500));
+    x.payments.push(
+      { id: "p_auth1", invoiceId: "i_auth1", recordedBy: admin.id, createdAt: at, method: "paypay", amount: 7700, date: "2026-12-03" },
+      { id: "p_auth2", invoiceId: "i_auth2", recordedBy: admin.id, createdAt: at, method: "paypay", amount: 9900, date: "2026-12-03" },
+      { id: "p_auth3", invoiceId: "i_auth3", recordedBy: admin.id, createdAt: at, method: "paypay", amount: 5500, date: "2026-12-03" },
+    );
+  });
+  const job = (sourceKey, n, fromAddress, auth) => ({ kind: "paypay", sourceKey, receivedAt: "2026-12-03T01:10:00.000Z", fromAddress, fromName: "", ...n, links: [], files: [], auth });
+  const evCount = () => EVD.evidenceDocs(db()).length;
+  const imports = () => MODEL.cashlessImports(db());
+
+  // なりすまし (fail): 取引・入金・証憑を作らない。「確かめること」に件名と理由だけ (1 回)
+  const ev0 = evCount();
+  const n0 = txns().length;
+  const spoof = job("mail_1_301", notice(5500, "09000000000000000301", "2026年12月03日10時00分"), "noreply@paypay.ne.jp", AUTH.senderAuth([fake], "noreply@paypay.ne.jp"));
+  await MAILM.intakePayPayMail(spoof);
+  await MAILM.intakePayPayMail(spoof);
+  const rej = imports().filter((i) => i.id === "cim_rejected_mail_1_301");
+  eq([txns().length - n0, evCount() - ev0, rej.length, db().payments.find((p) => p.id === "p_auth3")?.id], [0, 0, 1, "p_auth3"], "なりすましのメールは記録しない (取込の記録は 1 回だけ)");
+  ok(/なりすまし/.test(rej[0]?.files[0].problems.join(" ") ?? "") && !/https?:/.test(rej[0]?.files[0].problems.join(" ") ?? ""), `理由を出す・リンクは出さない (${rej[0]?.files[0].problems[0]})`);
+  ok(!txns().some((t) => t.paymentId === "p_auth3"), "同じ金額の入金の記録にもひも付けない");
+
+  // 確かめられない (none): 取引は記録するが、自動ではひも付けない (要確認)
+  await MAILM.intakePayPayMail(job("mail_1_302", notice(9900, "09000000000000000302", "2026年12月03日10時10分"), "info@paypay-corp.co.jp", AUTH.senderAuth([], "info@paypay-corp.co.jp")));
+  const tn = txns().find((t) => t.txnNo === "09000000000000000302");
+  ok(tn && !tn.paymentId && MODEL.isUnsureTxn(tn) && /送信元を確かめられません/.test(tn.needsCheck ?? ""), `確かめられないメールの取引は要確認で、自動ではひも付けない (${tn?.needsCheck})`);
+  const vn = MATCH.cashlessMatch(db()).views.find((x) => x.txn.id === tn.id);
+  ok(vn.paymentCands.some((c) => c.paymentId === "p_auth2") && !MATCH.cashlessMatch(db()).autoLinks.some((l) => l.txnId === tn.id), "候補には出す (人が選ぶ)");
+
+  // 本物 (pass): これまでどおり自動でひも付く
+  await MAILM.intakePayPayMail(job("mail_1_303", notice(7700, "09000000000000000303", "2026年12月03日10時20分"), "info@paypay-corp.co.jp", AUTH.senderAuth([real], "info@paypay-corp.co.jp")));
+  const tp = txns().find((t) => t.txnNo === "09000000000000000303");
+  eq([tp?.storeKey, tp?.paymentId, MODEL.isUnsureTxn(tp)], [tamanaKey, "p_auth1", false], "送信元を確かめたメールは自動でひも付く");
+
+  // データの手直し (paypay-mail) も同じ確かめ: Authentication-Results を送る
+  const route = await imp("app/api/cron/data-fix/route.ts");
+  const call = async (mails, apply) => {
+    const res = await route.POST(new Request(`http://test.local/api/cron/data-fix?task=paypay-mail${apply ? "&apply=1" : ""}`, { method: "POST", headers: { authorization: "Bearer test-cron-paypay-payout", "content-type": "application/json" }, body: JSON.stringify({ mails }) }));
+    return { status: res.status, json: await res.json() };
+  };
+  const fm = { sourceKey: "mail_1_304", receivedAt: "2026-12-03T02:00:00.000Z", fromAddress: "noreply@paypay.ne.jp", ...notice(4400, "09000000000000000304", "2026年12月03日11時00分"), authenticationResults: fake };
+  const nm = { sourceKey: "mail_1_305", receivedAt: "2026-12-03T02:10:00.000Z", fromAddress: "info@paypay-corp.co.jp", ...notice(3300, "09000000000000000305", "2026年12月03日11時10分") };
+  const dry = await call([fm, nm], false);
+  eq([dry.status, dry.json.plan.map((p) => p.auth?.result)], [200, ["fail", "none"]], "確認で送信元の確認の結果を出す (送らなければ確かめられない)");
+  const done = await call([fm, nm], true);
+  eq([done.json.added, txns().some((t) => t.txnNo === "09000000000000000304"), MODEL.isUnsureTxn(txns().find((t) => t.txnNo === "09000000000000000305"))], [1, false, true], "なりすましは取り込まない・確かめられないメールは要確認で取り込む");
+}
+
+section("9. タイムズペイのお知らせのメール (差出人 noreply@timespay.jp。証憑に保存するだけ)");
+{
+  const like = (subject, fromAddress = "noreply@timespay.jp") => ({ fromAddress, fromName: "タイムズペイ", subject, text: "", fileNames: [], bulk: false });
+  ok(MP.isTimesPayMailLike(like("【タイムズペイ】お振込みのお知らせ")), "振込のお知らせ");
+  ok(MP.isTimesPayMailLike(like("ご利用明細発行のお知らせ", "info@mail.timespay.jp")), "明細のお知らせ (サブドメイン)");
+  ok(!MP.isTimesPayMailLike(like("【タイムズペイ】キャンペーンのご案内")), "キャンペーンは除く");
+  ok(!MP.isTimesPayMailLike(like("パスワード変更のお知らせ")), "管理画面の操作のお知らせは除く");
+  ok(!MP.isTimesPayMailLike(like("お振込みのお知らせ", "noreply@timespay.jp.example.test")), "似たドメインは除く");
+  ok(!MP.isPayPayMailLike(like("お振込みのお知らせ")), "PayPay の知らせにはしない");
+
+  const realTp = "mx1.xserver.jp; dkim=pass header.d=timespay.jp header.s=s1 header.b=x; spf=pass smtp.mailfrom=noreply@timespay.jp";
+  const tjob = (sourceKey, authLine, files = []) => ({ kind: "timespay", sourceKey, receivedAt: "2026-12-15T23:00:00.000Z", fromAddress: "noreply@timespay.jp", fromName: "タイムズペイ", subject: "【タイムズペイ】お振込みのお知らせ", text: "お振込みのお知らせです。", links: [], files, auth: AUTH.senderAuth(authLine ? [authLine] : [], "noreply@timespay.jp") });
+  const ev0 = EVD.evidenceDocs(db()).length;
+  const n0 = txns().length;
+  const file = { name: "振込明細.csv", bytes: Buffer.from("お振込日,支払金額\n2026/12/16,1000\n") };
+  await MAILM.intakeTimesPayMail(tjob("mail_1_401", realTp, [file]));
+  await MAILM.intakeTimesPayMail(tjob("mail_1_401", realTp, [file]));
+  const ev = EVD.evidenceDocs(db()).filter((d) => d.sourceRef === "mail:mail_1_401");
+  eq([ev.length, ev[0]?.kind, ev[0]?.counterparty, ev[0]?.files.length, txns().length - n0], [1, "settlement_statement", "タイムズペイ", 2, 0], "証憑 (決済会社の明細) にメールと添付を保存し、取引は作らない・同じメールは 1 回");
+  const imp1 = MODEL.cashlessImports(db()).find((i) => i.files[0]?.evidenceId === ev[0]?.id);
+  ok(imp1 && imp1.files[0].problems.some((x) => /「取込」で取り込んで/.test(x)), "「確かめること」で明細の取り込みを案内");
+  const spoof = "mx1.xserver.jp; dkim=none; spf=fail smtp.mailfrom=noreply@timespay.jp; dmarc=fail header.from=timespay.jp";
+  await MAILM.intakeTimesPayMail(tjob("mail_1_402", spoof));
+  eq([EVD.evidenceDocs(db()).length - ev0, MODEL.cashlessImports(db()).filter((i) => i.id === "cim_rejected_mail_1_402").length], [1, 1], "なりすましのタイムズペイのメールは保存しない");
+  await MAILM.intakeTimesPayMail(tjob("mail_1_403", ""));
+  const ev3 = EVD.evidenceDocs(db()).find((d) => d.sourceRef === "mail:mail_1_403");
+  ok(ev3 && /送信元を確かめられません/.test(ev3.note ?? ""), "確かめられないメールは注記つきで保存");
 }
 
 fs.rmSync(work, { recursive: true, force: true });

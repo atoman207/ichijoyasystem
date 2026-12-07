@@ -388,6 +388,30 @@ section("メールの受信 (mail.ts。偽物の IMAP サーバー)");
   r = await M.pollInboundMail({ force: true });
   ok(r.ok && !r.baseline && r.recorded === 1 && F.inboundItems(db()).some((i) => i.id === "mail_777_14"), `2 回目: 新しいメールだけ (${JSON.stringify(r)})`);
   ok(commands.some((c) => /SEARCH UID 14:\*/i.test(c)), "2 回目は前回より新しい UID だけを探す");
+
+  // 決済会社を名乗るメール: 会社のメールサーバーの送信元の確認 (Authentication-Results) で、なりすましを記録しない (inbound/mail-auth.ts)
+  {
+    const CM = await imp("lib/cashless/model.ts");
+    const EV = await imp("lib/evidence/evidence.ts");
+    await store.mutate((d) => {
+      const row = d.settings.find((s) => s.id === F.INBOUND_SETTINGS_ID);
+      row.value = { ...row.value, financeMail: true };
+    });
+    const ar = (v) => `Authentication-Results: ${v}\r\n`;
+    const pay = (amount, no) => Buffer.from(`みどり畳 玉名店\n\n端末ID 05-TestTamana001\n\n決済が完了しました\n\n${amount}円\n\n取引番号\n\n${no}\n\n決済日時\n\n2026年12月03日10時00分\n`);
+    const subj = (no) => `=?UTF-8?B?${b64(Buffer.from(`【PayPay】取引が完了しました (取引番号：${no})`))}?=`;
+    // 偽のメール: 会社のサーバーの結果は dmarc=fail。その下に偽の「pass」を書いても使わない
+    messages.push({ uid: 15, date: new Date(), raw: msg("PayPay <noreply@paypay.ne.jp>", subj("09000000000000000915"), ar("mx1.xserver.jp; dkim=none; spf=none smtp.mailfrom=noreply@paypay.ne.jp; dmarc=fail header.from=paypay.ne.jp") + ar("mx1.xserver.jp; dkim=pass header.d=paypay.ne.jp"), pay(5500, "09000000000000000915")) });
+    messages.push({ uid: 16, date: new Date(), raw: msg("info@paypay-corp.co.jp", subj("09000000000000000916"), ar("mx1.xserver.jp; dkim=pass header.d=paypay-corp.co.jp header.s=s1 header.b=x; spf=pass smtp.mailfrom=b@from-ap.paypay-corp.co.jp"), pay(7700, "09000000000000000916")) });
+    messages.push({ uid: 17, date: new Date(), raw: msg(`=?UTF-8?B?${b64(Buffer.from("タイムズペイ"))}?= <noreply@timespay.jp>`, `=?UTF-8?B?${b64(Buffer.from("【タイムズペイ】お振込みのお知らせ"))}?=`, ar("mx1.xserver.jp; dkim=pass header.d=timespay.jp header.s=s1 header.b=y; spf=pass smtp.mailfrom=noreply@timespay.jp"), Buffer.from("お振込みのお知らせです。")) });
+    r = await M.pollInboundMail({ force: true });
+    const txns = CM.cashlessTxns(db());
+    ok(r.ok && !txns.some((t) => t.txnNo === "09000000000000000915") && CM.cashlessImports(db()).some((i) => i.id === "cim_rejected_mail_777_15"), `なりすましの PayPay のメールは取引にしない (${JSON.stringify(r)})`);
+    const real = txns.find((t) => t.txnNo === "09000000000000000916");
+    ok(real && !CM.isUnsureTxn(real), "送信元を確かめた PayPay のメールは、これまでどおり取引にする");
+    const tp = EV.evidenceDocs(db()).find((d) => d.kind === "settlement_statement" && d.counterparty === "タイムズペイ");
+    ok(tp && tp.title === "【タイムズペイ】お振込みのお知らせ", "タイムズペイのお知らせは証憑に保存する");
+  }
   r = await M.pollInboundMail({ force: true });
   ok(r.ok && r.recorded === 0, "新しいメールがなければ 0 通");
   r = await M.pollInboundMail({});
