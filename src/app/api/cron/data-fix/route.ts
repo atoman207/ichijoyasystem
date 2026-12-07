@@ -57,6 +57,9 @@ import { applyPersonMigrate, personMigrateCsv, type PersonMigrateSpec } from "@/
 import { applySupplierMaster, planSupplierMaster, type SupplierMasterSpec } from "@/lib/payables/supplier-master";
 import { payablesDataFix } from "@/lib/payables/ap-data-fix";
 import { applyCashlessSetup, planCashlessSetup, type CashlessSetupSpec } from "@/lib/cashless/setup";
+import { cashlessMatch } from "@/lib/cashless/match";
+import { findTxn, markTxnLegacy, txnLabel } from "@/lib/cashless/ops";
+import { cashlessSettings, txnStore } from "@/lib/cashless/model";
 import { applyBankSetup, BankSetupError, planBankSetup, type BankSetupSpec } from "@/lib/bank/setup";
 import { lineCandidates, matchContext } from "@/lib/bank/match";
 import { applyBankAction } from "@/lib/bank/apply";
@@ -220,6 +223,7 @@ export async function POST(req: Request) {
   if (task === "tatami-defaults") return tatamiDefaultsFix(url, req);
   if (task === "advance-hold") return advanceHoldFix(url, req);
   if (task === "bank-match") return bankMatchFix(url, req);
+  if (task === "cashless-legacy") return cashlessLegacyFix(url, req);
   if (task === "internal-order") return internalOrderFix(url, req);
   if (task === "payee-master") return payeeMasterFix(url, req);
   if (task === "payables-setup") return payablesSetupFix(url, req);
@@ -1206,6 +1210,55 @@ async function bankMatchFix(url: URL, req: Request) {
       const r = applyBankAction(db, SYSTEM_USER, p.line, { action: c.action, allocs: c.allocs, rest: c.rest, paymentIds: c.paymentIds, legacyTxnIds: c.legacyTxnIds, links: c.links, purchaseIds: c.purchaseIds, method: c.method, mode: c.mode, supplierId: c.supplierId, storeId: c.storeId, batchId: c.batchId, recurringKey: c.recurringKey, expenseIds: c.expenseIds, category: c.category, deductions: c.deductions, payoutId: c.payoutId, note: c.note ? `${c.note} (開発担当が照合)` : "開発担当が照合 (候補どおり)" }, today);
       if (r.error) throw new Error(`${p.line}: ${r.error}`);
       res.push(`${p.line}: ${r.summary}`);
+    }
+    return res;
+  });
+  return NextResponse.json({ ok: true, applied: true, done });
+}
+
+/**
+ * 12/1 より前のカード・PayPay の決済を「以前の売上」にする (PayPay・カードの照合の画面の「どの候補でもない (以前の売上にする)」と同じ処理)。
+ * 本文 { txns: [{ id, reason }] }。確認 (状態と候補の一覧) → apply=1 (1 件でも断られたら何もしない)
+ */
+async function cashlessLegacyFix(url: URL, req: Request) {
+  const body = (await req.json().catch(() => null)) as { txns?: { id: string; reason?: string }[] } | null;
+  if (!Array.isArray(body?.txns) || !body.txns.length) return NextResponse.json({ error: "本文 (JSON) の txns を送ってください" }, { status: 400 });
+  const db0 = await syncDb();
+  const views = new Map(cashlessMatch(db0).views.map((v) => [v.txn.id, v]));
+  const problems: string[] = [];
+  const plan = body.txns.map((x) => {
+    const v = views.get(x.id);
+    if (!v) {
+      problems.push(`${x.id}: 取引が見つかりません`);
+      return { id: x.id };
+    }
+    if (!String(x.reason ?? "").trim()) problems.push(`${x.id}: 理由 (reason) を入れてください`);
+    if (v.state !== "candidate" && v.state !== "none") problems.push(`${x.id}: 状態が ${v.state} のため以前の売上にしません`);
+    return {
+      id: x.id,
+      date: v.txn.date,
+      time: v.txn.time,
+      amount: v.effective,
+      storeId: v.storeId,
+      provider: v.txn.provider,
+      state: v.state,
+      invoiceCands: v.invoiceCands.map((c) => c.number),
+      orderCands: v.orderCands.map((o) => o.number),
+      paymentCands: v.paymentCands.map((c) => c.invoiceNumber),
+      reason: x.reason,
+    };
+  });
+  if (url.searchParams.get("apply") !== "1" || problems.length) return NextResponse.json({ ok: !problems.length, applied: false, txns: plan, problems });
+  const now = nowIso();
+  const done = await mutate((db) => {
+    const res: string[] = [];
+    for (const x of body.txns!) {
+      const t = findTxn(db, x.id);
+      const err = markTxnLegacy(db, SYSTEM_USER, x.id, String(x.reason ?? ""), now);
+      if (err || !t) throw new Error(`${x.id}: ${err ?? "取引が見つかりません"}`);
+      const sid = txnStore(cashlessSettings(db), t);
+      addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "cashless", entityId: t.id, entityLabel: "決済の取引", summary: `${txnLabel(t)} を以前の売上 (12/1 より前に計上済み) にしました (理由: ${String(x.reason).trim()})`, ...(sid ? { storeId: sid } : {}) });
+      res.push(`${x.id}: ${txnLabel(t)}`);
     }
     return res;
   });

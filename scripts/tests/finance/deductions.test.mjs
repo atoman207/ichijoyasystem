@@ -91,6 +91,7 @@ const BL = await imp("lib/bank/lines.ts");
 const CP = await imp("lib/cashless/parse.ts");
 const CM = await imp("lib/cashless/model.ts");
 const CX = await imp("lib/cashless/match.ts");
+const OPS = await imp("lib/cashless/ops.ts");
 const SET = await imp("lib/settlements.ts");
 const SR = await imp("lib/statements/read.ts");
 const A_INV = await imp("lib/actions/invoices.ts");
@@ -284,6 +285,27 @@ section("7. タイムズペイの振込明細 (取引ごとの手数料・支払
   // 振込に入る取引のうち、まだ決まっていない取引 (同じ額の請求書の候補がある 12/1 より前の決済) があれば、明細どおりの消込は出さない
   d.invoices.push(inv("i9", "c2", 22000, "2026-10-08"));
   ok(!M.lineCandidates(M.matchContext(d), BL.bankLines(d.settings).find((l) => l.id === "bl_card"), 20).some((x) => x.key.startsWith("pout:")), "決まっていない取引があれば明細どおりの消込は出さない (照合の画面で先に決める)");
+
+  // 「どの候補でもない (以前の売上にする)」
+  const cand = CX.cashlessMatch(d).views.find((v) => v.state === "candidate");
+  eq([cand?.txn.amount, cand?.invoiceCands.map((c) => c.number)], [22000, ["INV-i9"]], "同じ額の請求書の候補がある 12/1 より前の決済");
+  ok(/理由/.test(OPS.markTxnLegacy(d, "u_admin", cand.txn.id, " ", now) ?? ""), "理由がなければ断る");
+  ok(!OPS.markTxnLegacy(d, "u_admin", cand.txn.id, "請求書は現金で入金済み", now), "以前の売上にする");
+  eq(CX.cashlessMatch(d).views.find((v) => v.txn.id === cand.txn.id)?.state, "legacy", "照合では以前の売上 (請求書の候補を出さない)");
+  const c2 = M.lineCandidates(M.matchContext(d), BL.bankLines(d.settings).find((l) => l.id === "bl_card"), 20)[0];
+  eq([c2?.key, c2?.legacyTxnIds?.length], [`pout:${payout.id}`, 2], "明細どおりの消込がまた出る");
+  const r2 = BA.applyBankAction(d, "u_admin", "bl_card", { action: c2.action, paymentIds: c2.paymentIds, legacyTxnIds: c2.legacyTxnIds, payoutId: c2.payoutId }, "2026-12-01");
+  ok(!r2.error, `消込 (${r2.error ?? r2.summary})`);
+  ok(/消込を取り消して/.test(OPS.unmarkTxnLegacy(d, "u_admin", cand.txn.id, now) ?? ""), "消し込んだあとは元に戻せない (先に消込を取り消す)");
+  // 消し込んだ以前の売上は、あとから同じ額の請求書ができても候補にしない (二重の入金を防ぐ)
+  d.invoices.push(inv("i10", "c2", 11000, "2026-10-20"));
+  const v1 = CX.cashlessMatch(d).views.find((v) => v.txn.txnNo === "9000001");
+  eq([v1?.state, v1?.invoiceCands.length, Boolean(v1?.legacySettle)], ["legacy", 0, true], "消し込んだ以前の売上は、同じ額の請求書があっても以前の売上のまま");
+  const u3 = BA.undoBankMatch(d, "u_admin", "bl_card", "確認のため", "2026-12-01");
+  ok(!u3.error && !OPS.unmarkTxnLegacy(d, "u_admin", cand.txn.id, now), "消込を取り消せば元に戻せる");
+  eq(CX.cashlessMatch(d).views.find((v) => v.txn.id === cand.txn.id)?.state, "candidate", "元に戻すと候補ありに戻る");
+  OPS.findTxn(d, cand.txn.id).date = "2026-12-02";
+  ok(/12 月 1 日より前/.test(OPS.markTxnLegacy(d, "u_admin", cand.txn.id, "理由", now) ?? ""), "12/1 からの決済は以前の売上にできない");
 }
 
 console.log(`\n${pass} passed, ${fails.length} failed`);

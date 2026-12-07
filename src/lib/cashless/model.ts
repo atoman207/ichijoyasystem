@@ -85,6 +85,11 @@ export interface CashlessTxn {
   autoDone?: string;
   /** 対応不要 (別の会社の取引・テストの決済など) */
   ignored?: { by: string; at: string; reason: string };
+  /**
+   * 以前の売上と人が決めた (CASHLESS_START より前の決済で、同じ額の請求書・受注の候補があっても別の売上。理由つき)。
+   * 照合では請求書・受注の候補を出さず「以前の売上」にする
+   */
+  legacyBy?: { by: string; at: string; reason: string };
   /** 消し込んだ入金 (振込) */
   payoutId?: string;
   /**

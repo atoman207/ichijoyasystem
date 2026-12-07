@@ -266,6 +266,16 @@ export function cashlessMatch(db: MatchDb): MatchResult {
       v.state = "cancelled";
       continue;
     }
+    // 12/1 より前の決済で、人が以前の売上と決めた取引・以前の売上として銀行の入金に消し込んだ取引は、あとから同じ額の請求書・受注ができても候補にしない
+    // (候補から入金を記録すると、消し込んだ売上と二重になる)
+    if (t.date < CASHLESS_START && (t.legacyBy || (t.legacySettleId && batchById.has(t.legacySettleId)))) {
+      v.state = "legacy";
+      const orders = (legacyIndex ??= legacyOrderIndex(db.orders)).get(`${t.date}|${effective}`) ?? [];
+      v.legacyOrders = [...orders].sort((x, y) => Number(y.storeId === storeId) - Number(x.storeId === storeId)).slice(0, 3);
+      const b = t.legacySettleId ? batchById.get(t.legacySettleId) : undefined;
+      if (b) v.legacySettle = { id: b.id, date: b.date };
+      continue;
+    }
     // 入金の記録の候補
     for (const q of cardPayments) {
       if (q.method !== t.method || linkedPay.has(q.id) || q.amount !== effective) continue;

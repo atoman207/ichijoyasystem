@@ -12,7 +12,7 @@ import { AiError, aiEnabled } from "@/lib/ai/provider";
 import { readCardSlip, type CardSlipRead } from "@/lib/ai/card-slip";
 import { importCashlessFiles } from "@/lib/cashless/import";
 import { cashlessMatch, HOLDABLE_ORDER, payoutLines, payoutSettled } from "@/lib/cashless/match";
-import { applyAutoLinks, autoSummary, autoTotal, cancelPayoutSettle, cancelSlipHold, findPayout, findTxn, holdCardSlip, holdTxn, ignoreTxn, linkTxnPayment, recordCardSlip, recordTxnPayment, releaseHold, restoreTxn, settlePayout, txnLabel, unlinkTxn } from "@/lib/cashless/ops";
+import { applyAutoLinks, autoSummary, autoTotal, cancelPayoutSettle, cancelSlipHold, findPayout, findTxn, holdCardSlip, holdTxn, ignoreTxn, linkTxnPayment, markTxnLegacy, recordCardSlip, recordTxnPayment, releaseHold, restoreTxn, settlePayout, txnLabel, unlinkTxn, unmarkTxnLegacy } from "@/lib/cashless/ops";
 import { cashlessSettings, cashlessSlipHolds, PROVIDER_LABEL, removePayout, saveCashlessSettings, txnStore, upsertPayouts, type CashlessProvider } from "@/lib/cashless/model";
 import { isSlipId, readSlipDraft, readSlipPhoto, removeSlipDraft, saveSlipDraft } from "@/lib/cashless/slip-store";
 import { liveInvoicesOfOrder } from "@/lib/billing";
@@ -248,6 +248,42 @@ export async function restoreCashlessTxn(formData: FormData) {
     const err = restoreTxn(db, user.id, txnId, nowIso());
     if (err) fail(to, err);
     addAudit(db, { userId: user.id, action: "update", entity: "cashless", entityId: txnId, entityLabel: "決済の取引", summary: `${txnLabel(t)} を照合の対象に戻しました`, ...(sid ? { storeId: sid } : {}) });
+  });
+  revalidate();
+  redirect(withMsg(to, "照合の対象に戻しました。"));
+}
+
+/** 12/1 より前の決済を「以前の売上」にする (同じ額の請求書・受注の候補があっても別の売上のとき。理由が必要) */
+export async function markCashlessLegacy(formData: FormData) {
+  const user = await requireActionUser();
+  const to = back(formData, "match");
+  const txnId = str(formData, "txn");
+  const reason = str(formData, "reason");
+  await mutate((db) => {
+    const t = findTxn(db, txnId);
+    if (!t) fail(to, "取引が見つかりません。");
+    const sid = txnStore(cashlessSettings(db), t);
+    if (!(sid ? canManageCashless(user, sid) : canManageFinance(user))) fail(to, "この取引を操作する権限がありません。");
+    const err = markTxnLegacy(db, user.id, txnId, reason, nowIso());
+    if (err) fail(to, err);
+    addAudit(db, { userId: user.id, action: "update", entity: "cashless", entityId: txnId, entityLabel: "決済の取引", summary: `${txnLabel(t)} を以前の売上 (12/1 より前に計上済み) にしました (理由: ${reason})`, ...(sid ? { storeId: sid } : {}) });
+  });
+  revalidate();
+  redirect(withMsg(to, "以前の売上にしました。入金 (振込) の消込のときに、以前の売上としてまとめて消し込めます。"));
+}
+
+export async function unmarkCashlessLegacy(formData: FormData) {
+  const user = await requireActionUser();
+  const to = back(formData, "match");
+  const txnId = str(formData, "txn");
+  await mutate((db) => {
+    const t = findTxn(db, txnId);
+    if (!t) fail(to, "取引が見つかりません。");
+    const sid = txnStore(cashlessSettings(db), t);
+    if (!(sid ? canManageCashless(user, sid) : canManageFinance(user))) fail(to, "この取引を操作する権限がありません。");
+    const err = unmarkTxnLegacy(db, user.id, txnId, nowIso());
+    if (err) fail(to, err);
+    addAudit(db, { userId: user.id, action: "update", entity: "cashless", entityId: txnId, entityLabel: "決済の取引", summary: `${txnLabel(t)} を以前の売上から照合の対象に戻しました`, ...(sid ? { storeId: sid } : {}) });
   });
   revalidate();
   redirect(withMsg(to, "照合の対象に戻しました。"));

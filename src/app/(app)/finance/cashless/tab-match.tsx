@@ -1,8 +1,8 @@
 import Link from "@/components/ui/Link";
 import { canManageCashless } from "@/lib/auth/permissions";
-import { holdCashlessTxn, linkCashlessTxn, recordCashlessBulk, recordCashlessTxn, releaseCashlessHold, runCashlessMatch, unlinkCashlessTxn } from "@/lib/actions/cashless";
+import { holdCashlessTxn, linkCashlessTxn, markCashlessLegacy, recordCashlessBulk, recordCashlessTxn, releaseCashlessHold, runCashlessMatch, unlinkCashlessTxn, unmarkCashlessLegacy } from "@/lib/actions/cashless";
 import type { TxnView } from "@/lib/cashless/match";
-import { PROVIDER_LABEL, TXN_KIND_LABEL, TXN_SOURCE_LABEL, type CashlessProvider } from "@/lib/cashless/model";
+import { CASHLESS_START, PROVIDER_LABEL, TXN_KIND_LABEL, TXN_SOURCE_LABEL, type CashlessProvider } from "@/lib/cashless/model";
 import { customerName, userName } from "@/lib/db/queries";
 import type { Store } from "@/lib/db/types";
 import { fmtDate, fmtDateTime, yen } from "@/lib/format";
@@ -206,6 +206,19 @@ function Candidates({ v, here, canAct }: { v: TxnView; here: string; canAct: (st
         ) : (
           <div className="text-ink-3">決済会社からの入金 (振込) は「入金と手数料」のタブで、ほかの取引と一緒に消し込みます。</div>
         )}
+        {t.legacyBy && (
+          <div className="mt-1 text-ink-3" data-testid="cashless-legacy-by">
+            {userName(t.legacyBy.by)} が以前の売上にしました ({fmtDateTime(t.legacyBy.at)}) · 理由: {t.legacyBy.reason}
+            {!v.legacySettle && (!v.storeId || canAct(v.storeId)) && (
+              <form action={unmarkCashlessLegacy} className="mt-1">
+                <NoEnterSubmit />
+                <input type="hidden" name="txn" value={t.id} />
+                <input type="hidden" name="returnTo" value={here} />
+                <Button type="submit" variant="secondary" size="sm">照合の対象に戻す</Button>
+              </form>
+            )}
+          </div>
+        )}
         {v.legacyOrders && v.legacyOrders.length > 0 && (
           <div className="mt-1 text-ink-3">
             参考: 同じ日・同じ金額の受注{" "}
@@ -294,6 +307,19 @@ function Candidates({ v, here, canAct }: { v: TxnView; here: string; canAct: (st
         </form>
       ))}
       {!v.paymentCands.length && !v.invoiceCands.length && !v.orderCands.length && <span className="text-ink-3">同じ金額の入金の記録・未入金の請求書がありません</span>}
+      {t.date < CASHLESS_START && (!v.storeId || canAct(v.storeId)) && (v.paymentCands.length > 0 || v.invoiceCands.length > 0 || v.orderCands.length > 0) && (
+        <details className="rounded-lg border border-dashed border-line px-2 py-1.5" data-testid="cashless-mark-legacy">
+          <summary className="cursor-pointer text-ink-3">どの候補でもない (以前の売上にする)</summary>
+          <form action={markCashlessLegacy} className="mt-1 flex flex-wrap items-center gap-2">
+            <NoEnterSubmit />
+            <input type="hidden" name="txn" value={t.id} />
+            <input type="hidden" name="returnTo" value={here} />
+            <input name="reason" required maxLength={200} placeholder="理由 (例: 請求書は現金で入金済み・受注の契約より前の決済)" className="min-w-[16rem] flex-1 rounded-md border border-line px-2 py-1 text-sm" />
+            <Button type="submit" variant="secondary" size="sm">以前の売上にする</Button>
+          </form>
+          <div className="mt-1 text-[11px] text-ink-3">12/1 より前の決済で、同じ金額の請求書・受注は別の売上のとき。以前のシステムで計上した売上として、決済会社からの入金 (振込) のときにまとめて消し込みます。</div>
+        </details>
+      )}
     </div>
   );
 }

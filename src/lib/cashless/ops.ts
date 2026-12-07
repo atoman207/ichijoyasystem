@@ -9,7 +9,8 @@ import { settlementsOf } from "@/lib/settlements";
 import { isLinked, linkedRefs } from "@/lib/bank/lines";
 import { dayDiff } from "@/lib/statements/read";
 import { cashlessMatch, HOLDABLE_ORDER, legacyOfLines, payoutLines, payoutSettled } from "./match";
-import { addSlip, addSlipHold, cashlessPayouts, cashlessSlipHolds, cashlessSlips, cashlessTxns, effectiveAmounts, PROVIDER_LABEL, touchPayout, touchSlipHold, touchTxn, type CashlessPayout, type CashlessSlipHold, type CashlessTxn } from "./model";
+import { addSlip, addSlipHold, CASHLESS_START, cashlessPayouts, cashlessSlipHolds, cashlessSlips, cashlessTxns, effectiveAmounts, PROVIDER_LABEL, touchPayout, touchSlipHold, touchTxn, type CashlessPayout, type CashlessSlipHold, type CashlessTxn } from "./model";
+import { settlementsOf } from "@/lib/settlements";
 
 /**
  * PayPay・カードの取引の書き込み (mutate の中で呼ぶ。問題があれば理由の文を返し、何も書かない)
@@ -355,6 +356,32 @@ export function ignoreTxn(db: Database, userId: string, txnId: string, reason: s
   if (t.paymentId && db.payments.some((p) => p.id === t.paymentId)) return "入金の記録とひも付いた取引です。先にひも付けを外してください。";
   if (t.holdOrderId) return "受注の入金として予約した取引です。先に予約を外してください。";
   t.ignored = { by: userId, at: now, reason: reason.trim().slice(0, 200) };
+  touchTxn(db, t, userId, now);
+  return undefined;
+}
+
+/** 12/1 より前の決済を「以前の売上」にする (同じ額の請求書・受注の候補があっても別の売上と人が決めたとき。理由が必要) */
+export function markTxnLegacy(db: Database, userId: string, txnId: string, reason: string, now: string): string | undefined {
+  const t = findTxn(db, txnId);
+  if (!t) return "取引が見つかりません。";
+  if (t.date >= CASHLESS_START) return "以前の売上にできるのは 12 月 1 日より前の決済だけです。";
+  if (t.kind !== "sale") return "返金・取消の取引は以前の売上にできません。";
+  if (!reason.trim()) return "以前の売上にする理由を入れてください (例: 請求書は現金で入金済み・受注の契約より前の決済)。";
+  if (t.paymentId && db.payments.some((p) => p.id === t.paymentId)) return "入金の記録とひも付いた取引です。先にひも付けを外してください。";
+  if (t.holdOrderId) return "受注の入金として予約した取引です。先に予約を外してください。";
+  if (t.ignored) return "対応不要にした取引です。先に元に戻してください。";
+  t.legacyBy = { by: userId, at: now, reason: reason.trim().slice(0, 200) };
+  touchTxn(db, t, userId, now);
+  return undefined;
+}
+
+/** 「以前の売上」にした取引を元に戻す (銀行の入金に消し込んだあとは、先に消込を取り消す) */
+export function unmarkTxnLegacy(db: Database, userId: string, txnId: string, now: string): string | undefined {
+  const t = findTxn(db, txnId);
+  if (!t) return "取引が見つかりません。";
+  if (!t.legacyBy) return "以前の売上にした取引ではありません。";
+  if (t.legacySettleId && settlementsOf(db.settings).some((b) => b.id === t.legacySettleId)) return "銀行への入金に消し込んだ取引です。先に入金 (振込) の消込を取り消してください。";
+  delete t.legacyBy;
   touchTxn(db, t, userId, now);
   return undefined;
 }
