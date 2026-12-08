@@ -43,6 +43,7 @@ import { followTitle, quoteHasInquiryTitle } from "@/lib/doc-title-sync";
 import { linkCostingQuote } from "@/lib/costing/store";
 import { casePersonOf, personFromForm } from "@/lib/case-person";
 import { contactLine, personName } from "@/lib/customer-contacts";
+import { applyQuoteSplit } from "@/lib/quote-split";
 
 /**
  * 案件に見積を足すときのつながり (お客様のご要望 2026-11-26「■4」「■6」: 1 つの案件に見積を複数)。
@@ -192,7 +193,7 @@ const submittedText = (r: { role: string; auto: boolean }) => (r.auto ? "確定�
  */
 function newQuoteBack(formData: FormData): string {
   const qs = new URLSearchParams();
-  for (const k of ["documentId", "inquiryId", "caseId", "customerId", "returnTo"]) {
+  for (const k of ["documentId", "pattern", "inquiryId", "caseId", "customerId", "returnTo"]) {
     const v = str(formData, k);
     if (v) qs.set(k, v);
   }
@@ -219,10 +220,23 @@ export async function createQuote(formData: FormData) {
   const approvalIds: string[] = [];
   // 見積の登録の画面で直したお客様の情報 (お客様のご要望 2026-12-02「■3」。src/lib/customer-basics-update.ts)
   let basics = undefined as CustomerBasicsResult | undefined;
+  // 1 枚に 2 パターン以上の見積が書かれた手書き見積書をパターンごとに登録する (お客様のご要望 2026-12-09「⑤」。src/lib/quote-patterns.ts)
+  const patternNo = Math.trunc(Number(str(formData, "pattern")) || 0);
+  const patternCount = Math.trunc(Number(str(formData, "patternCount")) || 0);
+  const byPattern = patternNo >= 1 && patternCount >= 2 && patternNo <= patternCount;
+  let nextPattern = 0;
   await mutate((db) => {
     const documentId = str(formData, "documentId");
     const doc = documentId ? db.documents.find((d) => d.id === documentId) : undefined;
-    if (doc && docBlocksQuote(doc)) fail("/capture?doc=" + doc.id, "この取込書類はすでに登録済み (または破棄済み) です。");
+    const patternQuotes = { ...((doc?.extracted?._patternQuotes ?? {}) as Record<string, string>) };
+    const livePattern = (k: number) => {
+      const qid = patternQuotes[String(k)];
+      return qid ? db.quotes.find((x) => x.id === qid && !x.deleted) : undefined;
+    };
+    // 同じ用紙の別パターン: 最初のパターンの見積にした取込書類からも作れる (同じパターンを 2 回は作らない)
+    const sheetSibling = Boolean(doc && byPattern && doc.status !== "discarded" && doc.linkedType === "quote" && Object.keys(patternQuotes).some((k) => livePattern(Number(k))));
+    if (doc && byPattern && livePattern(patternNo)) fail(`/quotes/${livePattern(patternNo)!.id}`, `この見積書のパターン${patternNo} は、見積 ${livePattern(patternNo)!.number} として登録済みです。`);
+    if (doc && docBlocksQuote(doc) && !sheetSibling) fail("/capture?doc=" + doc.id, "この取込書類はすでに登録済み (または破棄済み) です。");
     // 予定表から取り込んだ案件の仮のお客様: 既存のお客様に紐付ける / 読み取った内容で正式に登録する (src/lib/placeholder-customer.ts)
     const placeholderId = str(formData, "placeholderId");
     if (placeholderId) {
@@ -320,8 +334,14 @@ export async function createQuote(formData: FormData) {
     if (person.added) addAudit(db, { userId: user.id, action: "update", entity: "customer", entityId: customer.id, entityLabel: `${customer.code} ${customer.name}`, summary: `先方の担当者を登録: ${personName(person.added)} (見積 ${q.number} から)`, storeId: customer.storeId, changes: [{ field: "persons", before: null, after: contactLine(person.added) }] });
     const siteEvents = caseSiteEvents(db, [inquiryId]);
     db.quotes.push(q);
-    // 登録した人が「受注登録する / 見積のみ」を選ぶまで、見積の画面に選択の画面を出す (お客様のご要望 2026-12-02「■1」。src/lib/quote-next.ts)
-    markQuoteNext(db, id, user.id, now);
+    if (doc && byPattern) {
+      patternQuotes[String(patternNo)] = id;
+      doc.extracted = { ...(doc.extracted ?? {}), _patternQuotes: patternQuotes };
+      for (let k = 1; k <= patternCount; k++) if (!livePattern(k)) { nextPattern = k; break; }
+    }
+    // 登録した人が「受注登録する / 見積のみ」を選ぶまで、見積の画面に選択の画面を出す (お客様のご要望 2026-12-02「■1」。src/lib/quote-next.ts)。
+    // 同じ用紙の別パターンを続けて作るときは、最後のパターンの見積で選ぶ
+    if (!nextPattern) markQuoteNext(db, id, user.id, now);
     // 登録した内容も変更履歴に残す (お客様のご要望 2026-12-01「■4」: いつ・誰が・何を登録したか)
     addAudit(db, {
       userId: user.id,
@@ -329,7 +349,7 @@ export async function createQuote(formData: FormData) {
       entity: "quote",
       entityId: id,
       entityLabel: q.number,
-      summary: `見積を作成 (${customer.name} 様 / ${title} / ${t.total.toLocaleString("ja-JP")}円)`,
+      summary: `見積を作成 (${customer.name} 様 / ${title} / ${t.total.toLocaleString("ja-JP")}円${byPattern ? ` / 手書き見積書のパターン${patternNo} (${patternCount} パターン中)` : ""})`,
       storeId,
       changes: [
         { field: "title", before: null, after: title },
@@ -352,7 +372,8 @@ export async function createQuote(formData: FormData) {
     if (doc) {
       doc.status = "confirmed";
       doc.linkedType = "quote";
-      doc.linkedId = id;
+      // 別パターンの見積は、取込書類のつながりを最初のパターンの見積のままにする (元の写真も最初のパターンの見積に付く)
+      if (!doc.linkedId || !sheetSibling) doc.linkedId = id;
       relinkDocumentAttachments(db, doc.id, { type: "quote", id, customerId: q.customerId, storeId });
     }
     if (intent === "submit") {
@@ -374,6 +395,12 @@ export async function createQuote(formData: FormData) {
   const ret = safeReturn(str(formData, "returnTo"), "");
   // 見積の画面で「受注登録する」「見積のみ」のどちらかを必ず選ぶ (?next=1。お客様のご要望 2026-11-26「②」・2026-12-02「■1」受注登録のし忘れを防ぐ)
   const lead = customerNote ? `${customerNote} ` : "";
+  if (nextPattern) {
+    // 同じ用紙の次のパターンを、同じお客様・同じ案件の見積として続けて作る
+    const q = getDb().quotes.find((x) => x.id === id);
+    const next = new URLSearchParams({ documentId: str(formData, "documentId"), pattern: String(nextPattern), caseId: id, customerId: q?.customerId ?? customerId, ...(ret ? { returnTo: ret } : {}) });
+    redirect(withMsg(`/quotes/new?${next.toString()}`, `${lead}パターン${patternNo} を見積 ${q?.number ?? ""} として登録しました。続けてパターン${nextPattern} を確かめて登録してください。`));
+  }
   redirect(withMsg(`/quotes/${id}?next=1${ret ? `&returnTo=${encodeURIComponent(ret)}` : ""}`, lead + (intent === "submit" ? `見積を作成し、${submitted}` : "見積を下書き保存しました。") + "「受注登録する」か「見積のみ」を選んでください。"));
 }
 
@@ -795,4 +822,25 @@ export async function deleteQuote(id: string) {
   });
   revalidatePath("/quotes");
   redirect(withMsg("/quotes", "下書きの見積を削除しました。"));
+}
+
+/**
+ * 登録済みの見積を、手書き見積書のパターンごとの見積に分ける (お客様のご要望 2026-12-09「⑤」。src/lib/quote-split.ts)。
+ * 見積の登録と同じく承認なし (見積の画面を開ける社員 = canEditCaseStore)。分けた記録は変更履歴に残す
+ */
+export async function splitQuotePatterns(id: string, formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), `/quotes/${id}`);
+  let note = "";
+  await mutate((db) => {
+    const q = db.quotes.find((x) => x.id === id);
+    if (!q) fail("/quotes", "見積が見つかりません。");
+    assertCaseStore(user, q.storeId, back);
+    const r = applyQuoteSplit(db, user, q);
+    if (r.error) fail(back, r.error);
+    note = `見積 ${q.number} (${q.total.toLocaleString("ja-JP")}円) と ${r.created.map((x) => `${x.number} (${x.total.toLocaleString("ja-JP")}円)`).join("・")} の ${r.created.length + 1} 件に分けました。お客様が選んだパターンの見積を「受注にする」で受注にしてください。`;
+  });
+  revalidatePath("/quotes");
+  revalidatePath(`/quotes/${id}`);
+  redirect(withMsg(back, note));
 }

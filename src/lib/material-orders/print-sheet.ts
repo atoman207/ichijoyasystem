@@ -28,14 +28,38 @@ export interface PrintSheet {
   files: { id: string; label: string; name: string; kind: "image" | "pdf" | "other" }[];
 }
 
-/** 案件の発注に必要な資料: 手書き見積書の原本 (取込書類の写真) と、案件の現場図面・採寸図・資料 */
+/** 撮影・取込した書類 (手書き見積書) の元の写真か (取込書類に登録したファイル。見積・受注に付け替えたあとも保存先の場所は document/ のまま) */
+export const isDocumentOriginal = (a: Pick<Attachment, "storageKey">) => a.storageKey.startsWith("document/");
+
+/**
+ * 案件の発注に必要な資料: 手書き見積書の原本 (取込書類の写真) と、案件の現場図面・採寸図・資料 (お客様のご要望 2026-12-09「④」: ワンクリックで確認)。
+ * 原本は見積を登録すると取込書類から見積 (受注にしたら受注) へ付け替わるため、付け替えたあとの原本も探す (以前は取込書類に残っているものだけで、
+ * 見積を登録した案件ではボタンが出なかった)。同じ用紙の別パターンの見積 (src/lib/quote-patterns.ts) は、最初のパターンの見積に付いた原本を使う。
+ * 図面 = 種類が現場図面・採寸図・資料のもの、または種類を選ばずに見積・受注に登録した写真・ファイル (施工前・施工後・現場の写真は除く)
+ */
 export function caseFiles(db: Database, quote: Quote | undefined, order: Order | undefined): { originals: Attachment[]; drawings: Attachment[] } {
-  const originals = quote?.documentId ? db.attachments.filter((a) => a.parentType === "document" && a.parentId === quote.documentId) : [];
+  const docId = quote?.documentId;
+  // 同じ取込書類から作った見積 (同じ用紙の別パターン)
+  const sameSheet = new Set(docId ? db.quotes.filter((q) => q.documentId === docId).map((q) => q.id) : []);
+  if (quote) sameSheet.add(quote.id);
+  const onCase = (a: Attachment) => (a.parentType === "quote" && a.parentId === quote?.id) || (a.parentType === "order" && a.parentId === order?.id);
+  const originals = db.attachments.filter(
+    (a) => !a.derivedFrom && ((docId && a.parentType === "document" && a.parentId === docId) || (isDocumentOriginal(a) && ((a.parentType === "quote" && sameSheet.has(a.parentId)) || (a.parentType === "order" && a.parentId === order?.id)))),
+  );
+  const orig = new Set(originals.map((a) => a.id));
   const drawings = db.attachments.filter(
-    (a) => ((a.parentType === "quote" && a.parentId === quote?.id) || (a.parentType === "order" && a.parentId === order?.id) || (a.parentType === "inquiry" && quote?.inquiryId && a.parentId === quote.inquiryId)) && (a.category === "site_plan" || a.category === "measure" || a.category === "doc"),
+    (a) =>
+      !orig.has(a.id) &&
+      ((a.category === "site_plan" || a.category === "measure" || a.category === "doc"
+        ? onCase(a) || (a.parentType === "inquiry" && quote?.inquiryId && a.parentId === quote.inquiryId)
+        : !a.category && onCase(a)) as boolean),
   );
   return { originals, drawings };
 }
+
+/** 資料のボタン・印刷の見出し: 種類 (現場図面・採寸図など) → 書き込みをした写真 → 写真 / 資料 */
+export const caseFileLabel = (a: Pick<Attachment, "category" | "derivedFrom" | "kind" | "contentType">): string =>
+  a.category ? ATTACHMENT_CATEGORY[a.category].short : a.derivedFrom ? "書き込み" : a.kind === "photo" || a.contentType.startsWith("image/") ? "写真" : "資料";
 
 export const caseDatesText = (row: MaterialRow) => [row.pickup ? `引取 ${shortDate(row.pickup)}` : "", row.delivery ? `納品 ${shortDate(row.delivery)}` : "", row.install ? `工事 ${shortDate(row.install)}` : ""].filter(Boolean).join(" · ");
 
@@ -78,6 +102,6 @@ export function printSheetOf(db: Database, row: MaterialRow, rows: MaterialRow[]
         ...(r.status === "ordered" && userName(r.orderedBy) ? { orderedBy: userName(r.orderedBy) } : {}),
       };
     }),
-    files: [...originals.map((a) => ({ a, label: "手書き見積書の原本" })), ...drawings.map((a) => ({ a, label: a.category ? ATTACHMENT_CATEGORY[a.category].short : "資料" }))].map(({ a, label }) => ({ id: a.id, label, name: a.fileName, kind: fileKind(a) })),
+    files: [...originals.map((a) => ({ a, label: "手書き見積書の原本" })), ...drawings.map((a) => ({ a, label: caseFileLabel(a) }))].map(({ a, label }) => ({ id: a.id, label, name: a.fileName, kind: fileKind(a) })),
   };
 }

@@ -118,7 +118,8 @@ export function chatState(db: Database, user: User, opts: { withLists?: boolean 
         key: `task:${t.id}`,
         kind: "task",
         title: `${overdue ? "期限超過の依頼" : reopened ? "差し戻された依頼" : t.taskStatus === "requested" ? "新しい業務依頼" : "対応中の依頼"}: ${t.title}`,
-        detail: `依頼 ${t.createdBy === "system" ? "システム" : nameOf(t.createdBy)} さん · 対応したら「報告」を押してください`,
+        // 店舗あての依頼は、だれか 1 人が報告すれば店舗の全員の要対応から消える (お客様のご要望 2026-11-30「■2」・2026-12-09「②」)
+        detail: `依頼 ${t.createdBy === "system" ? "システム" : nameOf(t.createdBy)} さん${t.assigneeStoreId ? ` · ${db.stores.find((x) => x.id === t.assigneeStoreId)?.name ?? t.assigneeStoreId}あて (だれか 1 人が「報告」すると全員の要対応から消えます)` : " · 対応したら「報告」を押してください"}`,
         fromId: t.createdBy,
         at: t.updatedAt,
         href: `/messages/${t.id}`,

@@ -44,12 +44,14 @@ import { customerBasicsView } from "@/lib/customer-basics-update";
 import { PersonPicker } from "@/components/features/PersonPicker";
 import { casePersonOf } from "@/lib/case-person";
 import { activePersons, personOption } from "@/lib/customer-contacts";
+import { patternText, quotePatterns, type QuotePattern } from "@/lib/quote-patterns";
+import { isDocumentOriginal } from "@/lib/material-orders/print-sheet";
 
 /** 手書きの見積書の撮影から開くとき、AI の読み取り (最大 50 秒・行が足りなければ読み直し) を待つ */
 export const maxDuration = 60;
 
 /** 読み取った明細の行に何か入っているか (品名・規格・数字・要確認の印。品名が読めない行も残す = お客様のご要望 2026-11-26「■1」) */
-type OcrItem = { name?: string; spec?: string; qty?: number; unit?: string; unitPrice?: number; amount?: number; productId?: string; uncertain?: boolean };
+type OcrItem = { name?: string; spec?: string; qty?: number; unit?: string; unitPrice?: number; amount?: number; productId?: string; uncertain?: boolean; pattern?: string };
 const hasContent = (it: OcrItem | null | undefined): it is OcrItem =>
   Boolean(it && ((it.name ?? "").trim() || (it.spec ?? "").trim() || typeof it.qty === "number" || typeof it.unitPrice === "number" || typeof it.amount === "number" || it.uncertain === true));
 
@@ -81,8 +83,19 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
   const ex = (doc?.extracted ?? {}) as Record<string, unknown>;
   let initialItems: EditorItem[] | undefined;
   let docCategory: ServiceCategory | undefined;
-  if (doc && Array.isArray(ex.items)) {
-    const rows = (ex.items as (OcrItem | null)[]).filter(hasContent);
+  // 1 枚に 2 パターン以上の見積が書かれている手書き見積書: パターンごとに別の見積として作る (お客様のご要望 2026-12-09「⑤」。src/lib/quote-patterns.ts)。
+  // ?pattern=<番号> でそのパターン、all で 1 つにまとめる、指定がなければまだ見積にしていない最初のパターン
+  const sheetRows = doc && Array.isArray(ex.items) ? (ex.items as (OcrItem | null)[]).filter(hasContent) : [];
+  const split = doc?.kind === "handwritten_quote" && sheetRows.length ? quotePatterns(sheetRows, { written: [ex.subtotal, ex.total, ex.totalTaxIncluded].map((v) => (typeof v === "number" ? v : undefined)) }) : { patterns: [] as QuotePattern[], auto: false };
+  const patternDone = new Map<number, { id: string; number: string }>();
+  for (const [k, qid] of Object.entries((ex._patternQuotes ?? {}) as Record<string, string>)) {
+    const q = db.quotes.find((x) => x.id === qid && !x.deleted);
+    if (q) patternDone.set(Number(k), { id: q.id, number: q.number });
+  }
+  const pattern: QuotePattern | undefined =
+    split.patterns.length && sp.pattern !== "all" ? (split.patterns.find((p) => String(p.no) === sp.pattern) ?? split.patterns.find((p) => !patternDone.has(p.no)) ?? split.patterns[0]) : undefined;
+  if (doc && sheetRows.length) {
+    const rows = pattern ? pattern.indexes.map((i) => sheetRows[i]) : sheetRows;
     initialItems = rows.map((it, i) => {
       const name = (it.name ?? "").trim();
       const p = (it.productId ? db.products.find((x) => x.id === it.productId) : undefined) ?? (name ? matchProduct(db.products, `${name} ${it.spec ?? ""}`) : undefined);
@@ -101,7 +114,8 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
   const docTitle = exText("title") || (doc ? `${exText("customerName") || exText("siteName") || "お客様"} ${DOCUMENT_KIND_LABEL[doc.kind].replace(/ \(.*\)$/, "")}より` : "");
   // 件名の初期値は問い合わせの言葉ではなく見積の内容 (お客様のご要望 2026-11-30): 見積書に書かれた件名 → 読み取った明細から (src/lib/doc-title.ts)。
   // 手入力の見積は明細を入れるたびに件名を作る (DocTitleInput の follow。書き換えたらそのまま)
-  const ocrTitle = exText("title");
+  // パターンごとに作るときは、用紙の件名ではなくそのパターンの明細から
+  const ocrTitle = pattern ? "" : exText("title");
   const defaultTitle = ocrTitle || titleFromItems(initialItems) || (doc && !initialItems?.length ? docTitle : "");
   const roomsText = Array.isArray(ex.rooms) ? (ex.rooms as { name?: string; size?: string; tatamiCount?: number }[]).map((r) => [r.name, r.size ?? (r.tatamiCount ? `${r.tatamiCount}畳` : "")].filter(Boolean).join(" ")).filter(Boolean).join("、") : "";
   const defaultWork = [exText("instructions"), roomsText ? `部屋: ${roomsText}` : "", exText("siteAddress") ? `現場: ${exText("siteAddress")}` : ""].filter(Boolean).join("\n");
@@ -118,7 +132,9 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
   const docCategoryValue = sp.category ? category : (docCategory ?? category);
   // ほかの画面 (予定表の小さな画面・案件の画面) から開いたとき: 保存のあとその画面に戻る (お客様のご要望 2026-11-25「②」)
   const returnTo = isSitePath(sp.returnTo) ? sp.returnTo : undefined;
-  const original = doc ? attachmentsOf(db, "document", doc.id)[0] : undefined;
+  // 元の写真 (同じ用紙の別パターンを作るときは、先に作ったパターンの見積に付け替わっている)
+  const sameSheetQuotes = new Set(doc ? db.quotes.filter((q) => q.documentId === doc.id).map((q) => q.id) : []);
+  const original = doc ? (attachmentsOf(db, "document", doc.id)[0] ?? db.attachments.find((a) => a.parentType === "quote" && sameSheetQuotes.has(a.parentId) && isDocumentOriginal(a) && !a.derivedFrom)) : undefined;
   const warnings = Array.isArray(ex._warnings) ? (ex._warnings as string[]).slice(0, 6) : [];
 
   // 予定表 (スプレッドシート) から取り込んだ案件の仮のお客様 (「予定表から登録」): 読み取ったお客様の情報で、既存のお客様に紐付けるか新しいお客様として登録する
@@ -182,6 +198,7 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
         {caseRoot && <input type="hidden" name="caseId" value={caseRoot} />}
         {returnTo && <input type="hidden" name="returnTo" value={returnTo} />}
         {doc && <><input type="hidden" name="documentId" value={doc.id} /><input type="hidden" name="source" value="ocr" /><input type="hidden" name="paperNo" value={exText("paperNo")} /><input type="hidden" name="quoteDate" value={exText("quoteDate")} /></>}
+        {pattern && <><input type="hidden" name="pattern" value={pattern.no} /><input type="hidden" name="patternCount" value={split.patterns.length} /></>}
         {doc && !customerId && (exText("customerName") || exText("phone")) && (
           <div className="rounded-lg bg-warn-soft px-3 py-2 text-xs text-warn-ink">
             手書き見積書のお客様: <span className="font-medium">{exText("customerName") || "(氏名なし)"}</span>{exText("phone") ? ` · Tel ${exText("phone")}` : ""}{exText("siteAddress") ? ` · ${exText("siteAddress")}` : ""}。
@@ -227,7 +244,7 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
         {!inquiry && !caseRoot && <QuoteCaseChoice initialCustomerId={customer?.id} initialCustomerName={customer?.name} />}
         <div>
           <div className="label">明細</div>
-          <QuoteEditor products={db.products} initialItems={initialItems} autoOnLoad initialDiscount={typeof ex.discount === "number" ? ex.discount : 0} initialTaxMode={taxModeDefault} {...itemCategoryProps(db, docCategoryValue)} doko={dokoChoiceInfo(db, toDateKey(new Date()))} />
+          <QuoteEditor products={db.products} initialItems={initialItems} autoOnLoad initialDiscount={!pattern && typeof ex.discount === "number" ? ex.discount : 0} initialTaxMode={taxModeDefault} {...itemCategoryProps(db, docCategoryValue)} doko={dokoChoiceInfo(db, toDateKey(new Date()))} />
         </div>
         <Field label="施工内容 (見積書に印字し、受注に引き継ぎます)" hint="例: 和室6畳 表替え (さくら)。家具の移動・古畳の引取を含みます">
           <Textarea name="workDetails" rows={3} defaultValue={defaultWork} />
@@ -336,6 +353,45 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
               読み取りの確認の画面で直す・読み直す
             </a>
           </div>
+        </div>
+      )}
+      {doc && split.patterns.length > 0 && (
+        <div className="mb-3 rounded-2xl border border-accent/40 bg-accent-soft/50 p-3 text-sm" data-testid="quote-patterns">
+          <p className="font-semibold text-ink">この見積書には {split.patterns.length} パターンの見積が書かれています{split.auto ? " (明細の並びから判断しました)" : ""}。</p>
+          <p className="mt-0.5 text-xs text-ink-2">
+            パターンごとに別の見積として登録します (合計を足し合わせません)。1 つ登録すると、続けて次のパターンの画面を開きます。どのパターンも同じお客様・同じ案件の見積になり、お客様が選んだパターンを「受注にする」で受注にします。
+          </p>
+          <ul className="mt-2 flex flex-wrap gap-2">
+            {split.patterns.map((p) => {
+              const done = patternDone.get(p.no);
+              const current = pattern?.no === p.no;
+              return (
+                <li key={p.no}>
+                  {done ? (
+                    <a href={`/quotes/${done.id}`} className="inline-flex h-9 items-center gap-1 rounded-lg border border-ok/40 bg-ok-soft px-3 text-xs text-ok-ink hover:underline">
+                      {patternText(p)}: 登録済み ({done.number})
+                    </a>
+                  ) : current ? (
+                    <span className="inline-flex h-9 items-center rounded-lg bg-accent px-3 text-xs font-semibold text-white">{patternText(p)}: いま作成中</span>
+                  ) : (
+                    <a href={here({ documentId: doc.id, pattern: String(p.no) })} className="inline-flex h-9 items-center rounded-lg border border-line bg-panel px-3 text-xs text-accent hover:underline">
+                      {patternText(p)} を作成する
+                    </a>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          {patternDone.size === 0 &&
+            (pattern ? (
+              <a href={here({ documentId: doc.id, pattern: "all" })} className="mt-2 inline-flex text-xs text-ink-2 underline">
+                1 つの見積にまとめて作成する (パターンに分けない)
+              </a>
+            ) : (
+              <a href={here({ documentId: doc.id })} className="mt-2 inline-flex text-xs text-accent underline">
+                パターンごとに分けて作成する
+              </a>
+            ))}
         </div>
       )}
       <Note tone="accent">

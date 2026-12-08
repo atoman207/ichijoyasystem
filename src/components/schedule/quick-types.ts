@@ -56,6 +56,8 @@ export interface EventQuickData {
   synced: boolean;
   /** スプレッドシートの予定表から移行した予定 (お客様のひも付けを確かめる目印。src/lib/schedule-sheet/plan.ts の isSheetMigratedEvent) */
   migrated?: boolean;
+  /** Web 会議の URL (メモの Zoom など。shared = 同じ時刻のほかの会議の予定の URL。src/lib/meeting-url.ts) */
+  meeting?: { links: { url: string; service: string }[]; shared: boolean };
   /** 受注の引取・納品の日程と連動 */
   handover: boolean;
   /** この予定にまとめた品目 (受注の引取・納品の日程の行。2 つ以上なら日時の変更で品目を選べる) */

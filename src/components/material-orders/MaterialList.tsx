@@ -5,10 +5,9 @@ import type { Attachment, Database, User } from "@/lib/db/types";
 import { canEditMaterialOrder } from "@/lib/auth/permissions";
 import { deleteMaterialRow, saveMaterialRow, setMaterialStatus } from "@/lib/actions/material-orders";
 import { MATERIAL_CATEGORY, MATERIAL_STATUS, MATERIAL_STATUSES, groupByCase, needDate, type MaterialRow } from "@/lib/material-orders/plan";
-import { ATTACHMENT_CATEGORY } from "@/lib/attachment-category";
 import { shortDate } from "@/lib/calendar";
 import { fmtDateTime } from "@/lib/format";
-import { caseDatesText, caseFiles, fileKind, printSheetOf } from "@/lib/material-orders/print-sheet";
+import { caseDatesText, caseFileLabel, caseFiles, fileKind, printSheetOf } from "@/lib/material-orders/print-sheet";
 import { MaterialPrintButton } from "./MaterialPrint";
 import { FilePreviewButtons, type PreviewFile } from "./FilePreview";
 import { PendingButton } from "@/components/ui/PendingButton";
@@ -98,7 +97,7 @@ export function MaterialList({ db, user, rows, returnTo, showCase, poFormId, fol
 
 /** 原本・図面のボタン (同じ種類が 2 つ以上なら番号を付ける) */
 function previewFiles(originals: Attachment[], drawings: Attachment[]): PreviewFile[] {
-  const list = [...originals.map((a) => ({ a, label: "手書き見積書の原本" })), ...drawings.map((a) => ({ a, label: a.category ? ATTACHMENT_CATEGORY[a.category].short : "資料" }))];
+  const list = [...originals.map((a) => ({ a, label: "手書き見積書の原本" })), ...drawings.map((a) => ({ a, label: caseFileLabel(a) }))];
   const total = new Map<string, number>();
   for (const x of list) total.set(x.label, (total.get(x.label) ?? 0) + 1);
   const seen = new Map<string, number>();
@@ -135,8 +134,9 @@ function CaseHead({ db, row, rows }: { db: Database; row: MaterialRow; rows: Mat
           </span>
         )}
       </div>
-      {/* 手書き見積書の原本・現場図面はワンクリックでその場に表示 (お客様のご要望 2026-11-29) */}
+      {/* 手書き見積書の原本・現場図面はワンクリックでその場に表示 (お客様のご要望 2026-11-29・2026-12-09「④」) */}
       <FilePreviewButtons files={previewFiles(originals, drawings)} className="mt-1.5" />
+      {row.orderId && !originals.length && !drawings.length && <p className="mt-1 text-[11px] text-ink-3" data-testid="material-no-files">手書き見積書の原本・図面の登録はありません (案件・受注の画面の「資料・写真」に登録すると、ここに出ます)。</p>}
       {quote && (
         <details className="mt-1">
           <summary className="cursor-pointer text-xs text-accent">見積の内容 (明細) を見る</summary>

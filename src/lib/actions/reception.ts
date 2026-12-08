@@ -728,6 +728,7 @@ export async function registerReception(formData: FormData) {
     const createdCustomer = meta0.customerId && (doc0.extracted as Record<string, unknown>)?._customerCreated === meta0.customerId ? db0.customers.find((c) => c.id === meta0.customerId)?.code ?? "" : "";
     let appointmentNote = "";
     let quietNote = "";
+    let handoffLabel = "";
     let adoptNote = "";
     const addedPhones: string[] = [];
     let basicsNote = "";
@@ -888,11 +889,15 @@ export async function registerReception(formData: FormData) {
         notifyNote = `${urgent ? "【至急】" : ""}${add ? `案件 ${add.number} (${add.title}) について、お客様から連絡がありました (問い合わせ ${inq.number})。` : "受付から問い合わせを登録しました。"}内容を確認して、お客様へ${callback ? "折返し" : "連絡"}してください。対応したら「報告」で結果を書いてください。\n\n${detail}\n\n問い合わせ: /inquiries/${inqId}${add ? `\n案件: ${add.href}` : ""}`;
         // 期限: 至急は本日 12 時まで (過ぎていれば本日中)、ほかは本日中。期限を過ぎて返答がなければ自動で再通知 (src/lib/inquiry-followup.ts)
         const due = (urgent ? dueAtFrom("noon", undefined, new Date()) : {}).dueAt ?? dueAtFrom("today", undefined, new Date()).dueAt;
-        const t = createInquiryRequest(d, { inquiry: inq, requestedBy: user.id, storeId, assignee, purpose: callback || add ? "contact" : "schedule", note: notifyNote, dueAt: due, urgent });
+        // 依頼先 = 店舗 (店長・スタッフ全員。だれか 1 人が報告すれば全員の要対応から消える) / 担当者だけ (お客様のご要望 2026-12-09「②」:
+        // 店長だけへの依頼が店長の要対応に積み上がっていた)。画面の初期値は、担当者を手で選んでいなければ店舗
+        const toStore = str(formData, "handoffTo") === "store";
+        const t = createInquiryRequest(d, { inquiry: inq, requestedBy: user.id, storeId, assignee: toStore ? undefined : assignee, purpose: callback || add ? "contact" : "schedule", note: notifyNote, dueAt: due, urgent });
         notifyThreadId = t.id;
+        handoffLabel = toStore ? `${storeLabel}のみんな` : `${assignee.name} さん`;
       }
       const phonesNote = addedPhones.length ? `。電話番号 ${addedPhones.join("・")} をお客様の「ほかの電話番号」に追加しました` : "";
-      const handoffNote = notifyThreadId ? ` (${assignee.name} さんに引き継ぎました)` : "";
+      const handoffNote = notifyThreadId ? ` (${handoffLabel}に引き継ぎました)` : "";
       if (add) {
         // 既存の案件に追加したときは案件の画面へ (案件の問い合わせ・見積・受注・予定がまとめて見える)
         href = add.href;

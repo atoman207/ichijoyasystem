@@ -5,11 +5,14 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { Eraser, Hash, LoaderCircle, Pencil, Save, Undo2, X } from "lucide-react";
 import { prepareFile } from "./image-prep";
+import { NUMBER_COLORS, NUMBER_SIZES, nextNumberOf, numberRadius, type NumberSize } from "@/lib/annotate-numbers";
 
 /**
  * 登録済みの図面・写真に、スマートフォン・タブレットの画面で直接書き込んで保存する (お客様のご要望 2026-11-25「⑤」)
  * ------------------------------------------------------------
- * - ペン (赤・青・黒、細・太) と「番号」(押した場所に ① ② ③ … を順に置く。襖・障子・網戸の番号を図面に振る)。1 つ前に戻す・全部消す
+ * - ペン (赤・青・緑・黒、細・太) と「番号」(押した場所に ① ② ③ … を順に置く。襖・障子・網戸の番号を図面に振る)。1 つ前に戻す・全部消す
+ * - 番号の色は赤・青・緑の 3 色。番号は色ごとに 1 から数える (例: 襖は赤の ①②…、障子は青の ①②…)。数字の大きさは 小・中・大・特大
+ *   (お客様のご要望 2026-12-09「⑥」)
  * - 保存すると、書き込んだ画像を同じ記録の新しい写真として登録する (元の写真は残す。台帳の derivedFrom)。種類 (現場図面など) は元の写真と同じ
  * - 画面に合わせて表示し、書き込みは元の画像の大きさ (長い辺 2400px まで) で描く
  */
@@ -17,11 +20,7 @@ import { prepareFile } from "./image-prep";
 type Tool = "pen" | "number";
 type Op = { kind: "line"; color: string; width: number; pts: [number, number][] } | { kind: "number"; color: string; n: number; x: number; y: number; r: number };
 
-const COLORS = [
-  { id: "#dc2626", label: "赤" },
-  { id: "#2563eb", label: "青" },
-  { id: "#111827", label: "黒" },
-];
+const PEN_COLORS = [...NUMBER_COLORS, { id: "#111827", label: "黒" }];
 const MAX_SIDE = 2400;
 
 function draw(ctx: CanvasRenderingContext2D, img: HTMLImageElement, ops: Op[], w: number, h: number) {
@@ -60,7 +59,8 @@ export function AnnotateDialog({ attachmentId, fileName, parentType, parentId, o
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
   const [ops, setOps] = useState<Op[]>([]);
   const [tool, setTool] = useState<Tool>("number");
-  const [color, setColor] = useState(COLORS[0].id);
+  const [color, setColor] = useState<string>(NUMBER_COLORS[0].id);
+  const [numSize, setNumSize] = useState<NumberSize>("m");
   const [thick, setThick] = useState(false);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -101,8 +101,11 @@ export function AnnotateDialog({ attachmentId, fileName, parentType, parentId, o
 
   const base = size ? Math.max(size.w, size.h) : 1000;
   const lineWidth = Math.max(3, Math.round(base * (thick ? 0.009 : 0.004)));
-  const radius = Math.max(14, Math.round(base * 0.022));
-  const nextNumber = ops.filter((o) => o.kind === "number").length + 1;
+  const radius = numberRadius(base, numSize);
+  // 番号は黒を使わない (黒を選んでいたら赤にする)。色ごとに 1 から
+  const numberColor = NUMBER_COLORS.some((c) => c.id === color) ? color : NUMBER_COLORS[0].id;
+  const nextNumber = nextNumberOf(ops, numberColor);
+  const colorChoices = tool === "number" ? NUMBER_COLORS : PEN_COLORS;
 
   const point = (e: React.PointerEvent<HTMLCanvasElement>): [number, number] => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -119,7 +122,7 @@ export function AnnotateDialog({ attachmentId, fileName, parentType, parentId, o
     e.preventDefault();
     const [x, y] = point(e);
     if (tool === "number") {
-      setOps((o) => [...o, { kind: "number", color, n: nextNumber, x, y, r: radius }]);
+      setOps((o) => [...o, { kind: "number", color: numberColor, n: nextNumberOf(o, numberColor), x, y, r: radius }]);
       return;
     }
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -172,17 +175,31 @@ export function AnnotateDialog({ attachmentId, fileName, parentType, parentId, o
         <span className="mr-1 min-w-0 max-w-[40%] truncate text-sm font-medium">{fileName}</span>
         <div className="flex gap-1 rounded-lg bg-white/10 p-0.5">
           <button type="button" onClick={() => setTool("number")} aria-pressed={tool === "number"} className={clsx("inline-flex h-9 items-center gap-1 rounded-md px-2.5", tool === "number" ? "bg-white text-ink" : "hover:bg-white/20")} title="押した場所に番号を置く">
-            <Hash className="h-4 w-4" aria-hidden />番号 ({nextNumber})
+            <Hash className="h-4 w-4" aria-hidden />番号 (<span data-testid="annotate-next">{NUMBER_COLORS.find((c) => c.id === numberColor)?.label}{nextNumber}</span>)
           </button>
           <button type="button" onClick={() => setTool("pen")} aria-pressed={tool === "pen"} className={clsx("inline-flex h-9 items-center gap-1 rounded-md px-2.5", tool === "pen" ? "bg-white text-ink" : "hover:bg-white/20")}>
             <Pencil className="h-4 w-4" aria-hidden />ペン
           </button>
         </div>
         <div className="flex gap-1" role="radiogroup" aria-label="色">
-          {COLORS.map((c) => (
-            <button key={c.id} type="button" role="radio" aria-checked={color === c.id} onClick={() => setColor(c.id)} className={clsx("h-8 w-8 rounded-full border-2", color === c.id ? "border-white" : "border-transparent")} style={{ background: c.id }} aria-label={c.label} />
-          ))}
+          {colorChoices.map((c) => {
+            const on = (tool === "number" ? numberColor : color) === c.id;
+            return (
+              <button key={c.id} type="button" role="radio" aria-checked={on} onClick={() => setColor(c.id)} className={clsx("h-8 min-w-8 rounded-full border-2 px-1 text-[10px] font-bold text-white", on ? "border-white" : "border-transparent")} style={{ background: c.id }} aria-label={c.label} data-testid={`annotate-color-${c.label}`}>
+                {tool === "number" ? nextNumberOf(ops, c.id) : ""}
+              </button>
+            );
+          })}
         </div>
+        {tool === "number" && (
+          <div className="flex gap-1 rounded-lg bg-white/10 p-0.5" role="radiogroup" aria-label="数字の大きさ">
+            {NUMBER_SIZES.map((z) => (
+              <button key={z.id} type="button" role="radio" aria-checked={numSize === z.id} onClick={() => setNumSize(z.id)} className={clsx("inline-flex h-8 items-center rounded-md px-2", numSize === z.id ? "bg-white text-ink" : "hover:bg-white/20")} data-testid={`annotate-size-${z.id}`}>
+                {z.label}
+              </button>
+            ))}
+          </div>
+        )}
         {tool === "pen" && (
           <button type="button" onClick={() => setThick((t) => !t)} className="inline-flex h-9 items-center rounded-md bg-white/10 px-2.5 hover:bg-white/20">
             {thick ? "太い線" : "細い線"}
@@ -222,7 +239,7 @@ export function AnnotateDialog({ attachmentId, fileName, parentType, parentId, o
           !error && <LoaderCircle className="h-8 w-8 animate-spin text-white/70" aria-label="読み込み中" />
         )}
       </div>
-      <p className="px-3 pb-3 text-center text-[11px] text-white/60">「番号」で押した場所に ① ② ③ … を置けます (襖・障子・網戸の番号)。保存すると元の写真は残したまま、書き込んだ写真を新しく登録します。</p>
+      <p className="px-3 pb-3 text-center text-[11px] text-white/60">「番号」で押した場所に ① ② ③ … を置けます (襖・障子・網戸の番号)。番号は色 (赤・青・緑) ごとに 1 から数え、数字の大きさは 小・中・大・特大 から選べます。保存すると元の写真は残したまま、書き込んだ写真を新しく登録します。</p>
     </div>,
     document.body,
   );

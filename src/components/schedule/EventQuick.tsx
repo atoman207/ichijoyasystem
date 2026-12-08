@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { usePathname, useSearchParams } from "next/navigation";
 import Link from "@/components/ui/Link";
 import clsx from "clsx";
-import { CalendarPlus, ClipboardList, ExternalLink, FileText, Link2, MapPin, Megaphone, Pencil, Phone, Store, Trash2, TriangleAlert, Truck, UserRound, Users, X } from "lucide-react";
+import { CalendarPlus, ClipboardList, ExternalLink, FileText, Link2, MapPin, Megaphone, Pencil, Phone, Store, Trash2, TriangleAlert, Truck, UserRound, Users, Video, X } from "lucide-react";
 import type { QuoteItem, ScheduleKind } from "@/lib/db/types";
 import { quoteTotals } from "@/lib/quote-calc";
 import { quickAmendLines, quickNewCase, relinkCase, sendCaseRequest } from "@/lib/actions/case-quick";
@@ -172,11 +172,29 @@ function EventQuickDialog({ id, returnTo, onClose, onOpenEvent }: { id: string; 
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
           {error && <p className="rounded-lg bg-critical-soft px-3 py-2 text-sm text-critical-ink">{error}</p>}
           {!data && !error && <div className="h-40 animate-pulse rounded-xl bg-subtle" />}
+          {data?.meeting && <MeetingJoin meeting={data.meeting} />}
           {data && <QuickBody key={data.id} data={data} returnTo={returnTo} onOpenEvent={onOpenEvent} onReload={() => setRev((r) => r + 1)} />}
         </div>
       </section>
     </div>,
     document.body,
+  );
+}
+
+/** Web 会議 (Zoom など) に参加するボタン (予定のメモに貼った URL。お客様のご質問 2026-12-08「⑦」。src/lib/meeting-url.ts) */
+function MeetingJoin({ meeting }: { meeting: NonNullable<EventQuickData["meeting"]> }) {
+  return (
+    <div className="mb-3 rounded-xl border border-accent/40 bg-accent-soft px-3 py-2" data-testid="event-meeting">
+      <div className="flex flex-wrap gap-2">
+        {meeting.links.map((l) => (
+          <a key={l.url} href={l.url} target="_blank" rel="noopener noreferrer" className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-accent px-4 text-sm font-semibold text-white hover:bg-accent-hover">
+            <Video className="h-4 w-4" aria-hidden />
+            {l.service} に参加する
+          </a>
+        ))}
+      </div>
+      <p className="mt-1 text-[11px] text-ink-2">{meeting.shared ? "同じ時間の会議の予定に貼られた URL です。" : "予定のメモに貼られた URL です。"}押すと別の画面で開きます。</p>
+    </div>
   );
 }
 
@@ -707,7 +725,7 @@ function QuickBody({ data, returnTo, onOpenEvent, onReload }: { data: EventQuick
           </label>
           <label className="block">
             <span className="label">内容・メモ</span>
-            <textarea name="memo" defaultValue={data.memo} rows={3} maxLength={2000} className="field" />
+            <textarea name="memo" defaultValue={data.memo} rows={3} maxLength={2000} className="field" placeholder="Zoom などの会議の URL を貼ると、上に「参加する」ボタンが出ます" />
           </label>
 
           {data.handover && moved && (data.handoverItems?.length ?? 0) > 1 && <MoveItemsField items={data.handoverItems!} />}

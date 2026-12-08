@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import Link from "@/components/ui/Link";
 import { notFound } from "next/navigation";
-import { CalendarDays, ExternalLink, Globe, History, Link2, MapPin, Pencil, Repeat, TriangleAlert, Users, ClipboardList } from "lucide-react";
+import { CalendarDays, ExternalLink, Globe, History, Link2, MapPin, Pencil, Repeat, TriangleAlert, Users, ClipboardList, Video } from "lucide-react";
+import { meetingLinksOf } from "@/lib/meeting-url";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canAccessStore, canEditCaseStore, canEditEvent, canEditEventStaff } from "@/lib/auth/permissions";
@@ -223,6 +224,21 @@ export default async function EventDetailPage({ params, searchParams }: { params
                 ["最終更新", e.updatedBy ? `${userMap.get(e.updatedBy)?.name ?? "-"} · ${fmtDateTime(e.updatedAt)}` : "-"],
               ]}
             />
+            {(() => {
+              // Web 会議の URL (メモの Zoom など。お客様のご質問 2026-12-08「⑦」)
+              const m = meetingLinksOf(e, db.schedule.filter((x) => x.date === e.date));
+              return m.links.length ? (
+                <div className="mt-4 flex flex-wrap items-center gap-2" data-testid="event-meeting">
+                  {m.links.map((l) => (
+                    <a key={l.url} href={l.url} target="_blank" rel="noopener noreferrer" className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-accent px-4 text-sm font-semibold text-white hover:bg-accent-hover">
+                      <Video className="h-4 w-4" aria-hidden />
+                      {l.service} に参加する
+                    </a>
+                  ))}
+                  {m.from && <span className="text-xs text-ink-3">同じ時間の会議の予定に貼られた URL です</span>}
+                </div>
+              ) : null;
+            })()}
             {e.memo && (
               <div className="mt-4 rounded-xl bg-subtle/70 px-4 py-3">
                 <div className="text-xs text-ink-3">メモ</div>

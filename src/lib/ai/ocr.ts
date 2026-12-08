@@ -47,6 +47,8 @@ export interface LineItem {
   amountCalculated?: boolean;
   /** 割合の値引き (0.2 = 2割引)。金額は上の行から計算する (quote-sheet-calc.ts) */
   rate?: number;
+  /** 手書き見積書に 2 パターン以上の見積が書かれているときの、この行のパターンの名前 (src/lib/quote-patterns.ts) */
+  pattern?: string;
   /** 仕入請求書の明細: 品番・明細に書かれた店舗名・現場名・備考 (管理会計の明細の振り分けに使う) */
   code?: string;
   storeName?: string;
@@ -134,6 +136,7 @@ const SCHEMAS: Record<DocumentKind, Schema> = {
         name: { type: "string", description: "品名・作業名 (書かれているとおり。〃 は上の行の品名に置き換える。読めなければ空文字にして uncertain を true)" },
         uncertain: { type: "boolean", description: "読みにくい・判断が難しい・一部しか読めない行なら true (無理に決めない)" },
         corrected: { type: "boolean", description: "この行の数字・文字を取り消し線などで消して書き直していれば true" },
+        pattern: s("1 枚に 2 パターン以上の見積 (A案・B案、表替えの場合・新調の場合 など) が書かれているときの、この行のパターンの名前 (例: A / B、案1 / 案2、表替え / 新調)。値引き・諸経費の行もそのパターンの名前。1 パターンだけの見積なら空文字"),
       }),
       "明細の欄の書き込みのある行すべてを、用紙の上から順に 1 行ずつ (並べ替えない・まとめない・省かない)。〃 の行・諸経費・▲ の値引き・金券の行も 1 行。読めない行も省かずに入れる (品名が読めなければ空文字、数字が読めなければ null、uncertain を true)。何も書かれていない行と、行ごと取り消し線で消した行は入れない",
     ),
@@ -294,6 +297,7 @@ const KIND_HINT: Record<DocumentKind, string> = {
     "- 明細の行の金額欄にある ▲ 付きの数字 (値引き・金券・割引) も、1 つずつ明細の行にします。小計・消費税・合計の欄やその近くに書かれた ▲ の値引きは、明細ではなく discount (正の数) に入れます。行を省くと合計が合わなくなります。",
     "- 最後に、明細の金額の合計 − 値引き が 書かれた合計 (税込合計金額) と合うか見直してください。合わなければ、読み落とした行・▲ の数字・読み違えた桁がないか画像をもう一度確かめ、それでも合わなければ warnings に書いてください (合わせるために数字を作らないでください)。",
     "- マイトスタット (防ダニシート) には 2 種類あります。「巻き込み」(製造のときに防ダニシートを畳床に巻き込む加工) と「敷き込み」(現場で畳の下に敷き込む作業) です。品名には書かれている言葉のとおり「マイトスタット巻き込み」「マイトスタット敷き込み」と書き、取り違えないでください (「巻」「巻込」は巻き込み、「敷」「敷込」は敷き込み)。どちらか読み取れないときは品名を「マイトスタット」とし、その行の uncertain を true にしてください。",
+    "- 同じお客様に 2 パターン以上の見積 (例: 表替えの場合と新調の場合、A案・B案) を 1 枚に書くことがあります。区切りの線・「A」「B」「案1」「①②」などの見出し・パターンごとの小計や値引きがあれば、パターンごとの見積です。そのときは明細の各行の pattern にパターンの名前を入れてください (同じパターンの行は同じ名前。値引き・諸経費の行も、そのパターンの名前)。合計を足し合わせず、それぞれのパターンの合計は warnings に「パターン A 430,000円 / パターン B 670,000円」のように書いてください。1 パターンだけなら pattern は空文字です。",
     "- 1 部屋に畳の寸法が 2 種類以上あるとき (例: 「630×290－4枚、580×630－2枚」) は、規格 (spec) に寸法と枚数を書かれたとおりに入れてください。",
     "- 「税込 / 税抜」に○があれば taxMode に。単価が税込のことが多いです。",
     "- 読めない・判断が難しい文字は推測で埋めず、項目名を uncertainFields に入れてください。",
@@ -484,6 +488,7 @@ export function normalizeItems(raw: unknown, products: Product[], opts: { keepUn
       ...(toStr(r.poNumber) ? { poNumber: toStr(r.poNumber) } : {}),
       ...(toStr(r.category) ? { category: toStr(r.category) } : {}),
       ...(r.corrected === true ? { corrected: true } : {}),
+      ...(toStr(r.pattern) ? { pattern: toStr(r.pattern) } : {}),
       ...(calculated ? { amountCalculated: true } : {}),
       ...(rate !== undefined && rate > 0 && rate < 1 ? { rate } : {}),
       ...(r.uncertain === true || !name || (qty !== undefined && unitPrice !== undefined && amount !== undefined && Math.abs(Math.round(qty * unitPrice) - amount) > 1) ? { uncertain: true } : {}),

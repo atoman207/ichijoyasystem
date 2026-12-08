@@ -264,7 +264,17 @@ function parseEdited(formData: FormData, kind: DocumentKind, back: string): Reco
   return Object.fromEntries(Object.entries(data as Record<string, unknown>).filter(([k]) => allowed.has(k)).map(([k, v]) => [k, clip(v)]));
 }
 
-const META_KEYS = ["_case", "_provider", "_model", "_aiWarnings", "_error", "_ms", "_readAt", "_sample", "_ai", "_accountCandidates", "_mode", "_calc", "_calcCheck"];
+const META_KEYS = ["_case", "_provider", "_model", "_aiWarnings", "_error", "_ms", "_readAt", "_sample", "_ai", "_accountCandidates", "_mode", "_calc", "_calcCheck", "_patternQuotes"];
+
+/** 確認の画面で明細を直しても、AI が読み取った明細のパターン (src/lib/quote-patterns.ts) を行の順に引き継ぐ (行の数が同じとき) */
+function keepPatterns(prev: unknown, next: unknown): unknown {
+  if (!Array.isArray(prev) || !Array.isArray(next) || prev.length !== next.length) return next;
+  if ((next as { pattern?: unknown }[]).some((r) => r && typeof r === "object" && r.pattern)) return next;
+  return (next as Record<string, unknown>[]).map((r, i) => {
+    const p = (prev[i] as { pattern?: unknown } | null)?.pattern;
+    return r && typeof r === "object" && typeof p === "string" && p ? { ...r, pattern: p } : r;
+  });
+}
 
 /** 読取の確認が必要か (AI が自信がないとした項目・行が残っている) */
 function needsConfirmation(prev: Record<string, unknown> | undefined, edited: Record<string, unknown>): boolean {
@@ -279,6 +289,7 @@ function applyEdits(doc: CapturedDocument, edited: Record<string, unknown>, warn
   // AI が「自信がない」とした項目・「消して書き直した」とした箇所は、担当者が確認するまで残す
   const unsure = edited.uncertainFields ?? prev.uncertainFields;
   const corrections = edited.corrections ?? prev.corrections;
+  if (edited.items !== undefined) edited = { ...edited, items: keepPatterns(prev.items, edited.items) };
   doc.extracted = { ...edited, ...(unsure ? { uncertainFields: unsure } : {}), ...(corrections ? { corrections } : {}), ...meta, _warnings: warnings, _edited: { by: user.id, at: nowIso() }, ...(confirmed ? { _confirmed: { by: user.id, at: nowIso() } } : prev._confirmed ? { _confirmed: prev._confirmed } : {}) };
   if (doc.status === "failed" || doc.status === "uploaded") doc.status = "extracted";
 }

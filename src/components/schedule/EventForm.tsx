@@ -534,7 +534,8 @@ export function EventForm({
                 </Select>
               </Field>
               <Field label="メモ (社内共有)">
-                <Textarea name="memo" value={v.memo} onChange={(e) => set("memo", e.target.value)} maxLength={2000} placeholder="持ち物・駐車場・事前連絡・議題など" />
+                <Textarea name="memo" value={v.memo} onChange={(e) => set("memo", e.target.value)} maxLength={2000} placeholder="持ち物・駐車場・事前連絡・議題など。Zoom などの会議の URL もここに貼り付け" />
+                <p className="mt-1 text-xs text-ink-3">Zoom・Google Meet などの会議の URL を貼り付けると、予定表でこの予定を押した画面に「参加する」ボタンが出ます (全店舗の会議は「全社共通の予定」にすると、どの店舗の予定表にも出ます)。</p>
               </Field>
             </div>
           </Card>

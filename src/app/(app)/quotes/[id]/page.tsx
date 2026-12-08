@@ -25,7 +25,10 @@ import { TatamiRoomsCard } from "@/components/schedule/TatamiRoomsCard";
 import { saveQuoteTatamiRooms } from "@/lib/actions/tatami-rooms";
 import { ROOMS_SOURCE_LABEL, orderRooms, quoteRooms } from "@/lib/tatami-rooms";
 import { quoteChain, userName } from "@/lib/db/queries";
-import { deleteQuote, markQuoteLost, sendQuote, submitQuote } from "@/lib/actions/quotes";
+import { deleteQuote, markQuoteLost, sendQuote, splitQuotePatterns, submitQuote } from "@/lib/actions/quotes";
+import { quoteSplitPlan, sameSheetQuotes } from "@/lib/quote-split";
+import { patternText } from "@/lib/quote-patterns";
+import { PendingButton } from "@/components/ui/PendingButton";
 import { fmtDate, fmtDateTime, yen } from "@/lib/format";
 import { APPROVAL_TYPE_LABEL, CATEGORY_LABEL, CHANNEL_LABEL, INVOICE_STATUS, ORDER_STATUS, QUOTE_STATUS } from "@/lib/constants";
 import { customerPhonesText } from "@/lib/customer-contacts";
@@ -149,6 +152,44 @@ export default async function QuoteDetailPage({ params, searchParams }: { params
           </div>
         </Card>
       )}
+      {/* 同じ手書き見積書の別パターン (お客様のご要望 2026-12-09「⑤」。src/lib/quote-patterns.ts) */}
+      {(() => {
+        const siblings = sameSheetQuotes(db, q);
+        if (siblings.length) {
+          return (
+            <Note tone="accent">
+              <span data-testid="quote-siblings">
+                同じ手書き見積書の別パターンの見積:{" "}
+                {siblings.map((x, i) => (
+                  <span key={x.id}>
+                    {i > 0 && "・"}
+                    <Link href={`/quotes/${x.id}`} className="font-medium underline">
+                      {x.number} {x.title} ({yen(x.total)})
+                    </Link>
+                  </span>
+                ))}
+                。お客様が選んだパターンの見積を「受注にする」で受注にしてください (ほかのパターンの見積はそのまま残ります)。
+              </span>
+            </Note>
+          );
+        }
+        if (!canCase || !q.documentId || q.deleted) return null;
+        const plan = quoteSplitPlan(db, q);
+        if (plan.split.patterns.length < 2 || plan.blocker) return null;
+        return (
+          <Card className="mb-4 border-warn/40 bg-warn-soft/30" data-testid="quote-split">
+            <CardHeader
+              title={`この見積は手書き見積書の ${plan.split.patterns.length} パターンを合算しています`}
+              description={`${plan.split.patterns.map(patternText).join(" / ")}。パターンごとの見積に分けると、${q.number} はパターン1 の内容 (版を 1 つ上げ、今の明細は版の履歴に残ります) になり、ほかのパターンは同じお客様・同じ案件の新しい見積になります。${plan.split.auto ? "明細の並び (値引き・諸経費の行のあとに同じ品名が繰り返す) から判断しました。" : ""}`}
+            />
+            <form action={splitQuotePatterns.bind(null, q.id)}>
+              <PendingButton type="submit" className={buttonClass("primary", "sm")}>
+                パターンごとの見積に分ける
+              </PendingButton>
+            </form>
+          </Card>
+        );
+      })()}
       {!viewOnly && lock.reason && <CompletedLockBanner reason={lock.reason} admin={!lock.locked} />}
       <ReadOnlyArea readOnly={viewOnly || lock.locked}>
 

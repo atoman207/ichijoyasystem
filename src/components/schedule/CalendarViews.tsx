@@ -1,7 +1,8 @@
 import Link from "@/components/ui/Link";
 import clsx from "clsx";
 import { AmPmCounts, TimeText } from "./TimeText";
-import { CircleCheck, Factory, Globe, Link2, Plus, TriangleAlert } from "lucide-react";
+import { CircleCheck, Factory, Globe, Link2, Plus, TriangleAlert, Video } from "lucide-react";
+import { eventMeetingLinks } from "@/lib/meeting-url";
 import type { ScheduleEvent, Store, StoreId } from "@/lib/db/types";
 import type { CaseRef } from "@/lib/db/schedule";
 import {
@@ -235,6 +236,17 @@ export function CaseMarks({ e, ctx }: { e: ScheduleEvent; ctx: Pick<CalendarCont
   );
 }
 
+/** Web 会議の URL (Zoom など) がメモにある予定の印。押すと予定の小さな画面に「参加する」ボタン (src/lib/meeting-url.ts) */
+function MeetingMark({ e, className }: { e: ScheduleEvent; className?: string }) {
+  const links = eventMeetingLinks(e);
+  if (!links.length) return null;
+  return (
+    <span className={clsx("shrink-0 text-accent", className)} title={`${links[0].service} の URL があります (押すと参加のボタン)`} data-testid="chip-meeting">
+      <Video className="inline h-3 w-3" aria-label={`${links[0].service} の会議`} />
+    </span>
+  );
+}
+
 export function EventChip({ e, ctx, day, variant, personId }: { e: ScheduleEvent; ctx: CalendarContext; day?: string; variant: "month" | "week" | "staff"; personId?: string }) {
   const s = kindStyle(e.kind);
   const conflict = conflictOn(ctx, e, day, personId);
@@ -265,6 +277,7 @@ export function EventChip({ e, ctx, day, variant, personId }: { e: ScheduleEvent
         {ctx.showStore && store && <span className="shrink-0 font-medium text-ink-2">{store.shortName}</span>}
         <TimeText e={e} text={shortTime(e)} className="px-0.5 font-medium" />
         <span className="min-w-0 truncate">{titleOf(ctx, e)}</span>
+        <MeetingMark e={e} />
         <WorkTokens tokens={tokens} />
         <CaseMarks e={e} ctx={ctx} />
         {variant === "month" && <StaffMarks ids={e.assigneeIds} ctx={ctx} max={3} size={15} className="ml-auto hidden @5xl:inline-flex" />}
@@ -302,7 +315,10 @@ export function EventChip({ e, ctx, day, variant, personId }: { e: ScheduleEvent
         {conflict && <ConflictBadge className="ml-auto" />}
       </span>
       <span className="mt-0.5 block font-medium">
-        <span className="line-clamp-2">{titleOf(ctx, e)}</span>
+        <span className="line-clamp-2">
+          {titleOf(ctx, e)}
+          <MeetingMark e={e} className="ml-1 inline" />
+        </span>
         {tokens?.length ? <WorkTokens tokens={tokens} className="mt-0.5 flex-wrap text-[12px]" multiline /> : null}
         {ctx.paymentOf?.(e) || ctx.unorderedOf?.(e) || ctx.cashlessOf?.(e) ? (
           <span className="mt-0.5 flex flex-wrap items-center gap-1">
@@ -797,6 +813,7 @@ function DayBar({ e, ctx, day, userId, style }: { e: ScheduleEvent; ctx: Calenda
       {ctx.showStore && ctx.stores.get(e.storeId) && <span className="shrink-0 font-medium text-ink-2">{ctx.stores.get(e.storeId)!.shortName}</span>}
       <span className="shrink-0 font-medium text-ink-2 tnum">{dayTimeLabel(e, day)}</span>
       <span className="truncate">{titleOf(ctx, e)}</span>
+      <MeetingMark e={e} />
       <WorkTokens tokens={ctx.workOf?.(e)} />
       <CaseMarks e={e} ctx={ctx} />
       {conflict && <TriangleAlert className="h-3 w-3 shrink-0 text-critical" aria-hidden />}

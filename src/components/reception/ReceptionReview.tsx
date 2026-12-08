@@ -181,6 +181,8 @@ export function ReceptionReview({
   const [caseChoice, setCaseChoice] = useState(initialChoice);
   const [assigneePicked, setAssigneePicked] = useState<string | null>(assigneeChosen ?? null);
   const [media, setMedia] = useState<string | null>(mediaChosen ?? null);
+  // 引き継ぎの依頼先 (null = 自動: 担当者を手で選んでいなければ店舗。お客様のご要望 2026-12-09「②」)
+  const [handoffTo, setHandoffTo] = useState<"store" | "person" | null>(null);
   const uncertain = new Set(fields.uncertainFields);
   const shownCases = useMemo(() => (customerId ? cases.filter((c) => c.customerId === customerId || c.key === suggestion.caseKey) : cases), [cases, customerId, suggestion.caseKey]);
   const actions: ReceptionAction[] = chosen ? ["inquiry", "record", "dismiss"] : ["inquiry", "case", "record", "dismiss"];
@@ -300,6 +302,29 @@ export function ReceptionReview({
               <span>担当者に引き継ぐ (業務依頼を作って知らせる。確認・報告の状況が問い合わせに出ます。メモの日程を予定表に登録するときは、日程が決まっているので知らせません)</span>
             </label>
           )}
+          {registering && assignee !== currentUserId && (() => {
+            // 依頼先: 店舗 (店舗の店長・スタッフ全員に。だれか 1 人が報告すれば全員の要対応から消える) / 担当者だけ
+            const storeId = caseStore?.id ?? storeValue ?? store.pickedStoreId;
+            const storeName = stores.find((s) => s.id === storeId)?.name ?? "担当店舗";
+            const personName = users.find((u) => u.id === assignee)?.label.replace(/\s*[（(].*$/, "") ?? "担当者";
+            const to = handoffTo ?? (assigneePicked !== null || (ownerOf && assignee === ownerOf) ? "person" : "store");
+            return (
+              <fieldset className="space-y-1 rounded-lg border border-line px-3 py-2 text-sm @xl:col-span-2" data-testid="reception-handoff-to">
+                <legend className="px-1 text-xs text-ink-2">引き継ぎの依頼先</legend>
+                <label className="flex items-start gap-2">
+                  <input type="radio" name="handoffTo" value="store" checked={to === "store"} onChange={() => setHandoffTo("store")} className="mt-1" />
+                  <span>
+                    {storeName} (店舗のみんな)
+                    <span className="block text-xs text-ink-2">店舗の店長・スタッフ全員の要対応に出ます。だれか 1 人が「報告」すると、全員の要対応から消えます</span>
+                  </span>
+                </label>
+                <label className="flex items-start gap-2">
+                  <input type="radio" name="handoffTo" value="person" checked={to === "person"} onChange={() => setHandoffTo("person")} className="mt-1" />
+                  <span>{personName} さんだけ</span>
+                </label>
+              </fieldset>
+            );
+          })()}
           {registering && (
             <label className="flex items-start gap-2 rounded-lg border border-line bg-subtle px-3 py-2 text-sm @xl:col-span-2" data-testid="reception-no-action">
               <input type="checkbox" name="noAction" value="1" className="mt-1" />
