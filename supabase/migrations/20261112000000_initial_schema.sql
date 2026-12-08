@@ -883,6 +883,8 @@ create table if not exists fax_messages (
   po_version integer,
   order_ids text[] not null default '{}',
   store_id text not null references stores(id),
+  store_by text,
+  subject text,
   assigned_user_id text references users(id) on delete set null,
   user_id text not null,
   ai jsonb,
@@ -2528,6 +2530,8 @@ alter table fax_messages add column if not exists purchase_order_id text referen
 alter table fax_messages add column if not exists po_version integer;
 alter table fax_messages add column if not exists order_ids text[] not null default '{}';
 alter table fax_messages add column if not exists store_id text not null references stores(id);
+alter table fax_messages add column if not exists store_by text;
+alter table fax_messages add column if not exists subject text;
 alter table fax_messages add column if not exists assigned_user_id text references users(id) on delete set null;
 alter table fax_messages add column if not exists user_id text not null;
 alter table fax_messages add column if not exists ai jsonb;

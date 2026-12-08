@@ -1079,6 +1079,8 @@ export const TABLES: TableDef[] = [
       ["poVersion", "integer"],
       ["orderIds", "text[] not null default '{}'"],
       ["storeId", "text not null references stores(id)"],
+      ["storeBy", "text"],
+      ["subject", "text"],
       ["assignedUserId", "text references users(id) on delete set null"],
       ["userId", "text not null"],
       ["ai", "jsonb"],

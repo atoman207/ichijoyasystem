@@ -227,7 +227,7 @@ export const NAV_ITEMS: { href: string; label: string; short?: string }[] = [
   { href: "/capture", label: "書類取込 (紙→データ)", short: "書類取込" },
   { href: "/approvals", label: "承認" },
   { href: "/chat", label: "チャット・業務依頼 (チャンネル・DM・社内連絡)", short: "チャット" },
-  { href: "/fax", label: "FAX 送受信 (受信の仕分け・発注書の送信の記録)", short: "FAX" },
+  { href: "/fax", label: "FAX 送受信 (店舗ごとの受信・発注書と資料の送信)", short: "FAX" },
   { href: "/contacts", label: "連絡履歴 (お客様・協力業者)", short: "連絡履歴" },
   { href: "/ai", label: "AIアシスタント (質問・検索・文書の作成)", short: "AI" },
   { href: "/knowledge", label: "社内資料 (ナレッジ・AI の回答の根拠)", short: "社内資料" },

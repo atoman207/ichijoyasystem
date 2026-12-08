@@ -9,16 +9,21 @@ import { toDateKey } from "@/lib/format";
 import { analyzeFax } from "./ai";
 import { fmtFax, matchSender, normFax, normRef } from "./numbers";
 import { faxLocalDigits } from "./adapter";
+import { storeFromAddressee, storeOfLine } from "./lines";
+import { isQuoteAi, isUnrouted } from "./attention";
+import { notifyFax } from "./notify";
 
 /**
  * 受信 FAX の取り込み
  * ------------------------------------------------------------
  * 1. 保存: PDF を VPS のディスクへ (fax/in/年/月/ID.pdf)。同じ FAX サービスの ID (providerRef) は 1 回だけ登録する
- * 2. 仕分け: 送信元の番号で判別 (numbers.ts の matchSender)
+ * 2. 店舗: 画面から登録した店舗 → 届いた番号 (店舗の FAX 番号。lines.ts) → 送信元のお客様の店舗。決まらなければ本部の「振り分け待ち」
+ *    (AI の判定のあと、発注書・案件・書類に書かれた宛先でも決める。それでも決まらなければ本部・管理者が振り分ける。お客様のご要望 2026-12-08「■8」)
+ * 3. 仕分け: 送信元の番号で判別 (numbers.ts の matchSender)
  *    - 不要な番号の台帳にある → 不要 (junk。通常の一覧から外す。削除はしない)
  *    - 仕入先・顧客の番号 → 登録済みの番号 (auto。業務の一覧に入る)
  *    - それ以外 → 要確認 (review。担当者が「取り込む」「不要」を選ぶ)
- * 3. AI 判定と番号の読み取り (保存のあと。analyzeAndLink)
+ * 4. AI 判定と番号の読み取り (保存のあと。analyzeAndLink)。発注書への回答・見積書はプッシュ通知 (notify.ts)
  *    - 発注番号が 1 件だけ一致 → その発注書・案件・仕入先・担当者 (発注した人) にひも付け
  *    - 複数一致・送信元の仕入先と違う → ひも付けず、画面で候補から選ぶ
  *    - 案件番号が一致 → 案件にひも付け
@@ -112,7 +117,7 @@ export async function receiveFax(input: IncomingFax): Promise<{ fax: FaxMessage;
         supplierId: m.kind === "supplier" ? m.supplierId : undefined,
         customerId: customer?.id,
         orderIds: [],
-        storeId: input.storeId ?? customer?.storeId ?? "hq",
+        ...routeStore(db, input, customer?.storeId),
         assignedUserId: input.assignedUserId,
         userId: input.userId,
         aiPending: triage !== "junk",
@@ -133,6 +138,15 @@ export async function receiveFax(input: IncomingFax): Promise<{ fax: FaxMessage;
     await removeObjects([fileKey]).catch(() => undefined);
     throw err;
   }
+}
+
+/** 受信 FAX の店舗 (画面から登録した店舗 → 届いた番号の店舗 → 送信元のお客様の店舗 → 振り分け待ち) */
+function routeStore(db: Database, input: IncomingFax, customerStore: StoreId | undefined): Pick<FaxMessage, "storeId" | "storeBy"> {
+  if (input.storeId) return { storeId: input.storeId, storeBy: "upload" };
+  const line = storeOfLine(db, input.to);
+  if (line) return { storeId: line, storeBy: "line" };
+  if (customerStore) return { storeId: customerStore, storeBy: "customer" };
+  return { storeId: "hq" };
 }
 
 /** 模擬の受信の文字 (AI のキーがない検証環境で、番号の読み取りに使う。サーバーのメモリにだけ持つ) */
@@ -165,7 +179,7 @@ export async function analyzeAndLink(faxId: string, userId = "system"): Promise<
       return x;
     });
   }
-  const ai = await analyzeFax({ bytes, contentType: f.contentType, fileName: f.fileName, text: pendingText.get(faxId), sender: fmtFax(f.remoteNumber) || undefined });
+  const ai = await analyzeFax({ bytes, contentType: f.contentType, fileName: f.fileName, text: pendingText.get(faxId), sender: fmtFax(f.remoteNumber) || undefined, stores: getDb().stores.map((s) => s.name) });
   pendingText.delete(faxId);
   const res = await mutate((db) => {
     const x = db.faxMessages.find((y) => y.id === faxId);
@@ -195,11 +209,22 @@ export async function analyzeAndLink(faxId: string, userId = "system"): Promise<
     }
     if (!x.remoteName && ai.senderName) x.remoteName = ai.senderName;
     autoLink(db, x);
+    // 発注書・案件でも店舗が決まらなければ、書類に書かれた宛先 (〇〇店 御中) で決める
+    if (isUnrouted(x) && ai.addressee) {
+      const store = storeFromAddressee(db.stores, ai.addressee);
+      if (store) {
+        x.storeId = store;
+        x.storeBy = "addressee";
+        x.events.push(faxEvent("store", `書類の宛先「${ai.addressee}」から ${db.stores.find((s) => s.id === store)?.name ?? store} あての FAX と判別しました`));
+      }
+    }
     x.updatedAt = nowIso();
     addAudit(db, { userId, action: "update", entity: "fax", entityId: x.id, entityLabel: x.number, summary: `FAX を AI で判定 (${ai.error ? "失敗" : ai.label})`, storeId: x.storeId });
     return x;
   });
   // AI が見積書と判定した業務の FAX は「届いた見積書」にも入れる (協力業者様の見積書を原価・粗利の計算に読み取るため。ファイルは FAX のものを使う)
+  // 発注書への回答・見積書はプッシュ通知 (店舗の社員。振り分け待ちは本部・管理者)
+  if (res) await notifyFax(res.id).catch((err) => console.warn("[fax] push failed:", res.id, (err as Error).message));
   if (res && res.fileKey && isFaxQuote(res.ai)) {
     await intakeQuote({ via: "fax", sourceKey: `fax_${res.id}`, receivedAt: res.createdAt ?? nowIso(), from: res.remoteName || fmtFax(res.remoteNumber) || "FAX", fromDetail: `FAX ${res.number}`, supplierId: res.supplierId, ...(normFax(res.remoteNumber ?? "") ? { senderKey: `f:${normFax(res.remoteNumber ?? "")}` } : {}), caseHint: res.orderIds[0], storeId: res.storeId, subject: res.ai?.documentType, body: res.ai?.summary, files: [], stored: [{ name: res.fileName, key: res.fileKey, contentType: res.contentType, size: res.size ?? bytes.length }] }).catch((err) => console.warn("[fax] quote intake failed:", res.id, (err as Error).message));
   }
@@ -212,9 +237,9 @@ export async function analyzeAndLink(faxId: string, userId = "system"): Promise<
   return res;
 }
 
-/** AI の判定で見積書の FAX か (業務関連・書類の種類に「見積」) */
+/** AI の判定で見積書の FAX か (業務関連・書類の種類に「見積」。attention.ts と同じ) */
 export function isFaxQuote(ai: FaxMessage["ai"]): boolean {
-  return Boolean(ai && !ai.error && ai.label === "business" && /見積|内訳/.test(`${ai.documentType} ${ai.summary}`.slice(0, 400)) && !/請求書|注文請書|納期/.test(ai.documentType ?? ""));
+  return isQuoteAi(ai);
 }
 
 /** 読み取った発注番号・案件番号でひも付ける (すでに発注書にひも付いた FAX は変えない) */
@@ -232,6 +257,7 @@ export function autoLink(db: Database, x: FaxMessage): void {
       x.remoteName ??= db.suppliers.find((s) => s.id === po.supplierId)?.name;
       x.orderIds = [...new Set([...x.orderIds, ...po.orderIds])];
       x.storeId = po.storeId;
+      x.storeBy = "po";
       x.assignedUserId ??= po.createdBy;
       x.events.push(faxEvent("link", `発注番号 ${po.number} を読み取り、発注書にひも付けました`));
     }
@@ -244,7 +270,10 @@ export function autoLink(db: Database, x: FaxMessage): void {
     const added = orders.filter((o) => !x.orderIds.includes(o.id));
     if (added.length) {
       x.orderIds = [...x.orderIds, ...added.map((o) => o.id)];
-      if (!x.purchaseOrderId && !x.customerId && x.storeId === "hq") x.storeId = added[0].storeId;
+      if (!x.purchaseOrderId && isUnrouted(x)) {
+        x.storeId = added[0].storeId;
+        x.storeBy = "order";
+      }
       x.events.push(faxEvent("link", `案件番号 ${added.map((o) => o.number).join("・")} を読み取り、案件にひも付けました`));
     }
   }

@@ -3,13 +3,14 @@ import type { Database, FaxMessage, PurchaseOrder, User } from "@/lib/db/types";
 import { addAudit, getDb, mutate, newId, nextNumber, nowIso, syncDb } from "@/lib/db/store";
 import { putObject, readObject, removeObjects } from "@/lib/storage";
 import { toDateKey } from "@/lib/format";
-import { canEditPurchaseOrder } from "@/lib/auth/permissions";
+import { canAccessStore, canEditPurchaseOrder } from "@/lib/auth/permissions";
 import { renderPurchaseOrderPdf } from "@/lib/pdf/render";
 import { poFileName, purchaseOrderPdfData } from "@/lib/purchase-orders";
 import { faxConnection, faxLocalDigits, type FaxSendOutcome } from "./adapter";
 import { fmtFax, isValidFax, normFax } from "./numbers";
 import { FaxError, faxEvent } from "./inbound";
 import { onPurchaseOrderSent } from "@/lib/material-orders/po-link";
+import { lineOfStore, ownFaxNumbers } from "./lines";
 
 /**
  * FAX の送信 (発注書)
@@ -53,7 +54,7 @@ function checkSendable(db: Database, user: User, po: PurchaseOrder | undefined, 
   if (!po.lines.length) throw new FaxError("明細のない発注書は送信できません。");
   const to = normFax(input.to);
   if (!isValidFax(to)) throw new FaxError("送信先の FAX 番号を確認してください (0 から始まる 10〜11 桁)。");
-  if (to === faxLocalDigits()) throw new FaxError("自社の FAX 番号には送信できません。");
+  if (ownFaxNumbers(db, faxLocalDigits()).has(to)) throw new FaxError("自社 (店舗) の FAX 番号には送信できません。");
   const mine = db.faxMessages.filter((f) => f.direction === "outbound" && f.purchaseOrderId === po.id);
   const busy = mine.find((f) => IN_FLIGHT.includes(f.status));
   if (busy) throw new FaxError(`この発注書の送信 (${busy.number}) を処理中です。結果が出るまでお待ちください。`);
@@ -111,7 +112,7 @@ export async function sendPurchaseOrderFax(user: User, poId: string, input: Send
         status: "queued",
         remoteNumber: c.to,
         remoteName: supplier?.name,
-        localNumber: faxLocalDigits() || undefined,
+        localNumber: lineOfStore(db, c.po.storeId) || faxLocalDigits() || undefined,
         at: nowIso(),
         fileKey,
         fileName: poFileName(c.po),
@@ -171,7 +172,8 @@ export async function submitFax(faxId: string, userId: string): Promise<FaxMessa
     const x = db.faxMessages.find((y) => y.id === faxId);
     if (!x || !(x.status === "queued" || (x.status === "failed" && x.nextRetryAt))) return null;
     const po = x.purchaseOrderId ? db.purchaseOrders.find((p) => p.id === x.purchaseOrderId) : undefined;
-    const stale = !po ? "発注書が見つからない" : po.status === "cancelled" ? "発注書を取り消した" : po.status === "completed" ? "発注書を完了にした" : x.poVersion !== po.version ? `発注書を訂正した (第${po.version}版)` : "";
+    // 発注書の FAX は、発注書を取り消した・訂正したあとの古い内容を送らない (発注書以外の FAX は送った内容のまま)
+    const stale = !x.purchaseOrderId ? "" : !po ? "発注書が見つからない" : po.status === "cancelled" ? "発注書を取り消した" : po.status === "completed" ? "発注書を完了にした" : x.poVersion !== po.version ? `発注書を訂正した (第${po.version}版)` : "";
     if (stale) {
       x.status = "failed";
       x.nextRetryAt = undefined;
@@ -322,12 +324,12 @@ export async function retryFaxSend(user: User, faxId: string, confirmUnknown: bo
   await mutate((db) => {
     const x = db.faxMessages.find((y) => y.id === faxId);
     if (!x || x.direction !== "outbound") throw new FaxError("FAX が見つかりません。");
+    if (!canRetryFax(db, user, x)) throw new FaxError("この FAX を再送する権限がありません。");
     const po = x.purchaseOrderId ? db.purchaseOrders.find((p) => p.id === x.purchaseOrderId) : undefined;
-    if (!po || !canEditPurchaseOrder(user, po)) throw new FaxError("この FAX を再送する権限がありません。");
-    if (po.status === "cancelled") throw new FaxError("取り消した発注書の FAX は再送できません。");
+    if (po?.status === "cancelled") throw new FaxError("取り消した発注書の FAX は再送できません。");
     if (x.status !== "failed" && x.status !== "unknown") throw new FaxError("再送できるのは、失敗・要確認の送信だけです。");
     if (x.status === "unknown" && !confirmUnknown) throw new FaxError("前回の送信が届いていないことを FAX サービスで確かめてから、確認のチェックを入れて再送してください。");
-    if (db.faxMessages.some((f) => f.id !== x.id && f.purchaseOrderId === po.id && f.direction === "outbound" && IN_FLIGHT.includes(f.status))) throw new FaxError("この発注書のほかの送信を処理中です。結果が出るまでお待ちください。");
+    if (po && db.faxMessages.some((f) => f.id !== x.id && f.purchaseOrderId === po.id && f.direction === "outbound" && IN_FLIGHT.includes(f.status))) throw new FaxError("この発注書のほかの送信を処理中です。結果が出るまでお待ちください。");
     x.status = "queued";
     x.nextRetryAt = undefined;
     x.events.push(faxEvent("retry", `${user.name} さんが再送しました`, { status: "queued", userId: user.id }));
@@ -335,6 +337,18 @@ export async function retryFaxSend(user: User, faxId: string, confirmUnknown: bo
     addAudit(db, { userId: user.id, action: "send", entity: "fax", entityId: x.id, entityLabel: x.number, summary: `FAX を再送 (${fmtFax(x.remoteNumber)})`, storeId: x.storeId });
   });
   return submitFax(faxId, user.id);
+}
+
+/**
+ * 送信 FAX を再送できるか: 発注書の FAX = その発注書を扱える人 / 発注書以外の FAX = 送った本人と、送った店舗の社員 (本部・管理者は全店舗)
+ */
+export function canRetryFax(db: Pick<Database, "purchaseOrders">, user: User, x: Pick<FaxMessage, "direction" | "purchaseOrderId" | "userId" | "storeId">): boolean {
+  if (x.direction !== "outbound" || !user.active) return false;
+  if (x.purchaseOrderId) {
+    const po = db.purchaseOrders.find((p) => p.id === x.purchaseOrderId);
+    return Boolean(po && canEditPurchaseOrder(user, po));
+  }
+  return x.userId === user.id || canAccessStore(user, x.storeId);
 }
 
 /** FAX 機で送ったことを記録する (FAX サービスが未接続のとき・FAX 機で送ったとき) */
@@ -366,7 +380,7 @@ export async function recordManualFax(user: User, poId: string, input: { to: str
         status: "manual",
         remoteNumber: c.to,
         remoteName: supplier?.name,
-        localNumber: faxLocalDigits() || undefined,
+        localNumber: lineOfStore(db, c.po.storeId) || faxLocalDigits() || undefined,
         at: now,
         completedAt: now,
         fileKey,

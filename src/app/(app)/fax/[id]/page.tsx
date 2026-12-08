@@ -3,18 +3,31 @@ import Link from "@/components/ui/Link";
 import { notFound, redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canDeleteFax, canEditFaxLinks, canEditPurchaseOrder, canEditSuppliers, canRegisterFaxNumber, canSeeAllStores, canTriageFax, canViewFax } from "@/lib/auth/permissions";
-import { checkFax, deleteFax, linkFaxSender, reanalyzeFax, registerFaxSupplier, triageFax, updateFaxLinks } from "@/lib/actions/fax";
+import { canAssignFaxStore, canDeleteFax, canEditFaxLinks, canEditSuppliers, canRegisterFaxNumber, canSeeAllStores, canTriageFax, canViewFax } from "@/lib/auth/permissions";
+import { assignFaxStore, checkFax, deleteFax, linkFaxSender, reanalyzeFax, registerFaxSupplier, triageFax, uncheckFax, updateFaxLinks } from "@/lib/actions/fax";
+import { canRetryFax } from "@/lib/fax/outbound";
+import { isUnrouted } from "@/lib/fax/attention";
+import type { FaxStoreBy } from "@/lib/db/types";
 import { refreshFax, retryFax } from "@/lib/actions/purchase-orders";
 import { FAX_AI_LABEL, FAX_STATUS, FAX_TRIAGE, PURCHASE_ORDER_STATUS } from "@/lib/constants";
 import { fmtDateTime } from "@/lib/format";
 import { fmtFax } from "@/lib/fax/numbers";
 import { faxCandidates } from "@/lib/purchase-orders";
-import { Badge, Button, Card, CardHeader, Dl, Flash, Input, Note, PageHeader, Select, StatusBadge, StoreTag } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, Dl, Flash, Input, Note, PageHeader, Select, StatusBadge, StoreTag, buttonClass } from "@/components/ui";
 import { HistoryCard } from "@/components/features/History";
 import { FaxBadge } from "@/components/fax/FaxParts";
 
 export const metadata: Metadata = { title: "FAX" };
+
+const STORE_BY: Record<FaxStoreBy, string> = {
+  line: "届いた番号 (店舗の FAX 番号)",
+  upload: "登録した社員の店舗",
+  po: "発注書の店舗",
+  order: "案件の店舗",
+  customer: "送信元のお客様の店舗",
+  addressee: "書類に書かれた宛先 (AI の読み取り)",
+  manual: "本部・管理者が振り分け",
+};
 
 export default async function FaxDetailPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ msg?: string; err?: string }> }) {
   const { id } = await params;
@@ -38,7 +51,10 @@ export default async function FaxDetailPage({ params, searchParams }: { params: 
   const back = `/fax/${f.id}`;
   const blocked = db.faxNumbers.find((n) => n.number === f.remoteNumber && n.kind === "blocked");
   const assignees = db.users.filter((u) => u.active && (canSeeAllStores(user) || u.storeId === f.storeId));
-  const canRetry = !inbound && (f.status === "failed" || f.status === "unknown") && po && canEditPurchaseOrder(user, po) && po.status !== "cancelled";
+  const canRetry = !inbound && (f.status === "failed" || f.status === "unknown") && canRetryFax(db, user, f) && po?.status !== "cancelled";
+  const unrouted = isUnrouted(f);
+  const assign = canAssignFaxStore(user);
+  const checker = f.checkedBy ? users.get(f.checkedBy) ?? "-" : "";
 
   return (
     <div>
@@ -49,6 +65,38 @@ export default async function FaxDetailPage({ params, searchParams }: { params: 
         description={<span className="inline-flex flex-wrap items-center gap-2">{inbound ? "送信元" : "送信先"} {f.remoteName ?? f.ai?.senderName ?? "(未登録)"} {fmtFax(f.remoteNumber) || "番号不明"} · {fmtDateTime(f.at)} · <StoreTag store={store} /></span>}
         back={{ href: inbound ? (f.triage === "review" ? "/fax?tab=review" : f.triage === "junk" ? "/fax?tab=junk" : "/fax?tab=inbox") : "/fax?tab=outbox", label: "FAX 送受信" }}
       />
+
+      {inbound && f.triage !== "junk" && (
+        <Card className={`mb-4 ${f.checkedAt ? "" : "border-warn/40"}`}>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-ink">{f.checkedAt ? `対応済み (${checker} · ${fmtDateTime(f.checkedAt)})` : unrouted ? "未対応 · あて先の店舗の振り分け待ち" : `未対応 · ${store?.name ?? ""}あて`}</p>
+              <p className="text-xs text-ink-3">{f.checkedAt ? "店舗の社員全員の未対応から外れています。" : "内容を確かめて対応したら「対応済みにする」を押してください。店舗の誰か 1 人が押せば、ほかの社員の未対応の通知も消えます。"}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <a href={file} target="_blank" rel="noopener" className={buttonClass("secondary", "sm")} data-testid="fax-print">印刷する</a>
+              {f.checkedAt ? (
+                <form action={uncheckFax.bind(null, f.id)}><input type="hidden" name="back" value={back} /><Button type="submit" size="sm" variant="ghost">未対応に戻す</Button></form>
+              ) : (
+                <form action={checkFax.bind(null, f.id)}><input type="hidden" name="back" value={back} /><Button type="submit" size="sm" data-testid="fax-check">対応済みにする</Button></form>
+              )}
+            </div>
+          </div>
+        </Card>
+      )}
+      {inbound && f.triage !== "junk" && assign && (
+        <Card className={`mb-4 ${unrouted ? "border-serious/40" : ""}`}>
+          <CardHeader title={unrouted ? "店舗に振り分けてください" : "あて先の店舗"} description={unrouted ? `あて先の店舗を判別できませんでした (届いた番号: ${fmtFax(f.localNumber) || "不明"}${f.ai?.addressee ? `・書類の宛先: ${f.ai.addressee}` : ""})。店舗を選ぶと、その店舗の社員全員が見られるようになり、未対応に入ります` : `${store?.name ?? "-"} (${f.storeBy ? STORE_BY[f.storeBy] : "-"})。違うときは振り分け直してください`} />
+          <form action={assignFaxStore.bind(null, f.id)} className="flex flex-wrap items-center gap-2">
+            <input type="hidden" name="back" value={back} />
+            <Select name="storeId" defaultValue={unrouted ? "" : f.storeId} className="w-auto" aria-label="振り分ける店舗" required>
+              <option value="">店舗を選ぶ</option>
+              {db.stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </Select>
+            <Button type="submit" size="sm" variant={unrouted ? "primary" : "secondary"}>{unrouted ? "この店舗に振り分ける" : "振り分け直す"}</Button>
+          </form>
+        </Card>
+      )}
 
       {inbound && f.triage === "review" && triage && (
         <Card className="mb-4 border-warn/40">
@@ -95,7 +143,7 @@ export default async function FaxDetailPage({ params, searchParams }: { params: 
             <div className="flex flex-wrap items-center justify-between gap-2 p-5 pb-3">
               <h2 className="text-[15px] font-semibold text-ink">{inbound ? "届いた FAX" : "送った FAX"}</h2>
               <div className="flex gap-2 text-xs">
-                <a href={file} target="_blank" rel="noopener" className="text-accent hover:underline">別のタブで開く</a>
+                <a href={file} target="_blank" rel="noopener" className="text-accent hover:underline">別のタブで開く・印刷</a>
                 <a href={`${file}?download=1`} className="text-accent hover:underline">保存</a>
               </div>
             </div>
@@ -159,7 +207,9 @@ export default async function FaxDetailPage({ params, searchParams }: { params: 
               items={[
                 ["状態", inbound ? <StatusBadge key="t" value={f.triage ?? "review"} map={FAX_TRIAGE} /> : <StatusBadge key="s" value={f.status} map={FAX_STATUS} />],
                 [inbound ? "送信元" : "送信先", `${f.remoteName ?? "-"} ${fmtFax(f.remoteNumber)}`],
-                ["自社の番号", fmtFax(f.localNumber) || "-"],
+                ...(f.subject ? ([["件名", f.subject]] as [string, string][]) : []),
+                [inbound ? "届いた番号" : "自社の番号", fmtFax(f.localNumber) || "-"],
+                ["店舗", unrouted ? "振り分け待ち (判別できず)" : `${store?.name ?? "-"}${inbound && f.storeBy ? ` (${STORE_BY[f.storeBy]})` : ""}`],
                 ["日時", `${fmtDateTime(f.at)}${f.completedAt && !inbound ? ` (完了 ${fmtDateTime(f.completedAt)})` : ""}`],
                 ["ページ", f.pages ? `${f.pages} 枚` : "-"],
                 ["送信元の判別", supplier ? <Link key="s" href={`/suppliers/${supplier.id}`} className="text-accent hover:underline">仕入先: {supplier.name}</Link> : customer ? <Link key="c" href={`/customers/${customer.id}`} className="text-accent hover:underline">顧客: {customer.name}</Link> : "未登録"],
@@ -167,13 +217,10 @@ export default async function FaxDetailPage({ params, searchParams }: { params: 
                 ["担当者", users.get(f.assignedUserId ?? "") ?? "-"],
                 ...(!inbound ? ([["送信した人", users.get(f.userId) ?? "-"], ["試行回数", `${f.attempts} 回${f.nextRetryAt ? ` (次の自動再送 ${fmtDateTime(f.nextRetryAt)})` : ""}`]] as [string, string][]) : []),
                 ...(f.lastError ? ([["エラー", f.lastError]] as [string, string][]) : []),
-                ...(inbound ? ([["確認", f.checkedAt ? `${users.get(f.checkedBy ?? "") ?? "-"} · ${fmtDateTime(f.checkedAt)}` : "未確認"]] as [string, string][]) : []),
+                ...(inbound ? ([["対応", f.checkedAt ? `対応済み: ${checker} · ${fmtDateTime(f.checkedAt)}` : "未対応"]] as [string, string][]) : []),
               ]}
             />
             <div className="mt-3 flex flex-wrap gap-2">
-              {inbound && !f.checkedAt && f.triage !== "junk" && (
-                <form action={checkFax.bind(null, f.id)}><input type="hidden" name="back" value={back} /><Button type="submit" size="sm" variant="secondary">内容を確認した</Button></form>
-              )}
               {!inbound && f.status === "sending" && (
                 <form action={refreshFax.bind(null, f.id)}><input type="hidden" name="back" value={back} /><Button type="submit" size="sm" variant="secondary">状態を更新</Button></form>
               )}

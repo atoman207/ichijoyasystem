@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { requireUser } from "@/lib/auth/session";
 import { notificationsFor, storeById, storeName, userName } from "@/lib/db/queries";
 import { lineText, noticeTime, unreadNotices } from "@/lib/change-notices";
-import { canManageAttendance, canApproveSignup, canExportAccounting, canExportData, canManageMaps, canManageSettings, canManageUsers, canRegisterPurchase, canSeeAllStores, canTriageFax, canViewFax, canViewRegistry, canViewReports, canViewSuppliers } from "@/lib/auth/permissions";
+import { canManageAttendance, canApproveSignup, canExportAccounting, canExportData, canManageMaps, canManageSettings, canManageUsers, canRegisterPurchase, canSeeAllStores, canViewRegistry, canViewReports, canViewSuppliers } from "@/lib/auth/permissions";
 import { getDb } from "@/lib/db/store";
 import { approvalSettings } from "@/lib/approval-rules";
 import { avatarUrl } from "@/lib/account-rules";
@@ -36,6 +36,7 @@ import { costAlerts, costRequestLabel } from "@/lib/mgmt/cost-requests";
 import { canEditMgmt } from "@/lib/mgmt/access";
 import { pendingReceptionIds } from "@/lib/reception";
 import { seenKey } from "@/lib/notify-seen";
+import { faxAttention } from "@/lib/fax/attention";
 import { attendanceTodo } from "@/lib/hr/attendance-auto";
 import { materialRows } from "@/lib/material-orders/plan";
 import { canViewMaterialOrders } from "@/lib/auth/permissions";
@@ -52,13 +53,14 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const allStores = canSeeAllStores(user);
   const store = storeById(user.storeId);
   const signups = canManageUsers(user) ? getDb().users.filter((u) => u.signupStatus === "pending" && canApproveSignup(user)) : [];
-  // FAX: 要確認の受信 (仕分けをする本部・管理者)、自分が担当の未確認の返信、自分が送って失敗した送信
-  const faxes = getDb().faxMessages;
-  const faxReviewKeys = canTriageFax(user) ? faxes.filter((f) => f.direction === "inbound" && f.triage === "review").map((f) => seenKey("fax", f.id)) : [];
-  const faxReplyKeys = faxes.filter((f) => f.direction === "inbound" && f.assignedUserId === user.id && f.purchaseOrderId && !f.checkedAt && (f.triage === "auto" || f.triage === "accepted") && canViewFax(user, f)).map((f) => seenKey("fax", f.id));
-  const faxFailedKeys = faxes.filter((f) => f.direction === "outbound" && f.userId === user.id && (f.status === "failed" || f.status === "unknown") && !f.nextRetryAt).map((f) => seenKey("fax", f.id, f.status));
-  const faxReview = faxReviewKeys.length;
-  const faxReplies = faxReplyKeys.length;
+  // FAX (お客様のご要望 2026-12-08「■8」): 自分の店舗あて (と担当) の未対応の受信・振り分け待ち (本部・管理者)・自分が送って失敗した送信。
+  // 広告・不要・対応済みは数えない (店舗の誰か 1 人が「対応済み」を押せば全員の数字から消える。src/lib/fax/attention.ts)
+  const faxAtt = faxAttention(getDb(), user);
+  const faxStoreKeys = faxAtt.store.map((f) => seenKey("fax", f.id));
+  const faxSortKeys = faxAtt.sort.map((f) => seenKey("fax", f.id));
+  const faxFailedKeys = faxAtt.failed.map((f) => seenKey("fax", f.id, f.status));
+  const faxOpen = faxStoreKeys.length;
+  const faxSort = faxSortKeys.length;
   const faxFailed = faxFailedKeys.length;
   // ヘッダーの数字は確認していない記録の数だけを出す (記録ごとのキー。src/lib/notify-seen.ts・AppShell)
   const approvalKeys = n.pendingApprovals.map((a) => seenKey("apv", a.id));
@@ -133,7 +135,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     // チャット (チャンネル・DM) と業務依頼・社内連絡の通知をまとめる (お客様のご要望 2026-11-25「■6」)。数字 = 要対応
     // pinned: ロゴの右 (予定表の隣) に常に出す (お客様のご要望 2026-11-25「チャットをヘッダーに常に表示・目立たせる」)
     { href: "/chat", label: "チャット・業務依頼 (チャンネル・DM・社内連絡)", short: "チャット", icon: "chat", group: "業務支援", badge: (chat ? chat.action : n.mentions.length + n.taskCount) || undefined, pinned: true },
-    { href: "/fax", label: "FAX 送受信 (受信の仕分け・発注書の送信の記録)", short: "FAX", icon: "fax", group: "業務支援", badge: faxReview + faxReplies + faxFailed || undefined, seenKeys: [...faxReviewKeys, ...faxReplyKeys, ...faxFailedKeys] },
+    { href: "/fax", label: "FAX 送受信 (店舗ごとの受信・発注書と資料の送信)", short: "FAX", icon: "fax", group: "業務支援", badge: faxOpen + faxSort + faxFailed || undefined, seenKeys: [...faxStoreKeys, ...faxSortKeys, ...faxFailedKeys] },
     { href: "/contacts", label: "連絡履歴 (お客様・協力業者)", short: "連絡履歴", icon: "contacts", group: "業務支援" },
     { href: "/ai", label: "AIアシスタント (質問・検索・文書の作成)", short: "AI", icon: "ai", group: "業務支援" },
     { href: "/knowledge", label: "社内資料 (ナレッジ・AI の回答の根拠)", short: "社内資料", icon: "knowledge", group: "業務支援" },
@@ -224,11 +226,11 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   if (billMissing.length > 0) {
     notifications.push({ kind: "overdue", title: `届いていない請求書 ${billMissing.length} 社`, detail: `${billMissing.slice(0, 3).map((x) => `${x.row.supplier.name} (${Number(x.month.slice(5))}月分)`).join("・")}${billMissing.length > 3 ? " ほか" : ""}。登録するか「取引なし」「確認済み」にしてください`, href: `/payables?tab=arrival&month=${billMissing[0].month}`, keys: billKeys });
   }
-  if (faxReview > 0) {
-    notifications.push({ kind: "fax", title: `要確認の受信 FAX ${faxReview} 件`, detail: "未登録の番号からの FAX です。「取り込む」か「不要」を選んでください", href: "/fax?tab=review", keys: faxReviewKeys });
+  if (faxOpen > 0) {
+    notifications.push({ kind: "fax", title: `未対応の受信 FAX ${faxOpen} 件`, detail: "内容を確かめて、対応したら「対応済み」を押してください (店舗の誰か 1 人が押せば、全員の未対応から消えます)", href: "/fax?tab=inbox&open=1", keys: faxStoreKeys });
   }
-  if (faxReplies > 0) {
-    notifications.push({ kind: "fax", title: `発注書への返信 FAX ${faxReplies} 件`, detail: "仕入先からの返信を確認してください (納期・数量の回答など)", href: "/fax?tab=inbox&unchecked=1", keys: faxReplyKeys });
+  if (faxSort > 0) {
+    notifications.push({ kind: "fax", title: `振り分け待ちの受信 FAX ${faxSort} 件`, detail: "あて先の店舗を判別できない FAX です。該当の店舗に振り分けてください", href: "/fax?tab=sort", keys: faxSortKeys });
   }
   if (faxFailed > 0) {
     notifications.push({ kind: "fax", title: `FAX の送信に失敗 ${faxFailed} 件`, detail: "理由を確認して再送してください", href: "/fax?tab=outbox", keys: faxFailedKeys });

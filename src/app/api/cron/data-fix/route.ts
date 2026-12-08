@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { faxLines, lineLabel, parseFaxLines } from "@/lib/fax/lines";
+import { writeFaxLines } from "@/lib/fax/lines-save";
 import { payablesSetupFix, payeeMasterFix } from "@/lib/data-fix/payables-1205";
 import { cashlessRematchFix, duesRateFix } from "@/lib/data-fix/client-1207";
 import { timingSafeEqual } from "node:crypto";
@@ -222,6 +224,7 @@ export async function POST(req: Request) {
   if (task === "customer-persons") return customerPersonsFix(url, req);
   if (task === "supplier-master") return supplierMasterFix(url, req);
   if (task === "supplier-contacts") return supplierContactsFix(url, req);
+  if (task === "fax-lines") return faxLinesFix(url, req);
   if (task === "material-items") return materialItemsFix(url, req);
   if (task === "compass-check") return compassCheckFix(url, req);
   if (task === "inquiry-rehome") return inquiryRehomeFix(url, req);
@@ -1519,6 +1522,23 @@ async function supplierMasterFix(url: URL, req: Request) {
 }
 
 /** 仕入先の連絡先 (FAX・電話・登録番号・住所・先方の担当者) を請求書から入れる (本文 = { suppliers, ownNumbers }。src/lib/payables/supplier-contacts.ts) */
+/**
+ * 店舗の FAX 番号 (お客様のご連絡 2026-12-08「■8」の表。受信 FAX の店舗の判別・送信元の番号)。
+ * 本文 = { lines: "店舗, FAX 番号" の行 (文字列) }。番号はコードに書かない。既定は確認だけ、apply=1 で保存 (変更履歴)
+ */
+async function faxLinesFix(url: URL, req: Request) {
+  const body = (await req.json().catch(() => null)) as { lines?: unknown } | null;
+  const text = Array.isArray(body?.lines) ? body!.lines.map(String).join("\n") : typeof body?.lines === "string" ? body.lines : "";
+  if (!text.trim()) return NextResponse.json({ error: "本文 (JSON) の lines (「店舗, FAX 番号」の行) を送ってください" }, { status: 400 });
+  const db = await syncDb();
+  const parsed = parseFaxLines(text, db.stores);
+  const before = faxLines(db).map((l) => ({ store: l.storeId, number: lineLabel(l) }));
+  const after = parsed.lines.map((l) => ({ store: l.storeId, number: lineLabel(l) }));
+  if (url.searchParams.get("apply") !== "1" || parsed.errors.length) return NextResponse.json({ ok: !parsed.errors.length, applied: false, before, after, problems: parsed.errors });
+  const result = await writeFaxLines(SYSTEM_USER, parsed.lines);
+  return NextResponse.json({ ok: true, applied: true, before, after, result, at: nowIso() });
+}
+
 async function supplierContactsFix(url: URL, req: Request) {
   const spec = (await req.json().catch(() => null)) as SupplierContactsSpec | null;
   if (!spec || typeof spec !== "object" || !Array.isArray(spec.suppliers) || !spec.suppliers.length) return NextResponse.json({ error: "本文 (JSON) の suppliers を送ってください" }, { status: 400 });

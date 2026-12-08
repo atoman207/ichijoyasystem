@@ -12,7 +12,7 @@ import type { Database, DocOutput, DocOutputKind, StoreId } from "@/lib/db/types
  */
 
 export const DOC_OUTPUT_KIND_LABEL: Record<DocOutputKind, string> = { quote: "見積書", invoice: "請求書", receipt: "領収書" };
-export const DOC_OUTPUT_VIA_LABEL: Record<DocOutput["via"], string> = { view: "画面で表示・印刷", download: "保存", batch: "まとめて印刷" };
+export const DOC_OUTPUT_VIA_LABEL: Record<DocOutput["via"], string> = { view: "画面で表示・印刷", download: "保存", batch: "まとめて印刷", fax: "FAX で送信" };
 
 const SAME_WINDOW_MS = 3 * 60 * 1000;
 

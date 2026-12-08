@@ -1,7 +1,7 @@
 import type { Customer } from "@/lib/db/types";
 import { sendDocument } from "@/lib/actions/documents";
 import { lineConfig, mailConfig } from "@/lib/notify/config";
-import { Button, Card, CardHeader, Field, Input, Note, Select, Textarea } from "@/components/ui";
+import { Button, Card, CardHeader, Field, Input, LinkButton, Note, Select, Textarea } from "@/components/ui";
 
 /**
  * 見積書・請求書をお客様へ送る (メール: PDF を添付 / LINE: 期限つきの PDF のリンク)
@@ -15,7 +15,11 @@ export function SendDocumentCard({ kind, id, number, customer, personEmail, defa
   const preferLine = customer?.preferredChannel === "line" && line && customer.lineId;
   return (
     <Card>
-      <CardHeader title={`${label}をお客様へ送信`} description={`メールは PDF を添付、LINE は PDF を開くリンク (14 日間有効) を送ります。送信するとやりとり履歴・送信履歴に残ります`} />
+      <CardHeader
+        title={`${label}をお客様へ送信`}
+        description={`メールは PDF を添付、LINE は PDF を開くリンク (14 日間有効) を送ります。送信するとやりとり履歴・送信履歴に残ります`}
+        action={<LinkButton href={`/fax/send?${kind}=${id}`} variant="ghost" size="sm">FAX で送る</LinkButton>}
+      />
       {!mail && !line ? (
         <Note>メール・LINE の送信設定がありません (設定 → 外部連携・AI)。郵送・手渡しで送った場合は「送付の記録」に残してください。</Note>
       ) : (

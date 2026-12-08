@@ -1855,19 +1855,31 @@ export interface FaxAiResult {
   /** 読み取った発注番号・案件番号 (書かれたとおりを正規化したもの。システムにない番号も含む) */
   poNumbers: string[];
   orderNumbers: string[];
+  /** 書類に書かれた宛先 (当社の店舗名・部署。例: 一畳屋 玉名店 御中)。届いた番号で店舗が決まらないときの店舗の判別に使う */
+  addressee?: string;
   provider: string;
   model?: string;
   at: string;
   error?: string;
 }
 
+/**
+ * 受信 FAX の店舗をどう決めたか (お客様のご要望 2026-12-08「■8」)。
+ * line = 届いた番号 (店舗の FAX 番号) / upload = 店舗の社員が画面から登録 / po = 発注書の店舗 / order = 案件の店舗 /
+ * customer = 送信元のお客様の店舗 / addressee = 書類に書かれた宛先 (AI の読み取り) / manual = 本部・管理者が振り分けた。
+ * 空 (かつ店舗が本部) = 店舗を判別できない「振り分け待ち」
+ */
+export type FaxStoreBy = "line" | "upload" | "po" | "order" | "customer" | "addressee" | "manual";
+
 /** FAX の処理の記録 (送信の受付・状態の変化・再送・エラー・AI 判定・ひも付け・仕分け) */
 export interface FaxEvent {
   at: string;
-  kind: "queued" | "submit" | "accepted" | "status" | "retry" | "error" | "received" | "ai" | "link" | "triage" | "manual" | "check";
+  kind: "queued" | "submit" | "accepted" | "status" | "retry" | "error" | "received" | "ai" | "link" | "triage" | "manual" | "check" | "store" | "notify";
   status?: FaxStatus;
   note: string;
   userId?: string;
+  /** notify = プッシュ通知を送った店舗 (振り分け待ちのときは "sort")。同じ FAX を同じ店舗に二度知らせない */
+  storeId?: string;
 }
 
 /** FAX の送受信履歴。PDF の本体は VPS のディスク (src/lib/storage.ts) に置き、ここにはパスだけを持つ */
@@ -1909,8 +1921,12 @@ export interface FaxMessage {
   poVersion?: number;
   /** 関連する案件 (受注)。発注書の明細の案件・読み取った案件番号 */
   orderIds: string[];
-  /** 閲覧範囲の店舗 (発注書・案件・顧客の店舗。未確定の受信 FAX は本部) */
+  /** 閲覧範囲の店舗 (受信は届いた番号の店舗・発注書・案件・顧客の店舗。店舗を判別できない受信 FAX は本部 = 振り分け待ち) */
   storeId: StoreId;
+  /** 受信 FAX の店舗の決め方 (空 + 本部 = 振り分け待ち) */
+  storeBy?: FaxStoreBy;
+  /** 送信の件名・メモ (発注書以外の FAX。例: 栄工業団地 会合の出欠のご回答) */
+  subject?: string;
   /** 担当者 */
   assignedUserId?: string;
   /** 送信した人・登録した人 (FAX サービスからの受信は system) */
@@ -1926,7 +1942,7 @@ export interface FaxMessage {
   /** 仕分け (取り込む・不要・戻す) をした人と日時 */
   decidedBy?: string;
   decidedAt?: string;
-  /** 担当者が内容を確認した (返信 FAX の確認) */
+  /** 対応済み (店舗の誰か 1 人が押すと、ほかの社員の未対応の通知も消える。返信 FAX の確認を含む) */
   checkedBy?: string;
   checkedAt?: string;
   createdAt: string;

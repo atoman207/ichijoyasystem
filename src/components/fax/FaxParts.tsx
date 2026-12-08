@@ -6,14 +6,17 @@ import { FAX_AI_LABEL, FAX_STATUS, FAX_TRIAGE, PURCHASE_ORDER_STATUS } from "@/l
 import { fmtDate, fmtDateTime } from "@/lib/format";
 import { fmtFax } from "@/lib/fax/numbers";
 import { faxConnection, faxLocalNumber } from "@/lib/fax/adapter";
-import { Badge, Card, CardHeader, EmptyRow, Note, StatusBadge, Table, Td, Th, Tr } from "@/components/ui";
+import { isUnrouted } from "@/lib/fax/attention";
+import { Badge, Card, CardHeader, EmptyRow, Note, StatusBadge, StoreTag, Table, Td, Th, Tr } from "@/components/ui";
 
-/** FAX の状態のバッジ (受信は仕分け、送信は送信の状態) */
+/** FAX の状態のバッジ (受信は 対応済み / 未対応・振り分け待ち・仕分け、送信は送信の状態) */
 export function FaxBadge({ f }: { f: FaxMessage }) {
   if (f.direction === "inbound") {
     return (
       <span className="inline-flex flex-wrap gap-1">
-        <StatusBadge value={f.triage ?? "review"} map={FAX_TRIAGE} />
+        {f.triage !== "junk" && (f.checkedAt ? <Badge tone="good" dot={false}>対応済み</Badge> : <Badge tone="warn" dot={false}>未対応</Badge>)}
+        {isUnrouted(f) && f.triage !== "junk" && <Badge tone="serious" dot={false}>振り分け待ち</Badge>}
+        {(f.triage === "review" || f.triage === "junk") && <StatusBadge value={f.triage} map={FAX_TRIAGE} />}
         {f.ai && f.triage === "review" && <Badge tone={FAX_AI_LABEL[f.ai.label].tone} dot={false}>AI: {FAX_AI_LABEL[f.ai.label].label}</Badge>}
         {f.aiPending && <Badge tone="neutral" dot={false}>AI 判定待ち</Badge>}
       </span>
@@ -27,20 +30,22 @@ export function FaxTable({ db, rows, empty = "FAX はありません" }: { db: D
   const pos = new Map(db.purchaseOrders.map((p) => [p.id, p]));
   const orders = new Map(db.orders.map((o) => [o.id, o]));
   const users = new Map(db.users.map((u) => [u.id, u.name]));
+  const stores = new Map(db.stores.map((s) => [s.id, s]));
   return (
-    <Table minWidth="min-w-[820px]">
+    <Table minWidth="min-w-[900px]">
       <thead>
         <tr>
           <Th>番号</Th>
           <Th>日時</Th>
           <Th>相手</Th>
+          <Th>店舗</Th>
           <Th>状態</Th>
           <Th>発注書・案件</Th>
           <Th>担当</Th>
         </tr>
       </thead>
       <tbody>
-        {rows.length === 0 && <EmptyRow colSpan={6}>{empty}</EmptyRow>}
+        {rows.length === 0 && <EmptyRow colSpan={7}>{empty}</EmptyRow>}
         {rows.map((f) => {
           const po = f.purchaseOrderId ? pos.get(f.purchaseOrderId) : undefined;
           const Icon = f.direction === "inbound" ? ArrowDownLeft : ArrowUpRight;
@@ -51,16 +56,17 @@ export function FaxTable({ db, rows, empty = "FAX はありません" }: { db: D
                   <Icon className={`h-3.5 w-3.5 ${f.direction === "inbound" ? "text-good-ink" : "text-accent"}`} aria-label={f.direction === "inbound" ? "受信" : "送信"} />
                   {f.number}
                 </Link>
-                {f.direction === "inbound" && f.purchaseOrderId && !f.checkedAt && <div className="font-sans text-[11px] text-warn-ink">未確認</div>}
               </Td>
               <Td className="whitespace-nowrap text-xs tnum">{fmtDateTime(f.at)}</Td>
               <Td>
                 <div className="text-sm">{f.remoteName ?? f.ai?.senderName ?? (f.direction === "inbound" ? "(未登録の番号)" : "-")}</div>
                 <div className="text-xs text-ink-3 tnum">{fmtFax(f.remoteNumber) || "番号不明"}</div>
+                {f.subject && <div className="text-xs text-ink-2">{f.subject}</div>}
               </Td>
+              <Td>{isUnrouted(f) ? <span className="text-xs text-ink-3">判別できず</span> : <StoreTag store={stores.get(f.storeId)} short />}</Td>
               <Td><FaxBadge f={f} /></Td>
               <Td className="text-xs">
-                {po ? <Link href={`/purchase-orders/${po.id}`} className="font-mono text-accent hover:underline">{po.number}</Link> : <span className="text-ink-3">-</span>}
+                {po ? <Link href={`/purchase-orders/${po.id}`} className="font-mono text-accent hover:underline">{po.number}</Link> : f.ai?.documentType ? <span className="text-ink-2">{f.ai.documentType}</span> : <span className="text-ink-3">-</span>}
                 {f.orderIds.length > 0 && (
                   <div className="mt-0.5 flex flex-wrap gap-1 font-mono">
                     {f.orderIds.slice(0, 4).map((id) => <Link key={id} href={`/orders/${id}`} className="text-ink-2 hover:text-accent">{orders.get(id)?.number ?? "-"}</Link>)}
@@ -68,7 +74,10 @@ export function FaxTable({ db, rows, empty = "FAX はありません" }: { db: D
                   </div>
                 )}
               </Td>
-              <Td className="text-xs">{users.get(f.assignedUserId ?? (f.direction === "outbound" ? f.userId : "")) ?? "-"}</Td>
+              <Td className="text-xs">
+                {users.get(f.assignedUserId ?? (f.direction === "outbound" ? f.userId : "")) ?? "-"}
+                {f.direction === "inbound" && f.checkedAt && <div className="text-[11px] text-ink-3">対応: {users.get(f.checkedBy ?? "") ?? "-"}</div>}
+              </Td>
             </Tr>
           );
         })}
@@ -135,14 +144,14 @@ export function PurchaseOrderTable({ db, user, rows, empty = "発注書はまだ
 }
 
 /** FAX サービスの接続の状態 */
-export function FaxConnectionNote() {
+export function FaxConnectionNote({ lines }: { lines?: string }) {
   const c = faxConnection();
   const local = faxLocalNumber();
   const tone = c.mode === "live" ? "neutral" : c.mode === "mock" ? "accent" : "warn";
   return (
     <Note tone={tone}>
       <span className="font-semibold">FAX サービス: {c.label}</span>
-      {local ? ` · 自社の FAX 番号 ${local}` : " · 自社の FAX 番号は未設定 (FAX_NUMBER)"}
+      {lines ? ` · 店舗の FAX 番号 ${lines}` : local ? ` · 自社の FAX 番号 ${local}` : " · 店舗の FAX 番号は未登録 (「番号の台帳」で登録)"}
       <br />
       {c.detail}
     </Note>

@@ -2,41 +2,50 @@ import type { Metadata } from "next";
 import Link from "@/components/ui/Link";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canSeeAllStores, canTriageFax, canViewFax } from "@/lib/auth/permissions";
+import { canAssignFaxStore, canSeeAllStores, canSendFax, canTriageFax, canViewFax } from "@/lib/auth/permissions";
 import { FAX_NUMBER_KIND_LABEL, FAX_STATUS } from "@/lib/constants";
-import { addBlockedNumber, mockReceiveAd, removeFaxNumber, uploadFax } from "@/lib/actions/fax";
+import { addBlockedNumber, mockReceiveAd, removeFaxNumber, saveFaxLines, uploadFax } from "@/lib/actions/fax";
+import { faxAttention, faxNeedsAction, isUnrouted } from "@/lib/fax/attention";
+import { faxLines, faxLinesText, lineLabel } from "@/lib/fax/lines";
 import { faxConnection } from "@/lib/fax/adapter";
 import { fmtFax, normFax, normRef } from "@/lib/fax/numbers";
 import { fmtDateTime } from "@/lib/format";
 import type { FaxMessage, FaxStatus } from "@/lib/db/types";
-import { Button, Card, CardHeader, EmptyRow, Flash, Input, LinkButton, LinkTabs, PageHeader, Pager, Select, Stat, Table, Td, Th, Tr, paginate } from "@/components/ui";
+import { Button, Card, CardHeader, EmptyRow, Flash, Input, LinkButton, LinkTabs, PageHeader, Pager, Select, Stat, Table, Td, Textarea, Th, Tr, paginate } from "@/components/ui";
 import { FaxConnectionNote, FaxTable } from "@/components/fax/FaxParts";
 
 export const metadata: Metadata = { title: "FAX 送受信" };
 
 type SP = Record<string, string | undefined>;
-type Tab = "inbox" | "review" | "outbox" | "junk" | "numbers";
+type Tab = "inbox" | "sort" | "review" | "outbox" | "junk" | "numbers";
 
 export default async function FaxPage({ searchParams }: { searchParams: Promise<SP> }) {
   const sp = await searchParams;
   const user = await requireUser();
   const db = getDb();
   const triage = canTriageFax(user);
+  const assign = canAssignFaxStore(user);
   const all = canSeeAllStores(user);
   const visible = db.faxMessages.filter((f) => canViewFax(user, f));
-  const inbox = visible.filter((f) => f.direction === "inbound" && (f.triage === "auto" || f.triage === "accepted"));
+  // 受信 = 不要に仕分けたもの以外 (店舗あての FAX は店舗の社員全員が見る。お客様のご要望 2026-12-08「■8」)
+  const inbox = visible.filter((f) => f.direction === "inbound" && f.triage !== "junk");
+  const sortWait = assign ? inbox.filter((f) => isUnrouted(f)) : [];
   const review = visible.filter((f) => f.direction === "inbound" && f.triage === "review");
   const junk = visible.filter((f) => f.direction === "inbound" && f.triage === "junk");
   const outbox = visible.filter((f) => f.direction === "outbound");
+  const att = faxAttention(db, user);
   const tabs: { key: Tab; label: string; count?: number }[] = [
     { key: "inbox", label: "受信", count: inbox.length },
-    ...(triage ? [{ key: "review" as Tab, label: "要確認", count: review.length }] : []),
+    ...(assign ? [{ key: "sort" as Tab, label: "振り分け待ち", count: sortWait.length }] : []),
+    ...(triage ? [{ key: "review" as Tab, label: "要確認 (未登録の番号)", count: review.length }] : []),
     { key: "outbox", label: "送信", count: outbox.length },
     ...(triage ? [{ key: "junk" as Tab, label: "不要", count: junk.length }, { key: "numbers" as Tab, label: "番号の台帳", count: db.faxNumbers.length }] : []),
   ];
-  const tab: Tab = tabs.some((t) => t.key === sp.tab) ? (sp.tab as Tab) : triage && review.length ? "review" : "inbox";
-  let rows: FaxMessage[] = tab === "inbox" ? inbox : tab === "review" ? review : tab === "junk" ? junk : tab === "outbox" ? outbox : [];
-  if (all && sp.store) rows = rows.filter((f) => f.storeId === sp.store);
+  const tab: Tab = tabs.some((t) => t.key === sp.tab) ? (sp.tab as Tab) : assign && att.sort.length ? "sort" : "inbox";
+  let rows: FaxMessage[] = tab === "inbox" ? inbox : tab === "sort" ? sortWait : tab === "review" ? review : tab === "junk" ? junk : tab === "outbox" ? outbox : [];
+  if (all && sp.store) rows = rows.filter((f) => f.storeId === sp.store && !isUnrouted(f));
+  // 未対応 (自分の店舗あて・担当・振り分け待ち。不要・広告・対応済み・AI の判定待ちを除く)
+  if (sp.open === "1") rows = rows.filter((f) => faxNeedsAction(f) && (isUnrouted(f) ? assign : all ? true : f.storeId === user.storeId || f.assignedUserId === user.id));
   if (sp.user) rows = rows.filter((f) => f.assignedUserId === sp.user || (f.direction === "outbound" && f.userId === sp.user));
   if (sp.supplier) rows = rows.filter((f) => f.supplierId === sp.supplier);
   if (sp.status && FAX_STATUS[sp.status as FaxStatus]) rows = rows.filter((f) => f.status === sp.status);
@@ -62,8 +71,10 @@ export default async function FaxPage({ searchParams }: { searchParams: Promise<
   const paged = paginate(rows, sp.page, 50);
   const conn = faxConnection();
   const canUpload = user.active;
-  const unchecked = inbox.filter((f) => f.purchaseOrderId && !f.checkedAt).length;
+  const openCount = att.store.length;
   const failed = outbox.filter((f) => f.status === "failed" || f.status === "unknown").length;
+  const lines = faxLines(db);
+  const lineText = lines.map((l) => `${db.stores.find((x) => x.id === l.storeId)?.shortName || l.storeId} ${lineLabel(l)}`).join("・");
   const people = db.users.filter((u) => u.active && (all || u.storeId === user.storeId));
 
   return (
@@ -71,18 +82,23 @@ export default async function FaxPage({ searchParams }: { searchParams: Promise<
       <Flash msg={sp.msg} err={sp.err} />
       <PageHeader
         title="FAX 送受信"
-        description="会社の FAX (全店舗で 1 つの番号) の送受信を記録し、発注書・仕入先・案件にひも付けます。登録済みの仕入先・お客様からの FAX は自動で取り込み、未登録の番号の FAX は「要確認」で仕分けます"
+        description="店舗ごとの FAX の送受信を記録し、発注書・仕入先・案件にひも付けます。届いた FAX はあて先の店舗の社員全員が見られ、誰か 1 人が「対応済み」を押すと全員の未対応から消えます。店舗を判別できない FAX は本部・管理者が振り分けます。紙への自動の印刷はしません (必要なものを開いて印刷)"
         actions={
           <>
             <LinkButton href="/purchase-orders" variant="ghost">発注書</LinkButton>
             <LinkButton href="/purchase-orders/new" variant="secondary">+ 発注書を作成</LinkButton>
+            {canSendFax(user) && <LinkButton href="/fax/send">+ FAX を送る (資料・写真)</LinkButton>}
           </>
         }
       />
-      <div className="mb-4"><FaxConnectionNote /></div>
+      <div className="mb-4"><FaxConnectionNote lines={lineText} /></div>
       <div className="mb-6 grid grid-cols-2 gap-3 @3xl:grid-cols-4">
-        <Stat label="要確認の受信 FAX" value={triage ? review.length : "-"} tone={triage && review.length ? "warn" : undefined} href={triage ? "/fax?tab=review" : undefined} />
-        <Stat label="未確認の返信 FAX" value={unchecked} tone={unchecked ? "warn" : undefined} href="/fax?tab=inbox&unchecked=1" />
+        {assign ? (
+          <Stat label="振り分け待ちの受信 FAX" value={att.sort.length} tone={att.sort.length ? "warn" : undefined} href="/fax?tab=sort" />
+        ) : (
+          <Stat label="要確認の受信 FAX" value={triage ? review.length : "-"} tone={triage && review.length ? "warn" : undefined} href={triage ? "/fax?tab=review" : undefined} />
+        )}
+        <Stat label="未対応の受信 FAX (自店舗)" value={openCount} tone={openCount ? "warn" : undefined} href="/fax?tab=inbox&open=1" />
         <Stat label="送信の失敗・要確認" value={failed} tone={failed ? "critical" : undefined} href="/fax?tab=outbox&status=failed" />
         <Stat label="処理中の送信" value={outbox.filter((f) => f.status === "queued" || f.status === "sending").length} />
       </div>
@@ -117,11 +133,23 @@ export default async function FaxPage({ searchParams }: { searchParams: Promise<
             </form>
             <p className="mt-3 text-[11px] text-ink-3">仕入先の FAX 番号は「仕入先・協力業者」の台帳で、顧客の FAX 番号は受信 FAX の画面の「送信元をひも付ける」で登録します。</p>
           </Card>
+          <Card className="@4xl:col-span-3">
+            <CardHeader title="店舗の FAX 番号" description="届いた FAX のあて先の店舗を、届いた番号で決めます (送信元の番号の表示にも使います)。番号で決まらない FAX は、発注書・案件・書類に書かれた宛先で決め、それでも決まらなければ「振り分け待ち」に入ります" />
+            {assign ? (
+              <form action={saveFaxLines} className="space-y-2">
+                <Textarea name="lines" rows={6} defaultValue={faxLinesText(db)} placeholder={"1 行に「店舗, FAX 番号」\n例: 合志店, 096-123-4567"} aria-label="店舗の FAX 番号" />
+                <Button type="submit" size="sm">保存する</Button>
+              </form>
+            ) : (
+              <p className="text-sm text-ink-2">{lineText || "登録はありません"}</p>
+            )}
+          </Card>
         </div>
       ) : (
         <>
           <form method="get" className="mb-4 flex flex-wrap items-end gap-2">
             <input type="hidden" name="tab" value={tab} />
+            {sp.open === "1" && <input type="hidden" name="open" value="1" />}
             <div className="w-full @xl:w-64"><Input name="q" defaultValue={sp.q} placeholder="FAX 番号・相手・発注番号・受注番号" aria-label="検索" /></div>
             {all && (
               <Select name="store" defaultValue={sp.store ?? ""} className="w-auto" aria-label="店舗">
@@ -146,9 +174,15 @@ export default async function FaxPage({ searchParams }: { searchParams: Promise<
             <Input type="date" name="from" defaultValue={sp.from} className="w-auto" aria-label="日付 (から)" />
             <Input type="date" name="to" defaultValue={sp.to} className="w-auto" aria-label="日付 (まで)" />
             <Button type="submit" variant="secondary">絞り込む</Button>
+            {sp.open === "1" ? (
+              <Link href={`/fax?tab=${tab}`} className="text-xs text-accent hover:underline">未対応の絞り込みを外す</Link>
+            ) : (
+              tab === "inbox" && <Link href="/fax?tab=inbox&open=1" className="text-xs text-accent hover:underline">未対応だけを見る</Link>
+            )}
             {sp.unchecked === "1" && <Link href={`/fax?tab=${tab}`} className="text-xs text-accent hover:underline">未確認の絞り込みを外す</Link>}
           </form>
-          <FaxTable db={db} rows={paged.items} empty={tab === "review" ? "要確認の FAX はありません" : "条件に合う FAX はありません"} />
+          {tab === "sort" && <p className="mb-2 text-xs text-ink-3">あて先の店舗を判別できなかった受信 FAX です。FAX を開いて「店舗に振り分ける」で該当の店舗を選ぶと、その店舗の社員全員に知らせます。</p>}
+          <FaxTable db={db} rows={paged.items} empty={tab === "review" ? "要確認の FAX はありません" : tab === "sort" ? "振り分け待ちの FAX はありません" : "条件に合う FAX はありません"} />
           <Pager paged={paged} path="/fax" sp={sp} />
         </>
       )}

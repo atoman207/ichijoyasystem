@@ -1,10 +1,11 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import type { User } from "@/lib/db/types";
 import { getDb } from "@/lib/db/store";
 import { notificationsFor, type NotificationSummary } from "@/lib/db/queries";
 import { pendingReceptionCount } from "@/lib/reception";
-import { canApproveLeave, canApproveSignup, canTriageFax, canViewFax } from "@/lib/auth/permissions";
+import { canApproveLeave, canApproveSignup } from "@/lib/auth/permissions";
+import { faxAttention } from "@/lib/fax/attention";
+import type { Database, User } from "@/lib/db/types";
 import { unreadNotices } from "@/lib/change-notices";
 import { INBOUND_BELL_DAYS, inboundForUser } from "@/lib/inbound/feed";
 
@@ -31,12 +32,18 @@ export function liveSignature(user: User, summary?: NotificationSummary): { sig:
     // 担当になった・変わった予定と予定の重複 (ベルの「予定の担当になりました」「予定が変更されました」)
     n.assignedEvents.map((e) => `${e.id}@${e.stamp}`).join(","),
     String(n.myConflicts),
-    // FAX: 要確認の受信 (仕分けをする人)・自分が担当の未確認の返信
-    String((db.faxMessages ?? []).filter((f) => f.direction === "inbound" && ((f.triage === "review" && canTriageFax(user)) || (f.assignedUserId === user.id && f.purchaseOrderId && !f.checkedAt && canViewFax(user, f)))).length),
+    // FAX: 自分の店舗あての未対応・振り分け待ち (本部・管理者)。対応済み・振り分けで変わる (src/lib/fax/attention.ts)
+    faxSignature(db, user),
     // 新規登録の申請 (管理者)
     canApproveSignup(user) ? String(db.users.filter((u) => u.signupStatus === "pending").length) : "",
     // 外部から届いたメッセージ (LINE・メール・Slack・Chatwork。src/lib/inbound/feed.ts): 新しいものが届いたら読み直す
     inboundForUser(db, user, { days: INBOUND_BELL_DAYS }).slice(0, 5).map((i) => i.id).join(","),
   ];
   return { sig: createHash("sha1").update(parts.join("|")).digest("hex").slice(0, 16), approvals: n.pendingApprovals.length };
+}
+
+/** FAX の印 (未対応・振り分け待ちの ID。対応済み・振り分けたら変わる) */
+function faxSignature(db: Pick<Database, "faxMessages">, user: User): string {
+  const a = faxAttention(db, user);
+  return [...a.store, ...a.sort].map((f) => f.id).sort().join(",");
 }

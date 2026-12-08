@@ -922,14 +922,28 @@ export function canTriageFax(user: User): boolean {
 
 /**
  * FAX を見る (PDF を含む)
- * - 全店舗ロール: すべて
- * - 店長・店舗スタッフ: 自店舗の FAX (送信と、取り込んだ受信) と、自分が送った・担当の FAX。要確認・不要の受信 FAX は見えない
+ * - 全店舗ロール (本部・管理者): すべての店舗の FAX
+ * - 店長・店舗スタッフ: 自店舗あての FAX (送信と、「不要」に仕分けたもの以外の受信) と、自分が送った・担当の FAX。
+ *   お客様のご要望 2026-12-08「■8」:「店舗宛ての FAX は、その店舗の社員全員が確認できるように」(以前は要確認の受信も見えなかった)
  */
 export function canViewFax(user: User, f: Pick<FaxMessage, "storeId" | "direction" | "triage" | "userId" | "assignedUserId">): boolean {
   if (canSeeAllStores(user)) return true;
   if (f.userId === user.id || f.assignedUserId === user.id) return true;
   if (f.storeId !== user.storeId) return false;
-  return f.direction === "outbound" || f.triage === "auto" || f.triage === "accepted";
+  return f.direction === "outbound" || f.triage !== "junk";
+}
+
+/** 店舗を判別できない受信 FAX を店舗に振り分ける (振り分け直す)・店舗の FAX 番号の一覧を変える: 本部スタッフ・管理者 */
+export function canAssignFaxStore(user: User): boolean {
+  return canSeeAllStores(user);
+}
+
+/**
+ * 発注書以外の FAX を送る (PDF・写真・見積書・請求書などを取り込んで FAX で送る。お客様のご要望 2026-12-08「■9」): 全員。
+ * 送信元は自分の店舗 (本部・管理者は店舗を選ぶ)。見積書・請求書を添えるときは、その帳票を出力できる人だけ (canOutputDocument)
+ */
+export function canSendFax(user: User): boolean {
+  return user.active;
 }
 
 /** FAX のひも付け (仕入先・発注書・案件・担当者) の修正: 本部スタッフ・管理者、自店舗の FAX の店長、自店舗の FAX のうち担当・登録した本人 */

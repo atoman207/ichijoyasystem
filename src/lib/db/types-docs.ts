@@ -73,7 +73,7 @@ export interface DocOutput {
   /** 0 = 最初の出力、1 以上 = 何回目の出力 (2026-11-30 から「再発行」の印字とは別。印字は reissueMark) */
   reissue: number;
   /** view = 画面で開いた / download = 保存 / batch = まとめて印刷 */
-  via: "view" | "download" | "batch";
+  via: "view" | "download" | "batch" | "fax";
   /** 納品書 (kind = invoice・refId = 受注の ID。請求書と同じ内容で表題が「納品書」。お客様のご要望 2026-11-25) */
   doc?: "delivery";
   /** 領収書に「再発行」と印字して出力した (お客様にお渡しした領収書の再発行のとき、人が選んだときだけ。お客様のご要望 2026-11-30) */

@@ -15,13 +15,14 @@ import { findRefs, normFax, normRef } from "./numbers";
 const SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["category", "confidence", "reason", "senderName", "senderFax", "documentType", "summary", "poNumbers", "orderNumbers"],
+  required: ["category", "confidence", "reason", "senderName", "senderFax", "addressee", "documentType", "summary", "poNumbers", "orderNumbers"],
   properties: {
     category: { type: "string", enum: ["business", "ad", "unknown"], description: "business = 業務関連 (発注への返信・注文請書・納期回答・見積・請求・お客様からの依頼など) / ad = 広告・営業・勧誘 / unknown = 判定できない (白紙・読めない)" },
     confidence: { type: "number", description: "判定の信頼度 (0〜1)" },
     reason: { type: "string", description: "判定の理由 (日本語で 1〜2 文)" },
     senderName: { type: "string", description: "送信元の会社名・氏名 (書かれていなければ空文字)" },
     senderFax: { type: "string", description: "送信元の FAX 番号 (FAX のヘッダーや本文に書かれていれば。なければ空文字)" },
+    addressee: { type: "string", description: "宛先として書かれた当社の店舗名・部署 (例: 一畳屋 玉名店 御中・本社 御中。書かれたとおり。書かれていなければ空文字)" },
     documentType: { type: "string", description: "書類の種類 (例: 注文請書・納期回答・発注書の返信・見積書・請求書・広告。分からなければ空文字)" },
     summary: { type: "string", description: "内容の要約 (日本語で 2〜3 文。納期・数量の回答や欠品の連絡などを含める)" },
     poNumbers: { type: "array", items: { type: "string" }, description: "書かれている発注番号 (PO- で始まる番号。書かれたとおり。なければ空)" },
@@ -31,6 +32,7 @@ const SCHEMA = {
 
 const SYSTEM = [
   "あなたは畳・襖・障子・内装の会社 (株式会社一畳屋) の事務担当です。会社の FAX に届いた書類を読み、業務に関係するかを判定し、番号を読み取ります。",
+  "当社には複数の店舗と本部 (本社) があり、FAX の宛先 (〇〇店 御中など) に店舗名が書かれていることがあります。宛先は書かれたとおりに読み、推測で店舗を決めないでください。",
   "当社が仕入先へ送る発注書には「発注番号 PO-年-連番 (例: PO-2026-0012)」と、明細ごとの「案件番号 (例: O-2026-0123)」が印字されています。仕入先はこの発注書に受注確認・納期を書き込んで FAX で返信してきます。",
   "手書き・かすれ・傾きがあっても、番号は 1 文字ずつ丁寧に読んでください。推測で番号を作らないでください。",
   "広告 (不動産・通信回線・セミナー・融資・求人などの営業) は ad、白紙や読めない書類は unknown にしてください。",
@@ -42,6 +44,7 @@ interface AiJson {
   reason: string;
   senderName: string;
   senderFax: string;
+  addressee: string;
   documentType: string;
   summary: string;
   poNumbers: string[];
@@ -51,7 +54,7 @@ interface AiJson {
 const uniq = (xs: string[]) => [...new Set(xs.map((x) => normRef(x)).filter(Boolean))].slice(0, 20);
 
 /** PDF・画像を読んで判定する。失敗しても例外にせず、error を入れた結果を返す */
-export async function analyzeFax(input: { bytes: Buffer; contentType: string; fileName: string; text?: string; sender?: string }): Promise<FaxAiResult> {
+export async function analyzeFax(input: { bytes: Buffer; contentType: string; fileName: string; text?: string; sender?: string; stores?: string[] }): Promise<FaxAiResult> {
   const at = new Date().toISOString();
   const fromText = input.text ? findRefs(input.text) : { poNumbers: [], orderNumbers: [] };
   if (!aiEnabled()) {
@@ -71,7 +74,7 @@ export async function analyzeFax(input: { bytes: Buffer; contentType: string; fi
   const base64 = input.bytes.toString("base64");
   const parts: AiPart[] = [
     isPdf ? { type: "pdf", base64, fileName: input.fileName || "fax.pdf" } : { type: "image", mediaType: input.contentType, base64 },
-    { type: "text", text: `この FAX を判定し、番号を読み取ってください。${input.sender ? `送信元の番号: ${input.sender}` : "送信元の番号は不明です。"}` },
+    { type: "text", text: `この FAX を判定し、番号と宛先を読み取ってください。${input.sender ? `送信元の番号: ${input.sender}` : "送信元の番号は不明です。"}${input.stores?.length ? `\n当社の店舗: ${input.stores.join("・")}` : ""}` },
   ];
   try {
     const r = await generateJson<AiJson>({ system: SYSTEM, parts, schema: SCHEMA, schemaName: "fax_triage", maxTokens: 2000, effort: "low" });
@@ -83,6 +86,7 @@ export async function analyzeFax(input: { bytes: Buffer; contentType: string; fi
       reason: String(d.reason ?? "").slice(0, 300),
       senderName: String(d.senderName ?? "").slice(0, 100) || undefined,
       senderFax: normFax(d.senderFax) || undefined,
+      addressee: String(d.addressee ?? "").slice(0, 100) || undefined,
       documentType: String(d.documentType ?? "").slice(0, 60) || undefined,
       summary: String(d.summary ?? "").slice(0, 600) || undefined,
       poNumbers: uniq([...(d.poNumbers ?? []).map(String), ...fromText.poNumbers]),

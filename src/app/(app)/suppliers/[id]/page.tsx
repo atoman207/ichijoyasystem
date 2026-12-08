@@ -39,7 +39,7 @@ export default async function SupplierDetailPage({ params, searchParams }: { par
         badge={<><Badge tone={kind === "partner" ? "accent" : "neutral"} dot={false}>{SUPPLIER_KIND_LABEL[kind]}</Badge>{s.active === false && <Badge tone="neutral">取引終了</Badge>}</>}
         description={`${s.category} · ${termsLabel(s)}`}
         back={{ href: "/suppliers", label: "仕入先・協力業者" }}
-        actions={<>{canManagePurchaseOrders(user) && s.active !== false && <LinkButton href={`/purchase-orders/new?supplierId=${s.id}`} size="sm" variant="secondary">発注書を作成</LinkButton>}<LinkButton href={`/purchases/new?supplierId=${s.id}`} size="sm">この取引先の請求書を登録</LinkButton></>}
+        actions={<>{canManagePurchaseOrders(user) && s.active !== false && <LinkButton href={`/purchase-orders/new?supplierId=${s.id}`} size="sm" variant="secondary">発注書を作成</LinkButton>}{s.fax && s.active !== false && <LinkButton href={`/fax/send?supplier=${s.id}`} size="sm" variant="ghost">FAX を送る</LinkButton>}<LinkButton href={`/purchases/new?supplierId=${s.id}`} size="sm">この取引先の請求書を登録</LinkButton></>}
       />
       <div className="grid grid-cols-1 gap-4 @4xl:grid-cols-3">
         <div className="space-y-4 @4xl:col-span-2">
