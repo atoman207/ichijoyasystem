@@ -2,16 +2,19 @@
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { addAudit, getDb, mutate, newId, nowIso } from "@/lib/db/store";
-import type { Database, MaterialOrder, MaterialOrderCategory, MaterialOrderStatus, StoreId, User } from "@/lib/db/types";
-import { canEditMaterialOrder } from "@/lib/auth/permissions";
+import { addAudit, getDb, mutate, newId, nextNumber, nowIso } from "@/lib/db/store";
+import type { Database, MaterialOrder, MaterialOrderCategory, MaterialOrderStatus, PurchaseOrder, PurchaseOrderLine, StoreId, User } from "@/lib/db/types";
+import { canEditMaterialOrder, canManagePurchaseOrders } from "@/lib/auth/permissions";
 import { toDateKey } from "@/lib/format";
 import { isDateKey } from "@/lib/calendar";
-import { MATERIAL_CATEGORIES, MATERIAL_CATEGORY, MATERIAL_STATUS, MATERIAL_STATUSES, materialRows, reformLines, type MaterialRow } from "@/lib/material-orders/plan";
+import { MATERIAL_CATEGORIES, MATERIAL_CATEGORY, MATERIAL_STATUS, MATERIAL_STATUSES, materialRows, reformLines, rowsByKeys, type MaterialRow } from "@/lib/material-orders/plan";
 import { materialTableMissing } from "@/lib/material-orders/tables";
 import { readMaterialList, type ReadMaterial } from "@/lib/ai/material-list";
 import { parseReformOrderWorkbook, pickReformImportSheet } from "@/lib/material-orders/reform-sheet";
-import { fail, requireActionUser, safeReturn, str, withErr, withMsg } from "./guards";
+import { MAX_PO_LINES, defaultDelivery, lineOrderIds } from "@/lib/purchase-orders";
+import { faxTablesMissing } from "@/lib/fax/tables";
+import { NO_DELIVERY_PLACE, readDeliveryRules, supplierAddressLookup } from "@/lib/purchase-delivery";
+import { fail, requireActionUser, resolveStoreId, safeReturn, str, withErr, withMsg } from "./guards";
 
 /**
  * 材料発注の操作 (お客様のご要望 2026-11-27「■4〜■6」)。一覧 (/material-orders) と案件の画面の「材料の発注」で同じ処理。
@@ -64,7 +67,8 @@ function ensureRecord(db: Database, row: MaterialRow, user: User, now: string): 
     qtyAuto: row.qtyAuto,
     unit: row.unit,
     spec: row.spec,
-    status: "unordered",
+    // 在庫品一覧で「在庫使用」の行は在庫使用のまま保存する (「在庫がないので発注する」で未発注に変わるように)
+    status: row.status,
     source: "auto",
     createdBy: user.id,
     createdAt: now,
@@ -368,4 +372,145 @@ export async function importReformOrderSheet(formData: FormData) {
   });
   revalidate(orderId);
   redirect(withMsg(ret, `発注管理票「${picked.sheetName}」から ${n} 件を取り込みました。内容を確かめてください。`));
+}
+
+/* ---------------- 材料発注 → 発注書 (お客様のご回答 2026-12-08「■3 ④」) ---------------- */
+
+interface PlanLine {
+  key: string;
+  supplierId: string;
+  qty: string;
+  unit: string;
+  /** store / site / place:<きまりの ID> / none */
+  delivery: string;
+}
+
+/**
+ * 選んだ材料から発注書 (下書き) を作る: 仕入先 × 発注した店舗 × 納品先 ごとに 1 枚。複数の案件をまとめても明細ごとに案件 (受注) を持つ。
+ * 明細は材料の行の印 (materialKey) を持ち、発注書を送ったら材料が「発注済み」になる (src/lib/material-orders/po-link.ts)。
+ * 発注した店舗 = 店舗のロールは自分の店舗、全店舗のロールは案件の店舗 (発注書の画面と同じ)。発注は誰でも、承認なし (お客様のご回答「■3 ①」)
+ */
+export async function createPurchaseOrdersFromMaterials(formData: FormData) {
+  const user = await requireActionUser();
+  const ret = back(formData);
+  const builder = `/material-orders/purchase?${formData.getAll("key").map((k) => `key=${encodeURIComponent(String(k))}`).join("&")}&returnTo=${encodeURIComponent(ret)}`;
+  await ready(builder);
+  const noTable = await faxTablesMissing();
+  if (noTable) fail(builder, noTable);
+  if (!canManagePurchaseOrders(user)) fail(ret, "発注書を作成する権限がありません。");
+  let plan: PlanLine[] = [];
+  try {
+    const raw = JSON.parse(str(formData, "plan") || "[]") as unknown;
+    plan = Array.isArray(raw) ? (raw as Record<string, unknown>[]).map((r) => ({ key: String(r.key ?? ""), supplierId: String(r.supplierId ?? ""), qty: String(r.qty ?? ""), unit: String(r.unit ?? ""), delivery: String(r.delivery ?? "store") })) : [];
+  } catch {
+    fail(builder, "内容を読み取れませんでした。画面を開き直してください。");
+  }
+  plan = plan.filter((p) => p.key).slice(0, 200);
+  if (!plan.length) fail(builder, "材料が選ばれていません。");
+  const created: PurchaseOrder[] = [];
+  await mutate((db) => {
+    const now = nowIso();
+    const today = toDateKey(new Date());
+    const rows = new Map(rowsByKeys(db, today, plan.map((p) => p.key)).map((r) => [r.key, r]));
+    const { rules } = readDeliveryRules(db);
+    const addressOf = supplierAddressLookup(db);
+    const groups = new Map<string, { supplierId: string; storeId: StoreId; deliveryPlace: string; deliveryAddress?: string; lines: PurchaseOrderLine[]; rows: MaterialRow[] }>();
+    for (const [i, p] of plan.entries()) {
+      const row = rows.get(p.key);
+      if (!row) fail(builder, `${i + 1} 件目: 材料が見つかりません (見積の明細が変わった可能性があります。材料発注を開き直してください)。`);
+      const what = `${row.code || row.name}${row.orderNumber ? ` (${row.orderNumber})` : ""}`;
+      if (!canEditMaterialOrder(user, row.storeId)) fail(builder, `${what}: この店舗の材料を発注する権限がありません。`);
+      if (row.status === "ordered") fail(builder, `${what}: すでに「発注済み」です。`);
+      if (row.purchaseOrders.length) fail(builder, `${what}: すでに発注書 ${row.purchaseOrders.map((p) => p.number).join("・")} に入っています。`);
+      const supplier = db.suppliers.find((x) => x.id === p.supplierId);
+      if (!supplier) fail(builder, `${what}: 仕入先を選んでください。`);
+      if (supplier.active === false) fail(builder, `${what}: 取引を終了した仕入先 (${supplier.name}) には発注できません。`);
+      const qty = Number(p.qty.replace(/[,，\s]/g, ""));
+      if (!Number.isFinite(qty) || qty <= 0 || qty > 1_000_000) fail(builder, `${what}: 数量は 0 より大きい数で入力してください。`);
+      const unit = p.unit.normalize("NFKC").trim().slice(0, 10) || row.unit || "式";
+      const storeId = resolveStoreId(user, undefined, row.storeId);
+      const order = row.orderId ? db.orders.find((o) => o.id === row.orderId) : undefined;
+      // 納品先
+      let place: string;
+      let address: string | undefined;
+      let dkey = p.delivery;
+      if (p.delivery === "site") {
+        const c = order ? db.customers.find((x) => x.id === order.customerId) : undefined;
+        const site = order?.siteAddress || c?.address || "";
+        if (!order || !site) fail(builder, `${what}: 現場の住所がないため現場直送にできません。`);
+        place = `現場直送 (${order.number})`;
+        address = site;
+        dkey = `site:${order.id}`;
+      } else if (p.delivery === "none") {
+        place = NO_DELIVERY_PLACE;
+      } else if (p.delivery.startsWith("place:")) {
+        const rule = rules.find((r) => r.id === p.delivery.slice(6) && r.mode === "place");
+        if (!rule) fail(builder, `${what}: 納品先のきまりが見つかりません (変わった可能性があります。画面を開き直してください)。`);
+        place = rule.place ?? "";
+        address = rule.address || addressOf(place);
+      } else {
+        const d = defaultDelivery(db, storeId);
+        place = d.place;
+        address = d.address || undefined;
+        dkey = "store";
+      }
+      const gk = `${supplier.id}|${storeId}|${dkey}`;
+      const g = groups.get(gk) ?? { supplierId: supplier.id, storeId, deliveryPlace: place, deliveryAddress: address, lines: [], rows: [] };
+      g.lines.push({
+        id: newId("pol"),
+        orderId: order?.id,
+        orderNumber: order?.number,
+        name: row.name.slice(0, 120),
+        code: row.code?.slice(0, 60) || undefined,
+        // 自動の行の内容 (見積の明細の写し) は社内の控えなので載せない。手入力・読み取りの行の寸法・メモは載せる
+        spec: row.source === "auto" ? undefined : row.spec?.slice(0, 200) || undefined,
+        qty: Math.round(qty * 1000) / 1000,
+        unit,
+        dueDate: row.neededBy,
+        notes: row.note?.slice(0, 200) || undefined,
+        materialKey: row.key,
+      });
+      g.rows.push(row);
+      groups.set(gk, g);
+    }
+    for (const g of groups.values()) {
+      if (g.lines.length > MAX_PO_LINES) fail(builder, `1 枚の発注書の明細は ${MAX_PO_LINES} 行までです。材料を分けて選んでください。`);
+      const supplier = db.suppliers.find((x) => x.id === g.supplierId)!;
+      const po: PurchaseOrder = {
+        id: newId("po"),
+        number: nextNumber(db, "PO", db.purchaseOrders, today),
+        supplierId: g.supplierId,
+        storeId: g.storeId,
+        status: "draft",
+        issuedOn: today,
+        deliveryPlace: g.deliveryPlace.slice(0, 100),
+        deliveryAddress: g.deliveryAddress?.slice(0, 200) || undefined,
+        lines: g.lines,
+        orderIds: lineOrderIds(g.lines),
+        version: 1,
+        createdBy: user.id,
+        createdAt: now,
+        updatedAt: now,
+      };
+      db.purchaseOrders.push(po);
+      created.push(po);
+      addAudit(db, { userId: user.id, action: "create", entity: "purchase_order", entityId: po.id, entityLabel: po.number, summary: `材料発注から発注書を作成 (${supplier.name}・明細 ${po.lines.length} 行・案件 ${po.orderIds.length} 件・納品先 ${po.deliveryPlace}・下書き)`, storeId: po.storeId });
+      for (const row of g.rows) {
+        const rec = ensureRecord(db, row, user, now);
+        if (rec.supplierName !== supplier.name) {
+          const before = rec.supplierName;
+          rec.supplierName = supplier.name;
+          rec.updatedBy = user.id;
+          rec.updatedAt = now;
+          addAudit(db, { userId: user.id, action: "update", entity: "material_order", entityId: rec.id, entityLabel: label(row), summary: `材料発注: ${label(row)} を発注書 ${po.number} に入れました`, storeId: rec.storeId, changes: [{ field: "supplierName", before: before ?? "", after: supplier.name }] });
+        }
+      }
+    }
+  });
+  revalidate();
+  revalidatePath("/purchase-orders");
+  for (const id of new Set(created.flatMap((p) => p.orderIds))) revalidate(id);
+  const nums = created.map((p) => p.number).join("・");
+  const msg = `発注書を ${created.length} 枚作りました (下書き: ${nums})。内容を確かめて「発行」し、FAX などで送ってください。送ると材料が「発注済み」になります。`;
+  redirect(withMsg(created.length === 1 ? `/purchase-orders/${created[0].id}` : `/purchase-orders?status=draft`, msg));
 }

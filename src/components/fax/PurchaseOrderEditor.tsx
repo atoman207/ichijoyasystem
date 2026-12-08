@@ -4,6 +4,8 @@ import { useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, ListPlus, Plus, Search, Trash2, X } from "lucide-react";
 import { buttonClass } from "@/components/ui";
 import type { OrderOption } from "@/lib/purchase-order-options";
+import { NO_DELIVERY_PLACE, deliveryFor, type DeliveryRule } from "@/lib/purchase-delivery";
+import { productKey } from "@/lib/material-orders/order-memory";
 
 /**
  * 発注書の作成・編集 (/purchase-orders/new・/purchase-orders/<ID>/edit)
@@ -24,6 +26,8 @@ export interface EditorLine {
   dueDate?: string;
   notes?: string;
   unitPrice?: string;
+  /** 材料発注の行の印 (材料発注から作った明細。そのまま保存する) */
+  materialKey?: string;
 }
 
 export interface EditorInitial {
@@ -49,13 +53,20 @@ interface Props {
   orders: OrderOption[];
   /** 送信済みの発注書 (直すと版が上がる・仕入先は変えられない) */
   sentLocked: boolean;
+  /** 納品先のきまり (お客様のご回答 2026-12-08「■3 ③」) と、登録した場所 (きまりの ID → 名前・住所) */
+  deliveryRules: DeliveryRule[];
+  places: { id: string; place: string; address: string }[];
+  /** 商品ごとの前回の発注 (キー = productKey。お客様のご回答「■3 ⑥」) */
+  memory: Record<string, { unit: string; lastQty?: number; supplierId?: string; supplierName?: string }>;
+  /** 納品先を手で決めた発注書 (登録済みの発注書) */
+  deliveryFixed: boolean;
 }
 
 let seq = 0;
 const tmpId = () => `new-${Date.now().toString(36)}-${(seq += 1)}`;
 const blank = (orderId?: string): EditorLine => ({ id: tmpId(), orderId, name: "", qty: "1", unit: "枚" });
 
-export function PurchaseOrderEditor({ action, initial, suppliers, products, stores, canChooseStore, orders: initialOrders, sentLocked }: Props) {
+export function PurchaseOrderEditor({ action, initial, suppliers, products, stores, canChooseStore, orders: initialOrders, sentLocked, deliveryRules, places, memory, deliveryFixed }: Props) {
   const [supplierId, setSupplierId] = useState(initial.supplierId);
   const [storeId, setStoreId] = useState(initial.storeId);
   const [place, setPlace] = useState(initial.deliveryPlace);
@@ -68,6 +79,9 @@ export function PurchaseOrderEditor({ action, initial, suppliers, products, stor
   const [searchError, setSearchError] = useState("");
   const searchSeq = useRef(0);
   const supplier = suppliers.find((s) => s.id === supplierId);
+  // 納品先: 手で決めるまでは、きまり (仕入先・明細の品名) から自動 (登録済みの発注書は保存した納品先のまま)
+  const [deliveryTouched, setDeliveryTouched] = useState(deliveryFixed);
+  const learned = (x: { code?: string; name: string }) => memory[productKey(x)] ?? (x.code ? memory[productKey({ name: x.name })] : undefined);
   const json = useMemo(() => JSON.stringify(lines.map(({ id, ...rest }) => ({ id: id?.startsWith("new-") ? undefined : id, ...rest }))), [lines]);
 
   const update = (i: number, patch: Partial<EditorLine>) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
@@ -79,8 +93,12 @@ export function PurchaseOrderEditor({ action, initial, suppliers, products, stor
       [next[i], next[j]] = [next[j], next[i]];
       return next;
     });
-  const addItems = (o: OrderOption, items: OrderOption["items"]) =>
-    setLines((ls) => [...ls.filter((l) => l.name.trim()), ...items.map((it) => ({ id: tmpId(), orderId: o.id, productId: it.productId, name: it.name, spec: it.spec, qty: String(it.qty), unit: it.unit }))]);
+  const addItems = (o: OrderOption, items: OrderOption["items"]) => {
+    // 単位は前回の発注の単位 (覚えていれば)。仕入先が空なら前回の発注先
+    setLines((ls) => [...ls.filter((l) => l.name.trim()), ...items.map((it) => ({ id: tmpId(), orderId: o.id, productId: it.productId, name: it.name, spec: it.spec, qty: String(it.qty), unit: learned(it)?.unit ?? it.unit }))]);
+    const sup = items.map((it) => learned(it)?.supplierId).find((x) => x && suppliers.some((s) => s.id === x && s.active));
+    if (!supplierId && sup && !sentLocked) setSupplierId(sup);
+  };
 
   async function search() {
     const term = q.trim();
@@ -116,6 +134,19 @@ export function PurchaseOrderEditor({ action, initial, suppliers, products, stor
   };
 
   const storeOf = stores.find((s) => s.id === storeId);
+  const usedOrders = orders.filter((o) => lines.some((l) => l.orderId === o.id));
+  const auto = deliveryFor(deliveryRules, supplierId || undefined, lines, {
+    store: { place: storeOf?.place ?? "", address: storeOf?.address ?? "" },
+    sites: usedOrders.map((o) => ({ number: o.number, address: o.siteAddress })),
+    addressOfName: (name) => places.find((p) => p.place === name)?.address,
+  });
+  const shownPlace = deliveryTouched ? place : auto.place;
+  const shownAddress = deliveryTouched ? address : auto.address;
+  const choose = (p: string, a: string) => {
+    setDeliveryTouched(true);
+    setPlace(p);
+    setAddress(a);
+  };
 
   return (
     <form action={action} className="space-y-5">
@@ -162,30 +193,44 @@ export function PurchaseOrderEditor({ action, initial, suppliers, products, stor
           </div>
           <label className="block">
             <span className="label">納品先<span className="ml-1 text-critical">*</span></span>
-            <input name="deliveryPlace" className="field" value={place} onChange={(e) => setPlace(e.target.value)} required maxLength={100} />
+            <input name="deliveryPlace" className="field" value={shownPlace} onChange={(e) => choose(e.target.value, shownAddress)} required maxLength={100} data-testid="po-delivery-place" />
+            <span className="mt-1 block text-[11px] text-ink-3" data-testid="po-delivery-reason">{deliveryTouched ? "手で決めた納品先です" : `自動: ${auto.reason}`}</span>
           </label>
           <label className="block">
             <span className="label">納品先の住所</span>
-            <input name="deliveryAddress" className="field" value={address} onChange={(e) => setAddress(e.target.value)} maxLength={200} />
+            <input name="deliveryAddress" className="field" value={shownAddress} onChange={(e) => choose(shownPlace, e.target.value)} maxLength={200} />
           </label>
         </div>
         <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
           {storeOf && (
-            <button type="button" className="rounded-full border border-line px-2.5 py-1 text-ink-2 hover:bg-subtle" onClick={() => { setPlace(storeOf.place); setAddress(storeOf.address); }}>
+            <button type="button" className="rounded-full border border-line px-2.5 py-1 text-ink-2 hover:bg-subtle" onClick={() => choose(storeOf.place, storeOf.address)}>
               発注元の店舗にする
             </button>
           )}
           {orders.filter((o) => o.siteAddress).map((o) => (
-            <button key={o.id} type="button" className="rounded-full border border-line px-2.5 py-1 text-ink-2 hover:bg-subtle" onClick={() => { setPlace(`現場直送 (${o.number})`); setAddress(o.siteAddress); }}>
+            <button key={o.id} type="button" className="rounded-full border border-line px-2.5 py-1 text-ink-2 hover:bg-subtle" onClick={() => choose(`現場直送 (${o.number})`, o.siteAddress)}>
               {o.number} の現場へ直送
             </button>
           ))}
+          {places.map((p) => (
+            <button key={p.id} type="button" className="rounded-full border border-line px-2.5 py-1 text-ink-2 hover:bg-subtle" onClick={() => choose(p.place, p.address)}>
+              {p.place}へ
+            </button>
+          ))}
+          <button type="button" className="rounded-full border border-line px-2.5 py-1 text-ink-2 hover:bg-subtle" onClick={() => choose(NO_DELIVERY_PLACE, "")}>
+            {NO_DELIVERY_PLACE}
+          </button>
+          {deliveryTouched && (
+            <button type="button" className="rounded-full border border-accent/50 px-2.5 py-1 text-accent hover:bg-accent-soft" onClick={() => setDeliveryTouched(false)}>
+              自動に戻す ({auto.place || "発注元の店舗"})
+            </button>
+          )}
         </div>
         <label className="mt-3 flex items-start gap-2 text-sm text-ink-2">
           <input type="checkbox" name="showCustomer" defaultChecked={initial.showCustomer} className="mt-1" />
           <span>
             お客様の氏名・住所・電話番号を発注書に載せる
-            <span className="block text-[11px] text-ink-3">現場直送で仕入先が直接連絡する場合など、必要なときだけ。既定では現場名に「名字 様」と案件番号だけを載せます</span>
+            <span className="block text-[11px] text-ink-3">現場直送で仕入先が直接連絡する場合など、必要なときだけ。既定では現場名に「〇〇邸」(名字だけ) と案件番号だけを載せます</span>
           </span>
         </label>
       </section>
@@ -301,7 +346,7 @@ export function PurchaseOrderEditor({ action, initial, suppliers, products, stor
                     value={l.productId ?? ""}
                     onChange={(e) => {
                       const p = products.find((x) => x.id === e.target.value);
-                      update(i, p ? { productId: p.id, name: p.name, spec: p.spec || l.spec, unit: p.unit } : { productId: undefined });
+                      update(i, p ? { productId: p.id, name: p.name, spec: p.spec || l.spec, unit: learned({ name: p.name })?.unit ?? p.unit } : { productId: undefined });
                     }}
                   >
                     <option value="">(手入力)</option>
@@ -327,6 +372,22 @@ export function PurchaseOrderEditor({ action, initial, suppliers, products, stor
                 <label className="block">
                   <span className="label">単位</span>
                   <input className="field" value={l.unit} onChange={(e) => update(i, { unit: e.target.value })} maxLength={10} />
+                  {(() => {
+                    const m = l.name.trim() ? learned(l) : undefined;
+                    if (!m) return null;
+                    return (
+                      <span className="mt-1 block text-[11px] text-ink-3">
+                        前回 {m.lastQty !== undefined ? `${m.lastQty} ` : ""}
+                        {m.unit}
+                        {m.supplierName ? ` (${m.supplierName})` : ""}
+                        {m.unit !== l.unit.trim() && (
+                          <button type="button" className="ml-1 text-accent hover:underline" onClick={() => update(i, { unit: m.unit })}>
+                            「{m.unit}」にする
+                          </button>
+                        )}
+                      </span>
+                    );
+                  })()}
                 </label>
                 <label className="block">
                   <span className="label">着日</span>

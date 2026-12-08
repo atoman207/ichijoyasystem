@@ -1391,6 +1391,19 @@ export function canEditMaterialOrder(user: User, storeId: StoreId): boolean {
 }
 
 /**
+ * 店舗の在庫品一覧の登録・変更 (お客様のご回答 2026-12-08「■3 ⑤」: 襖・障子関係の在庫は各店舗でしか分からない):
+ * その店舗の社員・店長 (全店舗)・本部・管理者
+ */
+export function canEditStockList(user: User, storeId: StoreId): boolean {
+  return Boolean(user.active) && (canSeeAllStores(user) || user.role === "store_manager" || user.storeId === storeId);
+}
+
+/** 発注書の納品先のきまり・商品ごとの発注単位と発注先 (覚えた内容の修正): 店長・本部・管理者 */
+export function canManageOrderRules(user: User): boolean {
+  return Boolean(user.active) && (canSeeAllStores(user) || user.role === "store_manager");
+}
+
+/**
  * 予定表 (スプレッドシート) の予定を新システムへ取り込む (予定表 →「スプレッドシートの取込」。本部スタッフ・管理者)。
  * 顧客・案件 (問い合わせ) の登録と、以前に移行した予定の書き換え・削除をまとめて行うため、全店舗を扱える人だけ
  */

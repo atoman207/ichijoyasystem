@@ -98,7 +98,7 @@ section("襖紙の必要枚数 (片面 1・両面 2・品番が 2 つなら各 1
   ok(!f("襖貼替え しずか156／ごりん52 両面中抜", 4).size.includes("mid") && f("襖貼替え しずか156／ごりん52 両面中抜", 4).size === "std", "「中抜」は中サイズではない");
 }
 
-section("受注から自動で出す材料 (襖紙・カーテン・クロス。畳・障子・網戸・引手は出さない)");
+section("受注から自動で出す材料 (襖紙・カーテン・クロス・引手。畳は出さない。引手は既定の在庫品一覧で在庫使用)");
 const staffK = db().users.find((u) => u.active && u.role === "store_staff");
 const S = staffK.storeId;
 const otherStore = db().stores.find((s) => s.id !== S && s.kind !== "hq").id;
@@ -142,9 +142,11 @@ await store.mutate((x) => {
 });
 {
   const autos = P.autoMaterials({ id: "o_mo" }, db().quotes.find((q) => q.id === "q_mo"));
-  eq(autos.map((a) => [a.category, a.code ?? "", a.qtyAuto]), [["fusuma", "のぞみ177", 8], ["fusuma", "しずか164", 1], ["curtain", "FT-1234", 2], ["cloth", "SP-2201", 30]], "襖紙 (両面 4 → 8 枚・天袋 2 → 1 枚)・カーテン・クロス。引手・畳・工事の行は出さない");
-  const rows = P.materialRows(db(), today, { storeId: S }).filter((r) => r.orderId === "o_mo");
-  eq(rows.length, 4, "一覧に 4 件 (未発注)");
+  eq(autos.map((a) => [a.category, a.code ?? "", a.qtyAuto]), [["fusuma", "のぞみ177", 8], ["fusuma", "しずか164", 1], ["hikite", "S-186", 6], ["curtain", "FT-1234", 2], ["cloth", "SP-2201", 30]], "襖紙 (両面 4 → 8 枚・天袋 2 → 1 枚)・引手・カーテン・クロス。畳・工事の行は出さない");
+  const all = P.materialRows(db(), today, { storeId: S }).filter((r) => r.orderId === "o_mo");
+  eq([all.length, all.find((r) => r.category === "hikite")?.status, all.find((r) => r.category === "hikite")?.stockItem], [5, "stock", "引手"], "引手は既定の在庫品一覧で「在庫使用」(未発注に出さない)");
+  const rows = all.filter((r) => r.status === "unordered");
+  eq(rows.length, 4, "未発注は 4 件");
   eq([rows[0].pickup, rows[0].delivery, rows[0].customerName, rows[0].orderNumber], ["2031-06-11", "2031-06-12", "架空 花子", "O-2031-9971"], "引取日・納品日・お客様・受注番号");
   ok(rows.every((r) => r.status === "unordered" && r.urgent), "納品が 3 日以内の未発注は「急ぎ」");
   eq(P.reformLines(db().quotes.find((q) => q.id === "q_mo")).map((l) => l.id), ["l7"], "見積の明細から手配に足せる行 (リフォーム・工事)");

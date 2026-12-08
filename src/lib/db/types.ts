@@ -1777,6 +1777,8 @@ export interface PurchaseOrderLine {
   notes?: string;
   /** 単価 (任意。入れた明細があるときだけ、発注書に単価・金額を載せる) */
   unitPrice?: number;
+  /** 材料発注の行の印 (材料発注から作った明細。auto:… / mo:…。発注書を送ったら材料を「発注済み」にする) */
+  materialKey?: string;
 }
 
 export interface PurchaseOrder {

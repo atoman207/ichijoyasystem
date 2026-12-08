@@ -7,6 +7,8 @@ import { orderOption } from "@/lib/purchase-order-options";
 import { fmtFax } from "@/lib/fax/numbers";
 import { toDateKey } from "@/lib/format";
 import type { EditorInitial } from "./PurchaseOrderEditor";
+import { readDeliveryRules, supplierAddressLookup } from "@/lib/purchase-delivery";
+import { readOrderMemory } from "@/lib/material-orders/order-memory";
 
 /** 発注書の作成・編集の画面に渡すデータ (仕入先・商品マスタ・店舗・案件・初期値) */
 export function editorData(db: Database, user: User, opts: { po?: PurchaseOrder; orderIds?: string[]; supplierId?: string }) {
@@ -47,9 +49,16 @@ export function editorData(db: Database, user: User, opts: { po?: PurchaseOrder;
   const stores = db.stores
     .filter((s) => canSeeAllStores(user) || s.id === user.storeId)
     .map((s) => ({ id: s.id, name: s.name, ...(({ place, address }) => ({ place, address }))(defaultDelivery(db, s.id)) }));
+  const { rules } = readDeliveryRules(db);
+  const addressOf = supplierAddressLookup(db);
+  const memory = Object.fromEntries(Object.entries(readOrderMemory(db)).map(([k, m]) => [k, { unit: m.unit, lastQty: m.lastQty, supplierId: m.supplierId, supplierName: m.supplierName }]));
   return {
     initial,
     orders,
+    deliveryRules: rules,
+    places: rules.filter((r) => r.mode === "place").map((r) => ({ id: r.id, place: r.place ?? "", address: r.address || addressOf(r.place ?? "") || "" })),
+    memory,
+    deliveryFixed: Boolean(po),
     stores,
     canChooseStore: canSeeAllStores(user),
     suppliers: db.suppliers

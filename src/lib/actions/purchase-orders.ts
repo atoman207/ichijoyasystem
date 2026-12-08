@@ -12,6 +12,8 @@ import { recordManualFax, refreshFaxStatus, retryFaxSend, sendPurchaseOrderFax, 
 import { FAX_STATUS } from "@/lib/constants";
 import { faxTablesMissing } from "@/lib/fax/tables";
 import { toDateKey } from "@/lib/format";
+import { learnFromPurchaseOrder } from "@/lib/material-orders/order-memory";
+import { onPurchaseOrderCancelled } from "@/lib/material-orders/po-link";
 import { fail, requireActionUser, resolveStoreId, safeReturn, str, withMsg } from "./guards";
 
 /**
@@ -78,6 +80,8 @@ export async function savePurchaseOrder(poId: string | null, formData: FormData)
         };
         db.purchaseOrders.push(po);
         id = po.id;
+        // 発行した発注書の明細から、商品ごとの単位・発注先を覚える (下書きは覚えない)
+        learnFromPurchaseOrder(db, po, user.id, now);
         message = `発注書 ${po.number} を${intent === "issue" ? "発行しました。PDF と FAX 番号を確認して送信してください" : "下書きで保存しました"}`;
         addAudit(db, { userId: user.id, action: "create", entity: "purchase_order", entityId: po.id, entityLabel: po.number, summary: `発注書を作成 (${supplier.name}・明細 ${lines.length} 行・案件 ${po.orderIds.length} 件${intent === "issue" ? "・発行" : "・下書き"})`, storeId: po.storeId });
         return;
@@ -108,6 +112,7 @@ export async function savePurchaseOrder(poId: string | null, formData: FormData)
       }
       po.updatedBy = user.id;
       po.updatedAt = now;
+      learnFromPurchaseOrder(db, po, user.id, now);
       message = po.version > before.version ? `発注書を訂正しました (第${po.version}版)。仕入先へもう一度送信してください` : po.status === "issued" && before.status === "draft" ? "発注書を発行しました。PDF と FAX 番号を確認して送信してください" : "発注書を保存しました";
       addAudit(db, { userId: user.id, action: "update", entity: "purchase_order", entityId: po.id, entityLabel: po.number, summary: po.version > before.version ? `発注書を訂正 (第${po.version}版)` : "発注書を変更", storeId: po.storeId, changes });
     });
@@ -146,6 +151,7 @@ export async function issuePurchaseOrder(poId: string) {
     po.updatedBy = user.id;
     po.updatedAt = nowIso();
     addAudit(db, { userId: user.id, action: "status", entity: "purchase_order", entityId: po.id, entityLabel: po.number, summary: "発注書を発行", storeId: po.storeId, changes: [{ field: "status", before: "draft", after: "issued" }] });
+    learnFromPurchaseOrder(db, po, user.id, po.updatedAt);
     return "発注書を発行しました。PDF と FAX 番号を確認して送信してください";
   });
 }
@@ -190,7 +196,10 @@ export async function cancelPurchaseOrder(poId: string, formData: FormData) {
     po.updatedBy = user.id;
     po.updatedAt = nowIso();
     addAudit(db, { userId: user.id, action: "status", entity: "purchase_order", entityId: po.id, entityLabel: po.number, summary: `発注書を取消 (理由: ${reason})`, storeId: po.storeId, changes: [{ field: "status", before, after: "cancelled" }] });
-    return before === "sent" ? "発注書を取り消しました。仕入先へ取消の連絡 (取消の PDF の送信・電話など) をしてください" : "発注書を取り消しました";
+    // 材料発注から作った明細の材料は未発注に戻す (ほかの発注書に入っていなければ)
+    const back = onPurchaseOrderCancelled(db, po, user.id, po.updatedAt);
+    const note = back ? `材料発注の ${back} 件を未発注に戻しました。` : "";
+    return before === "sent" ? `発注書を取り消しました。仕入先へ取消の連絡 (取消の PDF の送信・電話など) をしてください。${note}` : `発注書を取り消しました。${note}`;
   });
 }
 

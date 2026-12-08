@@ -166,7 +166,7 @@ export interface TatamiProductionEvent {
 /** 発注状況: 未発注 / 発注済み / 在庫使用 / 別途発注 (リフォームの細かな材木など) / 発注不要 (材工共で外部の業者に頼むときなど) */
 export type MaterialOrderStatus = "unordered" | "ordered" | "stock" | "separate" | "not_needed";
 /** 材料の品目 (襖紙・カーテン・クロスは受注から自動。リフォームは案件ごとに手入力・写真の読み取り) */
-export type MaterialOrderCategory = "fusuma" | "curtain" | "cloth" | "reform" | "tatami" | "shoji" | "amido" | "other";
+export type MaterialOrderCategory = "fusuma" | "curtain" | "cloth" | "reform" | "tatami" | "shoji" | "amido" | "hikite" | "other";
 
 /**
  * 材料発注の行。受注から自動で出す行 (襖紙・カーテン・クロス) は人が決めたこと (状況・発注者・発注数量・メモ) だけを保存する

@@ -84,7 +84,7 @@ const BY_ENTITY: Record<string, Record<string, string>> = {
   condolence: { date: "年月日", category: "区分", kind: "内容", name: "名前", relation: "関係", amount: "金額", attendee: "担当 (参列者)", note: "備考" },
   material: { code: "コード", name: "名前", series: "シリーズ", supplierCode: "品番", unit: "単位", supplierId: "発注先", reorderLevel: "規定量", lineup: "通常ヘリ (ラインナップ)", active: "使う", note: "メモ", deletedAt: "原価表から削除", unitCost: "単価", validFrom: "適用開始日", kind: "種類" },
   stock_move: { status: "状態" },
-  setting: { heriId: "既定の縁 (畳の材料原価)", dokoId: "既定の畳床 (畳の材料原価)", aliases: "読み替え (畳の材料原価)", fixed: "決まった原価 (畳の材料原価)", migratedFrom: "移行した受注を自動計算にする月 (畳の材料原価)" },
+  setting: { heriId: "既定の縁 (畳の材料原価)", dokoId: "既定の畳床 (畳の材料原価)", aliases: "読み替え (畳の材料原価)", fixed: "決まった原価 (畳の材料原価)", migratedFrom: "移行した受注を自動計算にする月 (畳の材料原価)", stockItems: "在庫品一覧 (前 = 外した品目 / 後 = 足した品目)", deliveryRules: "発注書の納品先のきまり", unit: "発注単位", supplierName: "発注先" },
   product: { unitPrice: "単価 (税抜)", active: "販売中", mgmtCategory: "品目 (管理会計)" },
   doc_draft: { title: "名前", subject: "件名", body: "本文", status: "状態", version: "版", refs: "関係する記録", channel: "送信方法", recipient: "宛先", recipientLabel: "宛先の名前" },
   survey: { postcardNo: "はがき No.", answeredOn: "回答日", countMonth: "集計月 (KPI)", phoneScore: "① 電話対応", salesScore: "② 営業対応", craftsmanScore: "③ 職人対応", finishScore: "④ 工事の仕上がり", priorities: "⑤ 重視したこと", media: "⑥ 依頼のきっかけ", wouldUseAgain: "⑦ 次回も依頼したいか", comment: "⑧ ご意見", clerkUserId: "① の事務担当", salesUserId: "営業担当", deliveryUserIds: "担当職人", orderId: "案件" },

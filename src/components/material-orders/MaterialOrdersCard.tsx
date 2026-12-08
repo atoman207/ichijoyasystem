@@ -28,7 +28,7 @@ export function MaterialOrdersCard({ db, user, orderIds, returnTo }: { db: Datab
     <Card id="materials">
       <CardHeader
         title="材料の発注"
-        description={`${counts.unordered ? `未発注 ${counts.unordered} 件 · ` : ""}襖紙・カーテン・クロスは見積の明細から自動で出します。発注したら「発注済み」を押してください (押した人が発注者になります)。材料発注の一覧と同じ内容です`}
+        description={`${counts.unordered ? `未発注 ${counts.unordered} 件 · ` : ""}襖紙・カーテン・クロス・障子紙・網戸の網・引手は見積の明細から自動で出します (店舗の在庫品一覧にある材料は在庫を使います)。「発注書を作る」で仕入先ごとの発注書にでき、送ると「発注済み」になります。電話などで発注したときは「発注済み」を押してください。材料発注の一覧と同じ内容です`}
         action={
           <Link href="/material-orders" className="text-xs text-accent hover:underline">
             材料発注の一覧
@@ -36,7 +36,7 @@ export function MaterialOrdersCard({ db, user, orderIds, returnTo }: { db: Datab
         }
       />
       {!ready && <Note tone="warn">材料発注の表がまだデータベースにありません。管理者がデプロイするまで、発注の状況は保存できません。</Note>}
-      <MaterialList db={db} user={user} rows={rows} returnTo={`${returnTo}#materials`} showCase={orders.length > 1} />
+      <MaterialList db={db} user={user} rows={rows} returnTo={`${returnTo}#materials`} showCase={orders.length > 1} foldStock />
       {editable.map((o) => {
         const quote = o.quoteId ? db.quotes.find((q) => q.id === o.quoteId) : undefined;
         const lines = reformLines(quote);

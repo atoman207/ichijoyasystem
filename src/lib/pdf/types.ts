@@ -66,7 +66,7 @@ export interface ReceiptPdfData {
  */
 export interface PurchaseOrderPdfLine {
   name: string; code?: string; spec?: string; qty: number; unit: string;
-  /** 現場名 (既定は「名字 様」。showCustomer のときは氏名・住所・電話) と案件番号 */
+  /** 現場名 (既定は「〇〇邸」= 名字だけ。showCustomer のときは氏名・住所・電話) と案件番号 */
   site?: string; orderNumber?: string;
   /** 着日 (希望納期 YYYY-MM-DD) */
   arrival?: string;

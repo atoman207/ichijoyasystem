@@ -46,14 +46,16 @@ function familyName(c: Customer): string {
 }
 
 /**
- * 発注書の現場名 (手書きの発注書の「現場名」と同じく「名字 様」)。
- * showCustomer のときは氏名・現場の住所・電話 (現場直送で仕入先が直接連絡するときなど)。お客様のない案件は件名と地区
+ * 発注書の現場名。「〇〇邸」(名字だけ) にそろえる (お客様のご回答 2026-12-08「■3 ② 現場名の書き方」。手書きの発注書と同じ)。
+ * 法人・施設のお客様は名前のまま (「〇〇邸」にしない)。
+ * showCustomer のときは氏名・現場の住所・電話も (現場直送で仕入先が直接連絡するときなど)。お客様のない案件は件名と地区
  */
 export function siteLabel(db: Database, o: Order, showCustomer: boolean): string {
   const c = db.customers.find((x) => x.id === o.customerId);
   if (!c) return [o.title, areaOf(o.siteAddress)].filter(Boolean).join("　");
-  if (showCustomer) return [`${c.name} 様`, o.siteAddress || c.address, c.phone && `TEL ${c.phone}`].filter(Boolean).join("　");
-  return `${familyName(c)} 様`;
+  const site = c.type === "corporate" ? familyName(c) : `${familyName(c)}邸`;
+  if (showCustomer) return [site, c.type === "corporate" ? "" : `${c.name} 様`, o.siteAddress || c.address, c.phone && `TEL ${c.phone}`].filter(Boolean).join("　");
+  return site;
 }
 
 /** 送信先の FAX 番号 (発注書の指定 → 仕入先の FAX) */
@@ -160,6 +162,7 @@ export function parseLines(db: Database, user: User, raw: string, newId: (p: str
       orderNumber = o.number;
     }
     const productId = s(r.productId, 60);
+    const materialKey = String(r.materialKey ?? "").slice(0, 160);
     lines.push({
       id: s(r.id, 60) || newId("pol"),
       orderId: orderId || undefined,
@@ -173,6 +176,8 @@ export function parseLines(db: Database, user: User, raw: string, newId: (p: str
       dueDate: due || undefined,
       notes: s(r.notes, 200) || undefined,
       unitPrice: unitPrice === undefined ? undefined : Math.round(unitPrice),
+      // 材料発注の行の印 (材料発注から作った明細。形の正しいものだけ残す)
+      materialKey: /^(auto:[\w-]+:[\w-]+:\d+|mo:[\w-]+)$/.test(materialKey) ? materialKey : undefined,
     });
   }
   return { lines };

@@ -11,6 +11,8 @@ import { toDateKey } from "@/lib/format";
 import { MaterialList } from "@/components/material-orders/MaterialList";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { Card, CardHeader, Field, Input, LinkTabs, Note, PageHeader, Select, buttonClass } from "@/components/ui";
+import Link from "@/components/ui/Link";
+import { FileText, Settings2 } from "lucide-react";
 
 export const metadata: Metadata = { title: "材料発注" };
 export const dynamic = "force-dynamic";
@@ -47,7 +49,15 @@ export default async function MaterialOrdersPage({ searchParams }: { searchParam
   const ready = materialTableReady();
   return (
     <div>
-      <PageHeader title="材料発注" description="受注した案件の襖紙・カーテン・クロスを見積の明細から自動で一覧にします。発注したら「発注済み」を押してください (押した人が発注者・日時が残ります)。案件を開くと、その案件の材料と発注状況が同じように見られます" />
+      <PageHeader
+        title="材料発注"
+        description="受注した案件の襖紙・カーテン・クロス・障子紙・網戸の網・引手を見積の明細から自動で一覧にします。店舗の在庫品一覧にある材料は「在庫使用」になり、未発注には出ません。選んだ材料から発注書を作れます (送ると「発注済み」)。電話などで発注したときは「発注済み」を押してください (押した人が発注者・日時が残ります)"
+        actions={
+          <Link href="/material-orders/settings" className={buttonClass("secondary", "sm")}>
+            <Settings2 className="h-4 w-4" aria-hidden /> 在庫品一覧・納品先・発注単位
+          </Link>
+        }
+      />
       {!ready && <Note tone="warn">材料発注の表がまだデータベースにありません。管理者がデプロイするまで、発注の状況は保存できません。</Note>}
       {urgent > 0 && (
         <div className="mb-3">
@@ -92,7 +102,16 @@ export default async function MaterialOrdersPage({ searchParams }: { searchParam
           </button>
         </form>
       </Card>
-      <MaterialList db={db} user={user} rows={rows} returnTo={returnTo} showCase />
+      {rows.some((r) => r.status === "unordered" && canEditMaterialOrder(user, r.storeId) && !r.purchaseOrders.length) && (
+        <form id="mo-po" action="/material-orders/purchase" method="get" className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-accent/40 bg-accent-soft/40 px-3 py-2">
+          <input type="hidden" name="returnTo" value={returnTo} />
+          <button type="submit" className={buttonClass("primary", "sm")} data-testid="material-po-submit">
+            <FileText className="h-4 w-4" aria-hidden /> 選んだ材料で発注書を作る
+          </button>
+          <span className="text-xs text-ink-2">未発注の行の左の □ に印を付けて押します。複数の案件の材料も、仕入先・納品先ごとに 1 枚の発注書にまとめます (明細ごとに案件が残ります)</span>
+        </form>
+      )}
+      <MaterialList db={db} user={user} rows={rows} returnTo={returnTo} showCase poFormId="mo-po" />
       {stores.some((s) => canEditMaterialOrder(user, s.id)) && (
         <Card className="mt-4">
           <CardHeader title="材料を追加 (在庫補充・案件にひも付かない発注など)" description="受注の番号を入れるとその案件の材料になります (空 = 案件なし)。リフォームの手配・手書きの発注一覧の読み取りは、案件の画面の「材料の発注」からもできます" />

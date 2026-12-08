@@ -1,6 +1,6 @@
 import Link from "@/components/ui/Link";
 import clsx from "clsx";
-import { CheckCircle2, TriangleAlert } from "lucide-react";
+import { CheckCircle2, FileText, Package, TriangleAlert } from "lucide-react";
 import type { Attachment, Database, User } from "@/lib/db/types";
 import { canEditMaterialOrder } from "@/lib/auth/permissions";
 import { deleteMaterialRow, saveMaterialRow, setMaterialStatus } from "@/lib/actions/material-orders";
@@ -13,14 +13,18 @@ import { MaterialPrintButton } from "./MaterialPrint";
 import { FilePreviewButtons, type PreviewFile } from "./FilePreview";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { StatusBadge, StoreTag, buttonClass } from "@/components/ui";
+import { PURCHASE_ORDER_STATUS } from "@/lib/constants";
+import type { PurchaseOrderStatus } from "@/lib/db/types";
 
 /**
  * 材料発注の行 (案件ごと)。材料発注の一覧 (/material-orders) と案件・受注の画面の「材料の発注」で共通 (お客様のご要望 2026-11-27「■4」「■5」)。
  * 未発注は赤 (必要な日が 3 日以内は「急ぎ」)、発注済みは緑。「発注済み」を押すと押した人が発注者になる。
  * showCase = 案件の見出し (店舗・お客様・日程・見積・手書き見積書の原本・現場図面) を出す (一覧)。
  * 案件ごとに「見積・図面を印刷」(見積の内容・発注する材料・手書き見積書の原本・現場図面をその場で印刷。お客様のご要望 2026-11-27)
+ * poFormId = 発注書を作る form の ID (未発注の行に選ぶ印を出す。お客様のご回答 2026-12-08「■3 ④」)。
+ * foldStock = 在庫品一覧に当たった「在庫使用」の行をたたむ (案件の画面。お客様のご回答「■3 ⑤」: 在庫品は発注の対象に出さない)
  */
-export function MaterialList({ db, user, rows, returnTo, showCase }: { db: Database; user: User; rows: MaterialRow[]; returnTo: string; showCase: boolean }) {
+export function MaterialList({ db, user, rows, returnTo, showCase, poFormId, foldStock }: { db: Database; user: User; rows: MaterialRow[]; returnTo: string; showCase: boolean; poFormId?: string; foldStock?: boolean }) {
   const name = (id?: string) => (id ? (db.users.find((u) => u.id === id)?.name ?? "-") : "-");
   if (!rows.length) return <p className="text-sm text-ink-3">該当する材料はありません。</p>;
   return (
@@ -29,6 +33,9 @@ export function MaterialList({ db, user, rows, returnTo, showCase }: { db: Datab
         const r0 = g.rows[0];
         const canEdit = canEditMaterialOrder(user, r0.storeId);
         const open = g.rows.filter((r) => r.status === "unordered");
+        const folded = foldStock ? g.rows.filter((r) => r.stockItem && r.status === "stock") : [];
+        const shown = g.rows.filter((r) => !folded.includes(r));
+        const pickable = canEdit ? open.filter((r) => !r.purchaseOrders.length) : [];
         return (
           <div key={g.key} className={clsx("rounded-xl border bg-panel", open.some((r) => r.urgent) ? "border-critical/50" : open.length ? "border-warn/40" : "border-line")}>
             {showCase ? (
@@ -49,10 +56,27 @@ export function MaterialList({ db, user, rows, returnTo, showCase }: { db: Datab
               )
             )}
             <ul className="divide-y divide-line">
-              {g.rows.map((r) => (
-                <MaterialRowView key={r.key} r={r} canEdit={canEdit} returnTo={returnTo} orderedByName={name(r.orderedBy)} />
+              {shown.map((r) => (
+                <MaterialRowView key={r.key} r={r} canEdit={canEdit} returnTo={returnTo} orderedByName={name(r.orderedBy)} poFormId={poFormId && pickable.includes(r) ? poFormId : undefined} />
               ))}
             </ul>
+            {folded.length > 0 && (
+              <details className="border-t border-line px-3 py-1.5" data-testid="material-stock-fold">
+                <summary className="cursor-pointer text-xs text-ink-2">在庫品一覧にある材料 {folded.length} 件 (在庫を使うので発注しません)</summary>
+                <ul className="mt-1 divide-y divide-line">
+                  {folded.map((r) => (
+                    <MaterialRowView key={r.key} r={r} canEdit={canEdit} returnTo={returnTo} orderedByName={name(r.orderedBy)} />
+                  ))}
+                </ul>
+              </details>
+            )}
+            {pickable.length > 0 && (
+              <div className="border-t border-line px-3 py-2">
+                <Link href={`/material-orders/purchase?${pickable.map((r) => `key=${encodeURIComponent(r.key)}`).join("&")}&returnTo=${encodeURIComponent(returnTo)}`} className={buttonClass("soft", "sm")}>
+                  <FileText className="h-3.5 w-3.5" aria-hidden /> この案件の未発注 {pickable.length} 件で発注書を作る
+                </Link>
+              </div>
+            )}
             {canEdit && open.length > 1 && (
               <form action={setMaterialStatus} className="border-t border-line px-3 py-2">
                 <input type="hidden" name="returnTo" value={returnTo} />
@@ -153,12 +177,17 @@ function CaseHead({ db, row, rows }: { db: Database; row: MaterialRow; rows: Mat
   );
 }
 
-function MaterialRowView({ r, canEdit, returnTo, orderedByName }: { r: MaterialRow; canEdit: boolean; returnTo: string; orderedByName: string }) {
+function MaterialRowView({ r, canEdit, returnTo, orderedByName, poFormId }: { r: MaterialRow; canEdit: boolean; returnTo: string; orderedByName: string; poFormId?: string }) {
   const need = needDate(r);
   const unordered = r.status === "unordered";
   return (
     <li className={clsx("px-3 py-2", unordered && (r.urgent ? "bg-critical-soft/50" : "bg-warn-soft/25"))} data-testid="material-row">
       <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
+        {poFormId && (
+          <label className="mt-0.5 flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center" title="発注書に入れる">
+            <input type="checkbox" name="key" value={r.key} form={poFormId} className="h-4 w-4" aria-label={`${headlineName(r)} を発注書に入れる`} data-testid="material-pick" />
+          </label>
+        )}
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <StatusBadge value={r.status} map={MATERIAL_STATUS} />
@@ -185,6 +214,23 @@ function MaterialRowView({ r, canEdit, returnTo, orderedByName }: { r: MaterialR
           </div>
           {r.spec && <div className="mt-0.5 text-[11px] text-ink-3">{r.spec}</div>}
           {r.note && <div className="mt-0.5 text-[11px] text-ink-2">メモ: {r.note}</div>}
+          {r.stockItem && r.status === "stock" && (
+            <div className="mt-0.5 flex items-center gap-1 text-[11px] text-info-ink">
+              <Package className="h-3.5 w-3.5" aria-hidden />
+              店舗の在庫品一覧「{r.stockItem}」にあるため在庫を使います
+            </div>
+          )}
+          {r.purchaseOrders.length > 0 && (
+            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-2">
+              <FileText className="h-3.5 w-3.5" aria-hidden />
+              {r.purchaseOrders.map((p) => (
+                <Link key={p.id} href={`/purchase-orders/${p.id}`} className="text-accent hover:underline">
+                  発注書 {p.number} ({PURCHASE_ORDER_STATUS[p.status as PurchaseOrderStatus]?.label ?? p.status})
+                </Link>
+              ))}
+              {r.status !== "ordered" && <span className="text-ink-3">送ると「発注済み」になります</span>}
+            </div>
+          )}
           {r.status === "ordered" && (
             <div className="mt-0.5 flex items-center gap-1 text-[11px] text-good-ink">
               <CheckCircle2 className="h-3.5 w-3.5" aria-hidden />
@@ -200,7 +246,17 @@ function MaterialRowView({ r, canEdit, returnTo, orderedByName }: { r: MaterialR
         </div>
         {canEdit && (
           <div className="flex flex-wrap items-center gap-1.5">
-            {r.status !== "ordered" && (
+            {r.stockItem && r.status === "stock" && (
+              <form action={setMaterialStatus}>
+                <input type="hidden" name="returnTo" value={returnTo} />
+                <input type="hidden" name="key" value={r.key} />
+                <input type="hidden" name="status" value="unordered" />
+                <PendingButton type="submit" className={buttonClass("secondary", "sm")}>
+                  在庫がないので発注する
+                </PendingButton>
+              </form>
+            )}
+            {r.status !== "ordered" && !(r.stockItem && r.status === "stock") && (
               <form action={setMaterialStatus}>
                 <input type="hidden" name="returnTo" value={returnTo} />
                 <input type="hidden" name="key" value={r.key} />

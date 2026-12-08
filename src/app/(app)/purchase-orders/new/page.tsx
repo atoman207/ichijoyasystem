@@ -23,7 +23,7 @@ export default async function NewPurchaseOrderPage({ searchParams }: { searchPar
     <div>
       <Flash msg={typeof sp.msg === "string" ? sp.msg : undefined} err={typeof sp.err === "string" ? sp.err : undefined} />
       <PageHeader title="発注書を作成" description="仕入先を選び、案件 (受注) の見積の明細・商品マスタ・手入力で明細を作ります。発行すると PDF を確認して FAX で送れます" back={back} />
-      <div className="mb-4"><Note tone="accent">発注書は手書きの発注書と同じ様式 (店舗名・仕入先 御中・発注日・担当・FAX と、品名・数量・現場名・着日・備考の表) で作ります。発注番号・店舗・担当者・仕入先の名称と FAX 番号・現場名 (名字 様)・案件番号は自動で入ります。お客様の氏名・住所・電話番号は「載せる」を選んだときだけ載せます。</Note></div>
+      <div className="mb-4"><Note tone="accent">発注書は手書きの発注書と同じ様式 (店舗名・仕入先 御中・発注日・担当・FAX と、品名・数量・現場名・着日・備考の表) で作ります。発注番号・店舗・担当者・仕入先の名称と FAX 番号・現場名 (〇〇邸)・案件番号は自動で入ります。お客様の氏名・住所・電話番号は「載せる」を選んだときだけ載せます。</Note></div>
       <PurchaseOrderEditor action={savePurchaseOrder.bind(null, null)} sentLocked={false} {...data} />
     </div>
   );

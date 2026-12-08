@@ -152,7 +152,7 @@ export default async function PurchaseOrderPage({ params, searchParams }: { para
                 ["仕入先", supplier ? <Link href={`/suppliers/${supplier.id}`} className="text-accent hover:underline">{supplier.name}</Link> : "-"],
                 ["送信先 FAX", toText || <span className="text-critical-ink">未登録</span>],
                 ["納品先", `${po.deliveryPlace}${po.deliveryAddress ? ` (${po.deliveryAddress})` : ""}`],
-                ["お客様の情報", po.showCustomer ? "発注書に載せる (氏名・住所・電話)" : "現場名は「名字 様」と案件番号だけ"],
+                ["お客様の情報", po.showCustomer ? "発注書に載せる (氏名・住所・電話)" : "現場名は「〇〇邸」と案件番号だけ"],
                 ["作成", `${users.get(po.createdBy) ?? "-"} · ${fmtDateTime(po.createdAt)}`],
                 ["送信", po.sentAt ? fmtDateTime(po.sentAt) : "-"],
                 ["備考", po.notes ?? "-"],

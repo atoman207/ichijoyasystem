@@ -9,6 +9,7 @@ import { poFileName, purchaseOrderPdfData } from "@/lib/purchase-orders";
 import { faxConnection, faxLocalDigits, type FaxSendOutcome } from "./adapter";
 import { fmtFax, isValidFax, normFax } from "./numbers";
 import { FaxError, faxEvent } from "./inbound";
+import { onPurchaseOrderSent } from "@/lib/material-orders/po-link";
 
 /**
  * FAX の送信 (発注書)
@@ -260,6 +261,8 @@ function markSent(db: Database, x: FaxMessage, at: string, pages?: number) {
     po.status = "sent";
     po.sentAt = at;
     po.updatedAt = nowIso();
+    // 材料発注から作った明細の材料を「発注済み」に (発注者 = 送った人)・単位と発注先を覚える
+    onPurchaseOrderSent(db, po, x.userId || "system", at);
   }
   addAudit(db, { userId: "system", action: "status", entity: "fax", entityId: x.id, entityLabel: x.number, summary: `FAX の送信に成功 (${x.remoteName ?? ""} ${fmtFax(x.remoteNumber)}${po ? `・発注書 ${po.number}` : ""})`, storeId: x.storeId });
 }
@@ -386,6 +389,7 @@ export async function recordManualFax(user: User, poId: string, input: { to: str
       };
       stopPendingRetries(db, c.po.id, `FAX 機で送信した (${f.number})`);
       db.faxMessages.push(f);
+      onPurchaseOrderSent(db, c.po, user.id, now);
       addAudit(db, { userId: user.id, action: "send", entity: "purchase_order", entityId: c.po.id, entityLabel: c.po.number, summary: `発注書を FAX 機で送信 (記録・${f.number}・${supplier?.name ?? ""} ${fmtFax(c.to)})`, storeId: c.po.storeId });
       return f;
     });
