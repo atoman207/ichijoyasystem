@@ -56,6 +56,7 @@ import { applyCashLink, planCashLink, type CashLinkInput } from "@/lib/cash-link
 import { applyLedgerCorrections, planLedgerCorrections, type LedgerCorrectionSpec } from "@/lib/ledger-corrections";
 import { applyPersonMigrate, personMigrateCsv, type PersonMigrateSpec } from "@/lib/person-migrate";
 import { applySupplierMaster, planSupplierMaster, type SupplierMasterSpec } from "@/lib/payables/supplier-master";
+import { applySupplierContacts, CONTACT_FIELD_LABEL, planSupplierContacts, type SupplierContactsSpec } from "@/lib/payables/supplier-contacts";
 import { payablesDataFix } from "@/lib/payables/ap-data-fix";
 import { applyCashlessSetup, planCashlessSetup, type CashlessSetupSpec } from "@/lib/cashless/setup";
 import { intakePayPayMail, planPayPayMail, type PayPayMailInput } from "@/lib/cashless/mail";
@@ -156,6 +157,10 @@ export const maxDuration = 60;
  *     本文 (JSON) = { file (従来の買掛一覧・支払予定表・買掛支払管理を読んだ内容 = takeover.ts の TakeoverFile), aliases: { 支払予定表の名前: 取引先コード },
  *     exclude: [登録しない名前], book: { 取引先コード: payable | accrued }, extra: [表にない支払先] }。仕入先の名前・条件はコードに書かない。
  *     以前の買掛残高 (請求書) は入れない。既定は確認だけ、apply=1 で書き込み (仕入先ごとに変更履歴)。何度実行しても同じ
+ *   task = supplier-contacts: 仕入先の FAX・電話・登録番号・住所・先方の担当者を、お預かりした請求書から仕入先マスタに入れる (お客様のご依頼 2026-12-08。
+ *     src/lib/payables/supplier-contacts.ts)。本文 (JSON) = { suppliers: [{ supplier (取引先コードか名前), fax?, phone?, registrationNumber?, postalCode?, address?,
+ *     contactName?, email?, source (読み取った資料), note? }], ownNumbers? (自社の番号) }。番号・名前はコードに書かない。空の項目だけ入れ、違う値は変えずに知らせる。
+ *     自社の番号・ほかの仕入先と同じ FAX と登録番号・検査用数字の合わない登録番号は断る。既定は確認だけ、apply=1 で書き込み (仕入先ごとに変更履歴)。何度実行しても同じ
  *   task = payables-takeover / purchase-import / transfer-statement: 仕入先と以前の買掛残高の引き継ぎ (残高の手直し overrides)・月の仕入の一括登録 (外す行 exclude)・
  *     銀行の総合振込の明細 (src/lib/payables/ap-data-fix.ts に本文の形)。画面 /payables/takeover と同じ処理。既定は確認だけ、apply=1 で書き込み
  *   task = material-items: 材料移動の品目と単価 (お客様のご回答 2026-12-04「材料移動の11月分の品目・単価は登録していただいて結構」)。
@@ -216,6 +221,7 @@ export async function POST(req: Request) {
   if (task === "ledger-corrections") return ledgerCorrectionsFix(url, req);
   if (task === "customer-persons") return customerPersonsFix(url, req);
   if (task === "supplier-master") return supplierMasterFix(url, req);
+  if (task === "supplier-contacts") return supplierContactsFix(url, req);
   if (task === "material-items") return materialItemsFix(url, req);
   if (task === "compass-check") return compassCheckFix(url, req);
   if (task === "inquiry-rehome") return inquiryRehomeFix(url, req);
@@ -1509,6 +1515,36 @@ async function supplierMasterFix(url: URL, req: Request) {
     addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "data", entityId: "supplier-master", entityLabel: "仕入先のマスター登録", summary: `仕入先を ${w.created.length} 社登録・${w.filled.length} 社に空の項目を入れました`, storeId: "hq" });
     return { created: w.created.length, filled: w.filled.length };
   });
+  return NextResponse.json({ ok: true, applied: true, ...summary, result, at: nowIso() });
+}
+
+/** 仕入先の連絡先 (FAX・電話・登録番号・住所・先方の担当者) を請求書から入れる (本文 = { suppliers, ownNumbers }。src/lib/payables/supplier-contacts.ts) */
+async function supplierContactsFix(url: URL, req: Request) {
+  const spec = (await req.json().catch(() => null)) as SupplierContactsSpec | null;
+  if (!spec || typeof spec !== "object" || !Array.isArray(spec.suppliers) || !spec.suppliers.length) return NextResponse.json({ error: "本文 (JSON) の suppliers を送ってください" }, { status: 400 });
+  const plan = planSupplierContacts(await syncDb(), spec);
+  const summary = {
+    suppliers: plan.rows.length,
+    fill: plan.rows.filter((r) => r.fills.length || r.noteAdd).length,
+    fields: plan.rows.reduce((a, r) => a + r.fills.length, 0),
+    differs: plan.rows.filter((r) => r.differs.length).map((r) => ({ supplier: r.name ?? r.supplier, differs: r.differs })),
+    problems: plan.problems,
+    rows: plan.rows,
+  };
+  if (url.searchParams.get("apply") !== "1" || plan.problems.length) return NextResponse.json({ ok: !plan.problems.length, applied: false, ...summary });
+  const result = await mutate((db) => {
+    const now = nowIso();
+    const mp = planSupplierContacts(db, spec);
+    if (mp.problems.length) return { filled: 0, problems: mp.problems };
+    const w = applySupplierContacts(db, mp, now);
+    for (const f of w) {
+      const what = f.changes.map((c) => (c.field === "notes" ? "メモ" : `${CONTACT_FIELD_LABEL[c.field as keyof typeof CONTACT_FIELD_LABEL]} ${c.after}`)).join("・");
+      addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "supplier", entityId: f.supplier.id, entityLabel: f.supplier.name, summary: `お預かりした請求書から連絡先を登録 (${f.row.source}: ${what})`, storeId: "hq", changes: f.changes });
+    }
+    if (w.length) addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "data", entityId: "supplier-contacts", entityLabel: "仕入先の連絡先の登録", summary: `お預かりした請求書から ${w.length} 社の FAX・電話・登録番号などを登録しました`, storeId: "hq" });
+    return { filled: w.length, problems: [] as string[] };
+  });
+  if (result.problems.length) return NextResponse.json({ ok: false, applied: false, ...summary, problems: result.problems });
   return NextResponse.json({ ok: true, applied: true, ...summary, result, at: nowIso() });
 }
 

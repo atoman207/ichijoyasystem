@@ -22,10 +22,16 @@ export function isValidFax(digits: string): boolean {
   return /^0\d{9,10}$/.test(digits);
 }
 
-/** 表示用 (例: 096-348-3177・03-1234-5678・050-1234-5678・0120-123-456) */
+/**
+ * 表示用 (例: 096-348-3177・03-1234-5678・050-1234-5678・0120-123-456)。
+ * 区切って書かれた番号 (0965-32-2433・(096)372-7295) は書かれた区切りのまま。
+ * 数字だけの番号は市外局番の桁数が分からないため、よくある区切り方で区切る (4 桁・5 桁の市外局番は区切りがずれる)
+ */
 export function fmtFax(v: string | undefined | null): string {
   const d = normFax(v);
   if (!d) return "";
+  const groups = String(v ?? "").normalize("NFKC").match(/\d+/g) ?? [];
+  if (groups.length === 3 && groups[0].startsWith("0") && groups.join("") === d && isValidFax(d)) return groups.join("-");
   if (d.length === 11) return `${d.slice(0, 3)}-${d.slice(3, 7)}-${d.slice(7)}`;
   if (d.length === 10) {
     if (/^0120|^0800/.test(d)) return `${d.slice(0, 4)}-${d.slice(4, 7)}-${d.slice(7)}`;

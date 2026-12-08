@@ -9,7 +9,7 @@ import { cancelPurchaseOrder, completePurchaseOrder, duplicatePurchaseOrder, iss
 import { mockReceiveReply } from "@/lib/actions/fax";
 import { PURCHASE_ORDER_STATUS } from "@/lib/constants";
 import { fmtDate, fmtDateTime, yen } from "@/lib/format";
-import { poAmount, poFaxTo, siteLabel } from "@/lib/purchase-orders";
+import { poAmount, poFaxText, siteLabel } from "@/lib/purchase-orders";
 import { faxConnection } from "@/lib/fax/adapter";
 import { fmtFax } from "@/lib/fax/numbers";
 import { Badge, Button, Card, CardHeader, Dl, Flash, Input, LinkButton, Note, PageHeader, StatusBadge, StoreTag, Table, Td, Textarea, Th, Tr } from "@/components/ui";
@@ -35,7 +35,7 @@ export default async function PurchaseOrderPage({ params, searchParams }: { para
   const inFlight = outbound.find((f) => f.status === "queued" || f.status === "sending");
   const sentThisVersion = outbound.find((f) => (f.status === "sent" || f.status === "manual") && f.poVersion === po.version);
   const unknown = outbound.find((f) => f.status === "unknown" && f.poVersion === po.version);
-  const to = poFaxTo(db, po);
+  const toText = poFaxText(db, po);
   const conn = faxConnection();
   const canSend = editable && po.status !== "cancelled" && po.status !== "completed";
   const amount = poAmount(po);
@@ -106,7 +106,7 @@ export default async function PurchaseOrderPage({ params, searchParams }: { para
                   <input type="hidden" name="key" value={key} />
                   <label className="block">
                     <span className="label">送信先の FAX 番号</span>
-                    <Input name="to" defaultValue={fmtFax(to)} inputMode="tel" required />
+                    <Input name="to" defaultValue={toText} inputMode="tel" required />
                     <span className="mt-1 block text-[11px] text-ink-3">{supplier?.name ?? ""}{supplier?.fax ? ` の登録: ${fmtFax(supplier.fax)}` : " (仕入先の FAX 番号が未登録です)"}</span>
                   </label>
                   {(sentThisVersion || unknown) && (
@@ -127,7 +127,7 @@ export default async function PurchaseOrderPage({ params, searchParams }: { para
                   <p className="text-xs text-ink-2">FAX サービスにつながるまでは、PDF を印刷して FAX 機で送り、ここで送信の記録を残します (返信 FAX は「FAX 送受信」で PDF を登録すると、この発注書にひも付きます)。</p>
                   <label className="block">
                     <span className="label">送信先の FAX 番号</span>
-                    <Input name="to" defaultValue={fmtFax(to)} inputMode="tel" required />
+                    <Input name="to" defaultValue={toText} inputMode="tel" required />
                   </label>
                   <label className="flex items-start gap-2 text-sm">
                     <input type="checkbox" name="confirm" className="mt-1" required />
@@ -150,7 +150,7 @@ export default async function PurchaseOrderPage({ params, searchParams }: { para
               columns={1}
               items={[
                 ["仕入先", supplier ? <Link href={`/suppliers/${supplier.id}`} className="text-accent hover:underline">{supplier.name}</Link> : "-"],
-                ["送信先 FAX", fmtFax(to) || <span className="text-critical-ink">未登録</span>],
+                ["送信先 FAX", toText || <span className="text-critical-ink">未登録</span>],
                 ["納品先", `${po.deliveryPlace}${po.deliveryAddress ? ` (${po.deliveryAddress})` : ""}`],
                 ["お客様の情報", po.showCustomer ? "発注書に載せる (氏名・住所・電話)" : "現場名は「名字 様」と案件番号だけ"],
                 ["作成", `${users.get(po.createdBy) ?? "-"} · ${fmtDateTime(po.createdAt)}`],

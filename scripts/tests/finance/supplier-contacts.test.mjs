@@ -1,0 +1,195 @@
+/**
+ * 仕入先の連絡先 (FAX・電話・登録番号など) をお預かりした請求書から入れる (お客様のご依頼 2026-12-08) のテスト
+ *   node scripts/tests/finance/supplier-contacts.test.mjs   (npm run test:finance)
+ * 1. 登録番号の検査用数字
+ * 2. FAX 番号の表示 (書かれた区切りのまま。4 桁の市外局番を 3 桁で区切らない)・発注書の送信先
+ * 3. 計画: 空の項目だけ・違う値は知らせる・自社の番号・ほかの仕入先と同じ番号・携帯電話の FAX・見つからない仕入先
+ * 4. 開発担当用の手直し (/api/cron/data-fix?task=supplier-contacts): 確認 → 書き込み → 2 回目は何もしない
+ * データはこのファイルの中の架空の仕入先・番号だけ
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createJiti } from "jiti";
+
+const here = path.dirname(new URL(import.meta.url).pathname);
+const root = path.resolve(here, "../../..");
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "ichijoya-supcontacts-test-"));
+fs.mkdirSync(path.join(work, "data"), { recursive: true });
+Object.assign(process.env, {
+  DATA_BACKEND: "json",
+  DATA_FILE_NAME: "supcontacts-test-db.json",
+  FILE_STORAGE_DIR: path.join(work, "uploads"),
+  DB_SNAPSHOT: "off",
+  ICHIJOYA_DATA_DB: "off",
+  ICHIJOYA_DATA_DB_PATH: path.join(work, "mirror.sqlite"),
+  CHATBOT_DB_PATH: path.join(work, "chatbot.sqlite"),
+  ROUTING_DB_PATH: path.join(work, "routing.sqlite"),
+  SESSION_SECRET: "test-secret-supcontacts",
+  CRON_SECRET: "test-cron-supcontacts",
+  TZ: "Asia/Tokyo",
+});
+for (const k of Object.keys(process.env)) if (/^(SMTP_|RESEND_|SENDGRID_|LINE_|CHATWORK_|OPENAI_|ANTHROPIC_|GOOGLE_MAPS_|NEXT_PUBLIC_SUPABASE_|SUPABASE_)/.test(k)) delete process.env[k];
+process.chdir(work);
+const stubs = path.join(root, "scripts/tests/ops-reports/stubs");
+const jiti = createJiti(import.meta.url, {
+  alias: {
+    "next/navigation": path.join(stubs, "next-navigation.cjs"),
+    "next/cache": path.join(stubs, "next-cache.cjs"),
+    "@/lib/auth/session": path.join(stubs, "session.cjs"),
+    "@": path.join(root, "src"),
+    "server-only": path.join(root, "scripts/tests/maps/empty.cjs"),
+  },
+  moduleCache: true,
+});
+const imp = (p) => jiti.import(path.join(root, "src", p));
+
+let pass = 0;
+const fails = [];
+const ok = (cond, msg) => {
+  if (cond) {
+    pass++;
+    console.log("  ✓", msg);
+  } else {
+    fails.push(msg);
+    console.log("  ✗", msg);
+  }
+};
+const eq = (a, b, msg) => ok(JSON.stringify(a) === JSON.stringify(b), JSON.stringify(a) === JSON.stringify(b) ? msg : `${msg} (got ${JSON.stringify(a)}, want ${JSON.stringify(b)})`);
+const section = (t) => console.log(`\n■ ${t}`);
+
+
+
+const SC = await imp("lib/payables/supplier-contacts.ts");
+const FN = await imp("lib/fax/numbers.ts");
+const PO = await imp("lib/purchase-orders.ts");
+
+/** 架空の登録番号を作る (12 桁から検査用数字を計算) */
+const makeReg = (body12) => {
+  const d = body12.split("").reverse().map(Number);
+  const sum = d.reduce((a, x, i) => a + x * (i % 2 === 0 ? 1 : 2), 0);
+  return `T${9 - (sum % 9)}${body12}`;
+};
+
+/* ================================================================== */
+section("1. 登録番号の検査用数字");
+{
+  const r = makeReg("999900001234");
+  ok(SC.registrationCheckOk(r), "計算どおりの番号は正しい");
+  const wrong = `T${(Number(r[1]) % 9) + 1}${r.slice(2)}`;
+  ok(!SC.registrationCheckOk(wrong), "検査用数字の違う番号は誤り");
+  ok(!SC.registrationCheckOk("T123"), "桁の足りない番号は誤り");
+}
+
+/* ================================================================== */
+section("2. FAX 番号の表示");
+{
+  eq(FN.fmtFax("0999-12-3456"), "0999-12-3456", "4 桁の市外局番は書かれた区切りのまま");
+  eq(FN.fmtFax("(099)912-3456"), "099-912-3456", "括弧の市外局番はハイフンに");
+  eq(FN.fmtFax("０９９９ー１２ー３４５６"), "0999-12-3456", "全角も");
+  eq(FN.fmtFax("0999123456"), "099-912-3456", "数字だけの番号はこれまでの区切り方");
+  eq(FN.fmtFax("099-912-345"), "099912345", "形の違う番号はそのまま (数字だけ)");
+  const db = { suppliers: [{ id: "s1", name: "見本", fax: "0999-12-3456" }] };
+  eq(PO.poFaxText(db, { supplierId: "s1" }), "0999-12-3456", "発注書の送信先は仕入先の番号の区切りのまま");
+  eq(PO.poFaxText(db, { supplierId: "s1", faxTo: "0998-55-1111" }), "0998-55-1111", "発注書で指定した番号が先");
+  eq(PO.poFaxTo(db, { supplierId: "s1" }), "0999123456", "送信に使う番号は数字だけ");
+}
+
+/* ================================================================== */
+section("3. 計画");
+const sup = (id, name, extra = {}) => ({ id, name, category: "未分類", kind: "supplier", active: true, paymentTerms: "", closingDay: 31, ...extra });
+const REG_A = makeReg("999900001111");
+const REG_B = makeReg("999900002222");
+const baseDb = () => ({
+  suppliers: [
+    sup("a", "見本商店", { payProfile: { code: "901" } }),
+    sup("b", "株式会社例示建材", { payProfile: { code: "902" }, phone: "0999-11-0000" }),
+    sup("c", "例示内装", { payProfile: { code: "903" }, fax: "0999-22-0001", registrationNumber: REG_B }),
+  ],
+  stores: [{ id: "koshi", name: "見本店", phone: "0999-00-1111" }],
+  settings: [],
+  faxNumbers: [{ id: "n1", number: "0999330001", kind: "blocked", label: "広告" }],
+});
+{
+  const db = baseDb();
+  const p = SC.planSupplierContacts(db, {
+    suppliers: [
+      { supplier: "901", fax: "0999-12-3456", phone: "0999-12-3450", registrationNumber: REG_A, postalCode: "〒999-0001", address: "見本県見本市1-2-3", contactName: "見本 一郎", source: "見本の請求書", note: "FAX は本社" },
+      { supplier: "例示建材", phone: "0999-11-9999", fax: "0999-44-0002", source: "見本の請求書" },
+    ],
+    ownNumbers: ["0999-00-2222"],
+  });
+  eq(p.problems, [], "問題なし");
+  eq(p.rows[0].fills.map((f) => [f.field, f.value]), [["fax", "0999-12-3456"], ["phone", "0999-12-3450"], ["registrationNumber", REG_A], ["postalCode", "999-0001"], ["address", "見本県見本市1-2-3"], ["contactName", "見本 一郎"]], "空の項目を入れる (郵便番号は 123-4567)");
+  eq(p.rows[0].noteAdd, "FAX は本社", "メモに足す文");
+  eq(p.rows[1].supplierId, "b", "法人格を除いた名前で仕入先を探す");
+  eq([p.rows[1].fills.map((f) => f.field), p.rows[1].differs.map((d) => [d.field, d.current, d.given])], [["fax"], [["phone", "0999-11-0000", "0999-11-9999"]]], "登録済みの電話は変えずに知らせる");
+}
+{
+  const db = baseDb();
+  const p = SC.planSupplierContacts(db, {
+    suppliers: [
+      { supplier: "901", fax: "0999-00-1111", source: "x" },
+      { supplier: "902", fax: "0999-00-2222", source: "x" },
+      { supplier: "903", fax: "0999-22-0001", registrationNumber: REG_B, source: "x" },
+    ],
+    ownNumbers: ["0999-00-2222"],
+  });
+  ok(p.problems.some((x) => /見本商店: FAX 0999-00-1111 は一畳屋の番号/.test(x)), "店舗の電話番号は断る");
+  ok(p.problems.some((x) => /例示建材: FAX 0999-00-2222 は一畳屋の番号/.test(x)), "本文の自社の番号も断る");
+  eq([p.rows[2].same, p.rows[2].fills], [["fax", "registrationNumber"], []], "同じ値は何もしない");
+}
+{
+  const db = baseDb();
+  const wrongReg = `T${(Number(REG_A[1]) % 9) + 1}${REG_A.slice(2)}`;
+  const p = SC.planSupplierContacts(db, {
+    suppliers: [
+      { supplier: "901", fax: "0999-22-0001", registrationNumber: REG_B, source: "x" },
+      { supplier: "902", fax: "090-1234-5678", registrationNumber: wrongReg, source: "x" },
+      { supplier: "見つからない商店", fax: "0999-55-0003", source: "x" },
+      { supplier: "903", fax: "0999-33-0001", source: "" },
+    ],
+  });
+  ok(p.problems.some((x) => /FAX 0999-22-0001 は「例示内装」に登録/.test(x)), "ほかの仕入先と同じ FAX は断る");
+  ok(p.problems.some((x) => /登録番号 .* は「例示内装」に登録/.test(x)), "ほかの仕入先と同じ登録番号は断る");
+  ok(p.problems.some((x) => /携帯電話/.test(x)), "携帯電話の番号は FAX にしない");
+  ok(p.problems.some((x) => /検査用数字が合いません/.test(x)), "検査用数字の合わない登録番号は断る");
+  ok(p.problems.some((x) => /「見つからない商店」が見つかりません/.test(x)), "見つからない仕入先");
+  ok(p.problems.some((x) => /不要な番号|広告/.test(x)), "不要な番号の台帳にある FAX は断る");
+  ok(p.problems.some((x) => /source/.test(x)), "読み取った資料が空なら断る");
+}
+
+/* ================================================================== */
+section("4. 開発担当用の手直し (/api/cron/data-fix?task=supplier-contacts)");
+{
+  const store = await imp("lib/db/store.ts");
+  await store.syncDb();
+  const route = await imp("app/api/cron/data-fix/route.ts");
+  const call = (qs, body) => route.POST(new Request(`http://test.local/api/cron/data-fix?task=supplier-contacts${qs}`, { method: "POST", headers: { authorization: "Bearer test-cron-supcontacts", "content-type": "application/json" }, body: JSON.stringify(body) }));
+  await store.mutate((db) => {
+    db.suppliers.push(sup("t1", "見本商店ABC", { payProfile: { code: "9901" } }), sup("t2", "例示建材XYZ", { payProfile: { code: "9902" }, phone: "0999-11-0000" }));
+  });
+  const spec = { suppliers: [{ supplier: "9901", fax: "0999-12-3456", registrationNumber: REG_A, source: "見本の請求書" }, { supplier: "9902", phone: "0999-11-9999", fax: "0999-44-0002", source: "見本の請求書" }] };
+  let j = await (await call("", spec)).json();
+  eq([j.applied, j.problems, j.fill, j.fields, j.differs.length], [false, [], 2, 3, 1], "確認だけ (2 社・3 項目・違う電話 1 件)");
+  ok(!store.getDb().suppliers.find((s) => s.id === "t1").fax, "確認では書き込まない");
+  j = await (await call("&apply=1", spec)).json();
+  const t1 = store.getDb().suppliers.find((s) => s.id === "t1");
+  const t2 = store.getDb().suppliers.find((s) => s.id === "t2");
+  eq([j.applied, j.result.filled, t1.fax, t1.registrationNumber, t2.fax, t2.phone], [true, 2, "0999-12-3456", REG_A, "0999-44-0002", "0999-11-0000"], "書き込み (登録済みの電話は変えない)");
+  const audit = store.getDb().auditLogs.find((a) => a.entity === "supplier" && a.entityId === "t1");
+  ok(audit && /お預かりした請求書から連絡先を登録/.test(audit.summary) && audit.changes?.some((c) => c.field === "fax" && c.after === "0999-12-3456"), "変更履歴 (変更前・変更後)");
+  j = await (await call("&apply=1", spec)).json();
+  eq([j.applied, j.result.filled], [true, 0], "2 回目は何もしない");
+  j = await (await call("&apply=1", { suppliers: [{ supplier: "9902", fax: "0999-12-3456", source: "x" }] })).json();
+  eq([j.applied, j.problems.length > 0], [false, true], "問題があれば書き込まない");
+  j = await (await call("", {})).json();
+  ok(j.error, "本文がなければ断る");
+}
+
+console.log(`\n${pass} passed, ${fails.length} failed`);
+if (fails.length) {
+  console.log("FAILED:\n - " + fails.join("\n - "));
+  process.exitCode = 1;
+}
+fs.rmSync(work, { recursive: true, force: true });

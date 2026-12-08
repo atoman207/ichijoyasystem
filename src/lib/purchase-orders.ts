@@ -61,6 +61,11 @@ export function poFaxTo(db: Database, po: Pick<PurchaseOrder, "faxTo" | "supplie
   return normFax(po.faxTo) || normFax(db.suppliers.find((s) => s.id === po.supplierId)?.fax);
 }
 
+/** 送信先の FAX 番号の表示 (書かれた区切りのまま。0965-32-2433 を 096-532-2433 にしない) */
+export function poFaxText(db: Database, po: Pick<PurchaseOrder, "faxTo" | "supplierId">): string {
+  return fmtFax(normFax(po.faxTo) ? po.faxTo : db.suppliers.find((s) => s.id === po.supplierId)?.fax);
+}
+
 export function poAmount(po: Pick<PurchaseOrder, "lines">): number | undefined {
   const priced = po.lines.filter((l) => typeof l.unitPrice === "number");
   return priced.length ? priced.reduce((a, l) => a + Math.round((l.unitPrice ?? 0) * l.qty), 0) : undefined;
@@ -86,7 +91,7 @@ export function purchaseOrderPdfData(db: Database, po: PurchaseOrder): PurchaseO
     // 返信先は会社の FAX (全社で 1 つ。FAX_NUMBER)。未設定なら帳票の設定の FAX
     replyFax: faxLocalNumber() || company.fax,
     supplierName: supplier?.name ?? "(仕入先なし)",
-    supplierFax: fmtFax(poFaxTo(db, po)) || undefined,
+    supplierFax: poFaxText(db, po) || undefined,
     supplierContact: supplier?.contactName,
     deliveryPlace: po.deliveryPlace,
     deliveryAddress: po.deliveryAddress,
