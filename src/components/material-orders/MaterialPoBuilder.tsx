@@ -6,6 +6,7 @@ import { buttonClass } from "@/components/ui";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { NO_DELIVERY_PLACE, ruleFor, type DeliveryRule } from "@/lib/purchase-delivery";
+import { SALES_CATEGORY_SHORT } from "@/lib/sales-category";
 
 /**
  * 材料発注 → 発注書 (/material-orders/purchase。お客様のご回答 2026-12-08「■3 ③④⑥」)
@@ -33,6 +34,8 @@ export interface BuilderRow {
   learned?: { unit: string; lastQty?: number; lastAt: string; supplierName?: string; count: number; fixed?: boolean };
   supplierId: string;
   supplierHint?: string;
+  /** 売上区分 (案件の見積の明細から自動。お客様のご要望 2026-12-08) */
+  category?: string;
 }
 
 interface Props {
@@ -41,6 +44,8 @@ interface Props {
   suppliers: { id: string; name: string; fax: string; kind: string }[];
   rules: DeliveryRule[];
   returnTo: string;
+  /** 売上区分の選択肢 */
+  categories: { id: string; label: string; note: string }[];
 }
 
 interface State {
@@ -49,6 +54,7 @@ interface State {
   unit: string;
   delivery: string;
   touched: boolean;
+  category: string;
 }
 
 /** きまりからの納品先 (store / site / place:<ID> / none) と理由 */
@@ -60,10 +66,10 @@ function ruleDelivery(rules: DeliveryRule[], supplierId: string, r: BuilderRow):
   return r.siteAddress ? { value: "site", reason: `きまり「${rule.label}」` } : { value: "store", reason: `きまり「${rule.label}」は現場直送ですが、現場の住所がないため店舗にしました` };
 }
 
-export function MaterialPoBuilder({ action, rows, suppliers, rules, returnTo }: Props) {
+export function MaterialPoBuilder({ action, rows, suppliers, rules, returnTo, categories }: Props) {
   const places = rules.filter((r) => r.mode === "place");
   const [state, setState] = useState<Record<string, State>>(() =>
-    Object.fromEntries(rows.map((r) => [r.key, { supplierId: r.supplierId, qty: r.qty !== undefined ? String(r.qty) : "", unit: r.unit, delivery: ruleDelivery(rules, r.supplierId, r).value, touched: false }])),
+    Object.fromEntries(rows.map((r) => [r.key, { supplierId: r.supplierId, qty: r.qty !== undefined ? String(r.qty) : "", unit: r.unit, delivery: ruleDelivery(rules, r.supplierId, r).value, touched: false, category: r.category ?? "" }])),
   );
   const [all, setAll] = useState("");
   const set = (key: string, patch: Partial<State>) =>
@@ -94,6 +100,7 @@ export function MaterialPoBuilder({ action, rows, suppliers, rules, returnTo }: 
   }, [rows, state]);
   const missing = rows.filter((r) => !state[r.key].supplierId).length;
   const badQty = rows.filter((r) => !(Number(state[r.key].qty.replace(/[,，\s]/g, "")) > 0)).length;
+  const noCategory = rows.filter((r) => !state[r.key].category).length;
   const plan = JSON.stringify(rows.map((r) => ({ key: r.key, ...state[r.key] })));
 
   return (
@@ -160,6 +167,18 @@ export function MaterialPoBuilder({ action, rows, suppliers, rules, returnTo }: 
                   <input className="field h-9 py-1 text-sm" value={st.unit} onChange={(e) => set(r.key, { unit: e.target.value })} maxLength={10} data-testid="po-builder-unit" />
                 </label>
                 <label className="col-span-2 block @3xl:col-span-2">
+                  <span className="text-[11px] text-ink-3">売上区分 *</span>
+                  <select className={`field h-9 py-1 text-sm ${st.category ? "" : "border-critical"}`} value={st.category} onChange={(e) => set(r.key, { category: e.target.value })} data-testid="po-builder-category">
+                    <option value="">選んでください</option>
+                    {categories.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.label} ({c.note})
+                      </option>
+                    ))}
+                  </select>
+                  <span className="mt-0.5 block text-[11px] text-ink-3">{r.category ? (st.category === r.category ? "案件の見積の明細から自動" : `手で選びました (自動: ${SALES_CATEGORY_SHORT[r.category] ?? r.category})`) : "自動で決まりませんでした。選んでください"}</span>
+                </label>
+                <label className="col-span-2 block @3xl:col-span-2">
                   <span className="text-[11px] text-ink-3">納品先</span>
                   <select className="field h-9 py-1 text-sm" value={st.delivery} onChange={(e) => set(r.key, { delivery: e.target.value, touched: true })} data-testid="po-builder-delivery">
                     <option value="store">{r.storeName} (発注した店舗)</option>
@@ -210,8 +229,9 @@ export function MaterialPoBuilder({ action, rows, suppliers, rules, returnTo }: 
         </ol>
         {missing > 0 && <p className="mt-2 text-xs text-critical-ink">仕入先を選んでいない材料が {missing} 件あります。</p>}
         {badQty > 0 && <p className="mt-2 text-xs text-critical-ink">数量が空か 0 の材料が {badQty} 件あります。</p>}
+        {noCategory > 0 && <p className="mt-2 text-xs text-critical-ink">売上区分を選んでいない材料が {noCategory} 件あります。</p>}
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          <PendingButton type="submit" className={buttonClass("primary", "md")} disabled={missing > 0 || badQty > 0 || !rows.length} data-testid="po-builder-submit">
+          <PendingButton type="submit" className={buttonClass("primary", "md")} disabled={missing > 0 || badQty > 0 || noCategory > 0 || !rows.length} data-testid="po-builder-submit">
             <FileText className="h-4 w-4" aria-hidden /> 発注書を作る (下書き)
           </PendingButton>
           <span className="text-[11px] text-ink-3">作ったあと、発注書の画面で内容を確かめて「発行」し、FAX などで送ってください。送ると材料が「発注済み」になります。</span>

@@ -363,6 +363,9 @@ export interface PurchaseLineAlloc {
     storeText?: string;
     siteText?: string;
     note?: string;
+    /** 明細に書かれた発注番号と区分 (発注書に載せた区分を仕入先が請求書に書いたもの。お客様のご要望 2026-12-08) */
+    poText?: string;
+    categoryText?: string;
   };
   ai?: {
     storeId?: StoreId;

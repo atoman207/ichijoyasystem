@@ -9,6 +9,9 @@ import { toDateKey } from "@/lib/format";
 import type { EditorInitial } from "./PurchaseOrderEditor";
 import { readDeliveryRules, supplierAddressLookup } from "@/lib/purchase-delivery";
 import { readOrderMemory } from "@/lib/material-orders/order-memory";
+import { productItemCategory } from "@/lib/mgmt/categories";
+import { salesCategoryOptions } from "@/lib/sales-category";
+import { lineCategoryOf } from "@/lib/purchase-orders";
 
 /** 発注書の作成・編集の画面に渡すデータ (仕入先・商品マスタ・店舗・案件・初期値) */
 export function editorData(db: Database, user: User, opts: { po?: PurchaseOrder; orderIds?: string[]; supplierId?: string }) {
@@ -32,7 +35,8 @@ export function editorData(db: Database, user: User, opts: { po?: PurchaseOrder;
         faxTo: po.faxTo ? fmtFax(po.faxTo) : "",
         notes: po.notes ?? "",
         showCustomer: Boolean(po.showCustomer),
-        lines: po.lines.map((l) => ({ ...l, qty: String(l.qty), unitPrice: typeof l.unitPrice === "number" ? String(l.unitPrice) : "" })),
+        // 区分を選んでいない以前の明細は自動の区分を入れておく (画面で確かめて保存する)
+        lines: po.lines.map((l) => ({ ...l, qty: String(l.qty), unitPrice: typeof l.unitPrice === "number" ? String(l.unitPrice) : "", itemCategory: l.itemCategory || lineCategoryOf(db, l) || "" })),
       }
     : {
         supplierId: opts.supplierId && db.suppliers.some((s) => s.id === opts.supplierId) ? opts.supplierId : "",
@@ -51,13 +55,14 @@ export function editorData(db: Database, user: User, opts: { po?: PurchaseOrder;
     .map((s) => ({ id: s.id, name: s.name, ...(({ place, address }) => ({ place, address }))(defaultDelivery(db, s.id)) }));
   const { rules } = readDeliveryRules(db);
   const addressOf = supplierAddressLookup(db);
-  const memory = Object.fromEntries(Object.entries(readOrderMemory(db)).map(([k, m]) => [k, { unit: m.unit, lastQty: m.lastQty, supplierId: m.supplierId, supplierName: m.supplierName }]));
+  const memory = Object.fromEntries(Object.entries(readOrderMemory(db)).map(([k, m]) => [k, { unit: m.unit, lastQty: m.lastQty, supplierId: m.supplierId, supplierName: m.supplierName, category: m.category }]));
   return {
     initial,
     orders,
     deliveryRules: rules,
     places: rules.filter((r) => r.mode === "place").map((r) => ({ id: r.id, place: r.place ?? "", address: r.address || addressOf(r.place ?? "") || "" })),
     memory,
+    categories: salesCategoryOptions(Object.fromEntries((db.itemCategories ?? []).map((c) => [c.id, c.name]))),
     deliveryFixed: Boolean(po),
     stores,
     canChooseStore: canSeeAllStores(user),
@@ -67,6 +72,6 @@ export function editorData(db: Database, user: User, opts: { po?: PurchaseOrder;
       .map((s) => ({ id: s.id, name: s.name, fax: fmtFax(s.fax), kind: s.kind ?? "supplier", active: s.active !== false })),
     products: db.products
       .filter((p) => p.active)
-      .map((p) => ({ id: p.id, label: `${CATEGORY_LABEL[p.category]} · ${p.name}${p.grade ? ` ${p.grade}` : ""}${p.sizeLabel ? ` (${p.sizeLabel})` : ""}`, name: p.name, spec: [p.grade, p.sizeLabel].filter(Boolean).join(" "), unit: p.unit, price: p.unitPrice })),
+      .map((p) => ({ id: p.id, label: `${CATEGORY_LABEL[p.category]} · ${p.name}${p.grade ? ` ${p.grade}` : ""}${p.sizeLabel ? ` (${p.sizeLabel})` : ""}`, name: p.name, spec: [p.grade, p.sizeLabel].filter(Boolean).join(" "), unit: p.unit, price: p.unitPrice, category: p.mgmtCategory || undefined, kind: p.category, defaultCategory: productItemCategory(p) })),
   };
 }

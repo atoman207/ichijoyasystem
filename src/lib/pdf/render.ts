@@ -955,25 +955,35 @@ export async function renderPurchaseOrderPdf(data: PurchaseOrderPdfData): Promis
   s.text("下記のとおり発注いたします。", LEFT, lt, { size: 9.5 });
   s.y = Math.max(lt, rt) + 10;
 
-  // 明細の表: 品名・数量・現場名・着日・備考 (手書きの発注書と同じ列。品番・仕様は品名の下、案件番号は現場名の下)
+  // 明細の表: 区分・品名・数量・現場名・着日・備考 (手書きの発注書の列 + 売上区分。品番・仕様は品名の下、案件番号は現場名の下)
+  // 区分 = 売上区分 (畳・襖・カーテン・リフォーム・自社商品・諸経費)。仕入先に請求書の明細にも書いていただき、材料費の区分に使う (お客様のご要望 2026-12-08)
   const cols: GridColumn[] = [
     { label: "", width: 22, align: "center", fit: true },
-    { label: "品名", width: 188, align: "left" },
-    { label: "数量", width: 54, align: "right" },
-    { label: "現場名", width: 116, align: "left" },
+    { label: "区分", width: 46, align: "center", fit: true },
+    { label: "品名", width: 160, align: "left" },
+    { label: "数量", width: 50, align: "right" },
+    { label: "現場名", width: 106, align: "left" },
     { label: "着日", width: 50, align: "center", fit: true },
-    { label: "備考", width: CONTENT_W - 22 - 188 - 54 - 116 - 50, align: "left" },
+    { label: "備考", width: CONTENT_W - 22 - 46 - 160 - 50 - 106 - 50, align: "left" },
   ];
   const rows = data.lines.map((l, i) => [
     String(i + 1),
+    l.category ?? "",
     [l.name, [l.code && `品番 ${l.code}`, l.spec].filter((x) => x && s.ts.clean(x)).join("　")].filter(Boolean).join("\n"),
     `${fmtQty(l.qty)}${s.ts.clean(l.unit) ? ` ${s.ts.clean(l.unit)}` : ""}`,
     [l.site, l.orderNumber].filter((x) => x && s.ts.clean(x)).join("\n"),
     fmtArrival(l.arrival),
     [l.notes, typeof l.unitPrice === "number" ? `単価 ${fmtYen(l.unitPrice)}` : ""].filter((x) => x && s.ts.clean(x)).join("\n"),
   ]);
-  for (let i = rows.length; i < PO_MIN_ROWS; i++) rows.push([String(i + 1), "", "", "", "", ""]);
+  for (let i = rows.length; i < PO_MIN_ROWS; i++) rows.push([String(i + 1), "", "", "", "", "", ""]);
   gridTable(s, cols, rows, "", { plain: true, minRowH: 26 });
+  // 請求書へのお願い (発注番号・区分・発注店舗を明細に書いていただくと、材料費の区分・店舗の振り分けを自動で決められる)
+  s.ensure(30);
+  s.y += 6;
+  for (const l of s.ts.wrap(`【ご請求のお願い】ご請求書の明細には、発注番号 (${data.number})・区分 (畳・襖・カーテン・リフォーム・自社商品・諸経費)・発注店舗 (${data.storeName}) のご記載をお願いいたします。`, 8.4, CONTENT_W, { weight: "bold", maxLines: 3 })) {
+    s.text(l, LEFT, s.y + 9, { size: 8.4, weight: "bold" });
+    s.y += 12;
+  }
 
   // 納品先・備考・受注確認
   s.y += 10;

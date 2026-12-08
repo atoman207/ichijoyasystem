@@ -263,7 +263,7 @@ function LineCategories({ ctx, orderId }: { ctx: Ctx; orderId: string }) {
           </thead>
           <tbody>
             {src.items.map((it, k) => {
-              const auto = lineItemCategory({}, it.productId ? products.get(it.productId) : undefined, o.category);
+              const auto = lineItemCategory({ name: it.name, spec: it.spec }, it.productId ? products.get(it.productId) : undefined, o.category);
               return (
                 <Tr key={it.id ?? k}>
                   <Td className="text-xs">{it.name}{it.spec ? ` ${it.spec}` : ""}</Td>

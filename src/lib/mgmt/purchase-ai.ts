@@ -90,6 +90,7 @@ export function buildPurchaseAiPrompt(db: Database, purchase: PurchaseInvoice, l
     "決まり:",
     "- 案件は「案件の候補」の受注番号からだけ選ぶ。現場名・お客様の名前・施工場所・件名・品目が合うものを選び、決められなければ null",
     "- 同じ材料でも使い道で品目が変わる (例: クロス紙を壁紙の張替に使えばリフォーム、襖に使えば襖)。品目は案件の品目別の売上で判断する",
+    "- 明細に「区分」(畳・襖・カーテン・リフォーム・自社商品・諸経費) が書かれていれば、品目はその区分 (襖 = fusuma で障子・網戸を含む、カーテン = curtain でカーテンレール・ブラインド・ロールスクリーンを含む)。障子の新調 (外注) はリフォーム、網戸の新調は襖",
     "- 店舗は明細の店舗名 → 案件の店舗 の順。分からなければ null",
     "- 費用区分: 協力業者への工事の支払いは outsource、案件の材料は material、本部で一括仕入して在庫にする畳表・畳縁・畳床は inventory、全店舗共通の消耗品・広告・処分費は common_expense、店舗だけの経費は store_expense",
     "- 金額は計算しない。理由は日本語で 1 文 (何が一致したか)。confidence は 0〜100 (根拠が弱ければ低く)",
@@ -106,7 +107,7 @@ export function buildPurchaseAiPrompt(db: Database, purchase: PurchaseInvoice, l
   const user = [
     `仕入先: ${supplier?.name ?? "(不明)"}${supplier?.kind === "partner" ? " (協力業者)" : ""} / 勘定科目: ${purchase.account ?? "(なし)"} / 請求日: ${purchase.invoiceDate} / 仕入の登録の店舗: ${purchase.storeId}`,
     "明細:",
-    ...lines.map((l) => `- lineNo ${l.lineNo}: ${l.ocr.name}${l.ocr.code ? ` 品番 ${l.ocr.code}` : ""}${l.ocr.spec ? ` (${l.ocr.spec})` : ""} 数量 ${l.ocr.qty ?? "-"}${l.ocr.unit ?? ""} 金額 ${l.ocr.amount} 円${l.ocr.storeText ? ` 店舗名「${l.ocr.storeText}」` : ""}${l.ocr.siteText ? ` 現場名「${l.ocr.siteText}」` : ""}${l.ocr.note ? ` 備考「${l.ocr.note}」` : ""}${l.ai?.reason ? ` / 規則の判定: ${l.ai.reason}` : ""}`),
+    ...lines.map((l) => `- lineNo ${l.lineNo}: ${l.ocr.name}${l.ocr.code ? ` 品番 ${l.ocr.code}` : ""}${l.ocr.spec ? ` (${l.ocr.spec})` : ""} 数量 ${l.ocr.qty ?? "-"}${l.ocr.unit ?? ""} 金額 ${l.ocr.amount} 円${l.ocr.poText ? ` 発注番号「${l.ocr.poText}」` : ""}${l.ocr.categoryText ? ` 区分「${l.ocr.categoryText}」` : ""}${l.ocr.storeText ? ` 店舗名「${l.ocr.storeText}」` : ""}${l.ocr.siteText ? ` 現場名「${l.ocr.siteText}」` : ""}${l.ocr.note ? ` 備考「${l.ocr.note}」` : ""}${l.ai?.reason ? ` / 規則の判定: ${l.ai.reason}` : ""}`),
     "案件の候補 (受注番号 | お客様 | 施工場所 | 件名 | 店舗 | 品目別の売上 | 日付):",
     ...(cand.length ? cand : ["- (候補なし)"]),
   ].join("\n");

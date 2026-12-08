@@ -1779,6 +1779,11 @@ export interface PurchaseOrderLine {
   unitPrice?: number;
   /** 材料発注の行の印 (材料発注から作った明細。auto:… / mo:…。発注書を送ったら材料を「発注済み」にする) */
   materialKey?: string;
+  /**
+   * 売上区分 (管理会計の品目の ID: tatami 畳 / fusuma 襖 (障子・網戸を含む) / curtain カーテン / reform リフォーム / own 自社商品 / misc 諸経費)。
+   * 発注書に印字し、仕入先の請求書の明細の材料費の区分・店舗の振り分けに使う (お客様のご要望 2026-12-08。src/lib/sales-category.ts)
+   */
+  itemCategory?: string;
 }
 
 export interface PurchaseOrder {

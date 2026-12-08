@@ -1,11 +1,12 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { ArrowDown, ArrowUp, ListPlus, Plus, Search, Trash2, X } from "lucide-react";
 import { buttonClass } from "@/components/ui";
 import type { OrderOption } from "@/lib/purchase-order-options";
 import { NO_DELIVERY_PLACE, deliveryFor, type DeliveryRule } from "@/lib/purchase-delivery";
 import { productKey } from "@/lib/material-orders/order-memory";
+import { SALES_CATEGORY_SHORT, textSalesCategory } from "@/lib/sales-category";
 
 /**
  * 発注書の作成・編集 (/purchase-orders/new・/purchase-orders/<ID>/edit)
@@ -28,6 +29,11 @@ export interface EditorLine {
   unitPrice?: string;
   /** 材料発注の行の印 (材料発注から作った明細。そのまま保存する) */
   materialKey?: string;
+  /** 売上区分 (お客様のご要望 2026-12-08。発注書に載せ、請求書の材料費の区分に使う) */
+  itemCategory?: string;
+  /** 画面だけ: 区分を自動で決める (手で選ぶまで) と、見積の明細から足したときの明細の区分 */
+  catAuto?: boolean;
+  catHint?: string;
 }
 
 export interface EditorInitial {
@@ -47,7 +53,7 @@ interface Props {
   action: (formData: FormData) => void | Promise<void>;
   initial: EditorInitial;
   suppliers: { id: string; name: string; fax: string; kind: string; active: boolean }[];
-  products: { id: string; label: string; name: string; spec: string; unit: string; price: number }[];
+  products: { id: string; label: string; name: string; spec: string; unit: string; price: number; category?: string; kind?: string; defaultCategory?: string }[];
   stores: { id: string; name: string; place: string; address: string }[];
   canChooseStore: boolean;
   orders: OrderOption[];
@@ -57,16 +63,18 @@ interface Props {
   deliveryRules: DeliveryRule[];
   places: { id: string; place: string; address: string }[];
   /** 商品ごとの前回の発注 (キー = productKey。お客様のご回答「■3 ⑥」) */
-  memory: Record<string, { unit: string; lastQty?: number; supplierId?: string; supplierName?: string }>;
+  memory: Record<string, { unit: string; lastQty?: number; supplierId?: string; supplierName?: string; category?: string }>;
+  /** 売上区分の選択肢 (畳・襖・カーテン・リフォーム・自社商品・諸経費) */
+  categories: { id: string; label: string; note: string }[];
   /** 納品先を手で決めた発注書 (登録済みの発注書) */
   deliveryFixed: boolean;
 }
 
 let seq = 0;
 const tmpId = () => `new-${Date.now().toString(36)}-${(seq += 1)}`;
-const blank = (orderId?: string): EditorLine => ({ id: tmpId(), orderId, name: "", qty: "1", unit: "枚" });
+const blank = (orderId?: string): EditorLine => ({ id: tmpId(), orderId, name: "", qty: "1", unit: "枚", catAuto: true });
 
-export function PurchaseOrderEditor({ action, initial, suppliers, products, stores, canChooseStore, orders: initialOrders, sentLocked, deliveryRules, places, memory, deliveryFixed }: Props) {
+export function PurchaseOrderEditor({ action, initial, suppliers, products, stores, canChooseStore, orders: initialOrders, sentLocked, deliveryRules, places, memory, deliveryFixed, categories }: Props) {
   const [supplierId, setSupplierId] = useState(initial.supplierId);
   const [storeId, setStoreId] = useState(initial.storeId);
   const [place, setPlace] = useState(initial.deliveryPlace);
@@ -82,7 +90,13 @@ export function PurchaseOrderEditor({ action, initial, suppliers, products, stor
   // 納品先: 手で決めるまでは、きまり (仕入先・明細の品名) から自動 (登録済みの発注書は保存した納品先のまま)
   const [deliveryTouched, setDeliveryTouched] = useState(deliveryFixed);
   const learned = (x: { code?: string; name: string }) => memory[productKey(x)] ?? (x.code ? memory[productKey({ name: x.name })] : undefined);
-  const json = useMemo(() => JSON.stringify(lines.map(({ id, ...rest }) => ({ id: id?.startsWith("new-") ? undefined : id, ...rest }))), [lines]);
+  // 売上区分の自動の値: 見積の明細の区分 → 商品マスタに登録した品目 → 品名・仕様の言葉 → 商品の種別 → 前回の発注の区分 → 案件の種別
+  const autoCategory = (l: EditorLine): string | undefined => {
+    const p = l.productId ? products.find((x) => x.id === l.productId) : undefined;
+    return l.catHint || p?.category || (l.name.trim() ? textSalesCategory(l.name, l.spec, p?.kind) : undefined) || p?.defaultCategory || (l.name.trim() ? learned(l)?.category : undefined) || orders.find((o) => o.id === l.orderId)?.mainCategory;
+  };
+  const categoryOf = (l: EditorLine) => (l.catAuto ? autoCategory(l) : l.itemCategory) || "";
+  const json = JSON.stringify(lines.map(({ id, catAuto: _a, catHint: _h, ...rest }) => ({ id: id?.startsWith("new-") ? undefined : id, ...rest, itemCategory: categoryOf({ ...rest, catAuto: _a, catHint: _h }) || undefined })));
 
   const update = (i: number, patch: Partial<EditorLine>) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
   const move = (i: number, d: -1 | 1) =>
@@ -95,7 +109,7 @@ export function PurchaseOrderEditor({ action, initial, suppliers, products, stor
     });
   const addItems = (o: OrderOption, items: OrderOption["items"]) => {
     // 単位は前回の発注の単位 (覚えていれば)。仕入先が空なら前回の発注先
-    setLines((ls) => [...ls.filter((l) => l.name.trim()), ...items.map((it) => ({ id: tmpId(), orderId: o.id, productId: it.productId, name: it.name, spec: it.spec, qty: String(it.qty), unit: learned(it)?.unit ?? it.unit }))]);
+    setLines((ls) => [...ls.filter((l) => l.name.trim()), ...items.map((it) => ({ id: tmpId(), orderId: o.id, productId: it.productId, name: it.name, spec: it.spec, qty: String(it.qty), unit: learned(it)?.unit ?? it.unit, catAuto: true, catHint: it.itemCategory }))]);
     const sup = items.map((it) => learned(it)?.supplierId).find((x) => x && suppliers.some((s) => s.id === x && s.active));
     if (!supplierId && sup && !sentLocked) setSupplierId(sup);
   };
@@ -389,6 +403,31 @@ export function PurchaseOrderEditor({ action, initial, suppliers, products, stor
                     );
                   })()}
                 </label>
+                <label className="col-span-2 block @3xl:col-span-2">
+                  <span className="label">売上区分<span className="ml-1 text-critical">*</span></span>
+                  <select
+                    className={`field ${l.name.trim() && !categoryOf(l) ? "border-critical" : ""}`}
+                    value={categoryOf(l)}
+                    onChange={(e) => update(i, { itemCategory: e.target.value || undefined, catAuto: false })}
+                    data-testid="po-line-category"
+                  >
+                    <option value="">選んでください</option>
+                    {categories.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.label} ({c.note})
+                      </option>
+                    ))}
+                    {categoryOf(l) && !categories.some((c) => c.id === categoryOf(l)) && <option value={categoryOf(l)}>{SALES_CATEGORY_SHORT[categoryOf(l)] ?? categoryOf(l)}</option>}
+                  </select>
+                  <span className="mt-1 block text-[11px] text-ink-3">
+                    {l.catAuto ? (autoCategory(l) ? (l.catHint ? "自動: 案件の見積の明細の区分" : "自動: 品名・案件から") : "自動で決まりません。選んでください") : "手で選んだ区分"}
+                    {!l.catAuto && autoCategory(l) && autoCategory(l) !== l.itemCategory && (
+                      <button type="button" className="ml-1 text-accent hover:underline" onClick={() => update(i, { catAuto: true })}>
+                        自動 ({SALES_CATEGORY_SHORT[autoCategory(l)!] ?? autoCategory(l)}) に戻す
+                      </button>
+                    )}
+                  </span>
+                </label>
                 <label className="block">
                   <span className="label">着日</span>
                   <input type="date" className="field" value={l.dueDate ?? ""} onChange={(e) => update(i, { dueDate: e.target.value })} />
@@ -405,7 +444,7 @@ export function PurchaseOrderEditor({ action, initial, suppliers, products, stor
             </div>
           ))}
         </div>
-        <p className="mt-2 text-[11px] text-ink-3">発注書の表は「品名・数量・現場名・着日・備考」です (品番・仕様は品名の下、案件番号は現場名の下に載ります)。単価を入れた行は備考に単価を載せます。着日が空の行は全体の希望の着日を載せます。商品名が空の行は保存しません</p>
+        <p className="mt-2 text-[11px] text-ink-3">売上区分は発注書の明細に載り、仕入先に請求書の明細にも書いていただくことで、請求書の材料費の区分 (畳・襖・カーテン・リフォーム・自社商品・諸経費) と店舗の振り分けに使います。障子の新調はリフォーム、網戸の新調は襖です。発注書の表は「区分・品名・数量・現場名・着日・備考」です (品番・仕様は品名の下、案件番号は現場名の下に載ります)。単価を入れた行は備考に単価を載せます。着日が空の行は全体の希望の着日を載せます。商品名が空の行は保存しません</p>
       </section>
 
       <section className="rounded-2xl border border-line/70 bg-panel p-5 shadow-card">

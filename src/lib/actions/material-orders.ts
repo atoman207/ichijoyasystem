@@ -13,6 +13,8 @@ import { readMaterialList, type ReadMaterial } from "@/lib/ai/material-list";
 import { parseReformOrderWorkbook, pickReformImportSheet } from "@/lib/material-orders/reform-sheet";
 import { MAX_PO_LINES, defaultDelivery, lineOrderIds } from "@/lib/purchase-orders";
 import { faxTablesMissing } from "@/lib/fax/tables";
+import { isItemCategory } from "@/lib/mgmt/categories";
+import { isSalesCategory } from "@/lib/sales-category";
 import { NO_DELIVERY_PLACE, readDeliveryRules, supplierAddressLookup } from "@/lib/purchase-delivery";
 import { fail, requireActionUser, resolveStoreId, safeReturn, str, withErr, withMsg } from "./guards";
 
@@ -383,6 +385,7 @@ interface PlanLine {
   unit: string;
   /** store / site / place:<きまりの ID> / none */
   delivery: string;
+  category: string;
 }
 
 /**
@@ -401,7 +404,7 @@ export async function createPurchaseOrdersFromMaterials(formData: FormData) {
   let plan: PlanLine[] = [];
   try {
     const raw = JSON.parse(str(formData, "plan") || "[]") as unknown;
-    plan = Array.isArray(raw) ? (raw as Record<string, unknown>[]).map((r) => ({ key: String(r.key ?? ""), supplierId: String(r.supplierId ?? ""), qty: String(r.qty ?? ""), unit: String(r.unit ?? ""), delivery: String(r.delivery ?? "store") })) : [];
+    plan = Array.isArray(raw) ? (raw as Record<string, unknown>[]).map((r) => ({ key: String(r.key ?? ""), supplierId: String(r.supplierId ?? ""), qty: String(r.qty ?? ""), unit: String(r.unit ?? ""), delivery: String(r.delivery ?? "store"), category: String(r.category ?? "") })) : [];
   } catch {
     fail(builder, "内容を読み取れませんでした。画面を開き直してください。");
   }
@@ -428,6 +431,10 @@ export async function createPurchaseOrdersFromMaterials(formData: FormData) {
       const qty = Number(p.qty.replace(/[,，\s]/g, ""));
       if (!Number.isFinite(qty) || qty <= 0 || qty > 1_000_000) fail(builder, `${what}: 数量は 0 より大きい数で入力してください。`);
       const unit = p.unit.normalize("NFKC").trim().slice(0, 10) || row.unit || "式";
+      // 売上区分 (選んだ区分 → 案件の見積の明細から自動)
+      const itemCategory = p.category || row.salesCategory;
+      if (!itemCategory) fail(builder, `${what}: 売上区分 (畳・襖・カーテン・リフォーム・自社商品・諸経費) を選んでください。`);
+      if (!isSalesCategory(itemCategory) && !isItemCategory(db, itemCategory)) fail(builder, `${what}: 売上区分を選び直してください。`);
       const storeId = resolveStoreId(user, undefined, row.storeId);
       const order = row.orderId ? db.orders.find((o) => o.id === row.orderId) : undefined;
       // 納品先
@@ -469,6 +476,7 @@ export async function createPurchaseOrdersFromMaterials(formData: FormData) {
         dueDate: row.neededBy,
         notes: row.note?.slice(0, 200) || undefined,
         materialKey: row.key,
+        itemCategory,
       });
       g.rows.push(row);
       groups.set(gk, g);

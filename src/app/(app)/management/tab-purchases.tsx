@@ -106,7 +106,7 @@ export function PurchasesTab({ ctx }: { ctx: Ctx }) {
                     <span className="text-xs">{a.ocr.qty ?? "-"} {a.ocr.unit ?? ""} × {a.ocr.unitPrice !== undefined ? yen(a.ocr.unitPrice) : "-"} = {yen(a.ocr.amount)} (税抜 {yen(a.ocr.amountExTax)})</span>
                     <Badge tone={STATUS[a.status].tone}>{STATUS[a.status].label}</Badge>
                   </div>
-                  {(a.ocr.storeText || a.ocr.siteText || a.ocr.note) && <div className="mt-1 text-xs text-ink-2">請求書の記載: {[a.ocr.storeText && `店舗 ${a.ocr.storeText}`, a.ocr.siteText && `現場 ${a.ocr.siteText}`, a.ocr.note].filter(Boolean).join(" / ")}</div>}
+                  {(a.ocr.storeText || a.ocr.siteText || a.ocr.note || a.ocr.poText || a.ocr.categoryText) && <div className="mt-1 text-xs text-ink-2">請求書の記載: {[a.ocr.poText && `発注番号 ${a.ocr.poText}`, a.ocr.categoryText && `区分 ${a.ocr.categoryText}`, a.ocr.storeText && `店舗 ${a.ocr.storeText}`, a.ocr.siteText && `現場 ${a.ocr.siteText}`, a.ocr.note].filter(Boolean).join(" / ")}</div>}
                   {a.ai && (
                     <div className="mt-2 rounded-lg bg-panel-2 px-3 py-2 text-xs">
                       <div>

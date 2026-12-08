@@ -52,6 +52,9 @@ export interface LineItem {
   storeName?: string;
   siteName?: string;
   lineNote?: string;
+  /** 仕入請求書の明細に書かれた発注番号 (PO-2026-0012) と区分 (畳・襖・カーテン・リフォーム・自社商品・諸経費。お客様のご要望 2026-12-08) */
+  poNumber?: string;
+  category?: string;
 }
 
 export interface OcrResult {
@@ -96,6 +99,8 @@ const SUPPLIER_LINE_ITEM = obj({
   storeName: s("明細に書かれた店舗名・納品先の店舗"),
   siteName: s("明細に書かれた現場名・邸名・お客様名"),
   lineNote: s("明細の備考"),
+  poNumber: s("明細に書かれた当社の発注番号 (PO- で始まる番号。例: PO-2026-0012。書かれたとおり)"),
+  category: s("明細に書かれた区分 (畳・襖・カーテン・リフォーム・自社商品・諸経費 など。区分の欄・見出しに書かれたとおり。推測しない)"),
 });
 const ENUM = (values: readonly string[], d: string): Schema => ({ type: "string", enum: [...values, ""], description: `${d} (○が付いていなければ空文字)` });
 
@@ -296,7 +301,7 @@ const KIND_HINT: Record<DocumentKind, string> = {
   ].join("\n"),
   drawing: "現場の図面・採寸メモです。部屋の広さ・畳の枚数・建具 (襖・障子・網戸) の枚数と寸法・書き込みを読み取り、見積に使える作業の候補を items に並べてください。",
   site_document: "施工資料 (施工仕様書・作業指示書・注文書など) です。件名・お客様・現場・施工予定日・作業と材料の明細・指示事項を読み取ってください。",
-  supplier_invoice: "仕入先・業者から届いた請求書です。請求元・番号・請求日・支払期限・登録番号・明細・税額・請求金額を読み取ってください。",
+  supplier_invoice: "仕入先・業者から届いた請求書です。請求元・番号・請求日・支払期限・登録番号・明細・税額・請求金額を読み取ってください。明細ごとに当社の発注番号 (PO-年-番号)・区分 (畳・襖・カーテン・リフォーム・自社商品・諸経費)・店舗名・現場名が書かれていれば、その明細の行に書かれたとおり読み取ってください (区分の見出しの下にまとめて書かれた明細は、その見出しの区分)。",
   receipt: "レシートまたは領収書です。店名・日付・品目・支払金額・消費税額・支払方法を読み取り、勘定科目を選んでください。",
   contract: "工事の契約書です。契約者・契約日・工事名・現場・契約金額・明細を読み取ってください。",
   survey_postcard:
@@ -476,6 +481,8 @@ export function normalizeItems(raw: unknown, products: Product[], opts: { keepUn
       ...(toStr(r.storeName) ? { storeName: toStr(r.storeName) } : {}),
       ...(toStr(r.siteName) ? { siteName: toStr(r.siteName) } : {}),
       ...(toStr(r.lineNote) ? { lineNote: toStr(r.lineNote) } : {}),
+      ...(toStr(r.poNumber) ? { poNumber: toStr(r.poNumber) } : {}),
+      ...(toStr(r.category) ? { category: toStr(r.category) } : {}),
       ...(r.corrected === true ? { corrected: true } : {}),
       ...(calculated ? { amountCalculated: true } : {}),
       ...(rate !== undefined && rate > 0 && rate < 1 ? { rate } : {}),

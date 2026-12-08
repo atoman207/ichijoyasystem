@@ -12,6 +12,7 @@ import { toDateKey } from "@/lib/format";
 import { fmtFax } from "@/lib/fax/numbers";
 import { MaterialPoBuilder, type BuilderRow } from "@/components/material-orders/MaterialPoBuilder";
 import { Note, PageHeader } from "@/components/ui";
+import { salesCategoryOptions } from "@/lib/sales-category";
 
 export const metadata: Metadata = { title: "材料発注から発注書を作る" };
 export const dynamic = "force-dynamic";
@@ -66,6 +67,7 @@ export default async function MaterialPurchasePage({ searchParams }: { searchPar
       materialUnit: r.unit,
       learned: m ? { unit: m.unit, lastQty: m.lastQty, lastAt: m.lastAt, supplierName: m.supplierName, count: m.count, fixed: m.fixed } : undefined,
       supplierId,
+      category: r.salesCategory,
       supplierHint: m?.supplierName ? `前回の発注先: ${m.supplierName}` : r.supplierName ? `材料の発注先: ${r.supplierName}${supplierId ? "" : " (仕入先の登録に当たりません)"}` : undefined,
     };
   });
@@ -80,7 +82,7 @@ export default async function MaterialPurchasePage({ searchParams }: { searchPar
       {!builderRows.length ? (
         <Note tone="neutral">発注書に入れる材料がありません。材料発注の一覧で、未発注の材料の □ に印を付けてください。</Note>
       ) : (
-        <MaterialPoBuilder action={createPurchaseOrdersFromMaterials} rows={builderRows} suppliers={suppliers} rules={rules} returnTo={returnTo} />
+        <MaterialPoBuilder action={createPurchaseOrdersFromMaterials} rows={builderRows} suppliers={suppliers} rules={rules} returnTo={returnTo} categories={salesCategoryOptions(Object.fromEntries((db.itemCategories ?? []).map((c) => [c.id, c.name])))} />
       )}
     </div>
   );

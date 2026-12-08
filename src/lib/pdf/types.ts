@@ -71,6 +71,8 @@ export interface PurchaseOrderPdfLine {
   /** 着日 (希望納期 YYYY-MM-DD) */
   arrival?: string;
   notes?: string; unitPrice?: number;
+  /** 売上区分 (畳・襖・カーテン・リフォーム・自社商品・諸経費。お客様のご要望 2026-12-08) */
+  category?: string;
 }
 
 export interface PurchaseOrderPdfData {

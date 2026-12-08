@@ -2,6 +2,8 @@ import type { Database, MaterialOrder, MaterialOrderCategory, MaterialOrderStatu
 import type { Tone } from "@/lib/constants";
 import { lineKind } from "@/lib/line-kind";
 import { stockListOf, stockMatch } from "./stock-list";
+import { quoteLineSalesCategory } from "@/lib/mgmt/categories";
+import { materialSalesCategory } from "@/lib/sales-category";
 
 /**
  * 材料発注 (お客様のご要望 2026-11-27「■4 材料発注フロー」「■5 案件画面と材料発注の連動」「■6 リフォーム案件の発注管理」)
@@ -206,9 +208,14 @@ export interface MaterialRow {
   stockItem?: string;
   /** この材料を入れた発注書 (取り消したものを除く) */
   purchaseOrders: { id: string; number: string; status: string }[];
+  /**
+   * 売上区分 (管理会計の品目。発注書の明細に載せる。お客様のご要望 2026-12-08)。
+   * 自動の行 = 案件の見積の明細の品目 (障子の新調はリフォーム)、手入力の行 = 材料の種類
+   */
+  salesCategory?: string;
 }
 
-type PlanDb = Pick<Database, "orders" | "quotes" | "customers" | "schedule" | "materialOrders"> & Partial<Pick<Database, "settings" | "purchaseOrders">>;
+type PlanDb = Pick<Database, "orders" | "quotes" | "customers" | "schedule" | "materialOrders"> & Partial<Pick<Database, "settings" | "purchaseOrders" | "products">>;
 
 /** 材料の行の印 → 入れた発注書 (取り消したものを除く。明細の materialKey) */
 export function materialPoIndex(db: Partial<Pick<Database, "purchaseOrders">>): Map<string, { id: string; number: string; status: string }[]> {
@@ -330,12 +337,22 @@ export function materialRows(db: PlanDb, today: string, opts: { orderIds?: strin
     rows.push(fromSaved(m, o));
   }
   const poIndex = materialPoIndex(db);
+  const products = new Map((db.products ?? []).map((p) => [p.id, p]));
   for (const r of rows) {
     r.purchaseOrders = poIndex.get(r.key) ?? [];
+    r.salesCategory = salesCategoryOfRow(r, r.orderId ? orders.get(r.orderId) : undefined, quotes, products);
     const need = needDate(r);
     r.urgent = r.status === "unordered" && Boolean(need) && need! <= addDaysKey(today, 3);
   }
   return rows.sort((a, b) => Number(a.status !== "unordered") - Number(b.status !== "unordered") || (needDate(a) ?? "9999").localeCompare(needDate(b) ?? "9999") || (a.orderNumber ?? "").localeCompare(b.orderNumber ?? "") || a.key.localeCompare(b.key));
+}
+
+/** 材料の行の売上区分: 自動の行は見積の明細の品目 (明細で選んだ品目 → 商品 → 障子の新調 → 見積の種別)、ほかは材料の種類 */
+function salesCategoryOfRow(r: MaterialRow, o: Order | undefined, quotes: Map<string, Quote>, products: Map<string, NonNullable<Database["products"]>[number]>): string | undefined {
+  const q = o?.quoteId ? quotes.get(o.quoteId) : undefined;
+  const it = r.lineId ? q?.items.find((i) => i.id === r.lineId) : undefined;
+  if (it && q && o) return quoteLineSalesCategory(it, it.productId ? products.get(it.productId) : undefined, q.category ?? o.category);
+  return materialSalesCategory(r.category, r.name, r.spec);
 }
 
 /** 行の印から行 (自動の行は受注から計算し直す。見つからない印は外す。並びは印の順) */

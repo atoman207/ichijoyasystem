@@ -2,6 +2,8 @@ import type { Database, Invoice, ItemCategory, Order, Product, Quote, QuoteItem,
 import type { AmountKey, OrderFact } from "@/lib/assistant/facts";
 import { apportion } from "./decimal";
 import { ruleAt } from "./rules";
+import { isShojiNew } from "@/lib/line-kind";
+import { textSalesCategory } from "@/lib/sales-category";
 
 /**
  * 品目 (管理会計の 7 区分) と、受注の売上の品目別の内訳
@@ -74,13 +76,28 @@ export function productItemCategory(p: Pick<Product, "category" | "mgmtCategory"
 }
 
 /**
- * 見積・請求の明細 1 行の品目: 明細で選んだ品目 → 商品の品目 → 見積の種別。
- * 新システムで作った見積で、自社商品 (ミニ畳など) やクロス以外のリフォーム工事 (大工など) を品目どおりに数えるため
+ * 見積・請求の明細 1 行の品目: 明細で選んだ品目 → 商品に登録した品目 → 障子の新調 (リフォーム) → 商品の種別 → 見積の種別。
+ * 新システムで作った見積で、自社商品 (ミニ畳など) やクロス以外のリフォーム工事 (大工など) を品目どおりに数えるため。
+ * 障子の新調は外注のためリフォームとして計上する (お客様のご指示 2026-12-08。網戸の新調は襖のまま)。
+ * 月次確定した月の「自動」の品目は freeze.ts が固定するので、確定した月の数字は変わらない
  */
-export function lineItemCategory(item: Pick<QuoteItem, "itemCategory">, product: Pick<Product, "category" | "mgmtCategory"> | undefined, serviceCategory: ServiceCategory): string {
+export function lineItemCategory(item: Partial<Pick<QuoteItem, "itemCategory" | "name" | "spec">>, product: Pick<Product, "category" | "mgmtCategory"> | undefined, serviceCategory: ServiceCategory): string {
   if (item.itemCategory) return item.itemCategory;
+  if (product?.mgmtCategory) return product.mgmtCategory;
+  if (item.name && isShojiNew(item.name, item.spec)) return "reform";
   if (product) return productItemCategory(product);
   return SERVICE_TO_ITEM[serviceCategory] ?? "other";
+}
+
+/**
+ * 案件の見積の明細の材料の売上区分 (発注書の明細・材料発注の行。お客様のご要望 2026-12-08):
+ * 明細で選んだ品目 → 商品に登録した品目 → 品名・仕様の言葉 (障子の新調はリフォーム・カーテンレールはカーテン) → 見積の明細の品目の決め方 (商品の種別・見積の種別)。
+ * 以前の見積で明細の品目を選んでいない行も、見積の種別 (例: 障子) ではなく品名 (例: オーダーカーテン) で区分を決める
+ */
+export function quoteLineSalesCategory(item: Partial<Pick<QuoteItem, "itemCategory" | "name" | "spec">>, product: Pick<Product, "category" | "mgmtCategory"> | undefined, serviceCategory: ServiceCategory): string {
+  if (item.itemCategory) return item.itemCategory;
+  if (product?.mgmtCategory) return product.mgmtCategory;
+  return textSalesCategory(item.name, item.spec, product?.category) ?? lineItemCategory(item, product, serviceCategory);
 }
 
 /**

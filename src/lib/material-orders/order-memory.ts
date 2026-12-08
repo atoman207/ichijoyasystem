@@ -26,6 +26,8 @@ export interface OrderMemoryEntry {
   fixed?: boolean;
   /** 最後に覚えた発注書 (同じ発注書の訂正・送信で回数を重ねない) */
   lastPo?: string;
+  /** 前回の発注で選んだ売上区分 (案件のない発注の区分の初期値。src/lib/sales-category.ts) */
+  category?: string;
 }
 
 /** 商品のキー (品番 → なければ商品名。NFKC・空白なし・小文字) */
@@ -40,7 +42,7 @@ export function readOrderMemory(db: Partial<Pick<Database, "settings">>): Record
   const out: Record<string, OrderMemoryEntry> = {};
   if (!raw || typeof raw !== "object") return out;
   for (const [k, v] of Object.entries(raw as Record<string, Partial<OrderMemoryEntry>>)) {
-    if (v && typeof v.unit === "string" && v.unit && typeof v.label === "string") out[k] = { label: v.label, unit: v.unit, supplierId: v.supplierId, supplierName: v.supplierName, lastQty: typeof v.lastQty === "number" ? v.lastQty : undefined, lastAt: String(v.lastAt ?? ""), count: Number(v.count) || 0, fixed: v.fixed === true || undefined, lastPo: typeof v.lastPo === "string" ? v.lastPo : undefined };
+    if (v && typeof v.unit === "string" && v.unit && typeof v.label === "string") out[k] = { label: v.label, unit: v.unit, supplierId: v.supplierId, supplierName: v.supplierName, lastQty: typeof v.lastQty === "number" ? v.lastQty : undefined, lastAt: String(v.lastAt ?? ""), count: Number(v.count) || 0, fixed: v.fixed === true || undefined, lastPo: typeof v.lastPo === "string" ? v.lastPo : undefined, category: typeof v.category === "string" && v.category ? v.category : undefined };
   }
   return out;
 }
@@ -85,6 +87,7 @@ export function learnFromPurchaseOrder(db: Pick<Database, "settings" | "supplier
       count: cur?.lastPo === po.id ? cur.count : (cur?.count ?? 0) + 1,
       fixed: cur?.fixed,
       lastPo: po.id,
+      category: l.itemCategory || cur?.category,
     };
     n++;
   }

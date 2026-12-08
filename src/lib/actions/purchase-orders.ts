@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { addAudit, diffChanges, mutate, newId, nextNumber, nowIso } from "@/lib/db/store";
 import type { PurchaseOrder } from "@/lib/db/types";
 import { canEditPurchaseOrder, canManagePurchaseOrders } from "@/lib/auth/permissions";
-import { MAX_PO_LINES, PO_EDITABLE, lineOrderIds, parseLines } from "@/lib/purchase-orders";
+import { MAX_PO_LINES, PO_EDITABLE, categoryProblem, lineCategoryOf, lineOrderIds, parseLines } from "@/lib/purchase-orders";
 import { FaxError } from "@/lib/fax/inbound";
 import { normFax, isValidFax, fmtFax } from "@/lib/fax/numbers";
 import { recordManualFax, refreshFaxStatus, retryFaxSend, sendPurchaseOrderFax, stopPendingRetries } from "@/lib/fax/outbound";
@@ -48,6 +48,11 @@ export async function savePurchaseOrder(poId: string | null, formData: FormData)
       const parsed = parseLines(db, user, str(formData, "lines"), newId);
       if ("error" in parsed) throw new FaxError(parsed.error);
       const lines = parsed.lines;
+      // 発行する発注書は、明細ごとの売上区分が要る (お客様のご要望 2026-12-08。区分は発注書に載り、請求書の材料費の区分に使う)
+      if (intent === "issue") {
+        const problem = categoryProblem(db, lines);
+        if (problem) throw new FaxError(problem);
+      }
       const firstOrder = db.orders.find((o) => o.id === lines.find((l) => l.orderId)?.orderId);
       const storeId = resolveStoreId(user, str(formData, "storeId"), firstOrder?.storeId);
       const fields = {
@@ -93,7 +98,8 @@ export async function savePurchaseOrder(poId: string | null, formData: FormData)
       const wasSent = db.faxMessages.some((f) => f.purchaseOrderId === po.id && f.direction === "outbound" && f.poVersion === po.version && ["sent", "manual", "sending", "queued", "unknown"].includes(f.status));
       if (wasSent && supplierId !== po.supplierId) throw new FaxError("送信した発注書は仕入先を変えられません。複製して新しい発注書を作ってください。");
       if (db.faxMessages.some((f) => f.purchaseOrderId === po.id && f.direction === "outbound" && (f.status === "queued" || f.status === "sending"))) throw new FaxError("FAX の送信を処理中のため変更できません。結果が出てから変更してください。");
-      const before = { ...po };
+      // 区分を持たない以前の明細は自動の区分で比べる (開いて保存しただけで「訂正版」にしない)
+      const before = { ...po, lines: po.lines.map((l) => ({ ...l, itemCategory: l.itemCategory || lineCategoryOf(db, l) })) };
       Object.assign(po, fields);
       const changes = diffChanges(before, po, PO_FIELDS);
       if (!changes.length && !(intent === "issue" && po.status === "draft")) {
@@ -146,6 +152,10 @@ async function poOp(poId: string, op: (po: PurchaseOrder, user: Awaited<ReturnTy
 export async function issuePurchaseOrder(poId: string) {
   await poOp(poId, (po, user, db) => {
     if (po.status !== "draft") throw new FaxError("下書きの発注書だけ発行できます。");
+    const problem = categoryProblem(db, po.lines);
+    if (problem) throw new FaxError(`${problem} (「編集」で選べます)`);
+    // 区分を選んでいない明細は自動の区分を残す (発注書に載せた区分と、請求書の照合に使う区分をそろえる)
+    for (const l of po.lines) if (!l.itemCategory) l.itemCategory = lineCategoryOf(db, l);
     po.status = "issued";
     po.issuedAt = nowIso();
     po.updatedBy = user.id;

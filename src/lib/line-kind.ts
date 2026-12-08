@@ -189,9 +189,22 @@ const ITEM_BY_KIND: Partial<Record<LineKind, string>> = {
   reform: "reform",
 };
 
-/** 明細の管理会計の品目の自動選択 (値引き・諸経費・分からないものは undefined = 「自動」のまま) */
+/** 新調・製作 (障子・網戸・襖を新しく作る) の言葉 */
+const NEW_WORK = /新調|新規|製作|作製|新品|新しく作/;
+
+/**
+ * 障子の新調か (お客様のご指示 2026-12-08「障子の新調は外注しているため、リフォームとして計上」)。
+ * 障子紙の張替え・修理は今までどおり襖 (障子・網戸を含む)。網戸の新調は製作を外注しても採寸・設置を当社で行うため襖のまま
+ */
+export function isShojiNew(name: string | undefined, spec?: string): boolean {
+  const text = `${norm(name)} ${norm(spec)}`;
+  return lineKind(name, spec)?.kind === "shoji" && NEW_WORK.test(text) && !/障子紙|張替|張り替|貼替|修理|補修/.test(text);
+}
+
+/** 明細の管理会計の品目の自動選択 (値引き・諸経費・分からないものは undefined = 「自動」のまま)。障子の新調はリフォーム */
 export function autoItemCategory(name: string | undefined, spec?: string, productCategory?: string): string | undefined {
   const k = lineKind(name, spec, productCategory);
+  if (k?.kind === "shoji" && isShojiNew(name, spec)) return "reform";
   return k ? ITEM_BY_KIND[k.kind] : undefined;
 }
 

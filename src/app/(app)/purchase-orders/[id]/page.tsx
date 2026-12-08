@@ -9,7 +9,8 @@ import { cancelPurchaseOrder, completePurchaseOrder, duplicatePurchaseOrder, iss
 import { mockReceiveReply } from "@/lib/actions/fax";
 import { PURCHASE_ORDER_STATUS } from "@/lib/constants";
 import { fmtDate, fmtDateTime, yen } from "@/lib/format";
-import { poAmount, poFaxText, siteLabel } from "@/lib/purchase-orders";
+import { lineCategoryOf, poAmount, poFaxText, siteLabel } from "@/lib/purchase-orders";
+import { SALES_CATEGORY_SHORT } from "@/lib/sales-category";
 import { faxConnection } from "@/lib/fax/adapter";
 import { fmtFax } from "@/lib/fax/numbers";
 import { Badge, Button, Card, CardHeader, Dl, Flash, Input, LinkButton, Note, PageHeader, StatusBadge, StoreTag, Table, Td, Textarea, Th, Tr } from "@/components/ui";
@@ -74,11 +75,12 @@ export default async function PurchaseOrderPage({ params, searchParams }: { para
             <div className="p-5 pb-0"><CardHeader title="明細" description={`${po.lines.length} 行 · 案件 ${orders.length} 件${amount !== undefined ? ` · 参考金額 ${yen(amount)} (税抜)` : ""}`} /></div>
             <div className="px-2 pb-2">
               <Table minWidth="min-w-[720px]">
-                <thead><tr><Th>No</Th><Th>品名・品番・仕様</Th><Th align="right">数量</Th><Th>現場名・案件</Th><Th>着日</Th><Th>備考</Th></tr></thead>
+                <thead><tr><Th>No</Th><Th>区分</Th><Th>品名・品番・仕様</Th><Th align="right">数量</Th><Th>現場名・案件</Th><Th>着日</Th><Th>備考</Th></tr></thead>
                 <tbody>
                   {po.lines.map((l, i) => (
                     <Tr key={l.id}>
                       <Td className="text-xs tnum">{i + 1}</Td>
+                      <Td className="whitespace-nowrap text-xs">{(() => { const c = lineCategoryOf(db, l); return c ? <>{SALES_CATEGORY_SHORT[c] ?? c}{!l.itemCategory && <div className="text-[10px] text-ink-3">自動</div>}</> : <span className="text-critical-ink">未選択</span>; })()}</Td>
                       <Td><div className="text-sm">{l.name}</div><div className="text-xs text-ink-3">{[l.code && `品番 ${l.code}`, l.spec].filter(Boolean).join(" · ")}</div></Td>
                       <Td align="right" className="whitespace-nowrap tnum">{l.qty} {l.unit}{typeof l.unitPrice === "number" && <div className="text-xs text-ink-3">@{yen(l.unitPrice)}</div>}</Td>
                       <Td className="text-xs">{l.orderId ? (() => { const o = db.orders.find((x) => x.id === l.orderId); return <>{o ? siteLabel(db, o, Boolean(po.showCustomer)) : ""}<div><Link href={`/orders/${l.orderId}`} className="font-mono text-accent hover:underline">{l.orderNumber ?? "-"}</Link></div></>; })() : "-"}</Td>

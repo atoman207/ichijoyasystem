@@ -1,4 +1,4 @@
-import type { CostType, Database, Material, Order, PurchaseInvoice, PurchaseLineAlloc, PurchaseSplit, StoreId } from "@/lib/db/types";
+import type { CostType, Database, Material, Order, PurchaseInvoice, PurchaseLineAlloc, PurchaseOrder, PurchaseOrderLine, PurchaseSplit, StoreId } from "@/lib/db/types";
 import type { LineItem } from "@/lib/ai/ocr";
 import { salesFacts, type OrderFact } from "@/lib/assistant/facts";
 import { apportion, round4, dec4, divRound, fmtDec4 } from "./decimal";
@@ -7,6 +7,7 @@ import { mainCategory, orderCategorySales } from "./categories";
 import { storeLoc } from "./stock";
 import { defaultExpenseClass } from "./expense-class";
 import { isLiveMaterial } from "@/lib/mgmt/material-usable";
+import { poNumbersIn, SALES_CATEGORY_SHORT, writtenSalesCategory } from "@/lib/sales-category";
 
 /**
  * 仕入請求書の明細の振り分け (店舗・案件・品目・費用区分)
@@ -17,7 +18,45 @@ import { isLiveMaterial } from "@/lib/mgmt/material-usable";
  * - 同じ品番でも使い道で品目が変わる (例: クロス紙を壁紙の張替に使えばリフォーム材料費、襖の張替に使えば襖材料費): 品番だけで品目を決めず、
  *   ひも付いた案件の品目で決める。案件が決まらなければ要確認
  * - 振り分けの合計は明細の金額 (税抜) と一致させる (validateSplits)
+ * - 請求書の明細に当社の発注番号・区分 (畳・襖・カーテン・リフォーム・自社商品・諸経費) が書かれていれば、それを一番の根拠にする
+ *   (発注書に区分を載せ、仕入先に請求書の明細にも書いていただく。お客様のご要望 2026-12-08)。
+ *   区分の欄 → 発注書の明細の区分 → (使い道で変わる材料は案件の品目 / 材料の品目 / 過去の振り分け / 案件の主な品目) の順。
+ *   請求書の区分と発注書の区分が違えば要確認
  */
+
+/** 請求書の明細に書かれた発注番号 → 同じ仕入先の発注書とその明細 (品番 → 品名 → 明細が 1 行) */
+export function poOfInvoiceLine(db: Pick<Database, "purchaseOrders" | "suppliers">, supplierId: string, line: Pick<PurchaseLineAlloc["ocr"], "name" | "code" | "spec" | "note" | "poText">): { po?: PurchaseOrder; poLine?: PurchaseOrderLine; numbers: string[]; problem?: string } {
+  const numbers = poNumbersIn([line.poText, line.note, line.name, line.spec].filter(Boolean).join(" "));
+  if (!numbers.length) return { numbers };
+  const problems: string[] = [];
+  for (const num of numbers) {
+    const po = (db.purchaseOrders ?? []).find((p) => p.number === num && p.status !== "cancelled");
+    if (!po) {
+      problems.push(`発注番号 ${num} の発注書が見つかりません`);
+      continue;
+    }
+    if (po.supplierId !== supplierId) {
+      problems.push(`発注番号 ${num} は別の仕入先 (${db.suppliers.find((x) => x.id === po.supplierId)?.name ?? "不明"}) の発注書です`);
+      continue;
+    }
+    const code = norm(line.code);
+    const name = norm(line.name);
+    const poLine =
+      (code ? po.lines.find((l) => norm(l.code) === code) : undefined) ??
+      po.lines.find((l) => norm(l.name) && (norm(l.name) === name || (norm(l.name).length >= 2 && name.includes(norm(l.name))) || (name.length >= 2 && norm(l.name).includes(name)))) ??
+      (po.lines.length === 1 ? po.lines[0] : undefined);
+    return { po, poLine, numbers };
+  }
+  return { numbers, problem: problems.join(" / ") };
+}
+
+/** 発注書の区分 (明細が決まればその明細の区分、決まらなければ明細の区分が 1 つにそろうときだけ) */
+function poCategory(po: PurchaseOrder | undefined, poLine: PurchaseOrderLine | undefined): string | undefined {
+  if (poLine?.itemCategory) return poLine.itemCategory;
+  if (!po || poLine) return undefined;
+  const cats = new Set(po.lines.map((l) => l.itemCategory ?? ""));
+  return cats.size === 1 && !cats.has("") ? [...cats][0] : undefined;
+}
 
 export const COST_TYPE_LABEL: Record<CostType, string> = {
   material: "材料費",
@@ -93,6 +132,18 @@ export function classifyLine(ctx: Ctx, line: PurchaseLineAlloc["ocr"]): Classifi
   const code = norm(line.code);
   const supplier = db.suppliers.find((s) => s.id === purchase.supplierId);
 
+  // 0) 請求書の明細に書かれた発注番号 → 発注書の明細 (案件・区分・店舗)。区分の欄
+  const poHit = poOfInvoiceLine(db, purchase.supplierId, line);
+  if (poHit.problem) review.push(poHit.problem);
+  if (poHit.po) {
+    reasons.push(`請求書の発注番号 ${poHit.po.number}${poHit.poLine ? ` の明細「${poHit.poLine.name}」` : ""}`);
+    refs.push(`purchase_order:${poHit.po.id}`);
+    conf += 20;
+  }
+  const written = writtenSalesCategory(line.categoryText);
+  if (line.categoryText && !written) review.push(`請求書の区分「${line.categoryText}」を読み取れません`);
+  const fromPo = poCategory(poHit.po, poHit.poLine);
+
   // 1) 材料: 品番 (仕入先の品番) → 品名
   let material: Material | undefined;
   if (code) material = db.materials.find((m) => isLiveMaterial(m) && norm(m.supplierCode) === code);
@@ -117,6 +168,8 @@ export function classifyLine(ctx: Ctx, line: PurchaseLineAlloc["ocr"]): Classifi
     cur.why.push(why);
   };
   if (purchase.orderId) bump(purchase.orderId, 60, "仕入の登録で案件が指定されている");
+  if (poHit.poLine?.orderId) bump(poHit.poLine.orderId, 70, `請求書の発注番号 ${poHit.po!.number} の明細の案件`);
+  else if (poHit.po && !poHit.poLine && poHit.po.orderIds.length === 1) bump(poHit.po.orderIds[0], 60, `請求書の発注番号 ${poHit.po.number} の案件`);
   for (const po of db.purchaseOrders ?? []) {
     if (po.supplierId !== purchase.supplierId) continue;
     for (const l of po.lines ?? []) {
@@ -162,6 +215,10 @@ export function classifyLine(ctx: Ctx, line: PurchaseLineAlloc["ocr"]): Classifi
     storeId = order.storeId;
     reasons.push("案件の店舗 (売上帰属店舗)");
     conf += 15;
+  } else if (poHit.po) {
+    storeId = poHit.po.storeId;
+    reasons.push(`発注書 ${poHit.po.number} の発注店舗`);
+    conf += 15;
   } else if (purchase.storeId !== "hq") {
     storeId = purchase.storeId;
     reasons.push("仕入の登録の店舗");
@@ -179,7 +236,16 @@ export function classifyLine(ctx: Ctx, line: PurchaseLineAlloc["ocr"]): Classifi
   const orderMain = orderSales ? mainCategory(orderSales, "other") : undefined;
   const purposeName = material ? material.name : `${line.name}${line.code ? ` ${line.code}` : ""}`;
   const purposeDependent = material ? PURPOSE_DEPENDENT.includes(material.kind) : PURPOSE_WORDS.test(`${line.name} ${line.code ?? ""} ${line.spec ?? ""}`);
-  if (purposeDependent) {
+  if (written) {
+    itemCategory = written;
+    reasons.push(`請求書の明細の区分「${line.categoryText}」`);
+    conf += 20;
+    if (fromPo && fromPo !== written) review.push(`請求書の区分 (${SALES_CATEGORY_SHORT[written] ?? written}) と発注書 ${poHit.po!.number} の区分 (${SALES_CATEGORY_SHORT[fromPo] ?? fromPo}) が違います`);
+  } else if (fromPo) {
+    itemCategory = fromPo;
+    reasons.push(`発注書 ${poHit.po!.number} の明細の区分 (${SALES_CATEGORY_SHORT[fromPo] ?? fromPo})`);
+    conf += 15;
+  } else if (purposeDependent) {
     // 案件の売上に 襖 と リフォーム のどちらが含まれるかで決める (両方あれば要確認)
     const fusuma = (orderSales?.fusuma ?? 0) > 0;
     const reform = (orderSales?.reform ?? 0) > 0;
@@ -212,7 +278,7 @@ export function classifyLine(ctx: Ctx, line: PurchaseLineAlloc["ocr"]): Classifi
   } else if (material && STOCKED.includes(material.kind) && !order && (storeId ?? purchase.storeId) === "hq") {
     costType = "inventory";
     reasons.push("本部の一括仕入の材料 (在庫に受け入れ、使ったときに原価)");
-  } else if (material || order || purposeDependent) {
+  } else if (material || order || purposeDependent || poHit.po || (written && written !== "misc")) {
     costType = "material";
   } else if (pastType) {
     costType = pastType;
@@ -239,7 +305,7 @@ export function classifyLine(ctx: Ctx, line: PurchaseLineAlloc["ocr"]): Classifi
   if (!storeId) review.push("店舗が判定できません");
   if (!itemCategory) review.push("品目が判定できません");
   if (!costType) review.push("費用区分が判定できません");
-  if (!order && costType === "material") review.push("材料費ですが案件が決まっていません (店舗の材料費として計上するか確認してください)");
+  if (!order && !poHit.po && costType === "material") review.push("材料費ですが案件が決まっていません (店舗の材料費として計上するか確認してください)");
   const confidence = Math.max(0, Math.min(100, conf + (review.length ? 0 : 20)));
   const needsReview = review.length > 0 || confidence < 50;
   return {
@@ -297,6 +363,8 @@ export function buildLineAllocs(db: Database, purchase: PurchaseInvoice, now: st
       storeText: o?.storeName,
       siteText: o?.siteName,
       note: o?.lineNote,
+      poText: o?.poNumber,
+      categoryText: o?.category,
     };
     if (prev?.status === "confirmed") return { ...prev, ocr: prev.ocr };
     const c = classifyLine({ db, purchase, orders, history, facts }, ocr);
