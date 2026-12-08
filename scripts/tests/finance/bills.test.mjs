@@ -97,6 +97,7 @@ const STORAGE = await imp("lib/storage.ts");
 const PROVIDER = await imp("lib/ai/provider.ts");
 const A_BILL = await imp("lib/actions/bill-inbox.ts");
 const A_PUR = await imp("lib/actions/purchases.ts");
+const AUTH = await imp("lib/inbound/mail-auth.ts");
 
 const at = "2031-01-01T00:00:00.000Z";
 const u = (id, role, storeId) => ({ id, name: id, kana: id, role, storeId, active: true, email: `${id}@example.test`, createdAt: at, updatedAt: at });
@@ -174,6 +175,10 @@ section("メールの見分け方 (billMailKind・hasBillWords・isFaxBill)");
   eq(KIND.billMailKind(m({ subject: "請求書発行のお知らせ", text: "いつもありがとうございます。" }), S), undefined, "リンク・ログインの案内のないメールはお知らせにしない");
   eq(KIND.billMailKind(m({ fromName: "Bill One", subject: "Bill One 新機能のご紹介", text: "請求書の受け取りがもっと便利に https://example.test/" }), S), undefined, "サービスの新機能の案内はお知らせにしない");
   eq(KIND.billMailKind(m({ fromName: "Bill One", subject: "お見積りのご案内", text: "請求書の受け取りサービス" }), S), undefined, "件名が見積の案内はお知らせにしない");
+  eq(KIND.billMailKind(m({ fromAddress: "info@biz.moneyforward.com", fromName: "マネーフォワード クラウド", subject: "日々の取引入力から決算書作成までを自動化！経理業務の負担を軽くしませんか？", text: "請求書・経費精算・給与などバックオフィスに欠かせないサービス\nhttps://biz.moneyforward.com/x" }), S), undefined, "サービスの広告 (本文に「請求書・経費精算」) はお知らせにしない");
+  eq(KIND.billMailKind(m({ fromAddress: "info@biz.moneyforward.com", fromName: "マネーフォワード クラウド", subject: "バックオフィスの業務を見直す 5 つのポイント", text: "請求書・経費精算・給与\nhttps://biz.moneyforward.com/x" }), S), undefined, "件名がお知らせでない (請求・発行・届 などの言葉がない) サービスのメールはお知らせにしない");
+  eq(KIND.billMailKind(m({ fromAddress: "noreply@invoice.moneyforward.com", fromName: "マネーフォワード クラウド請求書", subject: "【マネーフォワード クラウド請求書】みなと建材株式会社から請求書が届きました", text: "請求書が届きました。\nhttps://invoice.moneyforward.com/x" }), S), "bill_notice", "同じサービスの請求書のお知らせはお知らせのまま");
+  eq(KIND.billMailKind(m({ fromName: "楽楽明細", subject: "【楽楽明細】みなと建材株式会社より書類が発行されました", text: "請求書を発行しました。https://x.eco-serv.jp/a" }), S), "bill_notice", "件名が「書類が発行されました」でもお知らせ");
   eq(KIND.billMailKind(m({ subject: "打ち合わせの件", text: "来週の打ち合わせについて" }), S), undefined, "ふつうのメールは何もしない");
   // mail.ts (受け取りの入口) も同じ判定
   eq(MAIL.billMailKind(m({ fileNames: ["請求書.pdf"] }), S), "bill", "mail.ts の billMailKind も同じ");
@@ -439,6 +444,32 @@ section("登録のない差出人のお知らせ (なりすましのメール。
   eq(KIND.noticeSenderTrust(INBOX.findNotice(db(), n.id)), "supplier", "人が仕入先を決めたお知らせは確かめた差出人");
   eq(KIND.noticeLinkChecks(INBOX.findNotice(db(), n.id)).map((x) => x.open), [false], "それでも差出人と別のドメインのリンクは開けない");
   await act(admin, () => A_BILL.skipNotice(form({ id: n.id, note: "なりすましのメール" })));
+}
+
+section("送信元の確認 (DMARC) に失敗した請求書のメール (2026-12-08)");
+{
+  const dmarcFail = AUTH.senderAuth(['mx1.xserver.jp; dkim=none; spf=none smtp.mailfrom=keiri@minato-kenzai.example; dmarc=fail header.from=minato-kenzai.example'], "keiri@minato-kenzai.example");
+  ok(dmarcFail.result === "fail" && dmarcFail.dmarcFail === true, "DMARC の失敗は dmarcFail の印");
+  const noRecords = AUTH.senderAuth(["mx1.xserver.jp; dkim=none; spf=none smtp.mailfrom=keiri@minato-kenzai.example"], "keiri@minato-kenzai.example");
+  ok(noRecords.result === "fail" && !noRecords.dmarcFail, "DKIM・SPF を設定していないだけのメールは DMARC の失敗にしない");
+  // 登録済みの仕入先のアドレスを名乗る、DMARC に失敗した請求書のメール (PDF つき)
+  const pdfS = await makePdf([["御請求書", "請求書番号: S-1", "御請求金額 50,000円"]]);
+  await MAIL.intakeBillMail({ kind: "bill", sourceKey: "mail_1_95", receivedAt: "2031-02-22T01:00:00.000Z", fromAddress: "keiri@minato-kenzai.example", fromName: "みなと建材", subject: "御請求書", text: "御請求書を添付します。", links: [], files: [{ name: "御請求書.pdf", bytes: pdfS }], supplierId: "s1", auth: dmarcFail });
+  const sd = INBOX.billDocs(db()).find((d) => INBOX.billMeta(d).sourceKey === "mail_1_95");
+  const sm = sd && INBOX.billMeta(sd);
+  ok(sm && sm.spoofed && !sm.senderKey && sm.supplierBy !== "email" && sm.supplierBy !== "sender" && sm.supplierBy !== "bill_sender" && sm.supplierBy !== "domain", "差出人のアドレスで仕入先を決めない・差出人を覚えない (受信箱には入れて注意を出す)");
+  ok(sm.fromAddress === "keiri@minato-kenzai.example", "差出人のアドレスは表示のために残す");
+  // 同じアドレスでも DMARC を通ったメールは今までどおり
+  await MAIL.intakeBillMail({ kind: "bill", sourceKey: "mail_1_96", receivedAt: "2031-02-22T02:00:00.000Z", fromAddress: "keiri@minato-kenzai.example", subject: "御請求書", text: "", links: [], files: [{ name: "御請求書2.pdf", bytes: await makePdf([["御請求書", "請求書番号: S-2", "御請求金額 60,000円"]]) }], supplierId: "s1", auth: noRecords });
+  const pm = INBOX.billMeta(INBOX.billDocs(db()).find((d) => INBOX.billMeta(d).sourceKey === "mail_1_96"));
+  ok(!pm.spoofed && pm.supplierId === "s1" && pm.supplierBy === "email", "DKIM・SPF がないだけのメールは差出人で仕入先を決める (今までどおり)");
+  // Web の請求書のお知らせ: 請求書のサービスのドメインを名乗っても、DMARC に失敗すればリンクを開けない
+  await MAIL.intakeBillMail({ kind: "bill_notice", sourceKey: "mail_1_97", receivedAt: "2031-02-22T03:00:00.000Z", fromAddress: "no-reply@bill-one.com", fromName: "Bill One", subject: "みなと建材株式会社 様から請求書が届きました", text: "みなと建材株式会社 様から請求書が届きました。\nhttps://app.bill-one.com/inv/zzz", links: [], files: [], auth: { ...dmarcFail, reason: "差出人 (bill-one.com) の送信元の確認に失敗しました (DMARC: fail)" } });
+  const sn = INBOX.billNotices(db()).find((x) => x.sourceKey === "mail_1_97");
+  ok(sn && sn.spoofed && KIND.noticeSenderTrust(sn) === "unknown", "DMARC に失敗したお知らせは確かめていない差出人");
+  eq(KIND.noticeLinkChecks(sn).map((x) => x.open), [false], "サービスのドメインのリンクでも開けない");
+  await act(admin, () => A_BILL.skipNotice(form({ id: sn.id, note: "なりすましのメール" })));
+  await act(admin, () => A_BILL.discardBill(form({ id: sd.id, reason: "なりすましのメール" })));
 }
 
 section("到着チェックに受信箱の請求書を数える");

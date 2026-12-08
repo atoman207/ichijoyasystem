@@ -22,7 +22,7 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
   // 請求書の受信箱の請求書 (src/lib/bills/): 照合した仕入先・前回と同じ振り分け・二重の注意
   const inbox = doc && billMeta(doc) && doc.status !== "discarded" && canSeeBillDoc(user, doc) ? billMeta(doc) : undefined;
   const bill = inbox && doc ? billFields(doc) : undefined;
-  const inboxSupplier = inbox ? inbox.supplierId ?? matchSupplier(db, { registration: bill?.registration, text: inbox.text, fromAddress: inbox.fromAddress, senderKey: inbox.senderKey, supplierName: ex.supplier }).supplierId : undefined;
+  const inboxSupplier = inbox ? inbox.supplierId ?? matchSupplier(db, { registration: bill?.registration, text: inbox.text, fromAddress: inbox.spoofed ? undefined : inbox.fromAddress, senderKey: inbox.senderKey, supplierName: ex.supplier }).supplierId : undefined;
   const matched = inboxSupplier ? db.suppliers.find((s) => s.id === inboxSupplier) : ex.supplier ? db.suppliers.find((s) => s.name.includes(ex.supplier!) || ex.supplier!.includes(s.name)) : undefined;
   const supplierId = sp.supplierId ?? matched?.id;
   const sug = inbox ? suggestFor(db, supplierId, bill?.items, bill?.amount) : undefined;
@@ -54,6 +54,11 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
         </div>
       )}
       {sug && <div className="mt-3"><Note>{sug.reason}。違っていれば店舗・科目・内訳を直してください (直した振り分けが次の初期値になります)。</Note></div>}
+      {inbox?.spoofed && (
+        <div className="mt-3" data-testid="bill-spoofed">
+          <Note tone="warn">差出人のメールアドレスから送られたことを確かめられなかった請求書です (なりすましの可能性があります)。請求書の内容・振込先が、いつもの仕入先のものかを確かめてから登録してください。</Note>
+        </div>
+      )}
       {habits.length > 0 && doc && <div className="mt-3"><HabitNote habits={habits} doc={doc} applied={inbox?.habitsApplied} /></div>}
       {regDiff && <div className="mt-3"><Note tone="warn">請求書の登録番号 ({bill!.registration}) が、仕入先「{matched!.name}」の登録番号と違います。仕入先が正しいか確かめてください。</Note></div>}
       {dups.length > 0 && (

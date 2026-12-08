@@ -136,7 +136,7 @@ function BillDetail({ db, user, d, returnTo, suppliers, supplierName, ai }: { db
   const att = db.attachments.find((a) => a.id === m.attachmentId) ?? db.attachments.find((a) => (a.parentType === "document" && a.parentId === d.id) || (d.linkedId && a.parentType === "purchase" && a.parentId === d.linkedId));
   const pdf = att?.contentType === "application/pdf";
   const dups = billDuplicates(db, d);
-  const match = st !== "registered" ? matchSupplier(db, { registration: f.registration, text: m.text, fromAddress: m.fromAddress, senderKey: m.senderKey, supplierName: f.supplierName }) : undefined;
+  const match = st !== "registered" ? matchSupplier(db, { registration: f.registration, text: m.text, fromAddress: m.spoofed ? undefined : m.fromAddress, senderKey: m.senderKey, supplierName: f.supplierName }) : undefined;
   const sug = m.supplierId && st !== "registered" ? suggestFor(db, m.supplierId, f.items, f.amount) : undefined;
   const habits = m.supplierId && st !== "registered" ? readingHabits(db, m.supplierId) : [];
   const warnings = Array.isArray(d.extracted?._warnings) ? (d.extracted!._warnings as string[]) : [];
@@ -155,6 +155,14 @@ function BillDetail({ db, user, d, returnTo, suppliers, supplierName, ai }: { db
           </p>
         )}
         {att ? <QuoteFileViewer files={[{ name: att.fileName, url: `/api/attachments/${att.id}`, ...(pdf ? { pages: `/api/attachments/${att.id}/page`, info: `/api/attachments/${att.id}/page?info=1` } : {}), pdf }]} maxHeight="60vh" /> : <p className="text-xs text-ink-3">ファイルが見つかりません。</p>}
+        {m.spoofed && st !== "registered" && (
+          <div data-testid="bill-spoofed">
+            <Note tone="warn">
+              <span className="font-medium">差出人のメールアドレスから送られたことを確かめられませんでした (なりすましの可能性があります)。</span>
+              差出人のアドレスでは仕入先を決めていません。請求書の内容・振込先が、いつもの仕入先のものかを確かめてから登録してください。心当たりのない請求書は、仕入先に電話などで確かめてください。({m.spoofed})
+            </Note>
+          </div>
+        )}
         {m.discarded && <Note tone="warn">破棄: {m.discarded.reason} ({userName(m.discarded.by)} {fmtDateTime(m.discarded.at)})</Note>}
         {m.readError && st !== "registered" && <Note tone="warn">{m.readError}</Note>}
         {dups.length > 0 && (
@@ -273,7 +281,13 @@ function NoticeList({ db, user, notices, suppliers, supplierName }: { db: Databa
         <Badge tone={NOTICE_STATUS[n.status].tone}>{NOTICE_STATUS[n.status].label}</Badge>
       </div>
       <div className="mt-2 space-y-2 text-sm">
-        {noticeSenderTrust(n) === "unknown" && (
+        {n.spoofed && (
+          <p className="rounded-md border border-critical/30 bg-critical-soft p-2 text-xs text-critical-ink" data-testid="notice-spoofed">
+            <span className="font-medium">差出人のメールアドレスから送られたことを確かめられませんでした (なりすましの可能性があります)。</span>
+            リンクは開けないようにしています。請求書の取得は、いつもの仕入先・サービスのサイトから行ってください。({n.spoofed})
+          </p>
+        )}
+        {!n.spoofed && noticeSenderTrust(n) === "unknown" && (
           <p className="rounded-md border border-warn/30 bg-warn-soft p-2 text-xs text-warn-ink" data-testid="notice-unknown-sender">
             <span className="font-medium">登録のない差出人からのお知らせです。</span>
             なりすましのメールの可能性があるため、リンクは開けないようにしています。仕入先からのお知らせか確かめてから、下の「仕入先を決める」で仕入先を選んでください (次からこの差出人は自動で判定します)。請求書でなければ「対応不要」にしてください。

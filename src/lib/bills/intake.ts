@@ -115,6 +115,8 @@ export interface IncomingBill {
   links?: string[];
   supplierId?: string;
   supplierBy?: SupplierBy;
+  /** 送信元の確認 (DMARC) に失敗したメールの理由。差出人のアドレスで仕入先を決めない (src/lib/bills/mail.ts) */
+  spoofed?: string;
   /** 人が選んだ店舗 (なければ仕入先のいつもの店舗 → 本部) */
   storeId?: StoreId;
   noticeId?: string;
@@ -205,7 +207,8 @@ export async function intakeBill(input: IncomingBill): Promise<IntakeResult> {
   }
   if (!prepared.length) return result;
   const key = sourceKey ?? `up_${prepared[0].parts[0].meta.origSha.slice(0, 16)}`;
-  const senderKey = senderKeyOf(input.via, { fromAddress: input.fromAddress, faxNumber: input.faxNumber });
+  // 送信元を確かめられなかったメールは差出人で仕入先を決めない・差出人を覚えない (なりすましのアドレスを仕入先に結び付けない)
+  const senderKey = input.spoofed ? undefined : senderKeyOf(input.via, { fromAddress: input.fromAddress, faxNumber: input.faxNumber });
   const month = jstDay(receivedAt).slice(0, 7);
   // 証憑 (元のファイルのまま + メールの本文)。同じ元の証憑がすでにあれば、ファイルを保存し直さない
   const evRef = `bill:${key}`;
@@ -237,10 +240,10 @@ export async function intakeBill(input: IncomingBill): Promise<IntakeResult> {
       for (const s of stored) {
         // ほかの取り込みと重ならないように、書き込む前にもう一度確かめる
         if (db.documents.some((d) => billMeta(d)?.origSha === s.part.meta.origSha && billMeta(d)?.part === s.part.meta.part)) continue;
-        const match = matchSupplier(db, { supplierId: input.supplierId, supplierBy: input.supplierBy, text: s.part.meta.text, fromAddress: input.fromAddress, senderKey });
+        const match = matchSupplier(db, { supplierId: input.supplierId, supplierBy: input.supplierBy, text: s.part.meta.text, fromAddress: input.spoofed ? undefined : input.fromAddress, senderKey });
         const learned = match.supplierId ? suggestFor(db, match.supplierId) : undefined;
         const storeId: StoreId = input.storeId ?? learned?.storeId ?? "hq";
-        const meta: BillInboxMeta = { via: input.via, sourceKey: key, receivedAt, ...(input.from ? { from: input.from.slice(0, 120) } : {}), ...(input.fromAddress ? { fromAddress: input.fromAddress } : {}), ...(input.subject ? { subject: input.subject.slice(0, 200) } : {}), ...(input.body ? { body: input.body.slice(0, 1000) } : {}), ...s.part.meta, evidenceId: ev.doc.id, attachmentId: s.att.id, ...(match.supplierId ? { supplierId: match.supplierId, supplierBy: match.by } : {}), ...(senderKey ? { senderKey } : {}), ...(input.noticeId ? { noticeId: input.noticeId } : {}), storeAuto: !input.storeId };
+        const meta: BillInboxMeta = { via: input.via, sourceKey: key, receivedAt, ...(input.from ? { from: input.from.slice(0, 120) } : {}), ...(input.fromAddress ? { fromAddress: input.fromAddress } : {}), ...(input.subject ? { subject: input.subject.slice(0, 200) } : {}), ...(input.body ? { body: input.body.slice(0, 1000) } : {}), ...s.part.meta, evidenceId: ev.doc.id, attachmentId: s.att.id, ...(match.supplierId ? { supplierId: match.supplierId, supplierBy: match.by } : {}), ...(senderKey ? { senderKey } : {}), ...(input.spoofed ? { spoofed: input.spoofed.slice(0, 200) } : {}), ...(input.noticeId ? { noticeId: input.noticeId } : {}), storeAuto: !input.storeId };
         const doc: CapturedDocument = { id: s.docId, kind: "supplier_invoice", fileName: s.part.file.name.slice(0, 200), uploadedBy: userId, storeId, uploadedAt: now, status: "uploaded", extracted: { _inbox: meta } };
         db.documents.push(doc);
         db.attachments.push({ ...s.att, parentId: doc.id, storeId });
@@ -334,7 +337,7 @@ export async function resplitBill(docId: string, ranges: [number, number][], met
         if (base.supplierBy !== "manual") {
           delete meta.supplierId;
           delete meta.supplierBy;
-          const match = matchSupplier(db, { text, fromAddress: base.fromAddress, senderKey: base.senderKey });
+          const match = matchSupplier(db, { text, fromAddress: base.spoofed ? undefined : base.fromAddress, senderKey: base.senderKey });
           if (match.supplierId) Object.assign(meta, { supplierId: match.supplierId, supplierBy: match.by });
         }
         db.documents.push({ id: f.docId, kind: "supplier_invoice", fileName: f.att.fileName, uploadedBy: keep.uploadedBy, storeId: keep.storeId, uploadedAt: keep.uploadedAt, status: "uploaded", extracted: { _inbox: meta } });
@@ -414,7 +417,7 @@ export async function readBillDoc(id: string, userId = "system"): Promise<{ ids:
     const f = billFields(x);
     if (xm.supplierBy !== "manual") {
       const trusted = xm.supplierBy && xm.supplierBy !== "name" ? xm.supplierId : undefined;
-      const match = matchSupplier(db, { supplierId: trusted, supplierBy: xm.supplierBy, registration: f.registration, text: xm.text, fromAddress: xm.fromAddress, senderKey: xm.senderKey, supplierName: f.supplierName });
+      const match = matchSupplier(db, { supplierId: trusted, supplierBy: xm.supplierBy, registration: f.registration, text: xm.text, fromAddress: xm.spoofed ? undefined : xm.fromAddress, senderKey: xm.senderKey, supplierName: f.supplierName });
       if (match.supplierId) Object.assign(meta, { supplierId: match.supplierId, supplierBy: match.by });
       else {
         delete meta.supplierId;
@@ -486,6 +489,8 @@ export interface IncomingNotice {
   text: string;
   links: string[];
   supplierId?: string;
+  /** 送信元の確認 (DMARC) に失敗したメールの理由 (差出人で仕入先を決めない・リンクを開けない) */
+  spoofed?: string;
 }
 
 /** お知らせを記録する (同じメールは 1 件)。本文を証憑 (bill_notice) に保存する */
@@ -498,7 +503,7 @@ export async function intakeBillNotice(input: IncomingNotice): Promise<{ id?: st
   const service = billService({ fromAddress: input.fromAddress, fromName: input.fromName, subject: input.subject, text: input.text });
   const links = noticeLinks(input.text, input.links);
   const issuer = noticeIssuer(input.subject, input.text);
-  const senderKey = senderKeyOf("mail", { fromAddress: input.fromAddress });
+  const senderKey = input.spoofed ? undefined : senderKeyOf("mail", { fromAddress: input.fromAddress });
   const evId = newId("ev");
   const evRef = `bill_notice:${input.sourceKey}`;
   const known = evidenceDocs(db0).find((d) => !d.deleted && d.sourceRef === evRef);
@@ -507,12 +512,12 @@ export async function intakeBillNotice(input: IncomingNotice): Promise<{ id?: st
   let created = false;
   await mutate((db) => {
     if (billNotices(db).some((n) => n.sourceKey === input.sourceKey)) return;
-    const guess = guessNoticeSupplier(db, { supplierId: input.supplierId, fromAddress: input.fromAddress, senderKey, issuer, serviceVia: service?.via, text: `${input.subject ?? ""}\n${input.text}` });
+    const guess = guessNoticeSupplier(db, { supplierId: input.spoofed ? undefined : input.supplierId, fromAddress: input.spoofed ? undefined : input.fromAddress, senderKey, issuer, serviceVia: service?.via, text: `${input.subject ?? ""}\n${input.text}` });
     const storeId: StoreId = (guess.supplierId ? suggestFor(db, guess.supplierId)?.storeId : undefined) ?? "hq";
     const now = nowIso();
     const supplierName = guess.supplierId ? db.suppliers.find((s) => s.id === guess.supplierId)?.name : issuer;
     const ev = addEvidence(db, { id: known?.id ?? evId, month, kind: "bill_notice", title: `請求書の発行のお知らせ${input.subject ? ` 「${input.subject.slice(0, 80)}」` : ""}`, counterparty: supplierName ?? service?.name ?? input.fromName, source: "mail", sourceRef: evRef, receivedAt: input.receivedAt, files: put.files, storeId, note: service ? `${service.name} のお知らせ` : undefined }, "system", now);
-    const n: BillNotice = { id, month, sourceKey: input.sourceKey, receivedAt: input.receivedAt, ...(service ? { service: service.name } : {}), ...(input.fromName ? { fromName: input.fromName.slice(0, 120) } : {}), ...(input.fromAddress ? { fromAddress: input.fromAddress } : {}), ...(input.subject ? { subject: input.subject.slice(0, 200) } : {}), text: input.text.slice(0, 1500), links, ...(guess.supplierId ? { supplierId: guess.supplierId, supplierBy: guess.by } : {}), ...(!guess.supplierId && (guess.guess ?? issuer) ? { supplierGuess: (guess.guess ?? issuer)!.slice(0, 60) } : {}), storeId, evidenceId: ev.doc.id, status: "open" };
+    const n: BillNotice = { id, month, sourceKey: input.sourceKey, receivedAt: input.receivedAt, ...(service ? { service: service.name } : {}), ...(input.fromName ? { fromName: input.fromName.slice(0, 120) } : {}), ...(input.fromAddress ? { fromAddress: input.fromAddress } : {}), ...(input.subject ? { subject: input.subject.slice(0, 200) } : {}), text: input.text.slice(0, 1500), links, ...(guess.supplierId ? { supplierId: guess.supplierId, supplierBy: guess.by } : {}), ...(!guess.supplierId && (guess.guess ?? issuer) ? { supplierGuess: (guess.guess ?? issuer)!.slice(0, 60) } : {}), ...(input.spoofed ? { spoofed: input.spoofed.slice(0, 200) } : {}), storeId, evidenceId: ev.doc.id, status: "open" };
     created = addNotice(db, n, "system", now).created;
     if (created) {
       linkEvidence(db, ev.doc.id, { type: "bill_notice", id, label: input.subject?.slice(0, 60) }, "system", now);

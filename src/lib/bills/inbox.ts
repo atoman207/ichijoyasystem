@@ -63,6 +63,8 @@ export interface BillInboxMeta {
   supplierBy?: SupplierBy;
   /** 差出人の印 (m:メールアドレス / f:FAX 番号) */
   senderKey?: string;
+  /** 送信元の確認 (DMARC) に失敗したメールの理由 (なりすましの可能性。差出人で仕入先を決めていない) */
+  spoofed?: string;
   /** Web の請求書のお知らせから取り込んだとき */
   noticeId?: string;
   /** 店舗を自動で決めた (人が選んでいない) */
@@ -338,6 +340,8 @@ export interface BillNotice {
   supplierBy?: SupplierBy;
   /** 本文から読んだ請求元の名前 (仕入先が決まらないとき) */
   supplierGuess?: string;
+  /** 送信元の確認 (DMARC) に失敗したメールの理由 (なりすましの可能性。リンクを開けない・到着チェックに数えない) */
+  spoofed?: string;
   storeId: StoreId;
   evidenceId?: string;
   status: "open" | "done" | "skipped";

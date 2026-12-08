@@ -18,6 +18,11 @@ export interface SenderAuthResult {
   result: SenderAuth;
   /** 画面・記録に出す理由 */
   reason: string;
+  /**
+   * 差出人のドメインが DMARC を公開していて、その確認に失敗した (なりすましの強い印)。
+   * DKIM・SPF を設定していない小さな会社のメール (fail だがなりすましとは限らない) と分けるため (仕入先の請求書のメールで使う)
+   */
+  dmarcFail?: boolean;
 }
 
 /** 自社のメールサーバー (authserv-id) の既定: Xserver のメールサーバー (sv708.xserver.jp など)。INBOUND_MAIL_AUTHSERV で変えられる */
@@ -114,7 +119,7 @@ export function senderAuth(headers: readonly string[], fromAddress: string | und
   const of = (name: string) => r.methods.filter((m) => m.method === name);
   const dmarc = of("dmarc");
   if (dmarc.some((m) => m.result === "pass" && (!m.props["header.from"] || alignedDomain(m.props["header.from"], from)))) return { result: "pass", reason: "DMARC: pass" };
-  if (dmarc.some((m) => m.result === "fail")) return { result: "fail", reason: `差出人 (${from}) の送信元の確認に失敗しました (DMARC: fail)` };
+  if (dmarc.some((m) => m.result === "fail")) return { result: "fail", reason: `差出人 (${from}) の送信元の確認に失敗しました (DMARC: fail)`, dmarcFail: true };
   const dkim = of("dkim").find((m) => m.result === "pass" && m.props["header.d"] && alignedDomain(m.props["header.d"], from));
   if (dkim) return { result: "pass", reason: `DKIM: pass (${dkim.props["header.d"]})` };
   const spf = of("spf").find((m) => {

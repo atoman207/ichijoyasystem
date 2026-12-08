@@ -22,7 +22,12 @@ export const BILL_RE = /請求書|御請求|ご請求|請求明細|請求金額|
 const QUOTE_RE = /見積|御見積|お見積|見積り|積算|内訳/;
 const FILE_RE = /\.(pdf|jpe?g|png|webp)$/i;
 /** メールマガジン・セミナー・機能のお知らせなど (請求書の発行の知らせではない) */
-const NEWSLETTER_RE = /セミナー|ウェビナー|キャンペーン|メルマガ|メールマガジン|ニュースレター|newsletter|新機能|機能追加|アップデート|リリース|導入事例|事例紹介|イベント|お役立ち|ホワイトペーパー|無料|プラン|料金改定|アンケート|ご紹介/i;
+const NEWSLETTER_RE = /セミナー|ウェビナー|キャンペーン|メルマガ|メールマガジン|ニュースレター|newsletter|新機能|機能追加|アップデート|リリース|導入事例|事例紹介|イベント|お役立ち|ホワイトペーパー|無料|プラン|料金改定|アンケート|ご紹介|ませんか|自動化|効率化|資料請求/i;
+/**
+ * 請求書のサービスの差出人からのお知らせの件名 (請求書・明細・書類の発行・送付・確認の知らせ)。
+ * サービスの広告 (「経理業務の負担を軽くしませんか？」= 本文に「請求書・経費精算…」) をお知らせにしない (2026-12-08: マネーフォワードの広告が「取得が必要な請求書」に入った)
+ */
+const SERVICE_SUBJECT_RE = /請求|明細|書類|帳票|発行|届|送付|お送り|お知らせ|ご案内|ご確認|ダウンロード|お支払|ご利用/;
 /** 「請求書が発行されました」「請求書発行のお知らせ」など (Web で受け取る請求書のお知らせの件名) */
 const NOTICE_SUBJECT_RE = /請求書.{0,12}(発行|届|送付|お送り|ご案内|お知らせ|アップロード|公開|掲載|確定|ダウンロード|ご確認|到着)|(発行|送付|到着|公開|アップロード).{0,8}請求書|請求.{0,4}(のお知らせ|発行のお知らせ|書類のご案内)|請求明細.{0,8}(公開|発行|お知らせ)/;
 const LINKISH_RE = /https?:\/\/|ログイン|ダウンロード|URL|サイト|こちらから|ポータル|マイページ/i;
@@ -85,7 +90,8 @@ const KNOWN_SENDER_BY = new Set(["registration", "email", "bill_sender", "sender
  * お知らせの差出人を信じてよいか: supplier = 仕入先に登録したアドレス・人が選んだ差出人 / service = 請求書のサービスのドメイン /
  * unknown = どちらでもない (なりすましのメールかもしれない。リンクを開けない・到着チェックに数えない)
  */
-export function noticeSenderTrust(n: { fromAddress?: string; supplierId?: string; supplierBy?: string }): "supplier" | "service" | "unknown" {
+export function noticeSenderTrust(n: { fromAddress?: string; supplierId?: string; supplierBy?: string; spoofed?: string }): "supplier" | "service" | "unknown" {
+  if (n.spoofed) return "unknown";
   if (n.supplierId && n.supplierBy && KNOWN_SENDER_BY.has(n.supplierBy)) return "supplier";
   const b = baseDomain(n.fromAddress);
   return b && BILL_SERVICE_DOMAINS.includes(b) ? "service" : "unknown";
@@ -95,7 +101,7 @@ export function noticeSenderTrust(n: { fromAddress?: string; supplierId?: string
  * お知らせのリンクを開けるか: 差出人を信じてよく (unknown でない)、リンク先が 差出人と同じドメイン・請求書のサービス・仕入先の「取得するページ」のドメイン のとき。
  * ほかのリンクは文字だけで出す (開くかは人が確かめる)
  */
-export function noticeLinkChecks(n: { fromAddress?: string; supplierId?: string; supplierBy?: string; links: string[] }, billUrl?: string): { url: string; open: boolean }[] {
+export function noticeLinkChecks(n: { fromAddress?: string; supplierId?: string; supplierBy?: string; spoofed?: string; links: string[] }, billUrl?: string): { url: string; open: boolean }[] {
   const trusted = noticeSenderTrust(n) !== "unknown";
   const allowed = new Set([baseDomain(n.fromAddress), baseDomain(billUrl), ...BILL_SERVICE_DOMAINS].filter(Boolean) as string[]);
   return n.links.map((url) => {
@@ -140,7 +146,7 @@ export function billMailKind(m: FinanceMailLike, suppliers: (Pick<Supplier, "ema
   if (newsletter) return undefined;
   const words = `${subject}\n${body}`;
   const service = billService(m);
-  if (service && /請求/.test(words) && !QUOTE_RE.test(subject)) return "bill_notice";
+  if (service && /請求/.test(words) && SERVICE_SUBJECT_RE.test(subject) && !QUOTE_RE.test(subject)) return "bill_notice";
   if (NOTICE_SUBJECT_RE.test(subject) && LINKISH_RE.test(body)) return "bill_notice";
   // 「請求書の受け取り方」で登録した Web の請求書の送信元 (NTT の My Page・カード会社の会員サイトなど) からの、利用料金・代金のお知らせ
   if (!QUOTE_RE.test(subject) && CHARGE_RE.test(words) && LINKISH_RE.test(body)) {

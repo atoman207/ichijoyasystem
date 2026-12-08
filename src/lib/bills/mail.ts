@@ -24,12 +24,16 @@ export function hasBillWords(text: string): boolean {
 export async function intakeBillMail(job: FinanceMailJob): Promise<void> {
   const { intakeBill, intakeBillNotice, readBillsLater, sniffBill } = await import("./intake");
   const files = job.files.filter((f) => sniffBill(f.bytes));
+  // 差出人のドメインの DMARC の確認に失敗したメール (なりすましの強い印): 記録はするが、差出人のアドレスで仕入先を決めない・リンクを開けない
+  // (DKIM・SPF のない小さな会社のメールは fail でも DMARC の失敗ではないので、今までどおり)
+  const spoofed = job.auth?.result === "fail" && job.auth.dmarcFail ? job.auth.reason : undefined;
+  const supplierId = spoofed ? undefined : job.supplierId;
   if (job.kind === "bill" && files.length) {
-    const r = await intakeBill({ via: "mail", sourceKey: job.sourceKey, receivedAt: job.receivedAt, from: job.fromName || job.fromAddress, fromAddress: job.fromAddress, subject: job.subject, body: job.text.slice(0, 4000), links: job.links, supplierId: job.supplierId, supplierBy: job.supplierId ? "email" : undefined, files });
+    const r = await intakeBill({ via: "mail", sourceKey: job.sourceKey, receivedAt: job.receivedAt, from: job.fromName || job.fromAddress, fromAddress: job.fromAddress, subject: job.subject, body: job.text.slice(0, 4000), links: job.links, supplierId, supplierBy: supplierId ? "email" : undefined, ...(spoofed ? { spoofed } : {}), files });
     if (r.skipped.length) console.warn("[bills] mail files skipped:", job.sourceKey, r.skipped.join(" / "));
     readBillsLater(r.ids);
     if (r.ids.length || r.existing.length) return;
   }
   // 添付のないお知らせ (と、添付を取り込めなかった請求書のメール: 取得が必要な一覧で確かめる)
-  await intakeBillNotice({ sourceKey: job.sourceKey, receivedAt: job.receivedAt, fromAddress: job.fromAddress, fromName: job.fromName, subject: job.subject, text: job.text, links: job.links, supplierId: job.supplierId });
+  await intakeBillNotice({ sourceKey: job.sourceKey, receivedAt: job.receivedAt, fromAddress: job.fromAddress, fromName: job.fromName, subject: job.subject, text: job.text, links: job.links, supplierId, ...(spoofed ? { spoofed } : {}) });
 }
