@@ -1,6 +1,6 @@
 import "server-only";
 import { NextResponse } from "next/server";
-import { mutate, nowIso, syncDb } from "@/lib/db/store";
+import { addAudit, mutate, nowIso, syncDb } from "@/lib/db/store";
 import { toDateKey } from "@/lib/format";
 import { SYSTEM_USER } from "@/lib/notify/inbound";
 import { readPurchaseFiles, readStatementFileOf } from "./import-store";
@@ -10,7 +10,7 @@ import { applyPurchaseImport, undoPurchaseImport } from "./purchase-import-apply
 import { parseTakeoverOverrides, planTakeover, type TakeoverFile, type TakeoverOverride } from "./takeover";
 import { writeTakeover } from "./takeover-apply";
 import { readTakeoverXlsx } from "./takeover-batch";
-import { planStatement } from "./transfer-statement";
+import { planStatement, statementAdjusts, withAdjusts, type StatementAdjustSpec } from "./transfer-statement";
 import { applyStatement, undoStatementBatch } from "./transfer-statement-apply";
 
 /**
@@ -19,7 +19,8 @@ import { applyStatement, undoStatementBatch } from "./transfer-statement-apply";
  *   overrides = [{ supplier: 取引先コードか名前, amount: 正しい月末の残高, reason: 理由 (必須), store?, account? }] か、画面と同じ 1 行「コードか名前, 金額, 理由[, 店舗, 科目]」の文字
  * - purchase-import: 月の仕入の一括登録 (画面の ④)。本文 = { files: [{ name, base64 }] か rows: [{ code?, name?, store?, account?, amount, invoiceDate?, book?, payDate?, memo?, invoiceNo?, tax? }],
  *   month?, exclude?: [{ supplier, amount?, invoiceDate?, reason }] か 1 行「コードか名前, 金額, 理由」の文字 }。取り消しは { undo: { month, reason } }
- * - transfer-statement: 銀行の総合振込の明細 (画面の ⑤)。本文 = { file: { name, base64 }, assign?: { 明細の No.: 仕入先の ID・取引先コード・名前 }, banksOnly? }。
+ * - transfer-statement: 銀行の総合振込の明細 (画面の ⑤)。本文 = { file: { name, base64 }, assign?: { 明細の No.: 仕入先の ID・取引先コード・名前 }, banksOnly?,
+ *   adjusts?: [{ supplier, amount, memo, kind?: "offset" | "add" }] (振込指定日の月の支払予定表の相殺・調整。画面の「相殺・調整」と同じ。まだないものだけ足す) }。
  *   取り消しは { undo: { id, reason } }
  */
 
@@ -149,19 +150,36 @@ async function statementFix(body: Record<string, unknown>, apply: boolean, today
   const st = read.statement;
   const assign = body.assign && typeof body.assign === "object" ? (body.assign as Record<string, string>) : undefined;
   const banksOnly = body.banksOnly === true;
-  const plan = planStatement(await syncDb(), st, { assign });
+  const month = st.date.slice(0, 7);
+  const specs = Array.isArray(body.adjusts) ? (body.adjusts as StatementAdjustSpec[]) : [];
+  const db0 = await syncDb();
+  const adj = statementAdjusts(db0, month, specs, SYSTEM_USER, nowIso());
+  if (adj.errors.length) return json({ error: adj.errors.join(" / ") }, 400);
+  const plan = planStatement({ ...db0, settings: withAdjusts(db0.settings, month, adj.adds) }, st, { assign });
   const summary = {
     date: st.date,
     batchId: plan.batchId,
     no: plan.no,
     totals: plan.totals,
     statementProblems: st.problems,
+    adjusts: adj.adds.map((a) => ({ supplier: db0.suppliers.find((s) => s.id === a.supplierId)?.name, kind: a.kind, amount: a.amount, memo: a.memo, month })),
     problems: plan.problems,
     blocked: plan.blocked,
     rows: plan.rows.map((r) => ({ no: r.row.no, kana: r.row.kana, kanji: r.row.kanji, pay: r.row.pay, amount: r.row.amount, fee: r.row.fee, feeBearer: r.row.feeBearer, supplier: r.supplierName, how: r.how, codeAgrees: r.codeAgrees, candidates: r.candidates.map((c) => c.name), state: r.state, purchases: r.purchaseIds.length, bankFill: r.bankFill, notes: r.notes })),
   };
   if (!apply || (!banksOnly && plan.blocked)) return json({ ok: !plan.blocked, applied: false, ...summary });
   const r = await mutate((db) => {
+    if (!banksOnly) {
+      const now = nowIso();
+      const { adds } = statementAdjusts(db, month, specs, SYSTEM_USER, now);
+      if (adds.length) {
+        const next = withAdjusts(db.settings, month, adds).find((s) => s.id === `pay_adjust:${month}`)!;
+        const row = db.settings.find((s) => s.id === next.id);
+        if (row) Object.assign(row, { value: next.value, updatedBy: SYSTEM_USER, updatedAt: now });
+        else db.settings.push({ id: next.id, value: next.value, updatedBy: SYSTEM_USER, updatedAt: now });
+        for (const a of adds) addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "supplier", entityId: a.supplierId, entityLabel: db.suppliers.find((s) => s.id === a.supplierId)?.name ?? "", summary: `支払予定表 (${month}) に${a.kind === "offset" ? "相殺" : "調整 (加算)"} ¥${a.amount.toLocaleString("ja-JP")} を登録 (${a.memo})`, storeId: "hq" });
+      }
+    }
     const w = applyStatement(db, st, SYSTEM_USER, { file: f.name, assign, banks: true, batch: !banksOnly });
     return { error: w.error, filled: w.filled, conflicts: w.conflicts, paid: w.paid, no: w.no, created: w.created };
   });

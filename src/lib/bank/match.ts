@@ -6,7 +6,8 @@ import { purchaseMethodOf } from "@/lib/ar-ap";
 import { payDateOf } from "@/lib/suppliers";
 import { payPlan } from "@/lib/payables/schedule";
 import { recurringOf, recurringRows } from "@/lib/payables/recurring";
-import { isLiveBatch, liveTransferOf, transferBatches } from "@/lib/payables/transfer";
+import { isLiveBatch, liveTransferOf, transferBatches, transferSender } from "@/lib/payables/transfer";
+import { documentSettings } from "@/lib/doc-settings";
 import { dayDiff, nameKey, nameScore } from "@/lib/statements/read";
 import { BANK_FEES } from "./parse";
 import { cashlessPayouts, cashlessSettings, feeRateOf, feeTaxOf, FEE_TAX_RATE, PROVIDER_LABEL, type CashlessPayout } from "@/lib/cashless/model";
@@ -84,6 +85,8 @@ export const FEE_SLACK = 1000;
 const PREFIX = [
   /^(?:口座振替|自動振替|振込|振替|入金|出金|フリコミ|フリカエ|コウザフリカエ|ジドウフリカエ|ニユウキン|ニュウキン|電信|デンシン)[\s　:：.]*/,
   /^(?:IB|ATM|ネツト|ネット|\d{2,})[\s　:：.]+/i,
+  // インターネットバンキングの振込は「IBトウカイキキコウギ」「IBカ) セルモ」のように区切りなしで IB を付ける (肥後銀行)。カナ・法人の略号の前の IB だけ外す
+  /^IB(?=[ァ-ヺ(（])/,
   /^[*＊・.:：]+\s*/,
 ];
 export function payeeOf(l: Pick<BankLine, "payer" | "description">): string {
@@ -115,6 +118,8 @@ const SALARY_WORDS = /給与|キユウヨ|キュウヨ|賞与|シヨウヨ/;
 const DEBIT_WORDS = /振替|フリカエ|口座振替|引落|ヒキオトシ/;
 /** 自社の口座の間の移動 (インターネットバンキングの資金移動・定期預金・積立) */
 const INTERNAL_WORDS = /資金移動|シキンイドウ|預金振替|ヨキンフリカエ|定期預金|テイキヨキン|積立|ツミタテ/;
+/** 「資金移動」は自社の口座の間の移動とは限らない (肥後銀行のインターネットバンキングは、ほかの会社・人への振込も「ＩＢ資金移動」と書く) */
+const MOVE_WORDS = /資金移動|シキンイドウ/;
 /** 借入・返済 (日本政策金融公庫・商工中金・保証協会の付く融資など) */
 const LOAN_WORDS = /返済|ヘンサイ|ローン|貸付|カシツケ|国金|コクキン|公庫|ニツポンコウコ|セイサクキンユウ|商工中金|シヨウコウチユウキン|借入|カリイレ|融資|保証協会|ホシヨウキヨウカイ/;
 // (短いカナの言葉は使わない: 「ユウシ」は「キユウシユウ」(九州) の中にもある)
@@ -155,6 +160,8 @@ export interface MatchContext {
   prepaidPaid: Set<string>;
   /** まだ消し込んでいない決済会社の入金 (振込) の明細と、明細どおりの取引 (picked) */
   payouts: { payout: CashlessPayout; lines: PayoutLine[] }[];
+  /** 自社の名前 (総合振込の振込元の依頼人名・帳票の会社名。資金移動の相手が自社かを見分ける) */
+  ownNames: string[];
 }
 
 function feeRates(db: Database): Record<UncollectedKind, number> {
@@ -187,6 +194,7 @@ export function matchContext(db: Database): MatchContext {
   for (const list of approvedBySupplier.values()) list.sort((a, b) => payDateOf(a).localeCompare(payDateOf(b)) || a.invoiceDate.localeCompare(b.invoiceDate));
   return {
     db,
+    ownNames: [transferSender(db.settings)?.clientName, documentSettings(db).companyName].filter((x): x is string => Boolean(x && nameKey(x).length >= 2)),
     feeRate: feeRates(db),
     prepaidPaid: new Set(prepaidUseIndex(db.settings).keys()),
     linked: linkedRefs(db.settings),
@@ -755,11 +763,26 @@ function withdrawalLinks(ctx: MatchContext, l: BankLine): Candidate[] {
   return out;
 }
 
-function classifySuggestions(l: BankLine): Candidate[] {
+/** 資金移動の相手が自社か (yes = 自社の名前 / no = ほかの会社・人 / unknown = 相手の名前がない・自社の名前が登録されていない) */
+export function movePartyOf(ownNames: string[], l: Pick<BankLine, "payer" | "description">): "yes" | "no" | "unknown" {
+  // 相手の名前 (摘要の「ＩＢ資金移動」などの言葉は名前にしない)
+  const payee = payeeOf({ payer: l.payer, description: l.payer ? "" : l.description.normalize("NFKC").replace(/(?:IB)?\s*(?:資金移動|シキンイドウ)/gi, "") });
+  if (!payee || nameKey(payee).length < 2) return "unknown";
+  if (ownNames.some((n) => nameScore(payee, n) >= 0.85)) return "yes";
+  return ownNames.length ? "no" : "unknown";
+}
+
+function classifySuggestions(ctx: Pick<MatchContext, "ownNames">, l: BankLine): Candidate[] {
   const text = textOf(l);
   const make = (category: ManualCategory, score: number, why: string): Candidate => ({ key: `cls:${category}`, action: "classify", matchKind: "manual", title: `「${MANUAL_CATEGORY_LABEL[category]}」に分類`, score, reasons: [why], refs: [], category });
   const out: Candidate[] = [];
-  if (INTERNAL_WORDS.test(text)) out.push(make("internal", 60, "摘要が口座の間の資金移動・定期預金・積立らしい"));
+  if (INTERNAL_WORDS.test(text)) {
+    // 「資金移動」だけの行は、相手が自社のときだけ口座の間の振替 (ほかの相手への振込は仕入・経費の支払。口座の間の振替にすると支払が漏れる)
+    const party = MOVE_WORDS.test(text) && !/預金振替|ヨキンフリカエ|定期預金|テイキヨキン|積立|ツミタテ/.test(text) ? movePartyOf(ctx.ownNames, l) : "yes";
+    const named = MOVE_WORDS.test(text) && Boolean(l.payer?.trim());
+    if (party === "yes") out.push(make("internal", named ? 80 : 60, named ? "自社の口座への資金移動" : "摘要が口座の間の資金移動・定期預金・積立らしい"));
+    else if (party === "unknown") out.push(make("internal", 45, "摘要が資金移動 (相手が自社の口座か確かめてください。ほかの相手への振込なら、仕入・経費の支払です)"));
+  }
   if (LOAN_WORDS.test(text)) out.push(make("loan", 60, "摘要が借入・返済らしい"));
   if (l.dir === "in") {
     if (INTEREST_WORDS.test(text)) out.push(make("interest", 70, "摘要に「利息」"));
@@ -780,12 +803,12 @@ export function lineCandidates(ctx: MatchContext, l: BankLine, max = 6): Candida
     // 明細どおりの消込と同じ取引の組み合わせは、合計からの推測の候補 (stl:) として重ねて出さない
     const same = new Set(payouts.map((c) => [...(c.paymentIds ?? []).map((id) => `p:${id}`), ...(c.legacyTxnIds ?? []).map((id) => `l:${id}`)].sort().join("+")));
     const settles = settlementCandidates(ctx, l).filter((c) => !same.has([...(c.paymentIds ?? []).map((id) => `p:${id}`), ...(c.legacyTxnIds ?? []).map((id) => `l:${id}`)].sort().join("+")));
-    list = [...depositLinks(ctx, l), ...payouts, ...settles, ...customerCandidates(ctx, l), ...classifySuggestions(l)];
+    list = [...depositLinks(ctx, l), ...payouts, ...settles, ...customerCandidates(ctx, l), ...classifySuggestions(ctx, l)];
   }
   else {
     const purchases = purchaseCandidates(ctx, l);
     const taken = new Set(purchases.map((c) => c.supplierId).filter((x): x is string => Boolean(x)));
-    list = [...withdrawalLinks(ctx, l), ...transferCandidates(ctx, l), ...purchases, ...prepaidCandidates(ctx, l, taken), ...recurringCandidates(ctx, l), ...expenseCandidates(ctx, l), ...classifySuggestions(l)];
+    list = [...withdrawalLinks(ctx, l), ...transferCandidates(ctx, l), ...purchases, ...prepaidCandidates(ctx, l, taken), ...recurringCandidates(ctx, l), ...expenseCandidates(ctx, l), ...classifySuggestions(ctx, l)];
   }
   return list.sort((a, b) => b.score - a.score || a.key.localeCompare(b.key)).slice(0, max);
 }

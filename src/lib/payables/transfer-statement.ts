@@ -1,6 +1,6 @@
 import type { BookAs, Database, PurchaseInvoice, Supplier } from "@/lib/db/types";
 import { bookAsOf } from "@/lib/payables/book";
-import { payMonthSettings } from "@/lib/payables/schedule";
+import { PAY_ADJUST_PREFIX, payMonthSettings, type PayAdjust } from "@/lib/payables/schedule";
 import { supplierKey } from "@/lib/payables/takeover";
 import { liveTransferOf, nextTransferNo, transferBatches, type TransferBatch } from "@/lib/payables/transfer";
 import { cleanBank, sameBank, toZenginText, type AccountType, type PayeeBank } from "@/lib/payables/zengin";
@@ -366,6 +366,46 @@ export function pickInvoices(list: Pick<PurchaseInvoice, "id" | "amount">[], tar
     return pickRec(i + 1, rest - items[i].amount, [...chosen, items[i].id]) ?? pickRec(i + 1, rest, chosen);
   };
   return pickRec(0, target, []);
+}
+
+/**
+ * 明細と一緒に登録する支払予定表の相殺・調整 (開発担当の data-fix。画面では支払予定表の「相殺・調整」で入れる)。
+ * 振込指定日の月 (12/1 の振込なら 2026-12) の pay_adjust に、まだない相殺・調整だけを足す (同じ仕入先・種類・金額・理由のものは足さない = 何度実行しても同じ)。
+ * 例: 前の月に誤って払った額を、今回の振込額から差し引いた (請求書は請求額のまま消し込み、差し引いた額の仕訳は税理士事務所)
+ */
+export interface StatementAdjustSpec {
+  /** 仕入先の ID・取引先コード・名前 */
+  supplier: string;
+  amount: number;
+  memo: string;
+  kind?: "offset" | "add";
+}
+
+export function statementAdjusts(db: Pick<Database, "suppliers" | "settings">, month: string, specs: StatementAdjustSpec[], by: string, at: string): { adds: PayAdjust[]; errors: string[] } {
+  const cur = payMonthSettings(db.settings, month).adjusts;
+  const adds: PayAdjust[] = [];
+  const errors: string[] = [];
+  specs.forEach((x, i) => {
+    const s = typeof x?.supplier === "string" ? supplierByRef(db.suppliers, x.supplier) : undefined;
+    const amount = Math.round(Number(x?.amount));
+    const memo = typeof x?.memo === "string" ? x.memo.trim().slice(0, 200) : "";
+    const kind = x?.kind === "add" ? "add" : "offset";
+    if (!s) return void errors.push(`相殺・調整 ${i + 1}: 仕入先「${x?.supplier ?? ""}」が見つかりません`);
+    if (!(amount > 0)) return void errors.push(`相殺・調整 ${i + 1}: 金額を正の数で送ってください`);
+    if (!memo) return void errors.push(`相殺・調整 ${i + 1}: 理由 (memo) を送ってください`);
+    if ([...cur, ...adds].some((a) => a.supplierId === s.id && a.kind === kind && a.amount === amount && a.memo === memo)) return;
+    adds.push({ id: `adj_${month.replace("-", "")}_${s.id}_${kind}_${amount}`, supplierId: s.id, method: "bulk_transfer", kind, amount, memo, by, at });
+  });
+  return { adds, errors };
+}
+
+/** 相殺・調整を足した settings (計画の確認用の写し。書き込みは呼ぶ側) */
+export function withAdjusts(settings: Database["settings"], month: string, adds: PayAdjust[]): Database["settings"] {
+  if (!adds.length) return settings;
+  const id = `${PAY_ADJUST_PREFIX}${month}`;
+  const cur = payMonthSettings(settings, month);
+  const value = { ...cur, adjusts: [...cur.adjusts, ...adds] };
+  return [...settings.filter((s) => s.id !== id), { id, value, updatedAt: adds[0].at }] as Database["settings"];
 }
 
 /**

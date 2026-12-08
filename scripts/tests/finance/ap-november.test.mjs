@@ -411,6 +411,37 @@ section("9. 月の買掛一覧は実際に払った日で数える (12/1 の振�
   eq(APM.apMonthly(db2, "2031-12", { scope: "bulk" }).totals.payments, 0, "取り消すと支払に数えない");
 }
 
+section("9b. 総合振込の仕入先へ個別に振り込んだ分・インターネットバンキングの「資金移動」・明細と一緒の相殺 (2026-12-09)");
+{
+  const db = structuredClone(scenario);
+  // 架空の仕入先: 銀行の摘要は「IB」+ 名前の先頭だけ (区切りなし)
+  db.suppliers.push(sup("s9", "なぎさ機器工業", "ナギサキキコウギヨウ", { code: "9", feeBearer: "ours", bank: { bankCode: "0999", branchCode: "209", type: "1", number: "9090909", holder: "ﾅｷﾞｻｷｷｺｳｷﾞﾖｳｶﾌﾞｼｷｶﾞｲｼﾔ" } }));
+  db.purchases.push({ id: "pi_s9", number: "AP-9", supplierId: "s9", storeId: "hq", invoiceDate: "2031-10-31", dueDate: "2031-11-30", scheduledPayDate: "2031-11-30", amount: 31944, taxAmount: 0, description: "10 月分", status: "approved", source: "manual", registeredBy: "u_office", createdAt: at, updatedAt: at });
+  db.settings.push({ id: "bulk_transfer_sender", value: { clientCode: "1234567890", clientName: "ｶ)ﾐﾅﾄﾀﾀﾐ", bankCode: "0999", branchCode: "123", type: "1" }, updatedAt: at });
+  const line = (id, amount, payer, description = "ＩＢ資金移動") => ({ id, accountId: "acc1", date: "2031-12-01", dir: "out", amount, payer, description, seq: 1, fp: id, importId: "imp1" });
+  eq(M.payeeOf(line("x", 1, "IBﾅｷﾞｻｷｷｺｳｷﾞ")), "ナギサキキコウギ", "名前の前に区切りなしで付いた IB を外す");
+  eq(M.payeeOf(line("x", 1, "IBｶ) ﾗｸ-ﾝ")), "カ) ラク-ン", "法人の略号の前の IB も外す");
+  eq(M.payeeOf(line("x", 1, "IBMｼﾞﾔﾊﾟﾝ")), "IBMジヤパン", "英字が続く名前は削らない");
+  const ctx = M.matchContext(db);
+  const c = M.lineCandidates(ctx, line("bl9", 31944, "IBﾅｷﾞｻｷｷｺｳｷﾞ"), 5);
+  eq([c[0].action, c[0].purchaseIds, c[0].method, c[0].score >= M.BULK_MIN_SCORE], ["pay_purchase", ["pi_s9"], "transfer", true], "銀行で名前が切れた個別の振込も、総合振込の仕入先の請求書を都度振込で支払完了の候補 (確か)");
+  ok(!c.some((x) => x.category === "internal"), "ほかの会社への「資金移動」は口座間の振替の候補にしない");
+  const own = M.lineCandidates(ctx, line("bl10", 1000000, "IBｶ)ﾐﾅﾄﾀﾀﾐ"), 5);
+  eq([own[0].category, own[0].score], ["internal", 80], "相手が自社 (振込元の依頼人名) の資金移動は口座間の振替");
+  const blank = M.lineCandidates(ctx, line("bl11", 5000, ""), 5).find((x) => x.category === "internal");
+  eq(blank?.score, 45, "相手の名前がない資金移動は参考の候補 (確かめる)");
+  eq(M.lineCandidates(ctx, line("bl12", 5000, "", "定期預金"), 5).find((x) => x.category === "internal")?.score, 60, "定期預金・積立は今までどおり");
+  // 明細と一緒に相殺を登録 (前の月に誤って払った額を今回の振込から差し引いた)
+  const r1 = TS.statementAdjusts(db, "2031-12", [{ supplier: "9", amount: 10000, memo: "前月の誤払いと相殺" }], "u_office", at);
+  eq([r1.errors, r1.adds.map((a) => [a.supplierId, a.kind, a.amount, a.method])], [[], [["s9", "offset", 10000, "bulk_transfer"]]], "仕入先 (取引先コード) の相殺を振込指定日の月に足す");
+  const settings2 = TS.withAdjusts(db.settings, "2031-12", r1.adds);
+  eq(TS.statementAdjusts({ ...db, settings: settings2 }, "2031-12", [{ supplier: "9", amount: 10000, memo: "前月の誤払いと相殺" }], "u_office", at).adds.length, 0, "同じ相殺は 2 回足さない");
+  eq(TS.statementAdjusts(db, "2031-12", [{ supplier: "9", amount: 10000, memo: "" }, { supplier: "99", amount: 1, memo: "x" }], "u_office", at).errors.length, 2, "理由のない相殺・見つからない仕入先は断る");
+  const stmt = { date: "2031-12-01", rows: [{ no: 1, kana: "ｿﾉﾀ ﾀﾛｳ", bankCode: "0999", branchCode: "210", type: "1", number: "1212121", pay: 21944, amount: 21944, feeBearer: "ours", fee: 165 }], totals: {}, problems: [] };
+  const p = TS.planStatement({ ...db, settings: settings2 }, stmt, { assign: { 1: "9" } });
+  eq([p.rows[0].state, p.rows[0].offset, p.rows[0].invoiced], ["matched", 10000, 31944], "相殺のあとの振込額 (別の名義) でも、選んだ仕入先の請求書を請求額で消し込む");
+}
+
 section("10. 画面の操作 (権限・確かめる印・取り消し)");
 {
   const today = toDateKey(new Date());
