@@ -1045,6 +1045,7 @@ export const TABLES: TableDef[] = [
       ["completedAt", ts],
       ["cancelledAt", ts],
       ["cancelReason", "text"],
+      ["formSheet", "jsonb"],
     ],
     orderBy: ["created_at"],
     indexes: [["supplier_id"], ["store_id"]],

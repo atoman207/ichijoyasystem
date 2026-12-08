@@ -8,7 +8,7 @@ import { canStampAttendance } from "@/lib/auth/permissions";
 import { attendanceTablesMissing } from "@/lib/hr/tables";
 import { LeaveError } from "@/lib/hr/apply";
 import { stamp, undoDeviceStamp } from "@/lib/hr/timecard-apply";
-import { attendanceEmployees } from "@/lib/hr/timecard";
+import { punchEmployees } from "@/lib/hr/timecard";
 import { issuePunchCode, registerByCode, registerThisDevice, renamePunchDevice, revokePunchDevice, touchPunchDevice } from "@/lib/hr/devices";
 import { clearPunchCookie, currentPunchDevice, extendPunchCookie, setPunchCookie } from "@/lib/hr/punch-cookie";
 import { punchBoardRows, type PunchRow } from "@/lib/hr/punch-board";
@@ -48,7 +48,7 @@ export async function punch(userId: string, kind: "in" | "out"): Promise<PunchRe
   if (!device) return NOT_REGISTERED;
   const missing = await attendanceTablesMissing();
   if (missing) return { ok: false, message: missing };
-  const target = attendanceEmployees(getDb()).find((u) => u.id === String(userId));
+  const target = punchEmployees(getDb()).find((u) => u.id === String(userId));
   if (!target || !canStampAttendance(target)) return { ok: false, message: "社員が見つかりません。画面を読み直してください。" };
   if (kind !== "in" && kind !== "out") return { ok: false, message: "出勤か退勤を選んでください。" };
   try {
@@ -74,7 +74,7 @@ export async function undoPunch(userId: string, kind: "in" | "out"): Promise<Pun
   await syncDb();
   const device = await currentPunchDevice();
   if (!device) return NOT_REGISTERED;
-  const target = attendanceEmployees(getDb()).find((u) => u.id === String(userId));
+  const target = punchEmployees(getDb()).find((u) => u.id === String(userId));
   if (!target || (kind !== "in" && kind !== "out")) return { ok: false, message: "社員が見つかりません。画面を読み直してください。" };
   try {
     await mutate((db) => undoDeviceStamp(db, db.users.find((x) => x.id === target.id)!, kind, { id: device.id, name: device.name }));

@@ -4,7 +4,9 @@ import { useRef, useState } from "react";
 import { ArrowDown, ArrowUp, ListPlus, Plus, Search, Trash2, X } from "lucide-react";
 import { buttonClass } from "@/components/ui";
 import type { OrderOption } from "@/lib/purchase-order-options";
-import { NO_DELIVERY_PLACE, deliveryFor, type DeliveryRule } from "@/lib/purchase-delivery";
+import { NO_DELIVERY_PLACE, deliveryFor, sitePlaceName, type DeliveryRule } from "@/lib/purchase-delivery";
+import type { PoCurtainRow, PoFormKind } from "@/lib/db/types";
+import { CURTAIN_ROW_MARKS, MAX_CURTAIN_ROWS, PO_FORM_KINDS, PO_FORM_LABEL, PO_FORM_NOTE, curtainRowsFor, isHandwrittenForm } from "@/lib/po-form";
 import { productKey } from "@/lib/material-orders/order-memory";
 import { SALES_CATEGORY_SHORT, textSalesCategory } from "@/lib/sales-category";
 
@@ -13,6 +15,8 @@ import { SALES_CATEGORY_SHORT, textSalesCategory } from "@/lib/sales-category";
  * - 仕入先・送信先 FAX・発注元の店舗・発注日・希望納期・納品先・備考
  * - 案件 (受注) を複数加え、見積の明細・商品マスタ・手入力で明細を作る (1 枚に別の案件の明細を混ぜられる)
  * 明細は JSON (hidden の lines) でサーバーへ送り、サーバー (src/lib/purchase-orders.ts の parseLines) で検証する
+ * 様式 (お客様のご要望 2026-12-09): 通常の材料発注書 / カーテン縫製原票 (寸法・縫製の仕様) / フリーハンド用・建具注文表 (印刷して手書き)。
+ * 様式の内容は JSON (hidden の formSheet。src/lib/po-form.ts の cleanFormSheet で検証)
  */
 
 export interface EditorLine {
@@ -47,6 +51,14 @@ export interface EditorInitial {
   notes: string;
   showCustomer: boolean;
   lines: EditorLine[];
+  /** 様式と、縫製原票の行・タッセル個数・レール m 数・備考、手書きの様式の件名・先に印字する文 */
+  form: PoFormKind;
+  curtainRows: PoCurtainRow[];
+  tassels: string;
+  railM: string;
+  remarks: string;
+  subject: string;
+  body: string;
 }
 
 interface Props {
@@ -68,14 +80,51 @@ interface Props {
   categories: { id: string; label: string; note: string }[];
   /** 納品先を手で決めた発注書 (登録済みの発注書) */
   deliveryFixed: boolean;
+  /** 仕入先ごとの前回の様式 (仕入先を選ぶと、様式を手で選ぶまで前回の様式にする) と、様式を決めてある発注書か */
+  lastForms: Record<string, PoFormKind>;
+  formFixed: boolean;
 }
 
 let seq = 0;
 const tmpId = () => `new-${Date.now().toString(36)}-${(seq += 1)}`;
 const blank = (orderId?: string): EditorLine => ({ id: tmpId(), orderId, name: "", qty: "1", unit: "枚", catAuto: true });
 
-export function PurchaseOrderEditor({ action, initial, suppliers, products, stores, canChooseStore, orders: initialOrders, sentLocked, deliveryRules, places, memory, deliveryFixed, categories }: Props) {
-  const [supplierId, setSupplierId] = useState(initial.supplierId);
+const CURTAIN_COLS: { key: keyof PoCurtainRow; label: string; w: string; ph?: string; choices?: string[] }[] = [
+  { key: "item", label: "品名 (品番)", w: "w-32" },
+  { key: "repeat", label: "リピート", w: "w-16" },
+  { key: "w", label: "出来上り 巾(W)", w: "w-20", ph: "mm" },
+  { key: "h", label: "出来上り 丈(H)", w: "w-20", ph: "mm" },
+  { key: "sides", label: "両・片", w: "w-16", choices: ["", "両", "片"] },
+  { key: "cutW", label: "裁切り 巾(W)", w: "w-20" },
+  { key: "cutH", label: "裁切り 丈(H)", w: "w-20" },
+  { key: "tassel", label: "タッセル (本)", w: "w-16" },
+  { key: "pleat", label: "ヒダ取り", w: "w-16", ph: "1.5" },
+  { key: "shin", label: "芯地巾", w: "w-16", ph: "75" },
+  { key: "hook", label: "フック", w: "w-24", choices: ["", "A", "B", "AJ A", "AJ B"] },
+  { key: "permanent", label: "パーマネント", w: "w-20", choices: ["", "有", "無"] },
+  { key: "windows", label: "窓数", w: "w-14" },
+  { key: "place", label: "取付場所", w: "w-28", ph: "例: 1F 和室" },
+];
+
+export function PurchaseOrderEditor({ action, initial, suppliers, products, stores, canChooseStore, orders: initialOrders, sentLocked, deliveryRules, places, memory, deliveryFixed, categories, lastForms, formFixed }: Props) {
+  const [supplierId, setSupplierIdRaw] = useState(initial.supplierId);
+  // 様式: 手で選ぶまでは、仕入先の前回の様式 (新しい発注書)
+  const [form, setFormRaw] = useState<PoFormKind>(initial.form);
+  const [formTouched, setFormTouched] = useState(formFixed);
+  const setForm = (k: PoFormKind) => {
+    setFormTouched(true);
+    setFormRaw(k);
+  };
+  const setSupplierId = (id: string) => {
+    setSupplierIdRaw(id);
+    if (!formTouched) setFormRaw(lastForms[id] ?? "standard");
+  };
+  const [curtainRows, setCurtainRows] = useState<PoCurtainRow[]>(initial.curtainRows);
+  const [tassels, setTassels] = useState(initial.tassels);
+  const [railM, setRailM] = useState(initial.railM);
+  const [remarks, setRemarks] = useState(initial.remarks);
+  const [subject, setSubject] = useState(initial.subject);
+  const [body, setBody] = useState(initial.body);
   const [storeId, setStoreId] = useState(initial.storeId);
   const [place, setPlace] = useState(initial.deliveryPlace);
   const [address, setAddress] = useState(initial.deliveryAddress);
@@ -96,6 +145,10 @@ export function PurchaseOrderEditor({ action, initial, suppliers, products, stor
     return l.catHint || p?.category || (l.name.trim() ? textSalesCategory(l.name, l.spec, p?.kind) : undefined) || p?.defaultCategory || (l.name.trim() ? learned(l)?.category : undefined) || orders.find((o) => o.id === l.orderId)?.mainCategory;
   };
   const categoryOf = (l: EditorLine) => (l.catAuto ? autoCategory(l) : l.itemCategory) || "";
+  // 縫製原票の行がまだなければ、明細の生地 (品番) から 1 行ずつ (画面に出すだけ。保存するときに送る)
+  const shownRows = curtainRows.length ? curtainRows : curtainRowsFor(undefined, lines);
+  const updateRow = (i: number, patch: Partial<PoCurtainRow>) => setCurtainRows(() => shownRows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const formJson = JSON.stringify(form === "curtain" ? { kind: form, curtain: { rows: shownRows, tassels, railM, remarks } } : isHandwrittenForm(form) ? { kind: form, subject, body } : { kind: form });
   const json = JSON.stringify(lines.map(({ id, catAuto: _a, catHint: _h, ...rest }) => ({ id: id?.startsWith("new-") ? undefined : id, ...rest, itemCategory: categoryOf({ ...rest, catAuto: _a, catHint: _h }) || undefined })));
 
   const update = (i: number, patch: Partial<EditorLine>) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
@@ -151,7 +204,8 @@ export function PurchaseOrderEditor({ action, initial, suppliers, products, stor
   const usedOrders = orders.filter((o) => lines.some((l) => l.orderId === o.id));
   const auto = deliveryFor(deliveryRules, supplierId || undefined, lines, {
     store: { place: storeOf?.place ?? "", address: storeOf?.address ?? "" },
-    sites: usedOrders.map((o) => ({ number: o.number, address: o.siteAddress })),
+    sites: usedOrders.map((o) => ({ number: o.number, address: o.siteAddress, name: o.siteName })),
+    supplierName: supplier?.name,
     addressOfName: (name) => places.find((p) => p.place === name)?.address,
   });
   const shownPlace = deliveryTouched ? place : auto.place;
@@ -165,6 +219,22 @@ export function PurchaseOrderEditor({ action, initial, suppliers, products, stor
   return (
     <form action={action} className="space-y-5">
       <input type="hidden" name="lines" value={json} />
+      <input type="hidden" name="formSheet" value={formJson} />
+      <section className="rounded-2xl border border-line/70 bg-panel p-5 shadow-card" data-testid="po-form-kind">
+        <h2 className="mb-1 text-[15px] font-semibold text-ink">発注書の様式</h2>
+        <p className="mb-3 text-xs text-ink-3">{formTouched ? "選んだ様式で発注書を作ります" : "仕入先に前回送った様式を選んでいます (変えられます)"}。案件・明細・送信の記録はどの様式でもこの発注書に残ります</p>
+        <div className="grid grid-cols-1 gap-2 @xl:grid-cols-2 @4xl:grid-cols-4">
+          {PO_FORM_KINDS.map((k) => (
+            <label key={k} className={`flex cursor-pointer items-start gap-2 rounded-xl border p-3 text-sm ${form === k ? "border-accent bg-accent-soft/50" : "border-line hover:bg-subtle"}`}>
+              <input type="radio" name="formKindPick" value={k} checked={form === k} onChange={() => setForm(k)} className="mt-1" />
+              <span>
+                <span className="block font-semibold text-ink">{PO_FORM_LABEL[k]}</span>
+                <span className="block text-[11px] text-ink-3">{PO_FORM_NOTE[k]}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </section>
       <section className="rounded-2xl border border-line/70 bg-panel p-5 shadow-card">
         <h2 className="mb-3 text-[15px] font-semibold text-ink">発注先と納品先</h2>
         <div className="grid grid-cols-1 gap-3 @3xl:grid-cols-2">
@@ -217,15 +287,16 @@ export function PurchaseOrderEditor({ action, initial, suppliers, products, stor
         </div>
         <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
           {storeOf && (
-            <button type="button" className="rounded-full border border-line px-2.5 py-1 text-ink-2 hover:bg-subtle" onClick={() => choose(storeOf.place, storeOf.address)}>
-              発注元の店舗にする
+            <button type="button" className="rounded-full border border-accent/50 px-3 py-1 font-semibold text-accent hover:bg-accent-soft" onClick={() => choose(storeOf.place, storeOf.address)} data-testid="po-delivery-store">
+              店舗入れ ({storeOf.name})
             </button>
           )}
           {orders.filter((o) => o.siteAddress).map((o) => (
-            <button key={o.id} type="button" className="rounded-full border border-line px-2.5 py-1 text-ink-2 hover:bg-subtle" onClick={() => choose(`現場直送 (${o.number})`, o.siteAddress)}>
-              {o.number} の現場へ直送
+            <button key={o.id} type="button" className="rounded-full border border-accent/50 px-3 py-1 font-semibold text-accent hover:bg-accent-soft" onClick={() => choose(sitePlaceName({ number: o.number, name: o.siteName }), o.siteAddress)} data-testid="po-delivery-site">
+              現場入れ ({o.siteName || o.number}{orders.length > 1 ? ` · ${o.number}` : ""})
             </button>
           ))}
+          {orders.length > 0 && !orders.some((o) => o.siteAddress) && <span className="self-center text-[11px] text-ink-3">現場入れ: 案件の現場住所が未登録です</span>}
           {places.map((p) => (
             <button key={p.id} type="button" className="rounded-full border border-line px-2.5 py-1 text-ink-2 hover:bg-subtle" onClick={() => choose(p.place, p.address)}>
               {p.place}へ
@@ -236,7 +307,7 @@ export function PurchaseOrderEditor({ action, initial, suppliers, products, stor
           </button>
           {deliveryTouched && (
             <button type="button" className="rounded-full border border-accent/50 px-2.5 py-1 text-accent hover:bg-accent-soft" onClick={() => setDeliveryTouched(false)}>
-              自動に戻す ({auto.place || "発注元の店舗"})
+              自動に戻す ({auto.place || "店舗入れ"})
             </button>
           )}
         </div>
@@ -244,7 +315,7 @@ export function PurchaseOrderEditor({ action, initial, suppliers, products, stor
           <input type="checkbox" name="showCustomer" defaultChecked={initial.showCustomer} className="mt-1" />
           <span>
             お客様の氏名・住所・電話番号を発注書に載せる
-            <span className="block text-[11px] text-ink-3">現場直送で仕入先が直接連絡する場合など、必要なときだけ。既定では現場名に「〇〇邸」(名字だけ) と案件番号だけを載せます</span>
+            <span className="block text-[11px] text-ink-3">現場入れで仕入先が直接連絡する場合など、必要なときだけ。既定では現場名に「〇〇邸」(名字だけ) と案件番号だけを載せます</span>
           </span>
         </label>
       </section>
@@ -446,6 +517,86 @@ export function PurchaseOrderEditor({ action, initial, suppliers, products, stor
         </div>
         <p className="mt-2 text-[11px] text-ink-3">売上区分は発注書の明細に載り、仕入先に請求書の明細にも書いていただくことで、請求書の材料費の区分 (畳・襖・カーテン・リフォーム・自社商品・諸経費) と店舗の振り分けに使います。障子の新調はリフォーム、網戸の新調は襖です。発注書の表は「区分・品名・数量・現場名・着日・備考」です (品番・仕様は品名の下、案件番号は現場名の下に載ります)。単価を入れた行は備考に単価を載せます。着日が空の行は全体の希望の着日を載せます。商品名が空の行は保存しません</p>
       </section>
+
+      {form === "curtain" && (
+        <section className="rounded-2xl border border-line/70 bg-panel p-5 shadow-card" data-testid="po-curtain">
+          <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-[15px] font-semibold text-ink">縫製原票 (寸法・縫製の仕様) <span className="text-sm font-normal text-ink-3">{shownRows.length} 行</span></h2>
+            <div className="flex flex-wrap gap-1.5">
+              <button type="button" className={buttonClass("ghost", "sm")} onClick={() => setCurtainRows(curtainRowsFor(undefined, lines))}>明細の生地から作り直す</button>
+              <button type="button" className={buttonClass("secondary", "sm")} disabled={shownRows.length >= MAX_CURTAIN_ROWS} onClick={() => setCurtainRows([...shownRows, { item: shownRows[shownRows.length - 1]?.item ?? "" }])}>
+                <Plus className="h-3.5 w-3.5" aria-hidden /> 行を追加
+              </button>
+            </div>
+          </div>
+          <p className="mb-3 text-xs text-ink-3">得意先名 (一畳屋 + 発注店舗)・受注日 (発注日)・納期 (着日)・現場名 (〇〇邸)・TEL・係員 (担当者) と、右の欄の生地 (明細の品番・仕様・数量) は自動で入ります。1 行 = 1 窓。出来上り寸法 (巾・丈) は必ず入れてください (mm)</p>
+          <div className="overflow-x-auto">
+            <table className="min-w-[1180px] text-xs">
+              <thead>
+                <tr className="text-left text-ink-3">
+                  <th className="px-1 py-1" />
+                  {CURTAIN_COLS.map((c) => <th key={c.key} className="px-1 py-1 font-medium">{c.label}</th>)}
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {shownRows.map((r, i) => (
+                  <tr key={i} className="align-top">
+                    <td className="px-1 py-1 text-center font-semibold text-ink-2">{CURTAIN_ROW_MARKS[i]}</td>
+                    {CURTAIN_COLS.map((c) => (
+                      <td key={c.key} className="px-1 py-1">
+                        {c.choices ? (
+                          <select className={`field h-9 py-1 text-sm ${c.w}`} value={(r[c.key] as string | undefined) ?? ""} onChange={(e) => updateRow(i, { [c.key]: e.target.value || undefined } as Partial<PoCurtainRow>)} aria-label={`${CURTAIN_ROW_MARKS[i]} ${c.label}`}>
+                            {c.choices.map((v) => <option key={v} value={v}>{v || "-"}</option>)}
+                          </select>
+                        ) : (
+                          <input className={`field h-9 py-1 text-sm ${c.w} ${(c.key === "w" || c.key === "h") && r.item && !r[c.key] ? "border-critical" : ""}`} value={(r[c.key] as string | undefined) ?? ""} placeholder={c.ph} inputMode={["w", "h", "cutW", "cutH", "tassel", "windows"].includes(c.key) ? "decimal" : undefined} onChange={(e) => updateRow(i, { [c.key]: e.target.value } as Partial<PoCurtainRow>)} aria-label={`${CURTAIN_ROW_MARKS[i]} ${c.label}`} maxLength={c.key === "item" ? 60 : 40} />
+                        )}
+                      </td>
+                    ))}
+                    <td className="px-1 py-1">
+                      <button type="button" onClick={() => setCurtainRows(shownRows.filter((_, j) => j !== i))} className={buttonClass("ghost", "sm", "text-critical hover:bg-critical-soft hover:text-critical-ink")} aria-label={`${CURTAIN_ROW_MARKS[i]} の行を削除`}><Trash2 className="h-3.5 w-3.5" aria-hidden /></button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="mt-3 grid grid-cols-1 gap-3 @3xl:grid-cols-4">
+            <label className="block">
+              <span className="label">タッセル個数</span>
+              <input className="field" value={tassels} onChange={(e) => setTassels(e.target.value)} maxLength={20} />
+            </label>
+            <label className="block">
+              <span className="label">レール m 数</span>
+              <input className="field" value={railM} onChange={(e) => setRailM(e.target.value)} maxLength={20} />
+            </label>
+            <label className="block @3xl:col-span-2">
+              <span className="label">縫製の備考 (原票の右下の備考)</span>
+              <textarea className="field min-h-[64px]" value={remarks} onChange={(e) => setRemarks(e.target.value)} maxLength={400} placeholder="例: 生地: GS ウエイト有 バー付 / タグ: 右" />
+            </label>
+          </div>
+        </section>
+      )}
+
+      {isHandwrittenForm(form) && (
+        <section className="rounded-2xl border border-line/70 bg-panel p-5 shadow-card" data-testid="po-handwritten">
+          <h2 className="mb-1 text-[15px] font-semibold text-ink">{PO_FORM_LABEL[form]} (手書き)</h2>
+          <p className="mb-3 text-xs text-ink-3">
+            保存すると、発注先・FAX 番号・現場名 (〇〇邸)・担当者・発注番号・納品先を印字した用紙を印刷できます。手書きしたあと、発注書の画面で撮影・スキャンして取り込み、FAX (または LINE) で送ります。下の明細には案件と売上区分を入れてください (品名は「網戸新調 一式」などで構いません)
+          </p>
+          <div className="grid grid-cols-1 gap-3 @3xl:grid-cols-2">
+            <label className="block">
+              <span className="label">件名 (任意)</span>
+              <input className="field" value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={80} placeholder={form === "tategu" ? "例: 網戸 張替え" : "例: アミ戸新調"} />
+            </label>
+            <label className="block">
+              <span className="label">{form === "tategu" ? "備考に先に印字する文 (任意)" : "枠の中に先に印字する文 (任意)"}</span>
+              <textarea className="field min-h-[88px]" value={body} onChange={(e) => setBody(e.target.value)} maxLength={600} placeholder={form === "tategu" ? "例: 色 シルバー" : "例: アミ戸新調\n枠:\nネット:\nモヘア:"} />
+            </label>
+          </div>
+        </section>
+      )}
 
       <section className="rounded-2xl border border-line/70 bg-panel p-5 shadow-card">
         <label className="block">

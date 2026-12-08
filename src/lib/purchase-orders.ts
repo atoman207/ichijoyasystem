@@ -8,6 +8,7 @@ import { faxLocalNumber } from "@/lib/fax/adapter";
 import { isItemCategory, ORDER_CATEGORY_TO_ITEM, productItemCategory, quoteLineSalesCategory } from "@/lib/mgmt/categories";
 import { isSalesCategory, materialSalesCategory, salesCategoryShort, textSalesCategory } from "@/lib/sales-category";
 import { memoryOf, readOrderMemory, type OrderMemoryEntry } from "@/lib/material-orders/order-memory";
+import { curtainRowsFor, formKindOf } from "@/lib/po-form";
 
 /**
  * 発注書 (仕入先への発注)
@@ -192,6 +193,41 @@ export function purchaseOrderPdfData(db: Database, po: PurchaseOrder): PurchaseO
     notes: po.notes,
     draft: po.status === "draft",
     cancelled: po.status === "cancelled",
+    ...formPdfFields(db, po),
+  };
+}
+
+/** 様式ごとの項目 (お客様のご要望 2026-12-09。カーテン縫製原票・フリーハンド・建具注文表) */
+function formPdfFields(db: Database, po: PurchaseOrder): Partial<PurchaseOrderPdfData> {
+  const form = formKindOf(po.formSheet);
+  if (form === "standard") return {};
+  const supplier = db.suppliers.find((s) => s.id === po.supplierId);
+  // 現場名 = 明細の案件の「〇〇邸 (受注番号)」(並び順・重なりなし)
+  const sites: string[] = [];
+  for (const id of lineOrderIds(po.lines)) {
+    const o = db.orders.find((x) => x.id === id);
+    const label = o ? `${siteLabel(db, o, Boolean(po.showCustomer))} (${o.number})` : "";
+    if (label && !sites.includes(label)) sites.push(label);
+  }
+  const sheet = po.formSheet;
+  return {
+    form,
+    desiredDate: po.desiredDate,
+    sites,
+    supplierAddress: supplier?.address ? [supplier.postalCode && `〒${supplier.postalCode}`, supplier.address].filter(Boolean).join(" ") : undefined,
+    supplierTel: supplier?.phone,
+    ...(form === "curtain"
+      ? {
+          curtain: {
+            rows: curtainRowsFor(sheet?.curtain?.rows, po.lines),
+            // 生地 = 明細 (品番 → 品名・仕様 = 生地巾・数量)
+            fabrics: po.lines.map((l) => ({ name: l.code || l.name, width: l.spec, qty: `${l.qty}${l.unit ? ` ${l.unit}` : ""}` })),
+            tassels: sheet?.curtain?.tassels,
+            railM: sheet?.curtain?.railM,
+            remarks: sheet?.curtain?.remarks,
+          },
+        }
+      : { subject: sheet?.subject, body: sheet?.body }),
   };
 }
 

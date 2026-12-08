@@ -1,7 +1,7 @@
 import type { AttendanceDay, Database, User } from "@/lib/db/types";
 import { toDateKey } from "@/lib/format";
 import { avatarUrl } from "@/lib/account-rules";
-import { attendanceEmployees, clock, dayRecordId, leavesByDate, minutesOnDay } from "./timecard";
+import { clock, dayRecordId, leavesByDate, minutesOnDay, punchEmployees } from "./timecard";
 import { shiftDays } from "./leave";
 import { specialShiftOn } from "./special-shift";
 
@@ -66,11 +66,11 @@ export function punchRow(db: BoardDb, u: User, date: string): PunchRow {
   };
 }
 
-/** 1 日の全社員 (店舗の順)。朝 5 時までは、退勤がまだの前の日の勤務を今の状態として出す */
+/** 1 日の全社員 (店舗の順。役員 = 打刻の対象外は出さない)。朝 5 時までは、退勤がまだの前の日の勤務を今の状態として出す */
 export function punchBoardRows(db: BoardDb, now: Date): PunchRow[] {
   const today = toDateKey(now);
   const yesterday = shiftDays(today, -1);
-  return attendanceEmployees(db).map((u) => {
+  return punchEmployees(db).map((u) => {
     if (now.getHours() < 5) {
       const prev = db.attendanceDays.find((r) => r.id === dayRecordId(u.id, yesterday));
       const cur = db.attendanceDays.find((r) => r.id === dayRecordId(u.id, today));
@@ -83,5 +83,5 @@ export function punchBoardRows(db: BoardDb, now: Date): PunchRow[] {
 /** 期間の全社員の出退勤 (社員 × 日) */
 export function punchTable(db: BoardDb, from: string, days: number): { dates: string[]; rows: { user: User; cells: PunchRow[] }[] } {
   const dates = Array.from({ length: days }, (_, i) => shiftDays(from, i));
-  return { dates, rows: attendanceEmployees(db).map((user) => ({ user, cells: dates.map((d) => punchRow(db, user, d)) })) };
+  return { dates, rows: punchEmployees(db).map((user) => ({ user, cells: dates.map((d) => punchRow(db, user, d)) })) };
 }

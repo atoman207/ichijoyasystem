@@ -1403,7 +1403,7 @@ export interface Delivery {
   error?: string;
   /** notify = 社内通知 / document = 見積書・請求書の送付 / message = 個別の連絡 / test = 接続の確認 */
   purpose: "notify" | "document" | "message" | "test" | "schedule_offer";
-  relatedType?: RelatedType | "approval" | "thread";
+  relatedType?: RelatedType | "approval" | "thread" | "purchase_order";
   relatedId?: string;
   /** 送信した人 (自動の通知は操作した人) */
   userId: string;
@@ -1822,6 +1822,72 @@ export interface PurchaseOrder {
   completedAt?: string;
   cancelledAt?: string;
   cancelReason?: string;
+  /** 発注書の様式 (お客様のご要望 2026-12-09。空 = 通常の材料発注書)。カーテン縫製原票の項目・手書きの発注書の取り込み */
+  formSheet?: PoFormSheet;
+}
+
+/**
+ * 発注書の様式 (お客様のご要望 2026-12-09「カーテン縫製・その他の発注書」)
+ * standard = 通常の材料発注書 / curtain = カーテン縫製原票 (A4 横) / freehand = フリーハンド用の発注書 (A4 縦・手書き) /
+ * tategu = 建具注文表 (A4 横・手書き)。手書きの様式は印刷 → 手書き → 撮影・スキャンして取り込み (scans) → FAX で送る
+ */
+export type PoFormKind = "standard" | "curtain" | "freehand" | "tategu";
+
+/** カーテン縫製原票の 1 行 (イ〜タ。寸法は mm の文字のまま) */
+export interface PoCurtainRow {
+  /** 品名 (生地の品番) */
+  item: string;
+  repeat?: string;
+  /** 出来上り寸法 巾 (W)・丈 (H) */
+  w?: string;
+  h?: string;
+  /** 両開き・片開き */
+  sides?: "両" | "片";
+  /** 裁切り寸法 巾 (W)・丈 (H) (縫製所が書くことが多い) */
+  cutW?: string;
+  cutH?: string;
+  /** タッセル (本) */
+  tassel?: string;
+  /** ヒダ取り (倍率) */
+  pleat?: string;
+  /** 芯地巾 */
+  shin?: string;
+  /** フック (A・B / AJ A・B) */
+  hook?: string;
+  /** パーマネント加工 */
+  permanent?: "有" | "無";
+  /** 窓数 */
+  windows?: string;
+  /** 取付場所 */
+  place?: string;
+}
+
+/** 取り込んだ手書きの発注書 (撮影・スキャン。本体は storage.ts の purchase-orders/<発注書>/) */
+export interface PoScan {
+  key: string;
+  name: string;
+  contentType: string;
+  size: number;
+  pages: number;
+  at: string;
+  by: string;
+}
+
+export interface PoFormSheet {
+  kind: PoFormKind;
+  /** カーテン縫製原票 */
+  curtain?: {
+    rows: PoCurtainRow[];
+    /** タッセル個数・レール m 数・備考 (縫製の指示) */
+    tassels?: string;
+    railM?: string;
+    remarks?: string;
+  };
+  /** フリーハンド・建具注文表: 件名 (例: 網戸新調) と、枠の中に先に印字しておく文 (例: 枠: / ネット: / モヘア:) */
+  subject?: string;
+  body?: string;
+  /** 取り込んだ手書きの発注書 (選んだ順に 1 つの PDF にして送る) */
+  scans?: PoScan[];
 }
 
 export type FaxDirection = "inbound" | "outbound";

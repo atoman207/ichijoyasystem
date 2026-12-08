@@ -3,6 +3,7 @@
  * ------------------------------------------------------------
  * 金額はすべて円の整数。日付は "YYYY-MM-DD"。描画は src/lib/pdf/render.ts
  */
+import type { PoCurtainRow, PoFormKind } from "@/lib/db/types";
 
 export interface PdfBankAccount { bank: string; branch: string; type: string; number: string; holder: string; holderKana?: string }
 
@@ -85,4 +86,15 @@ export interface PurchaseOrderPdfData {
   notes?: string;
   /** 下書き → 透かし「下書き」/ 取消 → 透かし「取消」 */
   draft?: boolean; cancelled?: boolean;
+  /**
+   * 様式 (お客様のご要望 2026-12-09。空 = 通常の材料発注書)。描画は src/lib/pdf/po-forms.ts
+   * curtain = カーテン縫製原票 / freehand = フリーハンド用 / tategu = 建具注文表
+   */
+  form?: PoFormKind;
+  /** 希望納期 (全体)・明細の案件の現場名 (「〇〇邸 (受注番号)」)・仕入先の住所と電話 (縫製原票の宛先) */
+  desiredDate?: string; sites?: string[]; supplierAddress?: string; supplierTel?: string;
+  /** カーテン縫製原票: 縫製の行と、生地 (明細の品番・品名・仕様・数量) */
+  curtain?: { rows: PoCurtainRow[]; fabrics: { name: string; width?: string; qty: string }[]; tassels?: string; railM?: string; remarks?: string };
+  /** フリーハンド・建具注文表: 件名と、枠の中に先に印字する文 */
+  subject?: string; body?: string;
 }

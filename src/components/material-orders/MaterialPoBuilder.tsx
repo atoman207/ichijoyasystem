@@ -60,10 +60,10 @@ interface State {
 /** きまりからの納品先 (store / site / place:<ID> / none) と理由 */
 function ruleDelivery(rules: DeliveryRule[], supplierId: string, r: BuilderRow): { value: string; reason: string } {
   const rule = ruleFor(rules, supplierId || undefined, [{ name: r.name, code: r.code }]);
-  if (!rule || rule.mode === "store") return { value: "store", reason: rule ? `きまり「${rule.label}」` : "基本 (発注した店舗)" };
+  if (!rule || rule.mode === "store") return { value: "store", reason: rule ? `きまり「${rule.label}」` : "基本 (店舗入れ)" };
   if (rule.mode === "place") return { value: `place:${rule.id}`, reason: `きまり「${rule.label}」` };
   if (rule.mode === "none") return { value: "none", reason: `きまり「${rule.label}」` };
-  return r.siteAddress ? { value: "site", reason: `きまり「${rule.label}」` } : { value: "store", reason: `きまり「${rule.label}」は現場直送ですが、現場の住所がないため店舗にしました` };
+  return r.siteAddress ? { value: "site", reason: `きまり「${rule.label}」` } : { value: "store", reason: `きまり「${rule.label}」は現場入れですが、現場の住所がないため店舗入れにしました` };
 }
 
 export function MaterialPoBuilder({ action, rows, suppliers, rules, returnTo, categories }: Props) {
@@ -82,7 +82,7 @@ export function MaterialPoBuilder({ action, rows, suppliers, rules, returnTo, ca
     });
   const supplierName = (id: string) => suppliers.find((s) => s.id === id)?.name ?? "";
   const deliveryLabel = (r: BuilderRow, v: string) =>
-    v === "site" ? `現場直送 (${r.orderNumber ?? ""})` : v === "none" ? NO_DELIVERY_PLACE : v.startsWith("place:") ? (places.find((p) => `place:${p.id}` === v)?.place ?? "登録した場所") : `${r.storeName} (発注した店舗)`;
+    v === "site" ? `現場入れ (${r.orderNumber ?? ""})` : v === "none" ? NO_DELIVERY_PLACE : v.startsWith("place:") ? (places.find((p) => `place:${p.id}` === v)?.place ?? "登録した場所") : `店舗入れ (${r.storeName})`;
 
   // 仕入先 × 発注した店舗 × 納品先 ごとの発注書
   const groups = useMemo(() => {
@@ -181,9 +181,9 @@ export function MaterialPoBuilder({ action, rows, suppliers, rules, returnTo, ca
                 <label className="col-span-2 block @3xl:col-span-2">
                   <span className="text-[11px] text-ink-3">納品先</span>
                   <select className="field h-9 py-1 text-sm" value={st.delivery} onChange={(e) => set(r.key, { delivery: e.target.value, touched: true })} data-testid="po-builder-delivery">
-                    <option value="store">{r.storeName} (発注した店舗)</option>
+                    <option value="store">店舗入れ ({r.storeName})</option>
                     <option value="site" disabled={!r.siteAddress || !r.orderId}>
-                      現場直送{r.orderNumber ? ` (${r.orderNumber})` : ""}
+                      現場入れ{r.orderNumber ? ` (${r.orderNumber})` : ""}
                       {r.siteAddress ? ` ${r.siteAddress}` : " (現場の住所なし)"}
                     </option>
                     {places.map((p) => (

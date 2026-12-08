@@ -4,8 +4,9 @@ import { addAudit, getDb, mutate, newId, nextNumber, nowIso, syncDb } from "@/li
 import { putObject, readObject, removeObjects } from "@/lib/storage";
 import { toDateKey } from "@/lib/format";
 import { canAccessStore, canEditPurchaseOrder } from "@/lib/auth/permissions";
-import { renderPurchaseOrderPdf } from "@/lib/pdf/render";
-import { poFileName, purchaseOrderPdfData } from "@/lib/purchase-orders";
+import { poFileName } from "@/lib/purchase-orders";
+import { purchaseOrderPdfBytes } from "@/lib/po-pdf";
+import { curtainProblems, scanProblem } from "@/lib/po-form";
 import { faxConnection, faxLocalDigits, type FaxSendOutcome } from "./adapter";
 import { fmtFax, isValidFax, normFax } from "./numbers";
 import { FaxError, faxEvent } from "./inbound";
@@ -52,6 +53,9 @@ function checkSendable(db: Database, user: User, po: PurchaseOrder | undefined, 
   if (po.status === "cancelled") throw new FaxError("取り消した発注書は送信できません。");
   if (po.status === "completed") throw new FaxError("完了した発注書は送信できません。");
   if (!po.lines.length) throw new FaxError("明細のない発注書は送信できません。");
+  // 様式ごとの確かめ (縫製原票の寸法・手書きの発注書の取り込み。お客様のご要望 2026-12-09)
+  const formIssue = scanProblem(po.formSheet) ?? curtainProblems(po.formSheet)[0];
+  if (formIssue) throw new FaxError(formIssue);
   const to = normFax(input.to);
   if (!isValidFax(to)) throw new FaxError("送信先の FAX 番号を確認してください (0 から始まる 10〜11 桁)。");
   if (ownFaxNumbers(db, faxLocalDigits()).has(to)) throw new FaxError("自社 (店舗) の FAX 番号には送信できません。");
@@ -89,7 +93,7 @@ export async function sendPurchaseOrderFax(user: User, poId: string, input: Send
   // 送る PDF は、この時点の内容で作って保存する (あとで発注書を直しても、送った内容が残る)
   const id = newId("fax");
   const issuedPo: PurchaseOrder = { ...pre.po, status: pre.po.status === "draft" ? "issued" : pre.po.status };
-  const bytes = Buffer.from(await renderPurchaseOrderPdf(purchaseOrderPdfData(getDb(), issuedPo)));
+  const bytes = Buffer.from(await purchaseOrderPdfBytes(getDb(), issuedPo));
   const day = toDateKey(new Date());
   const fileKey = `fax/out/${day.slice(0, 4)}/${day.slice(5, 7)}/${id}.pdf`;
   await putObject(fileKey, bytes);
@@ -358,7 +362,7 @@ export async function recordManualFax(user: User, poId: string, input: { to: str
   if (pre.existing) return pre.existing;
   const id = newId("fax");
   const issuedPo: PurchaseOrder = { ...pre.po, status: pre.po.status === "draft" ? "issued" : pre.po.status };
-  const bytes = Buffer.from(await renderPurchaseOrderPdf(purchaseOrderPdfData(getDb(), issuedPo)));
+  const bytes = Buffer.from(await purchaseOrderPdfBytes(getDb(), issuedPo));
   const day = toDateKey(new Date());
   const fileKey = `fax/out/${day.slice(0, 4)}/${day.slice(5, 7)}/${id}.pdf`;
   await putObject(fileKey, bytes);

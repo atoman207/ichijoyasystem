@@ -11,9 +11,9 @@ import { appBaseUrl, linkSecret } from "./config";
  * 署名は種類・ID・期限を秘密の鍵で HMAC したもの。ID や期限を書き換えたリンクは開けない
  */
 
-/** proposal = 提案資料 (見積書 + 工程表 + 商品資料。ID は src/lib/proposal.ts の proposalKey) */
-export type DocKind = "quote" | "invoice" | "receipt" | "proposal";
-export const DOC_KINDS: DocKind[] = ["quote", "invoice", "receipt", "proposal"];
+/** proposal = 提案資料 (見積書 + 工程表 + 商品資料。ID は src/lib/proposal.ts の proposalKey) / purchase_order = 仕入先に LINE で送る発注書 (ID は src/lib/po-line.ts の poDocId = 発注書 + 版) */
+export type DocKind = "quote" | "invoice" | "receipt" | "proposal" | "purchase_order";
+export const DOC_KINDS: DocKind[] = ["quote", "invoice", "receipt", "proposal", "purchase_order"];
 
 const DAY = 86400;
 

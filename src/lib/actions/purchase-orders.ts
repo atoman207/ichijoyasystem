@@ -14,6 +14,9 @@ import { faxTablesMissing } from "@/lib/fax/tables";
 import { toDateKey } from "@/lib/format";
 import { learnFromPurchaseOrder } from "@/lib/material-orders/order-memory";
 import { onPurchaseOrderCancelled } from "@/lib/material-orders/po-link";
+import { cleanFormSheet, curtainProblems } from "@/lib/po-form";
+import { sendPurchaseOrderLine } from "@/lib/po-line";
+import { removePoScan } from "@/lib/po-scans";
 import { fail, requireActionUser, resolveStoreId, safeReturn, str, withMsg } from "./guards";
 
 /**
@@ -21,7 +24,7 @@ import { fail, requireActionUser, resolveStoreId, safeReturn, str, withMsg } fro
  * 作成・下書きの保存・発行・複製・取消・完了、FAX の送信・再送・FAX 機で送った記録
  */
 
-const PO_FIELDS: (keyof PurchaseOrder)[] = ["supplierId", "storeId", "issuedOn", "desiredDate", "deliveryPlace", "deliveryAddress", "faxTo", "notes", "showCustomer", "lines"];
+const PO_FIELDS: (keyof PurchaseOrder)[] = ["supplierId", "storeId", "issuedOn", "desiredDate", "deliveryPlace", "deliveryAddress", "faxTo", "notes", "showCustomer", "lines", "formSheet"];
 const isDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v));
 
 /** 発注書を保存する (poId が空なら新規)。intent = issue のときは発行 (送信待ち) にする */
@@ -53,6 +56,18 @@ export async function savePurchaseOrder(poId: string | null, formData: FormData)
         const problem = categoryProblem(db, lines);
         if (problem) throw new FaxError(problem);
       }
+      // 様式 (通常 / カーテン縫製原票 / フリーハンド / 建具注文表)。取り込んだ手書きの発注書は画面から送らず、今の発注書のまま残す
+      const prevScans = poId ? db.purchaseOrders.find((p) => p.id === poId)?.formSheet?.scans : undefined;
+      let formSheet: PurchaseOrder["formSheet"];
+      try {
+        formSheet = cleanFormSheet({ ...(JSON.parse(str(formData, "formSheet") || "{}") as object), scans: prevScans });
+      } catch {
+        throw new FaxError("発注書の様式を読めませんでした。画面を開き直してください。");
+      }
+      if (intent === "issue") {
+        const problem = curtainProblems(formSheet)[0];
+        if (problem) throw new FaxError(problem);
+      }
       const firstOrder = db.orders.find((o) => o.id === lines.find((l) => l.orderId)?.orderId);
       const storeId = resolveStoreId(user, str(formData, "storeId"), firstOrder?.storeId);
       const fields = {
@@ -67,6 +82,7 @@ export async function savePurchaseOrder(poId: string | null, formData: FormData)
         showCustomer: formData.get("showCustomer") === "on" || undefined,
         lines,
         orderIds: lineOrderIds(lines),
+        formSheet,
       };
       if (!fields.deliveryPlace) throw new FaxError("納品先を入力してください。");
       const now = nowIso();
@@ -235,6 +251,8 @@ export async function duplicatePurchaseOrder(poId: string) {
         issuedOn: toDateKey(new Date()),
         lines: src.lines.slice(0, MAX_PO_LINES).map((l) => ({ ...l, id: newId("pol"), orderNumber: db.orders.find((o) => o.id === l.orderId)?.number ?? l.orderNumber })),
         copiedFrom: src.id,
+        // 様式と縫製の仕様は写す。取り込んだ手書きの発注書は写さない (新しい発注書は書き直して取り込む)
+        formSheet: cleanFormSheet(src.formSheet ? { ...src.formSheet, scans: [] } : undefined),
         createdBy: user.id,
         createdAt: now,
         updatedBy: undefined,
@@ -320,4 +338,34 @@ export async function refreshFax(faxId: string, formData: FormData) {
   const f = await refreshFaxStatus(faxId);
   revalidatePath(back);
   redirect(withMsg(back, f ? `状態: ${FAX_STATUS[f.status].label}` : "FAX が見つかりません"));
+}
+
+/** 発注書を LINE で送る (仕入先に登録した LINE・仕入先にひも付けた LINE グループ。お客様のご要望 2026-12-09「⑤」) */
+export async function sendPurchaseOrderByLine(poId: string, formData: FormData) {
+  const user = await requireActionUser();
+  const back = `/purchase-orders/${poId}`;
+  if (formData.get("confirm") !== "on") fail(back, "発注書の内容と LINE の送り先を確認し、確認のチェックを入れてから送信してください。");
+  try {
+    const d = await sendPurchaseOrderLine(user, poId, { to: str(formData, "to"), resend: formData.get("resend") === "on" });
+    revalidatePath(back);
+    redirect(withMsg(back, `LINE で送信しました (${d.recipientLabel ?? "仕入先"})`));
+  } catch (err) {
+    if (err instanceof FaxError) fail(back, err.message);
+    throw err;
+  }
+}
+
+/** 取り込んだ手書きの発注書を外す */
+export async function removePurchaseOrderScan(poId: string, formData: FormData) {
+  const user = await requireActionUser();
+  const back = `/purchase-orders/${poId}`;
+  let name = "";
+  try {
+    name = await removePoScan(user, poId, str(formData, "key"));
+  } catch (err) {
+    if (err instanceof FaxError) fail(back, err.message);
+    throw err;
+  }
+  revalidatePath(back);
+  redirect(withMsg(back, `取り込んだ発注書「${name}」を外しました`));
 }

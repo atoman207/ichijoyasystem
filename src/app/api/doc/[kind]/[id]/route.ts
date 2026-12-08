@@ -4,14 +4,17 @@ import { invoicePdfData, pdfHeaders, quotePdfData, receiptPdfData } from "@/lib/
 import { renderInvoicePdf, renderQuotePdf, renderReceiptPdf } from "@/lib/pdf/render";
 import { DOC_KINDS, verifyDocLink, type DocKind } from "@/lib/notify/doc-link";
 import { buildProposalPdf, parseProposalKey } from "@/lib/proposal";
+import { parsePoDocId } from "@/lib/po-line";
+import { purchaseOrderPdfBytes } from "@/lib/po-pdf";
+import { poFileName } from "@/lib/purchase-orders";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 /**
- * お客様に送った見積書・請求書・領収書の PDF (ログインなし・期限つきの署名リンク)
- * /api/doc/<quote|invoice|receipt|proposal>/<ID>?exp=<期限>&sig=<署名>
+ * お客様に送った見積書・請求書・領収書の PDF と、仕入先に LINE で送った発注書 (ログインなし・期限つきの署名リンク)
+ * /api/doc/<quote|invoice|receipt|proposal|purchase_order>/<ID>?exp=<期限>&sig=<署名>
  * 署名が合わない・期限切れ・無効化した請求書は開けない。検索エンジンに載らないよう noindex を付ける
  */
 export async function GET(req: Request, { params }: { params: Promise<{ kind: string; id: string }> }) {
@@ -26,7 +29,16 @@ export async function GET(req: Request, { params }: { params: Promise<{ kind: st
   try {
     let bytes: Uint8Array;
     let name: string;
-    if (kind === "proposal") {
+    if (kind === "purchase_order") {
+      // 発注書: 送った版だけ (訂正・取消のあとは古いリンクで開かない)
+      const ref = parsePoDocId(id);
+      const po = ref ? db.purchaseOrders.find((x) => x.id === ref.poId) : undefined;
+      if (!po || !ref) return text("発注書が見つかりません。", 404);
+      if (po.status === "cancelled") return text("この発注書は取り消されました。株式会社一畳屋までご連絡ください。", 410);
+      if (po.version !== ref.version) return text("この発注書は訂正されました。新しい発注書をご確認ください。", 410);
+      bytes = await purchaseOrderPdfBytes(db, po);
+      name = poFileName(po);
+    } else if (kind === "proposal") {
       // 提案資料: 送るときに選んだ 見積書・工程表・商品資料 (署名が選んだ内容にかかる)
       const { quoteId, choice } = parseProposalKey(id);
       const q = db.quotes.find((x) => x.id === quoteId && !x.deleted);

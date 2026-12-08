@@ -879,14 +879,14 @@ function gridTable(s: Sheet, columns: GridColumn[], rows: string[][], empty: str
   grid(segmentTop, s.y);
 }
 
-const PO_DRAFT_MARK: Watermark = { text: "下書き", size: 120, color: C.watermarkGrey, opacity: 0.14 };
-const PO_CANCEL_MARK: Watermark = { text: "取消", size: 190, color: C.watermarkRed, opacity: 0.18 };
+export const PO_DRAFT_MARK: Watermark = { text: "下書き", size: 120, color: C.watermarkGrey, opacity: 0.14 };
+export const PO_CANCEL_MARK: Watermark = { text: "取消", size: 190, color: C.watermarkRed, opacity: 0.18 };
 /** 手書きの発注書と同じ 10 行 (明細が多いときは行を足して次のページへ続ける) */
 const PO_MIN_ROWS = 10;
 const WEEKDAY = ["日", "月", "火", "水", "木", "金", "土"];
 
 /** "2026-11-19" → "令和8年11月19日" (令和より前・形が違うときは西暦の表記) */
-function fmtWareki(s?: string): string {
+export function fmtWareki(s?: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s ?? "");
   if (!m) return fmtJpDate(s);
   const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
@@ -896,7 +896,7 @@ function fmtWareki(s?: string): string {
 }
 
 /** 着日: "2026-12-05" → "12/5(土)" */
-function fmtArrival(s?: string): string {
+export function fmtArrival(s?: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s ?? "");
   if (!m) return "";
   const w = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))).getUTCDay();

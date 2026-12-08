@@ -22,6 +22,8 @@ export interface PurchaseFormInitial {
   description?: string;
   items?: { name: string; spec?: string; qty?: number; unit?: string; unitPrice?: number }[];
   documentId?: string;
+  /** 請求額のお知らせ (メール) から登録するとき: そのお知らせ (登録すると「取得済み」にする) */
+  noticeId?: string;
   bookAs?: string;
   splits?: { storeId: string; account: string; amount: number }[];
   /** 修正している仕入 (二重登録の確かめで自分を除く) */
@@ -36,6 +38,7 @@ export function PurchaseForm({ db, user, initial, action, cancelHref, mode, back
     <form action={action} className="space-y-5">
       <input type="hidden" name="back" value={back} />
       {initial.documentId && <input type="hidden" name="documentId" value={initial.documentId} />}
+      {initial.noticeId && <input type="hidden" name="noticeId" value={initial.noticeId} />}
       <div className="grid grid-cols-1 gap-4 @xl:grid-cols-2">
         <Field label="仕入先・協力業者" required>
           <Select name="supplierId" defaultValue={initial.supplierId ?? ""}>

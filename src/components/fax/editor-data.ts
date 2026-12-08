@@ -12,10 +12,29 @@ import { readOrderMemory } from "@/lib/material-orders/order-memory";
 import { productItemCategory } from "@/lib/mgmt/categories";
 import { salesCategoryOptions } from "@/lib/sales-category";
 import { lineCategoryOf } from "@/lib/purchase-orders";
+import { PO_FORM_KINDS, formKindOf, lastFormFor } from "@/lib/po-form";
+import type { PoFormKind } from "@/lib/db/types";
 
 /** 発注書の作成・編集の画面に渡すデータ (仕入先・商品マスタ・店舗・案件・初期値) */
-export function editorData(db: Database, user: User, opts: { po?: PurchaseOrder; orderIds?: string[]; supplierId?: string }) {
+export function editorData(db: Database, user: User, opts: { po?: PurchaseOrder; orderIds?: string[]; supplierId?: string; form?: string }) {
   const { po } = opts;
+  // 様式: 登録済みの発注書はその様式 / 新しい発注書は ?form= → 仕入先に前回送った様式
+  const asked = PO_FORM_KINDS.includes(opts.form as PoFormKind) ? (opts.form as PoFormKind) : undefined;
+  const lastForms: Record<string, PoFormKind> = {};
+  for (const sup of db.suppliers) {
+    const k = lastFormFor(db.purchaseOrders, sup.id);
+    if (k !== "standard") lastForms[sup.id] = k;
+  }
+  const sheet = po?.formSheet;
+  const formInit = {
+    form: po ? formKindOf(sheet) : (asked ?? (opts.supplierId ? (lastForms[opts.supplierId] ?? "standard") : "standard")),
+    curtainRows: sheet?.curtain?.rows ?? [],
+    tassels: sheet?.curtain?.tassels ?? "",
+    railM: sheet?.curtain?.railM ?? "",
+    remarks: sheet?.curtain?.remarks ?? "",
+    subject: sheet?.subject ?? "",
+    body: sheet?.body ?? "",
+  };
   const storeId = po?.storeId ?? db.orders.find((o) => o.id === opts.orderIds?.[0])?.storeId ?? user.storeId;
   const safeStore = canAccessStore(user, storeId) ? storeId : user.storeId;
   const delivery = defaultDelivery(db, safeStore);
@@ -37,6 +56,7 @@ export function editorData(db: Database, user: User, opts: { po?: PurchaseOrder;
         showCustomer: Boolean(po.showCustomer),
         // 区分を選んでいない以前の明細は自動の区分を入れておく (画面で確かめて保存する)
         lines: po.lines.map((l) => ({ ...l, qty: String(l.qty), unitPrice: typeof l.unitPrice === "number" ? String(l.unitPrice) : "", itemCategory: l.itemCategory || lineCategoryOf(db, l) || "" })),
+        ...formInit,
       }
     : {
         supplierId: opts.supplierId && db.suppliers.some((s) => s.id === opts.supplierId) ? opts.supplierId : "",
@@ -49,6 +69,7 @@ export function editorData(db: Database, user: User, opts: { po?: PurchaseOrder;
         notes: "",
         showCustomer: false,
         lines: [],
+        ...formInit,
       };
   const stores = db.stores
     .filter((s) => canSeeAllStores(user) || s.id === user.storeId)
@@ -64,6 +85,8 @@ export function editorData(db: Database, user: User, opts: { po?: PurchaseOrder;
     memory,
     categories: salesCategoryOptions(Object.fromEntries((db.itemCategories ?? []).map((c) => [c.id, c.name]))),
     deliveryFixed: Boolean(po),
+    lastForms,
+    formFixed: Boolean(po) || Boolean(asked),
     stores,
     canChooseStore: canSeeAllStores(user),
     suppliers: db.suppliers

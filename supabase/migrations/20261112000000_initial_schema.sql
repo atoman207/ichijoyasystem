@@ -852,7 +852,8 @@ create table if not exists purchase_orders (
   sent_at timestamptz,
   completed_at timestamptz,
   cancelled_at timestamptz,
-  cancel_reason text
+  cancel_reason text,
+  form_sheet jsonb
 );
 comment on table purchase_orders is '発注書 (仕入先への発注。明細ごとに案件 (受注) を持つ)';
 
@@ -2506,6 +2507,7 @@ alter table purchase_orders add column if not exists sent_at timestamptz;
 alter table purchase_orders add column if not exists completed_at timestamptz;
 alter table purchase_orders add column if not exists cancelled_at timestamptz;
 alter table purchase_orders add column if not exists cancel_reason text;
+alter table purchase_orders add column if not exists form_sheet jsonb;
 alter table fax_messages add column if not exists number text not null unique;
 alter table fax_messages add column if not exists direction text not null check (direction in ('inbound','outbound'));
 alter table fax_messages add column if not exists status text not null check (status in ('queued','sending','sent','failed','unknown','manual','received'));

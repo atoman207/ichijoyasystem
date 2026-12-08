@@ -5,7 +5,10 @@ import { randomUUID } from "node:crypto";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canEditPurchaseOrder, canViewPurchaseOrder } from "@/lib/auth/permissions";
-import { cancelPurchaseOrder, completePurchaseOrder, duplicatePurchaseOrder, issuePurchaseOrder, recordManualSend, reopenPurchaseOrder, sendPurchaseOrder } from "@/lib/actions/purchase-orders";
+import { cancelPurchaseOrder, completePurchaseOrder, duplicatePurchaseOrder, issuePurchaseOrder, recordManualSend, removePurchaseOrderScan, reopenPurchaseOrder, sendPurchaseOrder, sendPurchaseOrderByLine } from "@/lib/actions/purchase-orders";
+import { PO_FORM_LABEL, curtainProblems, formKindOf, isHandwrittenForm } from "@/lib/po-form";
+import { poLineTargets } from "@/lib/po-line";
+import { PoScanUploader } from "@/components/fax/PoScanUploader";
 import { mockReceiveReply } from "@/lib/actions/fax";
 import { PURCHASE_ORDER_STATUS } from "@/lib/constants";
 import { fmtDate, fmtDateTime, yen } from "@/lib/format";
@@ -42,6 +45,14 @@ export default async function PurchaseOrderPage({ params, searchParams }: { para
   const amount = poAmount(po);
   const users = new Map(db.users.map((u) => [u.id, u.name]));
   const pdf = `/api/pdf/purchase-orders/${po.id}`;
+  // 様式 (お客様のご要望 2026-12-09): 手書きの様式は印刷用の用紙 (blank) と取り込んだ発注書
+  const form = formKindOf(po.formSheet);
+  const handwritten = isHandwrittenForm(form);
+  const scans = po.formSheet?.scans ?? [];
+  const formIssue = handwritten && !scans.length ? `${PO_FORM_LABEL[form]}は、印刷して手書きしたものを撮影・スキャンして取り込んでから送ってください (下の「手書きの発注書の取り込み」)。` : curtainProblems(po.formSheet)[0];
+  const lineTargets = poLineTargets(db, po);
+  const lineSent = db.deliveries.filter((d) => d.relatedType === "purchase_order" && d.relatedId === po.id && d.channel === "line").sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const lineSentThisVersion = lineSent.some((d) => d.status === "sent" && d.subject === `発注書 ${po.number} 第${po.version}版`);
   // 送信フォームの 1 回の表示ごとのキー (二重送信の防止。同じキーの送信は 1 回だけ)
   const key = randomUUID();
 
@@ -50,12 +61,13 @@ export default async function PurchaseOrderPage({ params, searchParams }: { para
       <Flash msg={sp.msg} err={sp.err} />
       <PageHeader
         title={`発注書 ${po.number}`}
-        badge={<><StatusBadge value={po.status} map={PURCHASE_ORDER_STATUS} />{po.version > 1 && <Badge tone="serious" dot={false}>第{po.version}版 (訂正)</Badge>}</>}
+        badge={<><StatusBadge value={po.status} map={PURCHASE_ORDER_STATUS} />{form !== "standard" && <Badge tone="accent" dot={false}>{PO_FORM_LABEL[form]}</Badge>}{po.version > 1 && <Badge tone="serious" dot={false}>第{po.version}版 (訂正)</Badge>}</>}
         description={<span className="inline-flex flex-wrap items-center gap-2">{supplier?.name ?? "-"} 御中 · <StoreTag store={store} /> · 発注日 {fmtDate(po.issuedOn)}{po.desiredDate ? ` · 希望納期 ${fmtDate(po.desiredDate)}` : ""}</span>}
         back={{ href: "/purchase-orders", label: "発注書" }}
         actions={
           <>
-            <LinkButton href={pdf} variant="secondary" target="_blank">PDF を開く</LinkButton>
+            {handwritten && <LinkButton href={`${pdf}?blank=1`} variant="primary" target="_blank">手書き用の用紙を印刷</LinkButton>}
+            <LinkButton href={pdf} variant="secondary" target="_blank">{handwritten && scans.length ? "取り込んだ発注書を開く" : "PDF を開く"}</LinkButton>
             <LinkButton href={`${pdf}?download=1`} variant="ghost" download>PDF を保存</LinkButton>
             {editable && ["draft", "issued", "sent"].includes(po.status) && <LinkButton href={`/purchase-orders/${po.id}/edit`} variant="secondary">編集</LinkButton>}
             {editable && <form action={duplicatePurchaseOrder.bind(null, po.id)}><Button type="submit" variant="ghost">複製</Button></form>}
@@ -67,7 +79,7 @@ export default async function PurchaseOrderPage({ params, searchParams }: { para
       <div className="grid grid-cols-1 gap-4 @4xl:grid-cols-3">
         <div className="space-y-4 @4xl:col-span-2">
           <Card padded={false}>
-            <div className="p-5 pb-3"><CardHeader title="発注書の PDF" description={po.status === "draft" ? "下書きの PDF には「下書き」の透かしが入ります。送信すると透かしのない PDF を送ります" : "仕入先に送る内容です。送った PDF は FAX の記録に残ります"} /></div>
+            <div className="p-5 pb-3"><CardHeader title={handwritten ? (scans.length ? "取り込んだ手書きの発注書" : "手書き用の用紙") : "発注書の PDF"} description={handwritten ? (scans.length ? "仕入先に送る内容 (取り込んだ順に 1 つの PDF) です。送った PDF は送信の記録に残ります" : "発注先・FAX 番号・現場名・担当者・発注番号・納品先を印字した用紙です。「手書き用の用紙を印刷」で印刷して手書きし、撮影・スキャンして取り込んでください") : po.status === "draft" ? "下書きの PDF には「下書き」の透かしが入ります。送信すると透かしのない PDF を送ります" : "仕入先に送る内容です。送った PDF は FAX の記録に残ります"} /></div>
             <iframe src={pdf} title={`発注書 ${po.number} の PDF`} className="h-[70vh] min-h-[420px] w-full rounded-b-2xl border-t border-line bg-subtle" />
           </Card>
 
@@ -97,10 +109,74 @@ export default async function PurchaseOrderPage({ params, searchParams }: { para
         </div>
 
         <div className="space-y-4">
+          {handwritten && editable && po.status !== "cancelled" && po.status !== "completed" && (
+            <Card id="scans">
+              <CardHeader title="手書きの発注書の取り込み" description="① 「手書き用の用紙を印刷」で印刷 → ② 手書き → ③ 撮影・スキャンして取り込み → ④ FAX・LINE で送信。何枚でも取り込めます (取り込んだ順に送ります)" />
+              {scans.length > 0 && (
+                <ul className="mb-3 space-y-1.5 text-sm">
+                  {scans.map((sc, i) => (
+                    <li key={sc.key} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line px-2.5 py-1.5">
+                      <span className="min-w-0">
+                        {i + 1}. {sc.name} <span className="text-xs text-ink-3">{sc.pages} ページ · {users.get(sc.by) ?? "-"} · {fmtDateTime(sc.at)}</span>
+                      </span>
+                      <form action={removePurchaseOrderScan.bind(null, po.id)}>
+                        <input type="hidden" name="key" value={sc.key} />
+                        <Button type="submit" variant="ghost" size="sm" className="text-critical hover:bg-critical-soft">外す</Button>
+                      </form>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <PoScanUploader poId={po.id} />
+            </Card>
+          )}
+
+          {canSend && (
+            <Card id="line">
+              <CardHeader title={lineSentThisVersion ? "LINE でもう一度送る" : "LINE で送信する"} description="LINE で発注している仕入先 (建具・大工など) へ、発注書の要点と PDF のリンク (30 日間開けます) を送ります" />
+              {formIssue ? (
+                <Note tone="warn">{formIssue}</Note>
+              ) : lineTargets.length === 0 ? (
+                <p className="text-xs text-ink-2">
+                  {supplier?.name ?? "仕入先"} の LINE が未登録です。仕入先に会社の LINE 公式アカウントを友だち追加していただき、仕入先の画面の「LINE のユーザー ID」に登録するか、仕入先との LINE グループに公式アカウントを招待して 設定 → 外部連携・AI でグループをこの仕入先にひも付けると、ここから送れます。
+                  {supplier && <Link href={`/suppliers/${supplier.id}`} className="ml-1 text-accent underline">仕入先の画面を開く</Link>}
+                </p>
+              ) : (
+                <form action={sendPurchaseOrderByLine.bind(null, po.id)} className="space-y-3">
+                  <label className="block">
+                    <span className="label">送り先</span>
+                    <select name="to" className="field" defaultValue={lineTargets[0].to}>
+                      {lineTargets.map((t) => <option key={t.to} value={t.to}>{t.label}</option>)}
+                    </select>
+                  </label>
+                  {lineSentThisVersion && (
+                    <label className="flex items-start gap-2 text-sm text-ink-2">
+                      <input type="checkbox" name="resend" className="mt-1" />
+                      <span>同じ内容をもう一度送る</span>
+                    </label>
+                  )}
+                  <label className="flex items-start gap-2 text-sm">
+                    <input type="checkbox" name="confirm" className="mt-1" required />
+                    <span>発注書の内容と LINE の送り先を確認しました</span>
+                  </label>
+                  <Button type="submit" variant="secondary" className="w-full">LINE で送信する</Button>
+                </form>
+              )}
+              {lineSent.length > 0 && (
+                <ul className="mt-3 space-y-1 border-t border-line pt-2 text-xs text-ink-2">
+                  {lineSent.slice(0, 5).map((d) => (
+                    <li key={d.id}>{fmtDateTime(d.createdAt)} · {d.recipientLabel ?? "LINE"} · {d.status === "sent" ? "送信済み" : d.status === "skipped" ? "設定なし" : `失敗 (${d.error ?? "-"})`} · {users.get(d.userId) ?? "-"}{d.subject ? ` · ${d.subject.replace(/^発注書 \S+ /, "")}` : ""}</li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+          )}
+
           {canSend && (
             <Card id="send">
               <CardHeader title={sentThisVersion ? "FAX で再送する" : "FAX で送信する"} description="PDF の内容と送信先の FAX 番号を確かめてから送信してください" />
               <div className="mb-3"><FaxConnectionNote /></div>
+              {formIssue && <div className="mb-3"><Note tone="warn">{formIssue}</Note></div>}
               {inFlight ? (
                 <Note tone="accent">送信を処理中です ({inFlight.number}・{inFlight.status === "queued" ? "受付済み" : "処理中"})。結果が出るまでお待ちください。<Link href={`/fax/${inFlight.id}`} className="ml-1 text-accent underline">送信の記録を見る</Link></Note>
               ) : conn.mode === "mock" || conn.mode === "live" ? (

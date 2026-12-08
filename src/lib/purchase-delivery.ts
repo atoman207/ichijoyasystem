@@ -6,7 +6,9 @@ import type { Database } from "@/lib/db/types";
  * 基本は発注した店舗。例外は きまり (settings の id = po_delivery_rules) で自動に決め、発注書の画面でいつでも変えられる:
  * - カーテンの生地 → いつもつぼみ内装 (仕入先が変わっても同じ。品名の言葉で決める)
  * - 材工一式 (サッシ工事など) → 材料の納品なし
- * - 田中材木店の木材・安企画・出田実業の内窓などは店舗納品が基本で、現場直送もある → 既定は店舗、画面の「現場へ直送」で切り替え
+ * - 田中材木店の木材・安企画・出田実業の内窓などは店舗納品が基本で、現場直送もある → 既定は店舗、画面の「現場入れ」で切り替え
+ * お客様のご要望 2026-12-09「④」: 初期値は「店舗入れ」、「現場入れ」を押すとお客様の現場住所が入る (どの様式の発注書も)。
+ * 納品先が発注先そのもの (つぼみ内装へのカーテン縫製の発注で、生地のきまり = つぼみ内装) のときは店舗入れにする
  * きまり 1 つ = 品名の言葉 (空白で区切った言葉がすべて) と除く言葉・仕入先 (任意) → 納品先 (店舗 / 現場直送 / 登録した場所 / 納品なし)。
  * 仕入先を指定したきまり → 言葉だけのきまり の順に、上から最初に当たったもの。import は型だけ (画面・サーバー・テストで共通)
  */
@@ -15,8 +17,8 @@ export const DELIVERY_RULES_ID = "po_delivery_rules";
 export type DeliveryMode = "store" | "site" | "place" | "none";
 
 export const DELIVERY_MODE_LABEL: Record<DeliveryMode, string> = {
-  store: "発注した店舗",
-  site: "現場直送 (お客様の現場)",
+  store: "店舗入れ (発注した店舗)",
+  site: "現場入れ (お客様の現場)",
   place: "登録した場所 (協力業者など)",
   none: "納品なし (材工一式)",
 };
@@ -117,8 +119,10 @@ export interface DeliveryChoice {
 export interface DeliveryContext {
   /** 発注した店舗の名前・住所 */
   store: { place: string; address: string };
-  /** 明細の案件の現場 (受注番号・住所) */
-  sites: { number: string; address: string }[];
+  /** 明細の案件の現場 (受注番号・住所・現場名「〇〇邸」) */
+  sites: { number: string; address: string; name?: string }[];
+  /** 発注先の名前 (きまりの納品先が発注先そのものなら店舗入れにする) */
+  supplierName?: string;
   /** 仕入先の名前 → 住所 (mode = place で住所が空のとき) */
   addressOfName?: (name: string) => string | undefined;
 }
@@ -126,12 +130,26 @@ export interface DeliveryContext {
 /** きまり 1 つの納品先 (現場が 2 つ以上・住所のない現場は店舗にして理由を書く) */
 export function deliveryOfRule(rule: DeliveryRule | undefined, ctx: DeliveryContext): DeliveryChoice {
   const store = (reason: string): DeliveryChoice => ({ mode: "store", place: ctx.store.place, address: ctx.store.address, reason });
-  if (!rule || rule.mode === "store") return store(rule ? `きまり「${rule.label}」` : "基本 (発注した店舗)");
+  if (!rule || rule.mode === "store") return store(rule ? `きまり「${rule.label}」` : "基本 (店舗入れ)");
   if (rule.mode === "none") return { mode: "none", place: NO_DELIVERY_PLACE, address: "", reason: `きまり「${rule.label}」` };
+  if (rule.mode === "place" && ctx.supplierName && samePlace(rule.place ?? "", ctx.supplierName)) return store(`きまり「${rule.label}」の納品先 (${rule.place}) が発注先のため、店舗入れにしました`);
   if (rule.mode === "place") return { mode: "place", place: rule.place ?? "", address: rule.address || ctx.addressOfName?.(rule.place ?? "") || "", reason: `きまり「${rule.label}」` };
   const sites = ctx.sites.filter((s) => s.address.trim());
-  if (sites.length === 1 && ctx.sites.length === 1) return { mode: "site", place: `現場直送 (${sites[0].number})`, address: sites[0].address, reason: `きまり「${rule.label}」` };
-  return store(`きまり「${rule.label}」は現場直送ですが、${ctx.sites.length > 1 ? "案件が 2 つ以上" : "現場の住所がない"}ため発注した店舗にしました`);
+  if (sites.length === 1 && ctx.sites.length === 1) return { mode: "site", place: sitePlaceName(sites[0]), address: sites[0].address, reason: `きまり「${rule.label}」` };
+  return store(`きまり「${rule.label}」は現場入れですが、${ctx.sites.length > 1 ? "案件が 2 つ以上" : "現場の住所がない"}ため発注した店舗にしました`);
+}
+
+/** 現場入れの納品先の名前 (例: 現場入れ 原口邸 (O-2031-0012)) */
+export function sitePlaceName(site: { number: string; name?: string }): string {
+  return `現場入れ ${site.name ? `${site.name} ` : ""}(${site.number})`.replace(/\s+\(/, " (");
+}
+
+/** 名前が同じ相手か (空白・全角半角・「株式会社」などの違いを除いて、どちらかがもう一方を含む) */
+function samePlace(a: string, b: string): boolean {
+  const k = (x: string) => key(x).replace(/株式会社|有限会社|\(株\)|\(有\)|㈱|㈲|工業|商店|内装/g, "");
+  const x = k(a);
+  const y = k(b);
+  return Boolean(x && y) && (x.includes(y) || y.includes(x));
 }
 
 /** 発注書の納品先 (仕入先・明細から) */

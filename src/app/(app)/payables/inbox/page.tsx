@@ -1,9 +1,10 @@
+import { noticeAmountText, readNoticeAmount } from "@/lib/bills/notice-amount";
 import Link from "@/components/ui/Link";
 import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import type { CapturedDocument, Database, User } from "@/lib/db/types";
-import { canSeeAllStores, canUseBillInbox } from "@/lib/auth/permissions";
+import { canRegisterPurchase, canSeeAllStores, canUseBillInbox } from "@/lib/auth/permissions";
 import { aiEnabled } from "@/lib/ai/provider";
 import { userName } from "@/lib/db/queries";
 import { fmtDate, fmtDateTime, yen } from "@/lib/format";
@@ -313,6 +314,20 @@ function NoticeList({ db, user, notices, suppliers, supplierName }: { db: Databa
           <p className="text-xs text-ink-3">本文にリンクがありません。仕入先のサイト (いつもの受け取り方) から請求書を取得してください。</p>
         )}
         {n.text && <details className="text-xs text-ink-2"><summary className="cursor-pointer">本文を見る</summary><p className="mt-1 whitespace-pre-wrap">{n.text}</p></details>}
+        {(() => {
+          // 本文に請求額・振替日が書いてあるお知らせ (口座振替の支払先など) は、PDF を取得しなくてもこの内容で登録できる
+          const amt = readNoticeAmount(n.text);
+          if (!amt) return null;
+          return (
+            <div className="rounded-md border border-accent/30 bg-accent-soft/40 p-2 text-xs" data-testid="notice-amount">
+              <p><span className="font-medium">本文の請求額:</span> {noticeAmountText(amt)}{amt.billNo ? `・請求番号 ${amt.billNo}` : ""}</p>
+              {n.status === "open" && !n.spoofed && canRegisterPurchase(user) && (
+                <a href={`/purchases/new?notice=${encodeURIComponent(n.id)}`} className="mt-1 inline-block font-medium text-accent underline">この内容で仕入請求書を登録</a>
+              )}
+              {n.purchaseId && (() => { const p = db.purchases.find((x) => x.id === n.purchaseId); return p ? <p className="mt-1">登録した仕入請求書: <a href={`/purchases/${p.id}`} className="text-accent underline">{p.number}</a></p> : null; })()}
+            </div>
+          );
+        })()}
         {n.status === "open" ? (
           <div className="space-y-2">
             <BillUploader noticeId={n.id} compact />

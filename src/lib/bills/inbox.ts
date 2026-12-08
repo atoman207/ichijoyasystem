@@ -350,6 +350,8 @@ export interface BillNotice {
   doneAt?: string;
   doneBy?: string;
   note?: string;
+  /** お知らせの本文 (請求額・振替日) から登録した仕入請求書 */
+  purchaseId?: string;
 }
 
 export const NOTICE_PREFIX = "bill_notices:";

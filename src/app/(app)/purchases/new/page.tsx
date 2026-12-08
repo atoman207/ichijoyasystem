@@ -11,6 +11,9 @@ import { suggestFor } from "@/lib/bills/learn";
 import { readingHabits } from "@/lib/bills/reading-habits";
 import { HabitNote } from "@/components/bills/HabitNote";
 import { fixedDraft, fixedRows } from "@/lib/payables/fixed-lines";
+import { billNotices } from "@/lib/bills/inbox";
+import { noticeAmountText, noticeInvoiceNo, readNoticeAmount } from "@/lib/bills/notice-amount";
+import { dueDateFor, supplierTermsOrDefault } from "@/lib/suppliers";
 
 export default async function NewPurchasePage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
@@ -36,6 +39,12 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
   const fixedMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(sp.month ?? "") ? sp.month! : toDateKey(new Date()).slice(0, 7);
   const fixed = fixedSupplier ? fixedDraft(fixedSupplier, fixedMonth, "hq") : undefined;
   const fixedDone = fixed ? fixedRows(db, fixedMonth).find((r) => r.supplier.id === fixedSupplier!.id)?.purchase : undefined;
+  // 請求額のお知らせ (メールの本文に請求額・振替日。PDF の請求書がない口座振替の支払先。?notice=<お知らせ>)
+  const notice = !doc && !fixed && sp.notice ? billNotices(db).find((n) => n.id === sp.notice && n.status === "open" && !n.spoofed) : undefined;
+  const nAmt = notice ? readNoticeAmount(notice.text) : undefined;
+  const nSupplier = notice?.supplierId ? db.suppliers.find((s) => s.id === notice.supplierId) : undefined;
+  const nSug = notice && nAmt ? suggestFor(db, notice.supplierId, undefined, nAmt.amount) : undefined;
+  const nInvoiceDate = notice ? toDateKey(new Date(notice.receivedAt)) : "";
 
   return (
     <div className="max-w-4xl">
@@ -50,6 +59,14 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
           <Note tone={fixedDone ? "warn" : "accent"}>
             {fixedSupplier!.name}の毎月定額の支払 ({fixedMonth.replace("-", " 年 ")} 月分) を入れています。請求書のない分なので、請求書番号は「{fixed.supplierInvoiceNo}」にしています。
             {fixedDone && <> この月の定額分は <a href={`/purchases/${fixedDone.id}`} className="underline">{fixedDone.number}</a> で登録済みです。二重に登録しないでください。</>}
+          </Note>
+        </div>
+      )}
+      {notice && nAmt && (
+        <div className="mt-3" data-testid="notice-draft">
+          <Note tone="accent">
+            「{notice.subject ?? "ご請求額のお知らせ"}」({notice.fromName ?? notice.fromAddress ?? ""}) の本文の請求額を入れています: {noticeAmountText(nAmt)}。請求日はメールを受け取った日、支払期限は振替日です。登録すると、お知らせは「取得済み」になります。
+            {!nSupplier && " 仕入先が決まっていないので選んでください。"}
           </Note>
         </div>
       )}
@@ -74,10 +91,20 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
           db={db}
           user={user}
           mode="create"
-          back={doc ? `/purchases/new?documentId=${doc.id}` : "/purchases/new"}
+          back={doc ? `/purchases/new?documentId=${doc.id}` : notice ? `/purchases/new?notice=${notice.id}` : "/purchases/new"}
           action={createPurchase}
           cancelHref="/purchases"
-          initial={fixed ? { supplierId: fixed.supplierId, storeId: fixed.storeId, account: fixed.account, splits: fixed.splits, invoiceDate: fixed.invoiceDate, amount: fixed.amount, supplierInvoiceNo: fixed.supplierInvoiceNo, description: fixed.description, items: fixed.items } : {
+          initial={notice && nAmt ? {
+            noticeId: notice.id,
+            supplierId: nSupplier?.id,
+            ...(nSug ? { storeId: nSug.storeId, account: nSug.account, bookAs: nSug.bookAs, splits: nSug.splits } : { storeId: notice.storeId }),
+            invoiceDate: nInvoiceDate,
+            dueDate: nAmt.dueDate ?? (nSupplier ? dueDateFor(nInvoiceDate, supplierTermsOrDefault(nSupplier)) : undefined),
+            amount: nAmt.amount,
+            taxAmount: nAmt.tax,
+            supplierInvoiceNo: noticeInvoiceNo(nAmt),
+            description: [notice.subject?.replace(/[【】]/g, "").trim(), nAmt.billMonth && `${Number(nAmt.billMonth.slice(5))}月分`, nAmt.period && `ご利用 ${nAmt.period}`].filter(Boolean).join(" ").slice(0, 200),
+          } : fixed ? { supplierId: fixed.supplierId, storeId: fixed.storeId, account: fixed.account, splits: fixed.splits, invoiceDate: fixed.invoiceDate, amount: fixed.amount, supplierInvoiceNo: fixed.supplierInvoiceNo, description: fixed.description, items: fixed.items } : {
             documentId: doc?.id,
             supplierId,
             ...(sug ? { storeId: sug.storeId, account: sug.account, bookAs: sug.bookAs, splits: sug.splits } : inbox && doc ? { storeId: doc.storeId } : {}),

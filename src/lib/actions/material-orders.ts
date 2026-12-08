@@ -11,11 +11,11 @@ import { MATERIAL_CATEGORIES, MATERIAL_CATEGORY, MATERIAL_STATUS, MATERIAL_STATU
 import { materialTableMissing } from "@/lib/material-orders/tables";
 import { readMaterialList, type ReadMaterial } from "@/lib/ai/material-list";
 import { parseReformOrderWorkbook, pickReformImportSheet } from "@/lib/material-orders/reform-sheet";
-import { MAX_PO_LINES, defaultDelivery, lineOrderIds } from "@/lib/purchase-orders";
+import { MAX_PO_LINES, defaultDelivery, lineOrderIds, siteLabel } from "@/lib/purchase-orders";
 import { faxTablesMissing } from "@/lib/fax/tables";
 import { isItemCategory } from "@/lib/mgmt/categories";
 import { isSalesCategory } from "@/lib/sales-category";
-import { NO_DELIVERY_PLACE, readDeliveryRules, supplierAddressLookup } from "@/lib/purchase-delivery";
+import { NO_DELIVERY_PLACE, readDeliveryRules, sitePlaceName, supplierAddressLookup } from "@/lib/purchase-delivery";
 import { fail, requireActionUser, resolveStoreId, safeReturn, str, withErr, withMsg } from "./guards";
 
 /**
@@ -444,8 +444,8 @@ export async function createPurchaseOrdersFromMaterials(formData: FormData) {
       if (p.delivery === "site") {
         const c = order ? db.customers.find((x) => x.id === order.customerId) : undefined;
         const site = order?.siteAddress || c?.address || "";
-        if (!order || !site) fail(builder, `${what}: 現場の住所がないため現場直送にできません。`);
-        place = `現場直送 (${order.number})`;
+        if (!order || !site) fail(builder, `${what}: 現場の住所がないため現場入れにできません。`);
+        place = sitePlaceName({ number: order.number, name: siteLabel(db, order, false) });
         address = site;
         dkey = `site:${order.id}`;
       } else if (p.delivery === "none") {

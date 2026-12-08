@@ -352,13 +352,21 @@ export class Sheet {
   /** 2 ページ目以降の上部 (見出しを描いて本文の開始位置を返す) */
   onNewPage: (() => number) | null = null;
 
+  /** 用紙の幅・高さ (ポイント。既定は A4 縦、landscape で A4 横) */
+  readonly w: number;
+  readonly h: number;
+
   private constructor(
     readonly doc: PDFDocument,
     readonly ts: Typesetter,
     private readonly fonts: Record<Weight, PDFFont>,
-  ) {}
+    landscape = false,
+  ) {
+    this.w = landscape ? PAGE_H : PAGE_W;
+    this.h = landscape ? PAGE_W : PAGE_H;
+  }
 
-  static async create(meta: SheetMeta): Promise<Sheet> {
+  static async create(meta: SheetMeta, opts: { landscape?: boolean } = {}): Promise<Sheet> {
     const faces = await loadFaces();
     const doc = await PDFDocument.create();
     doc.registerFontkit(fontkitWithCache);
@@ -374,7 +382,7 @@ export class Sheet {
     doc.setCreator("一畳屋 業務システム");
     doc.setProducer("一畳屋 業務システム (pdf-lib)");
     doc.setLanguage("ja-JP");
-    return new Sheet(doc, ts, { regular, bold });
+    return new Sheet(doc, ts, { regular, bold }, Boolean(opts.landscape));
   }
 
   /** 印刷の倍率の初期値を「実際のサイズ」にする (窓付き封筒に入れる帳票。「用紙に合わせる」の縮小で位置がずれないように) */
@@ -388,7 +396,7 @@ export class Sheet {
   }
 
   addPage(): PDFPage {
-    this.current = this.doc.addPage([PAGE_W, PAGE_H]);
+    this.current = this.doc.addPage([this.w, this.h]);
     this.pages.push(this.current);
     this.y = this.pages.length > 1 && this.onNewPage ? this.onNewPage() : MARGIN;
     return this.current;
@@ -396,7 +404,7 @@ export class Sheet {
 
   /** 今のページの残りに高さ h が入るか */
   fits(h: number): boolean {
-    return this.y + h <= CONTENT_BOTTOM;
+    return this.y + h <= this.h - MARGIN - 4;
   }
 
   /** 入らなければ改ページ */
@@ -424,7 +432,7 @@ export class Sheet {
     const left = style.align === "right" ? x - w : style.align === "center" ? x - w / 2 : x;
     this.page.drawText(s, {
       x: left,
-      y: PAGE_H - baseline,
+      y: this.h - baseline,
       size,
       font: this.fonts[weight],
       color: style.color ?? C.ink,
@@ -449,7 +457,7 @@ export class Sheet {
   rect(x: number, top: number, width: number, height: number, style: BoxStyle): void {
     this.page.drawRectangle({
       x,
-      y: PAGE_H - top - height,
+      y: this.h - top - height,
       width,
       height,
       color: style.fill,
@@ -462,8 +470,8 @@ export class Sheet {
 
   line(x1: number, t1: number, x2: number, t2: number, style: { width?: number; color?: RGB; dash?: number[] } = {}): void {
     this.page.drawLine({
-      start: { x: x1, y: PAGE_H - t1 },
-      end: { x: x2, y: PAGE_H - t2 },
+      start: { x: x1, y: this.h - t1 },
+      end: { x: x2, y: this.h - t2 },
       thickness: style.width ?? 0.5,
       color: style.color ?? C.rule,
       dashArray: style.dash,
@@ -479,7 +487,7 @@ export class Sheet {
   logo(x: number, top: number, width: number): number {
     const scale = width / LOGO_VIEWBOX.width;
     for (const p of LOGO_PATHS) {
-      this.page.drawSvgPath(p.d, { x, y: PAGE_H - top, scale, color: p.accent ? C.accent : C.ink });
+      this.page.drawSvgPath(p.d, { x, y: this.h - top, scale, color: p.accent ? C.accent : C.ink });
     }
     return LOGO_VIEWBOX.height * scale;
   }
@@ -491,14 +499,14 @@ export class Sheet {
     const angle = 32;
     const rad = (angle * Math.PI) / 180;
     // 透かしが用紙からはみ出さない大きさに抑える
-    const span = PAGE_W * 0.9;
+    const span = this.w * 0.9;
     let size = mark.size;
     const w0 = this.ts.width(text, size, "bold");
     if (w0 * Math.cos(rad) > span) size = (size * span) / (w0 * Math.cos(rad));
     const w = this.ts.width(text, size, "bold");
     const h = size * 0.36;
-    const cx = PAGE_W / 2;
-    const cy = PAGE_H / 2;
+    const cx = this.w / 2;
+    const cy = this.h / 2;
     page.drawText(text, {
       x: cx - (w / 2) * Math.cos(rad) + h * Math.sin(rad),
       y: cy - (w / 2) * Math.sin(rad) - h * Math.cos(rad),
@@ -516,7 +524,7 @@ export class Sheet {
     this.pages.forEach((page, i) => {
       this.current = page;
       if (mark) this.watermark(page, mark);
-      if (total > 1) this.text(`${i + 1} / ${total}`, PAGE_W / 2, PAGE_H - 22, { size: 8, color: C.sub, align: "center" });
+      if (total > 1) this.text(`${i + 1} / ${total}`, this.w / 2, this.h - 22, { size: 8, color: C.sub, align: "center" });
     });
     return this.doc.save();
   }

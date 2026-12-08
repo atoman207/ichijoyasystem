@@ -180,7 +180,7 @@ section("③ 納品先のきまり (基本は発注した店舗・カーテン�
   eq(D.deliveryFor(rules, "sup_sato", [{ name: "サッシ工事 材工一式" }], ctx).place, D.NO_DELIVERY_PLACE, "材工一式 → 納品なし");
   eq(D.deliveryFor(rules, "sup_sato", [{ name: "フローリング材" }], ctx).place, "合志店", "どれにも当たらない → 発注した店舗");
   const siteRule = [{ id: "r1", label: "材木は現場", words: "", supplierId: "sup_sato", mode: "site" }];
-  eq(D.deliveryFor(siteRule, "sup_sato", [{ name: "フローリング材" }], ctx).place, "現場直送 (O-1)", "仕入先のきまり (現場直送・案件 1 つ)");
+  eq(D.deliveryFor(siteRule, "sup_sato", [{ name: "フローリング材" }], ctx).place, "現場入れ (O-1)", "仕入先のきまり (現場入れ・案件 1 つ)");
   ok(/2 つ以上/.test(D.deliveryFor(siteRule, "sup_sato", [{ name: "x" }], { ...ctx, sites: [...ctx.sites, { number: "O-2", address: "y" }] }).reason), "案件が 2 つ以上なら現場直送にせず店舗 (理由つき)");
   const r1 = await act(staff, () => R.saveDeliveryRules(form({ rules: JSON.stringify(rules) })));
   ok(Boolean(r1.err), "店舗スタッフはきまりを変えられない");
@@ -201,11 +201,11 @@ section("④ 材料発注から発注書 (複数の案件を 1 枚に・明細�
   ];
   const before = db().purchaseOrders.length;
   const r = await act(staff, () => A.createPurchaseOrdersFromMaterials(form({ plan: JSON.stringify(plan), key: keys, returnTo: "/material-orders" })));
-  ok(/3 枚/.test(r.msg ?? ""), `発注書を 3 枚 (店舗納品 / つぼみ内装 / 現場直送) (${r.msg ?? r.err})`);
+  ok(/3 枚/.test(r.msg ?? ""), `発注書を 3 枚 (店舗入れ / つぼみ内装 / 現場入れ) (${r.msg ?? r.err})`);
   const pos = db().purchaseOrders.slice(before);
   const storePo = pos.find((p) => p.lines.length === 2);
   eq(storePo && [storePo.status, storePo.supplierId, storePo.storeId, storePo.orderIds.sort(), storePo.lines.map((l) => [l.orderNumber, l.code, l.qty, l.materialKey])], ["draft", "sup_sato", S, ["o_q_or1", "o_q_or2"], [["O-2031-q_or1", "のぞみ160", 1, keys[0]], ["O-2031-q_or2", "のぞみ177", 3, keys[1]]]], "2 つの案件を 1 枚に (明細ごとに受注番号と材料の印)");
-  eq(pos.map((p) => p.deliveryPlace).sort(), [db().stores.find((s) => s.id === S).name, "つぼみ内装", "現場直送 (O-2031-q_or1)"].sort(), "納品先ごとに別の発注書");
+  eq(pos.map((p) => p.deliveryPlace).sort(), [db().stores.find((s) => s.id === S).name, "つぼみ内装", "現場入れ 架空邸 (O-2031-q_or1)"].sort(), "納品先ごとに別の発注書");
   const rows = P.materialRows(db(), today, { orderIds: ["o_q_or1", "o_q_or2"] });
   const r0 = rows.find((x) => x.key === keys[0]);
   eq([r0?.status, r0?.purchaseOrders.length, r0?.supplierName], ["unordered", 1, "架空 佐藤商店"], "作っただけ (下書き) では未発注のまま・発注書へのつながりと発注先");

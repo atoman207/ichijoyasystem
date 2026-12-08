@@ -15,7 +15,8 @@ import { BOOK_AS_LABEL, PURCHASE_ACCOUNTS, PURCHASE_PAY_METHOD_LABEL } from "@/l
 import { canEditSuppliers, canPay, canRegisterPurchase, canSeeAllStores, canViewPurchase } from "@/lib/auth/permissions";
 import { relinkDocumentAttachments } from "@/lib/attachments";
 import { onBillRegistered } from "@/lib/bills/register";
-import { isBillInboxDoc } from "@/lib/bills/inbox";
+import { findNotice, isBillInboxDoc, setNoticeStatus } from "@/lib/bills/inbox";
+import { linkEvidence } from "@/lib/evidence/evidence";
 import { dueDateFor, supplierTermsOrDefault } from "@/lib/suppliers";
 import { fieldLabel } from "@/lib/field-labels";
 import { notifyNewApprovals } from "@/lib/notify/approvals";
@@ -231,6 +232,13 @@ export async function createPurchase(formData: FormData) {
         onBillRegistered(db, doc, p, user.id, now);
         fromInbox = true;
       }
+    }
+    // 請求額のお知らせ (メールの本文の請求額) から登録したとき: お知らせを「取得済み」にし、証憑 (お知らせのメール) を仕入請求書にひも付ける
+    const notice = str(formData, "noticeId") ? findNotice(db, str(formData, "noticeId")) : undefined;
+    if (notice && notice.status === "open") {
+      setNoticeStatus(db, notice.id, "done", user.id, now, { note: `お知らせの請求額から仕入請求書 ${p.number} を登録` });
+      notice.purchaseId = id;
+      if (notice.evidenceId) linkEvidence(db, notice.evidenceId, { type: "purchase", id, label: p.number }, user.id, now);
     }
     if (f.orderId) {
       const o = db.orders.find((x) => x.id === f.orderId);

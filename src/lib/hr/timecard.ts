@@ -36,7 +36,7 @@ export const STAFF_CATEGORY: Record<StaffCategory, { label: string; short: strin
   craft: { label: "社員 (職人)", short: "職人" },
   office: { label: "社員 (事務)", short: "事務" },
   part: { label: "パート", short: "パート" },
-  officer: { label: "役員 (勤務表に出さない)", short: "役員" },
+  officer: { label: "役員 (勤務表・打刻画面に出さない)", short: "役員" },
 };
 export const STAFF_CATEGORIES = Object.keys(STAFF_CATEGORY) as StaffCategory[];
 
@@ -882,4 +882,13 @@ export function attentionDays(db: PeriodDb, user: Pick<User, "id" | "role">, tod
 /** 打刻の対象の社員 (有効なアカウント) */
 export function attendanceEmployees(db: Pick<Database, "users" | "stores">): User[] {
   return leaveEmployees(db);
+}
+
+/**
+ * 打刻画面 (/punch) と「全員の出退勤」に出す社員 = 打刻する社員。役員 (区分 officer。設定がなければ管理者) は打刻の対象外なので出さない
+ * (お客様のご要望 2026-12-09「亀井さん・平島さんは打刻対象外」。区分は 勤怠 → 設定 の社員ごとの区分で変えられる)
+ */
+export function punchEmployees(db: Pick<Database, "users" | "stores" | "settings">): User[] {
+  const s = attendanceSettings(db);
+  return attendanceEmployees(db).filter((u) => staffCategory(s, u) !== "officer");
 }
