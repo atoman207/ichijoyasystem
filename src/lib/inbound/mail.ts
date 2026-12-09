@@ -3,7 +3,8 @@ import { ImapFlow, type MessageStructureObject } from "imapflow";
 import { simpleParser, type ParsedMail } from "mailparser";
 import { getDb, mutate, syncDb } from "@/lib/db/store";
 import { financeMailOn, inboundMailState, inboundSettings, quoteMailOn, setInboundMailState } from "@/lib/inbound/feed";
-import { isBulkMail, recordMail, type MailLike } from "@/lib/inbound/mail-record";
+import { isBulkMail, recordMail, type MailLike, type MailPush } from "@/lib/inbound/mail-record";
+import { pushLater } from "@/lib/notify/push";
 import { hasQuoteWords, isQuoteMail } from "@/lib/costing/inbox";
 import { intakeQuote, INBOX_FILE_MAX, pdfToText, type IncomingQuote } from "@/lib/costing/inbox-intake";
 import { htmlLinks, type FinanceMailJob, type FinanceMailKind } from "@/lib/finance-mail";
@@ -176,6 +177,7 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
     let baseline = false;
     const quoteJobs: IncomingQuote[] = [];
     const financeJobs: FinanceMailJob[] = [];
+    const pushes: MailPush[] = [];
     try {
       const box = client.mailbox;
       if (!box) throw new Error("メールボックスを開けませんでした");
@@ -272,8 +274,15 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
       // 読んだところまで進める (読めなかったメールで止まらないように)。最初の 1 回は今の最後まで
       const nextLast = baseline ? top : Math.max(st.lastUid ?? 0, ...uids);
       const self = selfAddresses(cfg);
+      // 経理のメール (請求書・PayPay のお知らせ) は仕入先とのやりとりに重ねない (通知がオフのとき)
+      const financeUids = new Set(financeMails.map((f) => f.uid));
       await mutate((db) => {
-        if (notify) for (const p of parsed.sort((a, b) => a.uid - b.uid)) if (recordMail(db, p.mail, { id: `mail_${uidValidity}_${p.uid}`, at: p.at, selfAddresses: self }) === "recorded") recorded++;
+        pushes.length = 0;
+        // 通知がオフでも、仕入先・協力業者のメール (発注の返信) は記録して発注した社員に知らせる (お客様のご要望 2026-12-09)
+        for (const p of parsed.sort((a, b) => a.uid - b.uid)) {
+          if (!notify && (baseline || financeUids.has(p.uid))) continue;
+          if (recordMail(db, p.mail, { id: `mail_${uidValidity}_${p.uid}`, at: p.at, selfAddresses: self, suppliersOnly: !notify, pushes }) === "recorded") recorded++;
+        }
         const cur = inboundMailState(db);
         // ほかのサーバーが先に進めていたら戻さない
         const keep = cur.uidValidity === uidValidity && typeof cur.lastUid === "number" && cur.lastUid > nextLast ? cur.lastUid : nextLast;
@@ -283,6 +292,7 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
       lock.release();
     }
     await client.logout().catch(() => undefined);
+    if (pushes.length) pushLater(pushes);
     let quotes = 0;
     for (const job of quoteJobs) {
       // 言葉のない PDF のメール: PDF の文字に請求書の言葉があり、見積の言葉がなければ請求書として取り込む

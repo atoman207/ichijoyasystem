@@ -4,7 +4,8 @@ import { getDb, mutate, syncDb } from "@/lib/db/store";
 import { MAX_ATTACHMENT_BYTES, discardStored, resolveParent, storeFile } from "@/lib/attachments";
 import { findLineGroup, touchLineGroups } from "@/lib/line-groups";
 import { lineConfig, lineDataBase, lineWebhookUrl } from "./config";
-import { LINE_MEDIA_APP, LINE_MEDIA_SAVED, LINE_MEDIA_SAVING, SYSTEM_USER, type LineHeldJob, type LineMediaJob, type LineQuoteJob } from "./inbound";
+import { LINE_MEDIA_APP, LINE_MEDIA_SAVED, LINE_MEDIA_SAVING, SYSTEM_USER, type LineHeldJob, type LineMediaJob, type LineQuoteJob, type LineTalkFileJob } from "./inbound";
+import { talkRow } from "@/lib/supplier-talk";
 import { intakeQuote } from "@/lib/costing/inbox-intake";
 import { putObject } from "@/lib/storage";
 
@@ -174,7 +175,56 @@ export async function saveLineQuotes(jobs: LineQuoteJob[]): Promise<void> {
 }
 
 /** 応答のあとの処理 (写真・資料の保存とグループ名の取得)。失敗しても受信の登録は残る */
-export async function afterLineWebhook(media: LineMediaJob[], groups: string[], held: LineHeldJob[] = [], quotes: LineQuoteJob[] = []): Promise<void> {
+/**
+ * 仕入先様から届いた写真・ファイルを LINE から取得し、このサーバーに保存する (発注のトークで開く。settings の supplier_talk の files)。
+ * 取得できなければ理由を残し、やりとりの本文を「LINE のアプリで確認」にする
+ */
+export async function saveTalkFiles(jobs: LineTalkFileJob[]): Promise<{ saved: number; failed: number }> {
+  let saved = 0;
+  let failed = 0;
+  for (const job of jobs) {
+    const got = await downloadLineContent(job.messageId);
+    let key: string | undefined;
+    let error = "error" in got ? got.error : undefined;
+    if (!("error" in got)) {
+      const safe = job.fileName.replace(/[\\/:*?"<>|\s]+/g, "_").slice(-120) || `${job.messageId}.bin`;
+      const k = `supplier-talk/${job.supplierId}/${job.messageId}-${safe}`;
+      try {
+        await putObject(k, got.bytes);
+        key = k;
+      } catch (err) {
+        error = (err as Error).message.slice(0, 120);
+      }
+    }
+    await mutate((db) => {
+      const v = talkRow(db, SYSTEM_USER);
+      (v.files ??= {})[job.logId] = { supplierId: job.supplierId, fileName: job.fileName, ...(key ? { key, contentType: "error" in got ? undefined : got.contentType, size: "error" in got ? undefined : got.bytes.length } : { error: (error ?? "取得できませんでした").slice(0, 120) }) };
+      const log = db.commLogs.find((c) => c.id === job.logId);
+      if (log) log.body = log.body.replace(LINE_MEDIA_SAVING, key ? "(発注のトークに保存しました)" : LINE_MEDIA_APP);
+    }).catch((err) => console.warn("[line] talk file record:", (err as Error).message));
+    if (key) saved++;
+    else {
+      failed++;
+      console.warn("[line] talk file failed:", job.messageId, error);
+    }
+  }
+  return { saved, failed };
+}
+
+/** 応答のメッセージを送る (受け取ったメッセージへの 1 回だけの返事。送信の通数に数えない) */
+export async function replyLine(replies: { token: string; text: string }[]): Promise<void> {
+  for (const r of replies) {
+    const res = await lineFetch("/v2/bot/message/reply", { method: "POST", body: JSON.stringify({ replyToken: r.token, messages: [{ type: "text", text: r.text.slice(0, 4900) }] }) }).catch((err) => {
+      console.warn("[line] reply failed:", (err as Error).message);
+      return null;
+    });
+    if (res && !res.ok) console.warn("[line] reply failed: HTTP", res.status);
+  }
+}
+
+export async function afterLineWebhook(media: LineMediaJob[], groups: string[], held: LineHeldJob[] = [], quotes: LineQuoteJob[] = [], talkFiles: LineTalkFileJob[] = [], replies: { token: string; text: string }[] = []): Promise<void> {
+  if (replies.length) await replyLine(replies).catch((err) => console.warn("[line] reply:", (err as Error).message));
+  if (talkFiles.length) await saveTalkFiles(talkFiles).catch((err) => console.warn("[line] talk files:", (err as Error).message));
   if (media.length) await saveLineMedia(media).catch((err) => console.warn("[line] media:", (err as Error).message));
   if (quotes.length) await saveLineQuotes(quotes).catch((err) => console.warn("[line] quotes:", (err as Error).message));
   if (held.length) await saveHeldLinePhotos(held).catch((err) => console.warn("[line] held:", (err as Error).message));

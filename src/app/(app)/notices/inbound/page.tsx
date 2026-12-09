@@ -4,7 +4,7 @@ import Link from "@/components/ui/Link";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canManageIntegrations, canSeeAllStores } from "@/lib/auth/permissions";
-import { INBOUND_CHANNELS, INBOUND_CHANNEL_LABEL, inboundForUser, type InboundChannel, type InboundItem } from "@/lib/inbound/feed";
+import { INBOUND_CHANNELS, INBOUND_CHANNEL_LABEL, INBOUND_PARTY_LABEL, inboundForUser, type InboundChannel, type InboundItem, type InboundParty } from "@/lib/inbound/feed";
 import { Badge, Button, Card, EmptyState, Flash, LinkButton, PageHeader } from "@/components/ui";
 
 export const metadata: Metadata = { title: "届いたメッセージ" };
@@ -20,23 +20,25 @@ const day = (iso: string) => new Date(iso).toLocaleDateString("ja-JP", { timeZon
  * 外部から届いたメッセージ (LINE・メール・Slack・Chatwork) の一覧 (お客様のご要望 2026-11-26。src/lib/inbound/feed.ts)。
  * 見られるのは届いた店舗の社員と本部・管理者 (permissions.ts の canSeeInboundMessage)。この画面を開くとベルの数字が消える (notify-seen.ts の in)
  */
-export default async function InboundPage({ searchParams }: { searchParams: Promise<{ channel?: string; q?: string; store?: string; bulk?: string; msg?: string; err?: string }> }) {
+export default async function InboundPage({ searchParams }: { searchParams: Promise<{ channel?: string; party?: string; q?: string; store?: string; bulk?: string; msg?: string; err?: string }> }) {
   const sp = await searchParams;
   const user = await requireUser();
   const db = getDb();
   const channel = INBOUND_CHANNELS.includes(sp.channel as InboundChannel) ? (sp.channel as InboundChannel) : undefined;
+  const party = sp.party === "supplier" || sp.party === "customer" ? (sp.party as InboundParty) : undefined;
   const q = (sp.q ?? "").trim();
   const bulk = sp.bulk === "1";
   const all = inboundForUser(db, user, { includeBulk: true });
   const bulkCount = all.filter((i) => i.bulk && (!channel || i.channel === channel)).length;
-  let list = all.filter((i) => (bulk || !i.bulk) && (!channel || i.channel === channel));
+  const partyOf = (i: InboundItem): InboundParty | undefined => i.party ?? (i.ref === "お客様" || i.href?.startsWith("/customers/") || i.href?.startsWith("/inquiries/") ? "customer" : i.ref === "協力業者・仕入先" ? "supplier" : undefined);
+  let list = all.filter((i) => (bulk || !i.bulk) && (!channel || i.channel === channel) && (!party || partyOf(i) === party));
   if (sp.store) list = list.filter((i) => i.storeId === sp.store);
   if (q) list = list.filter((i) => [i.from, i.fromDetail, i.subject, i.text, i.ref].join(" ").includes(q));
   list = list.slice(0, 300);
   const countOf = (c?: InboundChannel) => all.filter((i) => !i.bulk && (!c || i.channel === c)).length;
   const qs = (patch: Record<string, string | undefined>) => {
     const p = new URLSearchParams();
-    const next = { channel, q: q || undefined, store: sp.store, bulk: bulk ? "1" : undefined, ...patch };
+    const next = { channel, party, q: q || undefined, store: sp.store, bulk: bulk ? "1" : undefined, ...patch };
     for (const [k, v] of Object.entries(next)) if (v) p.set(k, v);
     const s = p.toString();
     return `/notices/inbound${s ? `?${s}` : ""}`;
@@ -51,7 +53,7 @@ export default async function InboundPage({ searchParams }: { searchParams: Prom
       <Flash msg={sp.msg} err={sp.err} />
       <PageHeader
         title="届いたメッセージ"
-        description="LINE・メール・Slack・Chatwork で届いたメッセージです (30 日分)。お客様・案件・取引先にひも付いたものは「開く」でその画面へ。届いた店舗の社員と本部・管理者に、右上のベルとトーストで知らせます"
+        description="LINE・メール・Slack・Chatwork で届いたメッセージです (30 日分)。お客様と仕入先・協力業者を分けて表示します。お客様・案件・取引先にひも付いたものは「開く」でその画面へ。届いた店舗の社員と本部・管理者に、右上のベルとトーストで知らせます (仕入先様からの発注の返信は、発注した社員だけ)"
         actions={
           <span className="flex flex-wrap gap-2">
             <LinkButton href="/notices" size="sm" variant="secondary">変更のお知らせ</LinkButton>
@@ -67,8 +69,16 @@ export default async function InboundPage({ searchParams }: { searchParams: Prom
             </Link>
           ))}
         </div>
+        <div className="inline-flex flex-wrap rounded-xl border border-line bg-subtle/70 p-1" role="tablist" aria-label="相手">
+          {([undefined, "customer", "supplier"] as (InboundParty | undefined)[]).map((p) => (
+            <Link key={p ?? "all"} href={qs({ party: p })} role="tab" aria-selected={party === p} className={`rounded-lg px-3 py-1.5 text-sm ${party === p ? "bg-panel font-medium text-ink shadow-xs" : "text-ink-2 hover:text-ink"}`}>
+              {p ? INBOUND_PARTY_LABEL[p] : "すべての相手"}
+            </Link>
+          ))}
+        </div>
         <form action="/notices/inbound" className="flex flex-wrap items-center gap-2">
           {channel && <input type="hidden" name="channel" value={channel} />}
+          {party && <input type="hidden" name="party" value={party} />}
           {bulk && <input type="hidden" name="bulk" value="1" />}
           {canSeeAllStores(user) && (
             <select name="store" defaultValue={sp.store ?? ""} className="field w-auto" aria-label="店舗">
@@ -106,6 +116,7 @@ export default async function InboundPage({ searchParams }: { searchParams: Prom
                           <Icon className="h-3.5 w-3.5" aria-hidden />
                           {INBOUND_CHANNEL_LABEL[i.channel]}
                         </span>
+                        {partyOf(i) && <span className={`rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${partyOf(i) === "supplier" ? "bg-warn-soft text-warn-ink" : "bg-accent-soft text-accent-ink"}`} data-testid="inbound-party">{INBOUND_PARTY_LABEL[partyOf(i)!]}</span>}
                         <span className="min-w-0 text-sm font-semibold text-ink">{i.from}</span>
                         {i.fromDetail && <span className="min-w-0 truncate text-[11px] text-ink-3">{i.fromDetail}</span>}
                         {i.ref && <Badge dot={false}>{i.ref}</Badge>}

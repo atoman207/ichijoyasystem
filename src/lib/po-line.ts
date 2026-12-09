@@ -74,13 +74,14 @@ export function poLineText(db: Database, po: PurchaseOrder, link: string): strin
     po.notes ? `\n備考：${po.notes}` : "",
     `\n発注書 (PDF)：\n${link}`,
     `※ リンクは ${PO_LINE_LINK_DAYS} 日間開けます。`,
-    "ご確認のうえ、お受けいただけるかご返信をお願いいたします。",
+    "ご確認のうえ、お受けいただけるかこのトークにご返信をお願いいたします。",
   ]
     .filter(Boolean)
     .join("\n");
 }
 
-function check(db: Database, user: User, poId: string, to: string, resend: boolean): { po: PurchaseOrder; target: PoLineTarget } {
+/** 送る前の確かめ (LINE・メールで共通。FAX は fax/outbound.ts) */
+export function checkPoSendable(db: Database, user: User, poId: string): PurchaseOrder {
   const po = db.purchaseOrders.find((p) => p.id === poId);
   if (!po) throw new FaxError("発注書が見つかりません。");
   if (!canEditPurchaseOrder(user, po)) throw new FaxError("この発注書を送信する権限がありません。");
@@ -88,9 +89,27 @@ function check(db: Database, user: User, poId: string, to: string, resend: boole
   if (!po.lines.length) throw new FaxError("明細のない発注書は送信できません。");
   const formIssue = scanProblem(po.formSheet) ?? curtainProblems(po.formSheet)[0];
   if (formIssue) throw new FaxError(formIssue);
+  if (db.faxMessages.some((f) => f.purchaseOrderId === po.id && f.direction === "outbound" && (f.status === "queued" || f.status === "sending"))) throw new FaxError("この発注書の FAX を送信中です。結果が出てから送ってください。");
+  return po;
+}
+
+/** 送れたあとの発注書の状態 (送信済み・材料の発注済み・変更履歴)。mutate の中 */
+export function markPoSent(d2: Database, po: Pick<PurchaseOrder, "id" | "version">, userId: string, summary: string): void {
+  const p = d2.purchaseOrders.find((x) => x.id === po.id);
+  if (!p || p.status === "cancelled" || p.status === "completed" || p.version !== po.version) return;
+  const now = nowIso();
+  if (p.status === "draft") p.issuedAt = now;
+  p.status = "sent";
+  p.sentAt = now;
+  p.updatedAt = now;
+  onPurchaseOrderSent(d2, p, userId, now);
+  addAudit(d2, { userId, action: "send", entity: "purchase_order", entityId: p.id, entityLabel: p.number, summary, storeId: p.storeId });
+}
+
+function check(db: Database, user: User, poId: string, to: string, resend: boolean): { po: PurchaseOrder; target: PoLineTarget } {
+  const po = checkPoSendable(db, user, poId);
   const target = poLineTargets(db, po).find((t) => t.to === to);
   if (!target) throw new FaxError("LINE の送り先を選んでください (仕入先に LINE を登録すると選べます)。");
-  if (db.faxMessages.some((f) => f.purchaseOrderId === po.id && f.direction === "outbound" && (f.status === "queued" || f.status === "sending"))) throw new FaxError("この発注書の FAX を送信中です。結果が出てから送ってください。");
   const done = db.deliveries.find((d) => d.relatedType === "purchase_order" && d.relatedId === po.id && d.channel === "line" && d.status === "sent" && d.recipient === to && d.subject === lineSubject(po));
   if (done && !resend) throw new FaxError(`この版はすでに LINE で送っています (${new Date(done.createdAt).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })})。もう一度送るときは「同じ内容をもう一度送る」を選んでください。`);
   return { po, target };
@@ -111,15 +130,7 @@ export async function sendPurchaseOrderLine(user: User, poId: string, input: { t
       // 送信履歴の件名は版で見分ける (本文には入れない)
       if (r) r.subject = lineSubject(po);
       if (!r || r.status !== "sent") return;
-      const p = d2.purchaseOrders.find((x) => x.id === po.id);
-      if (!p || p.status === "cancelled" || p.status === "completed" || p.version !== po.version) return;
-      const now = nowIso();
-      if (p.status === "draft") p.issuedAt = now;
-      p.status = "sent";
-      p.sentAt = now;
-      p.updatedAt = now;
-      onPurchaseOrderSent(d2, p, user.id, now);
-      addAudit(d2, { userId: user.id, action: "send", entity: "purchase_order", entityId: p.id, entityLabel: p.number, summary: `発注書を LINE で送信 (${target.label}${p.version > 1 ? `・第${p.version}版` : ""})`, storeId: p.storeId });
+      markPoSent(d2, po, user.id, `発注書を LINE で送信 (${target.label}${po.version > 1 ? `・第${po.version}版` : ""})`);
     },
   );
   if (!d) throw new FaxError("LINE で送れませんでした。");

@@ -905,9 +905,23 @@ export function canManagePurchaseOrders(user: User): boolean {
   return user.active;
 }
 
-/** 発注書を見る: 自店舗 (全店舗ロールは全件)。店舗スタッフも自店舗の発注を確認できる */
+/**
+ * 発注書を見る: 全社員 (お客様のご要望 2026-12-09「他の社員が発注した内容や仕入先とのやり取りも、各店舗の社員が確認できるように」。
+ * 以前は自店舗だけ)。変更・送信・取消は canEditPurchaseOrder (自店舗) のまま
+ */
 export function canViewPurchaseOrder(user: User, po: Pick<PurchaseOrder, "storeId">): boolean {
-  return canAccessStore(user, po.storeId);
+  void po;
+  return user.active;
+}
+
+/** 発注のトーク (仕入先・協力業者とのやりとりと発注の一覧。/purchase-orders/talk) を見る・仕入先にメッセージを送る: 全社員 */
+export function canUseSupplierTalk(user: User): boolean {
+  return user.active;
+}
+
+/** 仕入先の LINE の連携番号を発行・取り消す・LINE の登録を外す: 店長・本部スタッフ・管理者 (取り違えると発注が別の相手に届くため) */
+export function canLinkSupplierLine(user: User): boolean {
+  return canViewSuppliers(user);
 }
 
 /** その発注書を変更・送信・取消できる */

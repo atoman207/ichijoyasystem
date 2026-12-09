@@ -315,15 +315,15 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   // 1 件なら送り主と関係する記録へ、2 件以上なら一覧へ。確認していない件数はキー (in) で数える
   for (const g of inboundBellGroups(inboundForUser(getDb(), user, { days: INBOUND_BELL_DAYS }))) {
     const latest = g.items[0];
-    const label = INBOUND_CHANNEL_LABEL[g.channel];
+    const label = g.party === "supplier" ? `仕入先 ${INBOUND_CHANNEL_LABEL[g.channel]}` : INBOUND_CHANNEL_LABEL[g.channel];
     const when = new Date(latest.at).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
     notifications.push({
       kind: "inbound",
       channel: g.channel,
       // グループ名・チャンネル名だけを添える (「LINE (1 対 1)」「Chatwork」のように経路の名前と同じものは重ねない)
-      title: g.items.length === 1 ? `${label}: ${latest.from}${latest.fromDetail && g.channel !== "email" && !latest.fromDetail.startsWith(label) ? ` (${latest.fromDetail})` : ""}` : `${label} のメッセージ ${g.items.length} 件`,
+      title: g.items.length === 1 ? `${label}: ${latest.from}${latest.fromDetail && g.channel !== "email" && !latest.fromDetail.startsWith(INBOUND_CHANNEL_LABEL[g.channel]) ? ` (${latest.fromDetail})` : ""}` : `${label} のメッセージ ${g.items.length} 件`,
       detail: `${inboundLine(latest)} · ${when}`,
-      href: g.items.length === 1 && latest.href ? latest.href : inboundListHref(g.channel),
+      href: g.items.length === 1 && latest.href ? latest.href : inboundListHref(g.channel, g.party),
       keys: g.items.slice(0, 100).map((i) => seenKey("in", i.id)),
     });
   }

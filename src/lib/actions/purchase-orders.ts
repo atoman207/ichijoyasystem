@@ -16,6 +16,7 @@ import { learnFromPurchaseOrder } from "@/lib/material-orders/order-memory";
 import { onPurchaseOrderCancelled } from "@/lib/material-orders/po-link";
 import { cleanFormSheet, curtainProblems } from "@/lib/po-form";
 import { sendPurchaseOrderLine } from "@/lib/po-line";
+import { sendPurchaseOrderMail } from "@/lib/po-mail";
 import { removePoScan } from "@/lib/po-scans";
 import { fail, requireActionUser, resolveStoreId, safeReturn, str, withMsg } from "./guards";
 
@@ -368,4 +369,19 @@ export async function removePurchaseOrderScan(poId: string, formData: FormData) 
   }
   revalidatePath(back);
   redirect(withMsg(back, `取り込んだ発注書「${name}」を外しました`));
+}
+
+/** 発注書をメールで送る (お客様のご要望 2026-12-09「■1」。PDF を添付・件名に発注番号。src/lib/po-mail.ts) */
+export async function sendPurchaseOrderByMail(poId: string, formData: FormData) {
+  const user = await requireActionUser();
+  const back = `/purchase-orders/${poId}`;
+  if (formData.get("confirm") !== "on") fail(`${back}#mail`, "発注書の内容と送り先のメールアドレスを確認し、確認のチェックを入れてから送信してください。");
+  try {
+    const d = await sendPurchaseOrderMail(user, poId, { to: str(formData, "to"), note: str(formData, "note"), resend: formData.get("resend") === "on" });
+    revalidatePath(back);
+    redirect(withMsg(back, `メールで送信しました (${d.recipient})`));
+  } catch (err) {
+    if (err instanceof FaxError) fail(`${back}#mail`, err.message);
+    throw err;
+  }
 }

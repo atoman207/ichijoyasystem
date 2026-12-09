@@ -5,9 +5,10 @@ import { randomUUID } from "node:crypto";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canEditPurchaseOrder, canViewPurchaseOrder } from "@/lib/auth/permissions";
-import { cancelPurchaseOrder, completePurchaseOrder, duplicatePurchaseOrder, issuePurchaseOrder, recordManualSend, removePurchaseOrderScan, reopenPurchaseOrder, sendPurchaseOrder, sendPurchaseOrderByLine } from "@/lib/actions/purchase-orders";
+import { cancelPurchaseOrder, completePurchaseOrder, duplicatePurchaseOrder, issuePurchaseOrder, recordManualSend, removePurchaseOrderScan, reopenPurchaseOrder, sendPurchaseOrder, sendPurchaseOrderByLine, sendPurchaseOrderByMail } from "@/lib/actions/purchase-orders";
 import { PO_FORM_LABEL, curtainProblems, formKindOf, isHandwrittenForm } from "@/lib/po-form";
 import { poLineTargets } from "@/lib/po-line";
+import { poMailSubject } from "@/lib/po-mail";
 import { PoScanUploader } from "@/components/fax/PoScanUploader";
 import { mockReceiveReply } from "@/lib/actions/fax";
 import { PURCHASE_ORDER_STATUS } from "@/lib/constants";
@@ -53,6 +54,8 @@ export default async function PurchaseOrderPage({ params, searchParams }: { para
   const lineTargets = poLineTargets(db, po);
   const lineSent = db.deliveries.filter((d) => d.relatedType === "purchase_order" && d.relatedId === po.id && d.channel === "line").sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const lineSentThisVersion = lineSent.some((d) => d.status === "sent" && d.subject === `発注書 ${po.number} 第${po.version}版`);
+  const mailSent = db.deliveries.filter((d) => d.relatedType === "purchase_order" && d.relatedId === po.id && d.channel === "email").sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const mailSentThisVersion = mailSent.some((d) => d.status === "sent" && d.subject === poMailSubject(db, po));
   // 送信フォームの 1 回の表示ごとのキー (二重送信の防止。同じキーの送信は 1 回だけ)
   const key = randomUUID();
 
@@ -68,6 +71,7 @@ export default async function PurchaseOrderPage({ params, searchParams }: { para
           <>
             {handwritten && <LinkButton href={`${pdf}?blank=1`} variant="primary" target="_blank">手書き用の用紙を印刷</LinkButton>}
             <LinkButton href={pdf} variant="secondary" target="_blank">{handwritten && scans.length ? "取り込んだ発注書を開く" : "PDF を開く"}</LinkButton>
+            {supplier && <LinkButton href={`/purchase-orders/talk/${supplier.id}`} variant="secondary">発注のトーク</LinkButton>}
             <LinkButton href={`${pdf}?download=1`} variant="ghost" download>PDF を保存</LinkButton>
             {editable && ["draft", "issued", "sent"].includes(po.status) && <LinkButton href={`/purchase-orders/${po.id}/edit`} variant="secondary">編集</LinkButton>}
             {editable && <form action={duplicatePurchaseOrder.bind(null, po.id)}><Button type="submit" variant="ghost">複製</Button></form>}
@@ -138,8 +142,8 @@ export default async function PurchaseOrderPage({ params, searchParams }: { para
                 <Note tone="warn">{formIssue}</Note>
               ) : lineTargets.length === 0 ? (
                 <p className="text-xs text-ink-2">
-                  {supplier?.name ?? "仕入先"} の LINE が未登録です。仕入先に会社の LINE 公式アカウントを友だち追加していただき、仕入先の画面の「LINE のユーザー ID」に登録するか、仕入先との LINE グループに公式アカウントを招待して 設定 → 外部連携・AI でグループをこの仕入先にひも付けると、ここから送れます。
-                  {supplier && <Link href={`/suppliers/${supplier.id}`} className="ml-1 text-accent underline">仕入先の画面を開く</Link>}
+                  {supplier?.name ?? "仕入先"} の LINE が未登録です。仕入先様に会社の LINE 公式アカウントを友だち追加していただき、発注のトークの画面で発行する「連携番号」を公式アカウントに送っていただくと登録されます (連携番号の発行は店長・本部・管理者)。仕入先様との LINE グループに公式アカウントを招待して、設定 → 外部連携・AI でグループをこの仕入先にひも付ける方法もあります。
+                  {supplier && <Link href={`/purchase-orders/talk/${supplier.id}#line-link`} className="ml-1 text-accent underline">発注のトークを開く</Link>}
                 </p>
               ) : (
                 <form action={sendPurchaseOrderByLine.bind(null, po.id)} className="space-y-3">
@@ -166,6 +170,45 @@ export default async function PurchaseOrderPage({ params, searchParams }: { para
                 <ul className="mt-3 space-y-1 border-t border-line pt-2 text-xs text-ink-2">
                   {lineSent.slice(0, 5).map((d) => (
                     <li key={d.id}>{fmtDateTime(d.createdAt)} · {d.recipientLabel ?? "LINE"} · {d.status === "sent" ? "送信済み" : d.status === "skipped" ? "設定なし" : `失敗 (${d.error ?? "-"})`} · {users.get(d.userId) ?? "-"}{d.subject ? ` · ${d.subject.replace(/^発注書 \S+ /, "")}` : ""}</li>
+                  ))}
+                </ul>
+              )}
+            </Card>
+          )}
+
+          {canSend && (
+            <Card id="mail">
+              <CardHeader title={mailSentThisVersion ? "メールでもう一度送る" : "メールで送信する"} description="発注書の PDF を添付して、会社のメールから送ります。件名に発注番号が入り、仕入先様のご返信は発注のトークに残って、発注した社員に届きます" />
+              {formIssue ? (
+                <Note tone="warn">{formIssue}</Note>
+              ) : (
+                <form action={sendPurchaseOrderByMail.bind(null, po.id)} className="space-y-3">
+                  <label className="block">
+                    <span className="label">送り先のメールアドレス</span>
+                    <input name="to" type="email" className="field" defaultValue={supplier?.email ?? ""} placeholder="仕入先のメールアドレス" required />
+                    {!supplier?.email && <span className="mt-1 block text-[11px] text-ink-3">仕入先のメールアドレスが未登録です。仕入先の画面に登録しておくと、ご返信が自動で発注のトークに入ります。</span>}
+                  </label>
+                  <label className="block">
+                    <span className="label">ひとこと (任意)</span>
+                    <textarea name="note" rows={2} className="field" placeholder="例: 急ぎのため、納期のご回答をお願いいたします" />
+                  </label>
+                  {mailSentThisVersion && (
+                    <label className="flex items-start gap-2 text-sm text-ink-2">
+                      <input type="checkbox" name="resend" className="mt-1" />
+                      <span>同じ内容をもう一度送る</span>
+                    </label>
+                  )}
+                  <label className="flex items-start gap-2 text-sm">
+                    <input type="checkbox" name="confirm" className="mt-1" required />
+                    <span>発注書の内容と送り先のメールアドレスを確認しました</span>
+                  </label>
+                  <Button type="submit" variant="secondary" className="w-full">メールで送信する</Button>
+                </form>
+              )}
+              {mailSent.length > 0 && (
+                <ul className="mt-3 space-y-1 border-t border-line pt-2 text-xs text-ink-2">
+                  {mailSent.slice(0, 5).map((d) => (
+                    <li key={d.id}>{fmtDateTime(d.createdAt)} · {d.recipient} · {d.status === "sent" ? "送信済み" : d.status === "skipped" ? "設定なし" : `失敗 (${d.error ?? "-"})`} · {users.get(d.userId) ?? "-"}</li>
                   ))}
                 </ul>
               )}

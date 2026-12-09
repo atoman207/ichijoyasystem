@@ -49,7 +49,17 @@ export interface InboundItem {
   bulk?: boolean;
   /** Slack: 名前を後から入れるための ID */
   slack?: { channel: string; user?: string };
+  /** 相手の種類 (お客様 / 仕入先・協力業者。お客様のご要望 2026-12-09「お客様とのやり取りと仕入先・協力業者とのやり取りを分かりやすく区別」) */
+  party?: InboundParty;
+  /**
+   * 知らせる社員 (空でなければこの社員だけ。仕入先様からの発注の返信 = 発注した社員だけ。お客様のご要望 2026-12-09
+   * 「仕入先からの返信については、発注した社員のみに通知」。src/lib/supplier-talk.ts の talkOrderers)
+   */
+  toUserIds?: string[];
 }
+
+export type InboundParty = "customer" | "supplier";
+export const INBOUND_PARTY_LABEL: Record<InboundParty, string> = { customer: "お客様", supplier: "仕入先・協力業者" };
 
 export interface InboundMailState {
   /** メールボックスの UIDVALIDITY (変わったら読み直しの起点を作り直す) */
@@ -200,18 +210,24 @@ export function touchSlackChannel(db: Database, channel: string, at: string, nam
 export function inboundForUser(db: Pick<Database, "settings">, user: User, opts: { days?: number; includeBulk?: boolean; now?: number } = {}): InboundItem[] {
   const since = opts.days ? new Date((opts.now ?? Date.now()) - opts.days * 86_400_000).toISOString() : "";
   return inboundItems(db)
-    .filter((i) => i.at >= since && (opts.includeBulk || !i.bulk) && canSeeInboundMessage(user, i.storeId))
+    .filter((i) => i.at >= since && (opts.includeBulk || !i.bulk) && (i.toUserIds?.length ? i.toUserIds.includes(user.id) : canSeeInboundMessage(user, i.storeId)))
     .sort((a, b) => b.at.localeCompare(a.at));
 }
 
 /** ベルの 1 行 (経路ごと)。件数・最新の送り主と本文 */
 export interface InboundBellGroup {
   channel: InboundChannel;
+  /** supplier = 仕入先・協力業者からのメッセージ (お客様のメッセージとは別の行にする) */
+  party?: "supplier";
   items: InboundItem[];
 }
 
 export function inboundBellGroups(items: InboundItem[]): InboundBellGroup[] {
-  return INBOUND_CHANNELS.map((channel) => ({ channel, items: items.filter((i) => i.channel === channel && !i.bulk) })).filter((g) => g.items.length > 0);
+  const live = items.filter((i) => !i.bulk);
+  return [
+    ...INBOUND_CHANNELS.map((channel) => ({ channel, items: live.filter((i) => i.channel === channel && i.party !== "supplier") })),
+    ...INBOUND_CHANNELS.map((channel) => ({ channel, party: "supplier" as const, items: live.filter((i) => i.channel === channel && i.party === "supplier") })),
+  ].filter((g) => g.items.length > 0);
 }
 
 /** 送り主と本文の 1 行 (ベル・トースト) */
@@ -221,6 +237,10 @@ export function inboundLine(i: Pick<InboundItem, "from" | "subject" | "text">): 
 }
 
 /** 経路のメッセージの一覧の画面 */
-export function inboundListHref(channel?: InboundChannel): string {
-  return channel ? `/notices/inbound?channel=${channel}` : "/notices/inbound";
+export function inboundListHref(channel?: InboundChannel, party?: InboundParty): string {
+  const p = new URLSearchParams();
+  if (channel) p.set("channel", channel);
+  if (party) p.set("party", party);
+  const q = p.toString();
+  return q ? `/notices/inbound?${q}` : "/notices/inbound";
 }

@@ -1,6 +1,7 @@
 import type { Database } from "@/lib/db/types";
 import { addAudit } from "@/lib/db/store";
 import { addInbound } from "@/lib/inbound/feed";
+import { talkOrderers } from "@/lib/supplier-talk";
 
 /**
  * 会社のメールボックスに届いたメールを記録する (src/lib/inbound/mail.ts が IMAP で読んだあとに呼ぶ。mutate の中)
@@ -52,7 +53,16 @@ export function mailBodyText(text: string): string {
  * 1 通を記録する。id = 通知の ID (mail_<UIDVALIDITY>_<UID>)、at = 受け取った日時 (IMAP の INTERNALDATE)。
  * selfAddresses = このシステムが送るときのアドレス (MAIL_FROM・SMTP_USER)
  */
-export function recordMail(db: Database, m: MailLike, meta: { id: string; at: string; selfAddresses?: string[] }): "recorded" | "duplicate" | "self" {
+export interface MailPush {
+  userIds: string[];
+  payload: { title: string; body: string; url: string; tag?: string; priority?: boolean };
+}
+
+/**
+ * suppliersOnly = 仕入先・協力業者 (取引先のメール) のメールだけを記録する (メールの受信の通知がオフのとき。
+ * 発注のやりとり = お客様のご要望 2026-12-09「仕入先からの返信は発注した社員のみに通知」)。pushes = 発注した社員へのプッシュ通知を足す
+ */
+export function recordMail(db: Database, m: MailLike, meta: { id: string; at: string; selfAddresses?: string[]; suppliersOnly?: boolean; pushes?: MailPush[] }): "recorded" | "duplicate" | "self" | "skipped" {
   const addr = (m.fromAddress ?? "").trim().toLowerCase();
   if (addr && (meta.selfAddresses ?? []).some((a) => a.trim().toLowerCase() === addr)) return "self";
   const logId = `cl_${meta.id}`;
@@ -63,7 +73,11 @@ export function recordMail(db: Database, m: MailLike, meta: { id: string; at: st
   const subject = (m.subject ?? "").trim() || "(件名なし)";
   const body = mailBodyText(m.text ?? "") || "(本文なし)";
   const bulk = isBulkMail(m);
+  if (meta.suppliersOnly && (!supplier || bulk)) return "skipped";
   const storeId = customer?.storeId ?? "hq";
+  // 仕入先様のメール: 発注した社員だけに知らせる (件名・本文の発注番号 → 最近送った発注書。なければ本部・管理者)
+  const talk = supplier && !bulk ? talkOrderers(db, supplier.id, `${subject}\n${body}`, meta.at) : undefined;
+  if (supplier && talk?.userIds.length && meta.pushes) meta.pushes.push({ userIds: talk.userIds, payload: { title: `${supplier.name} から返信 (メール)`, body: `${talk.po ? `${talk.po.number}: ` : ""}${subject}`.slice(0, 160), url: `/purchase-orders/talk/${supplier.id}`, tag: `talk-${supplier.id}`, priority: true } });
   const senderName = (m.fromName ?? "").trim();
   if ((customer || supplier) && !bulk) {
     db.commLogs.push({
@@ -90,9 +104,11 @@ export function recordMail(db: Database, m: MailLike, meta: { id: string; at: st
     subject,
     text: body,
     storeId,
-    href: customer ? `/customers/${customer.id}` : supplier ? `/suppliers/${supplier.id}` : undefined,
-    ref: customer ? "お客様" : supplier ? "協力業者・仕入先" : staff ? "社員" : bulk ? "自動送信・メールマガジン" : "未登録の差出人",
+    href: customer ? `/customers/${customer.id}` : supplier ? `/purchase-orders/talk/${supplier.id}` : undefined,
+    ref: customer ? "お客様" : supplier ? (talk?.po ? `発注書 ${talk.po.number} の返信` : "協力業者・仕入先") : staff ? "社員" : bulk ? "自動送信・メールマガジン" : "未登録の差出人",
     bulk: bulk || undefined,
+    ...(customer ? { party: "customer" as const } : supplier ? { party: "supplier" as const } : {}),
+    ...(talk?.userIds.length ? { toUserIds: talk.userIds } : {}),
   });
   return "recorded";
 }

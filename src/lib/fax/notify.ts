@@ -15,7 +15,7 @@ export async function notifyFax(faxId: string): Promise<FaxPushPlan | null> {
     if (!f) return null;
     const p = faxPushPlan(db, f);
     if (!p) return null;
-    f.events.push({ at: nowIso(), kind: "notify", storeId: p.scope, note: `${p.kind === "po_reply" ? "発注書への回答" : "見積書"}のため、${p.scope === "sort" ? "本部・管理者" : `${db.stores.find((s) => s.id === p.scope)?.name ?? p.scope}の社員`} ${p.userIds.length} 人にプッシュ通知を送りました` });
+    f.events.push({ at: nowIso(), kind: "notify", storeId: p.scope, note: `${p.kind === "po_reply" ? "発注書への回答" : "見積書"}のため、${p.body.startsWith("発注した社員あて") ? `発注した社員 (${p.userIds.map((id) => db.users.find((u) => u.id === id)?.name ?? id).join("・")})` : p.scope === "sort" ? "本部・管理者" : `${db.stores.find((s) => s.id === p.scope)?.name ?? p.scope}の社員`} ${p.userIds.length} 人にプッシュ通知を送りました` });
     f.updatedAt = nowIso();
     return p;
   });

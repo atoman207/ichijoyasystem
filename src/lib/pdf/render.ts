@@ -980,7 +980,7 @@ export async function renderPurchaseOrderPdf(data: PurchaseOrderPdfData): Promis
   // 請求書へのお願い (発注番号・区分・発注店舗を明細に書いていただくと、材料費の区分・店舗の振り分けを自動で決められる)
   s.ensure(30);
   s.y += 6;
-  for (const l of s.ts.wrap(`【ご請求のお願い】ご請求書の明細には、発注番号 (${data.number})・区分 (畳・襖・カーテン・リフォーム・自社商品・諸経費)・発注店舗 (${data.storeName}) のご記載をお願いいたします。`, 8.4, CONTENT_W, { weight: "bold", maxLines: 3 })) {
+  for (const l of s.ts.wrap(`【ご請求のお願い】ご請求書の明細には、発注番号 (${data.number})・区分 (畳・襖・カーテン・リフォーム・自社商品・諸経費)・発注店舗 (${data.storeName}) を、可能な範囲でご記載いただけますと幸いです。`, 8.4, CONTENT_W, { weight: "bold", maxLines: 3 })) {
     s.text(l, LEFT, s.y + 9, { size: 8.4, weight: "bold" });
     s.y += 12;
   }

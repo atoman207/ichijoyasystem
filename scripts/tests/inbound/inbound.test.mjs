@@ -169,7 +169,8 @@ const IN = await imp("lib/notify/inbound.ts");
   if (supplier) {
     const res = await store.mutate((d) => IN.recordChatworkEvent(d, { webhook_event_type: "message_created", webhook_event: { message_id: "555", room_id: "998877", account_id: "1", body: "納期は来週の火曜です", send_time: Math.floor(t / 1000) } }));
     const cw = it("cw_555");
-    eq([res, cw?.channel, cw?.from, cw?.storeId, cw?.href], ["recorded", "chatwork", supplier.name, "hq", `/suppliers/${supplier.id}`], "Chatwork の投稿 → 本部・管理者に知らせる・取引先の画面");
+    // 発注のない仕入先は本部・管理者に知らせる。開く画面は発注のトーク (全社員が見られる。お客様のご要望 2026-12-09)
+    eq([res, cw?.channel, cw?.from, cw?.storeId, cw?.href, cw?.party], ["recorded", "chatwork", supplier.name, "hq", `/purchase-orders/talk/${supplier.id}`, "supplier"], "Chatwork の投稿 → 本部・管理者に知らせる・発注のトーク");
   }
 
   // 見る人ごと・ベルの行

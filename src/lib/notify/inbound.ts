@@ -8,6 +8,8 @@ import { customerHasPhone } from "@/lib/customer-contacts";
 import { LINE_GROUP_ID_RE, LINE_GROUP_PURPOSE_LABEL, ensureLineGroup, findLineGroup, lineGroupName, touchLineGroups, trimPending, type LineGroup, type PendingLineMessage } from "@/lib/line-groups";
 import { addInbound } from "@/lib/inbound/feed";
 import { isQuoteLineFile } from "@/lib/costing/inbox";
+import { matchLinkCode, talkOrderers, redeemLinkCode, type TalkOrderers } from "@/lib/supplier-talk";
+import type { PushPayload } from "@/lib/notify/push";
 
 /**
  * 外部からの受信 (LINE・Chatwork・Web フォーム) をやりとり履歴・問い合わせに登録する
@@ -42,6 +44,8 @@ export interface LineEvent {
   type?: string;
   timestamp?: number;
   webhookEventId?: string;
+  /** 返信のトークン (受け取ってすぐ 1 回だけ。応答のメッセージは送信の通数に数えられない) */
+  replyToken?: string;
   source?: { type?: string; userId?: string; groupId?: string; roomId?: string };
   message?: { id?: string; type?: string; text?: string; fileName?: string; contentProvider?: { type?: string } };
 }
@@ -68,6 +72,32 @@ export interface LineInboundResult {
   held: LineHeldJob[];
   /** 協力業者様の見積書らしいファイル (受信のあとで取得して「届いた見積書」にする。src/lib/costing/inbox.ts) */
   quotes: LineQuoteJob[];
+  /** 仕入先様から届いた写真・ファイル (受信のあとで取得して発注のトークに保存する。src/lib/supplier-talk.ts) */
+  talkFiles?: LineTalkFileJob[];
+  /** 発注した社員へのプッシュ通知 (仕入先様からの返信) */
+  pushes?: { userIds: string[]; payload: PushPayload }[];
+  /** 応答のメッセージ (LINE の連携ができたときのお礼) */
+  replies?: { token: string; text: string }[];
+}
+
+/** 仕入先様の写真・ファイルを発注のトークに保存する依頼 */
+export interface LineTalkFileJob {
+  messageId: string;
+  fileName: string;
+  supplierId: string;
+  /** やりとりの記録の ID (cl_line_<メッセージ>) */
+  logId: string;
+}
+
+/** LINE の連携ができたときに仕入先様へ返す文 */
+export const LINK_DONE_REPLY = "株式会社一畳屋です。LINE の連携が完了しました。今後の発注のご連絡はこのトークでお送りします。ご返信もこのトークにお願いいたします。よろしくお願いいたします。";
+
+/** 仕入先様からのメッセージの通知の宛先と見出し (発注した社員だけ。発注が見つからなければ本部・管理者) */
+function supplierNotice(db: Database, supplierId: string, supplierName: string, text: string, at: string, via: string): { t: TalkOrderers; ref: string; push?: { userIds: string[]; payload: PushPayload } } {
+  const t = talkOrderers(db, supplierId, text, at);
+  const ref = t.po ? `発注書 ${t.po.number} の返信` : "仕入先・協力業者";
+  const push = t.userIds.length ? { userIds: t.userIds, payload: { title: `${supplierName} から返信 (${via})`, body: `${t.po ? `${t.po.number}: ` : ""}${text.replace(/\s+/g, " ").slice(0, 120)}`, url: `/purchase-orders/talk/${supplierId}`, tag: `talk-${supplierId}`, priority: true } } : undefined;
+  return { t, ref, push };
 }
 
 /** 届いた見積書にする LINE のファイル */
@@ -116,7 +146,7 @@ function lineText(m: { type?: string; text?: string; fileName?: string }, saving
  * - 写真・ファイルは media に入れ、ルートが応答のあとで取得して添付ファイルに保存する
  */
 export function recordLineEvents(db: Database, events: LineEvent[]): LineInboundResult {
-  const res: LineInboundResult = { recorded: 0, media: [], groupsToName: [], held: [], quotes: [] };
+  const res: LineInboundResult = { recorded: 0, media: [], groupsToName: [], held: [], quotes: [], talkFiles: [], pushes: [], replies: [] };
   for (const ev of events) {
     const at = new Date(Number.isFinite(ev.timestamp) ? Number(ev.timestamp) : Date.now()).toISOString();
     const groupId = ev.source?.type === "group" ? ev.source.groupId : ev.source?.type === "room" ? ev.source.roomId : undefined;
@@ -179,7 +209,7 @@ export function recordLineEvents(db: Database, events: LineEvent[]): LineInbound
         res.recorded++;
         continue;
       }
-      const job = recordLineGroupMessage(db, g, pm, Boolean(fileName));
+      const job = recordLineGroupMessage(db, g, pm, Boolean(fileName), true, res);
       if (job) res.media.push(job);
       res.recorded++;
       continue;
@@ -189,17 +219,39 @@ export function recordLineEvents(db: Database, events: LineEvent[]): LineInbound
     const userId = ev.source?.userId;
     if (!userId) continue;
     const customer = db.customers.find((c) => c.lineId === userId);
+    // 仕入先様が連携番号を送った: この LINE を仕入先に登録する (お客様として登録済みの LINE は除く)
+    const code = !customer && ev.message.type === "text" ? matchLinkCode(db, String(ev.message.text ?? ""), Date.parse(at)) : undefined;
+    if (code) {
+      const linked = redeemLinkCode(db, code.code, userId, at);
+      if (linked) {
+        const by = talkCodeIssuer(db, code.code);
+        db.commLogs.push({ id: logId, supplierId: linked.id, storeId: "hq", channel: "line", direction: "inbound", subject: "LINE: 連携番号", body: `連携番号 ${code.code} が届き、この LINE を ${linked.name} に登録しました`, at, userId: SYSTEM_USER });
+        addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "supplier", entityId: linked.id, entityLabel: linked.name, summary: "仕入先様から連携番号が届き、LINE を登録しました (1 対 1 のトーク)", storeId: "hq", changes: [{ field: "lineId", before: "", after: "登録あり (連携番号)" }] });
+        linked.updatedAt = nowIso();
+        addInbound(db, { id: `line_${msgId}`, channel: "line", at, from: linked.name, fromDetail: "LINE (1 対 1)", text: "LINE の連携が完了しました。このトークで発注・やりとりができます", storeId: "hq", href: `/purchase-orders/talk/${linked.id}`, ref: "仕入先・協力業者", party: "supplier", ...(by ? { toUserIds: [by] } : {}) });
+        if (ev.replyToken) res.replies!.push({ token: ev.replyToken, text: LINK_DONE_REPLY });
+        res.recorded++;
+        continue;
+      }
+    }
     const supplier = customer ? undefined : db.suppliers.find((s) => s.lineId === userId);
-    // 協力業者・仕入先の写真は登録先 (案件) が分からないため保存しない
+    // 協力業者・仕入先の写真は発注のトークに保存する (案件は分からないため添付ファイルにはしない)
     const saveTo = customer ? { parentType: "customer" as const, parentId: customer.id } : undefined;
     if (customer || supplier) {
-      const text = lineText(ev.message, Boolean(fileName && saveTo));
+      const text = lineText(ev.message, Boolean(fileName && (saveTo || supplier)));
       db.commLogs.push({ id: logId, customerId: customer?.id, supplierId: supplier?.id, storeId: customer?.storeId ?? "hq", channel: "line", direction: "inbound", subject: `LINE: ${text.slice(0, 30)}`, body: text, at, userId: SYSTEM_USER });
       addAudit(db, { userId: SYSTEM_USER, action: "create", entity: "comm", entityId: logId, entityLabel: customer?.name ?? supplier?.name ?? "", summary: `LINE のメッセージを受信 (${customer ? `お客様: ${customer.name}` : `協力業者・仕入先: ${supplier!.name}`})`, storeId: customer?.storeId ?? "hq" });
       if (fileName && saveTo) res.media.push({ messageId: msgId, fileName, ...saveTo, logId, caption: "LINE で受信" });
       // 協力業者様から 1 対 1 で届いた PDF・写真は「届いた見積書」に (案件はあとで選ぶ)
       if (supplier && fileName && isQuoteLineFile(ev.message.fileName ?? fileName, { fromSupplier: true })) res.quotes.push({ messageId: msgId, fileName: ev.message.fileName ?? fileName, at, from: supplier.name, fromDetail: "LINE (1 対 1)", supplierId: supplier.id, senderKey: `l:${userId}` });
-      addInbound(db, { id: `line_${msgId}`, channel: "line", at, from: customer ? `${customer.name} 様` : supplier!.name, fromDetail: "LINE (1 対 1)", text: lineText(ev.message, false).replace(` ${LINE_MEDIA_APP}`, ""), storeId: customer?.storeId ?? "hq", href: customer ? `/customers/${customer.id}` : `/suppliers/${supplier!.id}`, ref: customer ? "お客様" : "協力業者・仕入先" });
+      if (supplier && fileName) res.talkFiles!.push({ messageId: msgId, fileName: ev.message.fileName ?? fileName, supplierId: supplier.id, logId });
+      const plain = lineText(ev.message, false).replace(` ${LINE_MEDIA_APP}`, "");
+      if (customer) addInbound(db, { id: `line_${msgId}`, channel: "line", at, from: `${customer.name} 様`, fromDetail: "LINE (1 対 1)", text: plain, storeId: customer.storeId ?? "hq", href: `/customers/${customer.id}`, ref: "お客様", party: "customer" });
+      else {
+        const n = supplierNotice(db, supplier!.id, supplier!.name, plain, at, "LINE");
+        addInbound(db, { id: `line_${msgId}`, channel: "line", at, from: supplier!.name, fromDetail: "LINE (1 対 1)", text: plain, storeId: "hq", href: `/purchase-orders/talk/${supplier!.id}`, ref: n.ref, party: "supplier", ...(n.t.userIds.length ? { toUserIds: n.t.userIds } : {}) });
+        if (n.push) res.pushes!.push(n.push);
+      }
       res.recorded++;
       continue;
     }
@@ -213,7 +265,7 @@ export function recordLineEvents(db: Database, events: LineEvent[]): LineInbound
       open.updatedAt = nowIso();
       addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "inquiry", entityId: open.id, entityLabel: open.number, summary: "LINE の続きのメッセージを追記", storeId: open.storeId });
       if (fileName) res.media.push({ messageId: msgId, fileName, parentType: "inquiry", parentId: open.id, caption: "LINE で受信" });
-      addInbound(db, { id: `line_${msgId}`, channel: "line", at, from: open.contactName || "LINE のお客様", fromDetail: "LINE (1 対 1)", text: lineText(ev.message, false).replace(` ${LINE_MEDIA_APP}`, ""), storeId: open.storeId, href: `/inquiries/${open.id}`, ref: `問い合わせ ${open.number}` });
+      addInbound(db, { id: `line_${msgId}`, channel: "line", at, from: open.contactName || "LINE のお客様", fromDetail: "LINE (1 対 1)", text: lineText(ev.message, false).replace(` ${LINE_MEDIA_APP}`, ""), storeId: open.storeId, href: `/inquiries/${open.id}`, ref: `問い合わせ ${open.number}`, party: "customer" });
       res.recorded++;
       continue;
     }
@@ -221,9 +273,16 @@ export function recordLineEvents(db: Database, events: LineEvent[]): LineInbound
     res.recorded += createInquiry(db, { id: inqId, channel: "line", storeId: "hq", contactName: "LINE のお客様 (未登録)", summary: text.split(/\r?\n/)[0].slice(0, 60) || "LINE のメッセージ", detail: `${text}\n\nLINE ユーザー ID: ${userId} (お客様を登録するときは顧客情報の LINE ID に入れると、次から自動でひも付きます)`, receivedAt: at, sourceRef: `${ref}:${msgId}` });
     if (fileName) res.media.push({ messageId: msgId, fileName, parentType: "inquiry", parentId: inqId, caption: "LINE で受信" });
     const created = db.inquiries.find((i) => i.id === inqId);
-    addInbound(db, { id: `line_${msgId}`, channel: "line", at, from: "LINE のお客様 (未登録)", fromDetail: "LINE (1 対 1)", text: lineText(ev.message, false).replace(` ${LINE_MEDIA_APP}`, ""), storeId: created?.storeId ?? "hq", href: `/inquiries/${inqId}`, ref: created ? `新しい問い合わせ ${created.number}` : "新しい問い合わせ" });
+    addInbound(db, { id: `line_${msgId}`, channel: "line", at, from: "LINE のお客様 (未登録)", fromDetail: "LINE (1 対 1)", text: lineText(ev.message, false).replace(` ${LINE_MEDIA_APP}`, ""), storeId: created?.storeId ?? "hq", href: `/inquiries/${inqId}`, ref: created ? `新しい問い合わせ ${created.number}` : "新しい問い合わせ", party: "customer" });
   }
   return res;
+}
+
+/** 連携番号を発行した社員 (連携ができたことを知らせる) */
+function talkCodeIssuer(db: Database, code: string): string | undefined {
+  const v = db.settings.find((x) => x.id === "supplier_talk")?.value as { codes?: Record<string, { by?: string }> } | undefined;
+  const by = v?.codes?.[code]?.by;
+  return by && db.users.some((u) => u.id === by && u.active) ? by : undefined;
 }
 
 /** LINE の送り主 (登録済みのお客様・協力業者なら名前) */
@@ -245,7 +304,7 @@ function lineGroupHref(g: Pick<LineGroup, "purpose">): string | undefined {
  * ひも付け済みのグループのメッセージを、案件 (受注) のやりとり履歴に登録する (mutate の中で呼ぶ)。
  * 写真・資料を保存するときは取得の依頼を返す
  */
-export function recordLineGroupMessage(db: Database, g: LineGroup, m: PendingLineMessage, saveMedia: boolean, notify = true): LineMediaJob | undefined {
+export function recordLineGroupMessage(db: Database, g: LineGroup, m: PendingLineMessage, saveMedia: boolean, notify = true, res?: Pick<LineInboundResult, "talkFiles" | "pushes">): LineMediaJob | undefined {
   const logId = `cl_line_${m.id}`;
   if (db.commLogs.some((c) => c.id === logId)) return undefined;
   const order = g.orderId ? db.orders.find((o) => o.id === g.orderId) : undefined;
@@ -253,7 +312,9 @@ export function recordLineGroupMessage(db: Database, g: LineGroup, m: PendingLin
   const senderCustomer = m.userId ? db.customers.find((c) => c.lineId === m.userId) : undefined;
   const senderSupplier = m.userId && !senderCustomer ? db.suppliers.find((s) => s.lineId === m.userId) : undefined;
   const fileName = saveMedia && order ? lineMediaFileName({ id: m.id, type: m.type, fileName: m.fileName }, m.at) : undefined;
-  const text = lineText(m, Boolean(fileName));
+  // 仕入先のグループ (案件にひも付けていない) の写真・ファイルは発注のトークに保存する
+  const talkFile = saveMedia && !order && supplier && res ? lineMediaFileName({ id: m.id, type: m.type, fileName: m.fileName }, m.at) : undefined;
+  const text = lineText(m, Boolean(fileName || talkFile));
   const gname = lineGroupName(g);
   const storeId = order?.storeId ?? "hq";
   db.commLogs.push({
@@ -273,7 +334,14 @@ export function recordLineGroupMessage(db: Database, g: LineGroup, m: PendingLin
   });
   addAudit(db, { userId: SYSTEM_USER, action: "create", entity: "comm", entityId: logId, entityLabel: order?.number ?? supplier?.name ?? gname, summary: `LINE グループ「${gname}」のメッセージを受信${order ? ` (案件 ${order.number})` : ""}`, storeId });
   // グループを案件にひも付けたときに保留のメッセージを移す (notify = false) は、届いたときに通知済みなので足さない
-  if (notify) addInbound(db, { id: `line_${m.id}`, channel: "line", at: m.at, from: senderCustomer ? `${senderCustomer.name} 様` : senderSupplier?.name ?? "グループのメンバー", fromDetail: gname, text: lineText(m, false).replace(` ${LINE_MEDIA_APP}`, ""), storeId, href: order ? `/orders/${order.id}` : supplier ? `/suppliers/${supplier.id}` : undefined, ref: order ? `案件 ${order.number}` : supplier ? "協力業者・仕入先" : undefined });
+  if (talkFile && supplier) res!.talkFiles?.push({ messageId: m.id, fileName: m.fileName ?? talkFile, supplierId: supplier.id, logId });
+  const plain = lineText(m, false).replace(` ${LINE_MEDIA_APP}`, "");
+  if (notify && !order && supplier) {
+    // 仕入先のグループ (TAKEDA様のグループなど): 発注した社員だけに知らせる
+    const n = supplierNotice(db, supplier.id, supplier.name, plain, m.at, "LINE グループ");
+    addInbound(db, { id: `line_${m.id}`, channel: "line", at: m.at, from: senderSupplier?.name ?? supplier.name, fromDetail: gname, text: plain, storeId, href: `/purchase-orders/talk/${supplier.id}`, ref: n.ref, party: "supplier", ...(n.t.userIds.length ? { toUserIds: n.t.userIds } : {}) });
+    if (n.push) res?.pushes?.push(n.push);
+  } else if (notify) addInbound(db, { id: `line_${m.id}`, channel: "line", at: m.at, from: senderCustomer ? `${senderCustomer.name} 様` : senderSupplier?.name ?? "グループのメンバー", fromDetail: gname, text: plain, storeId, href: order ? `/orders/${order.id}` : supplier ? `/purchase-orders/talk/${supplier.id}` : undefined, ref: order ? `案件 ${order.number}` : supplier ? "協力業者・仕入先" : undefined, ...(senderSupplier || (supplier && !senderCustomer) ? { party: "supplier" as const } : senderCustomer ? { party: "customer" as const } : {}) });
   return fileName && order ? { messageId: m.id, fileName, parentType: "order", parentId: order.id, logId, caption: `LINE グループ「${gname}」で受信` } : undefined;
 }
 
@@ -304,7 +372,8 @@ export function recordChatworkEvent(db: Database, p: ChatworkPayload, selfAccoun
   const at = new Date(Number.isFinite(ev.send_time) ? Number(ev.send_time) * 1000 : Date.now()).toISOString();
   db.commLogs.push({ id: logId, supplierId: supplier.id, storeId: "hq", channel: "chatwork", direction: "inbound", subject: `Chatwork: ${body.slice(0, 30)}`, body, at, userId: SYSTEM_USER });
   addAudit(db, { userId: SYSTEM_USER, action: "create", entity: "comm", entityId: logId, entityLabel: supplier.name, summary: `Chatwork の投稿を受信 (${supplier.name})`, storeId: "hq" });
-  addInbound(db, { id: `cw_${msgId}`, channel: "chatwork", at, from: supplier.name, fromDetail: "Chatwork", text: body, storeId: "hq", href: `/suppliers/${supplier.id}`, ref: "協力業者・仕入先" });
+  const n = supplierNotice(db, supplier.id, supplier.name, body, at, "Chatwork");
+  addInbound(db, { id: `cw_${msgId}`, channel: "chatwork", at, from: supplier.name, fromDetail: "Chatwork", text: body, storeId: "hq", href: `/purchase-orders/talk/${supplier.id}`, ref: n.ref, party: "supplier", ...(n.t.userIds.length ? { toUserIds: n.t.userIds } : {}) });
   return "recorded";
 }
 

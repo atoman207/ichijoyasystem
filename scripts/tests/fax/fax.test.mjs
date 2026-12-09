@@ -216,7 +216,12 @@ section("プッシュ通知: 発注書への回答・見積書だけ・同じ店
   ok(fx(reply.id).events.some((e) => e.kind === "notify" && e.storeId === A1), "ひも付けた時点で店舗 A へ知らせた (記録を残す)");
   const plan = ATT.faxPushPlan(db(), { ...fx(reply.id), events: [] });
   ok(plan && plan.kind === "po_reply" && plan.scope === A1, "発注書への回答は店舗 A へ知らせる");
-  ok(plan && staffA.every((u) => plan.userIds.includes(u.id)) && !plan.userIds.includes(staffB.id), "宛先 = 店舗 A の社員全員 (店舗 B は含まない)");
+  // お客様のご要望 2026-12-09「仕入先からの返信については、発注した社員のみに通知」
+  eq(plan?.userIds, [a1.id], "宛先 = 発注した社員だけ (店舗 A のほかの社員・店舗 B には送らない)");
+  ok(plan?.body.startsWith("発注した社員あて"), "本文に「発注した社員あて」");
+  // 発注した社員が退職などで無効なら、これまでどおり店舗の社員全員
+  const gone = ATT.faxPushPlan({ ...db(), users: db().users.map((u) => (u.id === a1.id ? { ...u, active: false } : u)) }, { ...fx(reply.id), events: [] });
+  ok(gone && staffA.slice(1).every((u) => gone.userIds.includes(u.id)) && !gone.userIds.includes(staffB.id), "発注した社員がいなければ店舗 A の社員全員 (店舗 B は含まない)");
   ok(plan && plan.title.includes("PO-2031-0001") && plan.url === `/fax/${reply.id}`, "通知の文と開く画面");
   eq(await NOTI.notifyFax(reply.id), null, "同じ店舗には二度送らない");
   // 見積書 (振り分け待ち → 本部・管理者へ → 振り分けたら店舗へ)

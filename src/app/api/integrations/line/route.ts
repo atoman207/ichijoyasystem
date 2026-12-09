@@ -3,6 +3,7 @@ import { mutate, syncDb } from "@/lib/db/store";
 import { lineSecret } from "@/lib/notify/config";
 import { recordLineEvents, verifyHmac, type LineEvent } from "@/lib/notify/inbound";
 import { afterLineWebhook } from "@/lib/notify/line-api";
+import { pushLater } from "@/lib/notify/push";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -30,6 +31,10 @@ export async function POST(req: Request) {
   if (!events.length) return NextResponse.json({ ok: true, recorded: 0 });
   await syncDb();
   const result = await mutate((db) => recordLineEvents(db, events));
-  if (result.media.length || result.groupsToName.length || result.held.length || result.quotes.length) after(() => afterLineWebhook(result.media, result.groupsToName, result.held, result.quotes));
+  const talkFiles = result.talkFiles ?? [];
+  const replies = result.replies ?? [];
+  if (result.media.length || result.groupsToName.length || result.held.length || result.quotes.length || talkFiles.length || replies.length) after(() => afterLineWebhook(result.media, result.groupsToName, result.held, result.quotes, talkFiles, replies));
+  // 仕入先様からの返信は、発注した社員のスマートフォンにも知らせる
+  if (result.pushes?.length) pushLater(result.pushes);
   return NextResponse.json({ ok: true, recorded: result.recorded });
 }

@@ -173,7 +173,7 @@ export async function renderCurtainPdf(data: PurchaseOrderPdfData): Promise<Uint
   s.text(join([data.deliveryPlace, data.deliveryAddress], "　"), L + 34, t + 9, { size: 9.5, weight: "bold", maxWidth: W * 0.55, shrinkTo: 7 });
   if (data.notes) s.text(`備考　${data.notes.replace(/\s*\n\s*/g, " / ")}`, L + W * 0.57, t + 9, { size: 8.4, maxWidth: W * 0.43, shrinkTo: 6.5 });
   t += 14;
-  s.text(`【ご請求のお願い】ご請求書の明細には、発注番号 (${data.number})・区分 (カーテン)・発注店舗 (${data.storeName}) のご記載をお願いいたします。`, L, t + 8, { size: 7.4, weight: "bold", maxWidth: W, shrinkTo: 6 });
+  s.text(`【ご請求のお願い】ご請求書の明細には、発注番号 (${data.number})・区分 (カーテン)・発注店舗 (${data.storeName}) を、可能な範囲でご記載いただけますと幸いです。`, L, t + 8, { size: 7.4, weight: "bold", maxWidth: W, shrinkTo: 6 });
   t += 12;
   replyLine(s, L, t, W, data);
   return s.finish(mark(data));

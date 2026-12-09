@@ -24,7 +24,7 @@ export default async function PurchaseOrdersPage({ searchParams }: { searchParam
   if (status === "open") rows = rows.filter((p) => p.status === "draft" || p.status === "issued" || p.status === "sent");
   else if (status !== "all") rows = rows.filter((p) => p.status === status);
   if (sp.supplier) rows = rows.filter((p) => p.supplierId === sp.supplier);
-  if (all && sp.store) rows = rows.filter((p) => p.storeId === sp.store);
+  if (sp.store) rows = rows.filter((p) => p.storeId === sp.store);
   if (sp.user) rows = rows.filter((p) => p.createdBy === sp.user);
   if (sp.from) rows = rows.filter((p) => p.issuedOn >= sp.from!);
   if (sp.to) rows = rows.filter((p) => p.issuedOn <= sp.to!);
@@ -52,9 +52,10 @@ export default async function PurchaseOrdersPage({ searchParams }: { searchParam
       <Flash msg={sp.msg} err={sp.err} />
       <PageHeader
         title="発注書"
-        description="仕入先への発注書を作り、PDF を確認して FAX で送ります。複数の案件の材料を 1 枚にまとめられます。仕入先からの返信 FAX は、発注番号で自動的にひも付きます"
+        description="仕入先への発注書を作り、PDF を確認して FAX・メール・LINE で送ります。複数の案件の材料を 1 枚にまとめられます。ほかの店舗の発注も見られます (変更・送信は自店舗の発注書)。仕入先からの返信は発注のトークに残り、発注した社員に届きます"
         actions={
           <>
+            <LinkButton href="/purchase-orders/talk" variant="secondary">発注のトーク (仕入先とのやりとり)</LinkButton>
             <LinkButton href="/fax" variant="ghost">FAX 送受信</LinkButton>
             {canManagePurchaseOrders(user) && <LinkButton href="/purchase-orders/new">+ 発注書を作成</LinkButton>}
           </>
@@ -88,7 +89,7 @@ export default async function PurchaseOrdersPage({ searchParams }: { searchParam
           <option value="">すべての仕入先</option>
           {db.suppliers.filter((s) => scoped.some((p) => p.supplierId === s.id)).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
         </Select>
-        {all && (
+        {(all || scoped.some((p) => p.storeId !== user.storeId)) && (
           <Select name="store" defaultValue={sp.store ?? ""} className="w-auto" aria-label="店舗">
             <option value="">全店舗</option>
             {db.stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}

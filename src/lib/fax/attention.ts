@@ -1,5 +1,6 @@
 import type { Database, FaxAiResult, FaxMessage, StoreId, User } from "@/lib/db/types";
 import { canTriageFax, canViewFax } from "@/lib/auth/permissions";
+import { poOrderers } from "@/lib/supplier-talk";
 
 /**
  * 受信 FAX の「未対応」と通知 (お客様のご要望 2026-12-08「■8 FAX 受信時の運用」)
@@ -75,19 +76,22 @@ export interface FaxPushPlan {
  * プッシュ通知の宛先と文。店舗あて = その店舗の社員 (と担当者)、振り分け待ち = 本部・管理者。
  * 同じ宛先 (scope) にはもう送っていれば null (振り分けたあとは、振り分けた店舗に改めて送る)。対応済みの FAX は送らない
  */
-export function faxPushPlan(db: Pick<Database, "users" | "suppliers" | "purchaseOrders" | "stores">, f: FaxMessage): FaxPushPlan | null {
+export function faxPushPlan(db: Pick<Database, "users" | "suppliers" | "purchaseOrders" | "stores"> & Partial<Pick<Database, "deliveries" | "faxMessages">>, f: FaxMessage): FaxPushPlan | null {
   const kind = faxPushKind(f);
   if (!kind || f.checkedAt) return null;
   const scope: StoreId | "sort" = isUnrouted(f) ? "sort" : f.storeId;
   if (f.events.some((e) => e.kind === "notify" && e.storeId === scope)) return null;
-  const users = db.users.filter((u) => u.active && canViewFax(u, f) && (scope === "sort" ? canTriageFax(u) : u.storeId === f.storeId || u.id === f.assignedUserId));
+  const po = f.purchaseOrderId ? db.purchaseOrders.find((p) => p.id === f.purchaseOrderId) : undefined;
+  // 発注書への回答は、発注した社員だけに知らせる (お客様のご要望 2026-12-09「仕入先からの返信については、発注した社員のみに通知」)。
+  // 発注した社員が FAX を見られない・いないときは、これまでどおり店舗の社員
+  const orderers = kind === "po_reply" && po ? poOrderers({ users: db.users, deliveries: db.deliveries ?? [], faxMessages: db.faxMessages ?? [] }, po).filter((id) => db.users.some((u) => u.id === id && canViewFax(u, f))) : [];
+  const users = orderers.length ? db.users.filter((u) => orderers.includes(u.id)) : db.users.filter((u) => u.active && canViewFax(u, f) && (scope === "sort" ? canTriageFax(u) : u.storeId === f.storeId || u.id === f.assignedUserId));
   if (!users.length) return null;
   const from = f.remoteName ?? db.suppliers.find((s) => s.id === f.supplierId)?.name ?? f.ai?.senderName ?? "送信元不明";
-  const po = f.purchaseOrderId ? db.purchaseOrders.find((p) => p.id === f.purchaseOrderId) : undefined;
   const store = db.stores.find((s) => s.id === f.storeId);
   const what = kind === "po_reply" ? `発注書${po ? ` ${po.number}` : ""}への回答` : "見積書";
   const title = `【FAX】${what} (${from})`;
-  const where = scope === "sort" ? "店舗を判別できないため、振り分けてください" : `${store?.name ?? ""}あて`;
+  const where = orderers.length ? "発注した社員あて" : scope === "sort" ? "店舗を判別できないため、振り分けてください" : `${store?.name ?? ""}あて`;
   const body = [where, f.ai?.summary ?? f.ai?.documentType ?? ""].filter(Boolean).join(" / ").slice(0, 180);
   return { kind, scope, userIds: users.map((u) => u.id), title, body, url: `/fax/${f.id}` };
 }
