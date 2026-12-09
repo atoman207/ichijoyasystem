@@ -22,6 +22,7 @@ import { bankProblems, type PayeeBank } from "./zengin";
  * お客様のご確認のあと (2026-12-09「別紙」):
  * - replace: お客様に確かめていただいた値は、登録済みの値と違っても置き換える (例: 以前の登録から入れた FAX 番号が古かった)
  * - noteDrop: 古くなったメモの行を外す (例: 「登録番号は未登録」の注意)
+ * - category: いつもの科目をお客様に確かめていただいた科目に変える (例: 初めの請求書だけ修繕費で、ふだんはリフォーム外注)
  * - create: 仕入先マスタにない発行元を新しく登録する (請求書の連絡先・振込先。同じ名前の仕入先があれば作らない = 何度でも同じ)
  */
 
@@ -45,10 +46,12 @@ export interface SupplierContactInput {
   replace?: ContactField[];
   /** メモから外す行 (この文を含む行。古くなった注意など) */
   noteDrop?: string[];
+  /** いつもの科目 (PURCHASE_ACCOUNTS)。お客様に確かめていただいた科目に変える */
+  category?: string;
 }
 
 /** 新しく登録する仕入先 (請求書の発行元) */
-export interface NewSupplierInput extends Omit<SupplierContactInput, "supplier" | "replace" | "noteDrop"> {
+export interface NewSupplierInput extends Omit<SupplierContactInput, "supplier" | "replace" | "noteDrop" | "category"> {
   name: string;
   kana?: string;
   kind?: SupplierKind;
@@ -88,6 +91,8 @@ export interface SupplierContactRow {
   noteAdd?: string;
   /** メモから外す行 */
   noteDrops: string[];
+  /** いつもの科目を変える */
+  category?: { current: string; value: string };
 }
 
 export interface NewSupplierRow {
@@ -246,6 +251,9 @@ export function planSupplierContacts(db: Pick<Database, "suppliers" | "stores" |
       else if (replace.has(field)) row.replaces.push({ field, current, value });
       else row.differs.push({ field, current, given: value });
     }
+    const cat = clean(input.category);
+    if (cat && !ACCOUNTS.has(cat)) problems.push(`${s.name}: 科目「${cat}」は仕入の科目にありません`);
+    else if (cat && cat !== s.category) row.category = { current: s.category, value: cat };
     const note = clean(input.note).slice(0, 300);
     if (note && !(s.notes ?? "").includes(note)) row.noteAdd = note;
     for (const d of input.noteDrop ?? []) {
@@ -337,6 +345,10 @@ export function applySupplierContacts(db: Pick<Database, "suppliers">, plan: Sup
       if (clean(s[r.field]) !== r.current) continue; // 確認のあとに変わっていれば変えない
       s[r.field] = r.value;
       changes.push({ field: r.field, before: r.current, after: r.value });
+    }
+    if (row.category && s.category === row.category.current) {
+      s.category = row.category.value;
+      changes.push({ field: "category", before: row.category.current, after: row.category.value });
     }
     if (row.noteDrops.length || row.noteAdd) {
       const before = s.notes ?? null;

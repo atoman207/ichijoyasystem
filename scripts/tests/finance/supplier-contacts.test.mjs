@@ -239,6 +239,14 @@ section("5. 置き換え・メモの行を外す・新しい仕入先 (2026-12-0
   ok(bad.problems.some((x) => /例示A: FAX 0999-22-0001 は「例示内装」/.test(x)), "新しい仕入先もほかの仕入先と同じ FAX は断る");
   ok(bad.problems.some((x) => /非インボイスなのに登録番号/.test(x)), "非インボイスと登録番号の食い違い");
   ok(bad.problems.some((x) => /支店コード/.test(x)), "口座の形を確かめる");
+  const db2 = baseDb();
+  const pc = SC.planSupplierContacts(db2, { suppliers: [{ supplier: "901", category: "リフォーム外注", source: "お客様のご確認" }, { supplier: "902", category: "ない科目", source: "x" }] });
+  ok(pc.problems.some((x) => /ない科目/.test(x)), "仕入の科目にない科目は断る");
+  const pc2 = SC.planSupplierContacts(db2, { suppliers: [{ supplier: "901", category: "リフォーム外注", source: "お客様のご確認" }] });
+  eq(pc2.rows[0].category, { current: "未分類", value: "リフォーム外注" }, "いつもの科目を変える");
+  const wc = SC.applySupplierContacts(db2, pc2, "2026-12-09T00:00:00Z");
+  eq([db2.suppliers[0].category, wc[0].changes[0]], ["リフォーム外注", { field: "category", before: "未分類", after: "リフォーム外注" }], "科目の変更 (変更前・変更後)");
+  eq(SC.planSupplierContacts(db2, { suppliers: [{ supplier: "901", category: "リフォーム外注", source: "x" }] }).rows[0].category, undefined, "2 回目は何もしない");
 }
 
 console.log(`\n${pass} passed, ${fails.length} failed`);

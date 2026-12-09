@@ -163,7 +163,7 @@ export const maxDuration = 60;
  *     src/lib/payables/supplier-contacts.ts)。本文 (JSON) = { suppliers: [{ supplier (取引先コードか名前), fax?, phone?, registrationNumber?, postalCode?, address?,
  *     contactName?, email?, source (読み取った資料), note? }], ownNumbers? (自社の番号) }。番号・名前はコードに書かない。空の項目だけ入れ、違う値は変えずに知らせる。
  *     自社の番号・ほかの仕入先と同じ FAX と登録番号・検査用数字の合わない登録番号は断る。既定は確認だけ、apply=1 で書き込み (仕入先ごとに変更履歴)。何度実行しても同じ。
- *     2026-12-09 から: 項目の replace: [項目] (お客様に確かめていただいた値で置き換え)・noteDrop: [文] (古いメモの行を外す)・
+ *     2026-12-09 から: 項目の replace: [項目] (お客様に確かめていただいた値で置き換え)・noteDrop: [文] (古いメモの行を外す)・category (いつもの科目)・
  *     create: [{ name, kana?, kind?, category, payMethod, bookAs?, cycle?, feeBearer?, fee?, bankFeeBearer?, nonInvoice?, bank?, bankInfo?, 連絡先の項目, source, note? }]
  *     (仕入先マスタにない発行元を登録。同じ名前の仕入先があれば作らない)
  *   task = payables-takeover / purchase-import / transfer-statement: 仕入先と以前の買掛残高の引き継ぎ (残高の手直し overrides)・月の仕入の一括登録 (外す行 exclude)・
@@ -1549,8 +1549,8 @@ async function supplierContactsFix(url: URL, req: Request) {
   const plan = planSupplierContacts(await syncDb(), spec);
   const summary = {
     suppliers: plan.rows.length,
-    fill: plan.rows.filter((r) => r.fills.length || r.replaces.length || r.noteAdd || r.noteDrops.length).length,
-    fields: plan.rows.reduce((a, r) => a + r.fills.length + r.replaces.length, 0),
+    fill: plan.rows.filter((r) => r.fills.length || r.replaces.length || r.noteAdd || r.noteDrops.length || r.category).length,
+    fields: plan.rows.reduce((a, r) => a + r.fills.length + r.replaces.length + (r.category ? 1 : 0), 0),
     replaces: plan.rows.filter((r) => r.replaces.length).map((r) => ({ supplier: r.name ?? r.supplier, replaces: r.replaces })),
     differs: plan.rows.filter((r) => r.differs.length).map((r) => ({ supplier: r.name ?? r.supplier, differs: r.differs })),
     created: plan.created.map((c) => ({ name: c.name, action: c.action, supplierId: c.supplierId })),
@@ -1570,7 +1570,7 @@ async function supplierContactsFix(url: URL, req: Request) {
     }
     const w = applySupplierContacts(db, mp, now);
     for (const f of w) {
-      const what = f.changes.map((c) => (c.field === "notes" ? "メモ" : `${CONTACT_FIELD_LABEL[c.field as keyof typeof CONTACT_FIELD_LABEL]} ${c.before ? `${c.before} → ` : ""}${c.after}`)).join("・");
+      const what = f.changes.map((c) => (c.field === "notes" ? "メモ" : c.field === "category" ? `科目 ${c.before} → ${c.after}` : `${CONTACT_FIELD_LABEL[c.field as keyof typeof CONTACT_FIELD_LABEL]} ${c.before ? `${c.before} → ` : ""}${c.after}`)).join("・");
       addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "supplier", entityId: f.supplier.id, entityLabel: f.supplier.name, summary: `お預かりした資料から連絡先を登録 (${f.row.source}: ${what})`, storeId: "hq", changes: f.changes });
     }
     if (w.length || made.length)
