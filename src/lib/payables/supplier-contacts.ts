@@ -1,8 +1,12 @@
-import type { Database, Supplier } from "@/lib/db/types";
+import type { BookAs, Database, PurchasePayMethod, Supplier, SupplierKind, SupplierPayProfile } from "@/lib/db/types";
+import { PURCHASE_ACCOUNTS } from "@/lib/constants";
 import { fmtFax, isValidFax, normFax } from "@/lib/fax/numbers";
 import { normRegistration } from "@/lib/bills/inbox";
 import { documentSettings } from "@/lib/doc-settings";
+import { kanaForSave } from "@/lib/kana";
+import { DEFAULT_SUPPLIER_TERMS } from "@/lib/suppliers";
 import { supplierKey } from "./takeover";
+import { bankProblems, type PayeeBank } from "./zengin";
 
 /**
  * 仕入先の連絡先 (FAX・電話・登録番号・住所・先方の担当者) を、お預かりした請求書から仕入先マスタに入れる
@@ -15,6 +19,10 @@ import { supplierKey } from "./takeover";
  * - FAX はほかの仕入先・不要な番号の台帳と同じ番号を断る (受信した FAX の送信元を取り違えないように)
  * - 登録番号は T + 13 桁と検査用数字を確かめ、ほかの仕入先と同じ番号を断る
  * - 1 つでも問題があれば何も書かない
+ * お客様のご確認のあと (2026-12-09「別紙」):
+ * - replace: お客様に確かめていただいた値は、登録済みの値と違っても置き換える (例: 以前の登録から入れた FAX 番号が古かった)
+ * - noteDrop: 古くなったメモの行を外す (例: 「登録番号は未登録」の注意)
+ * - create: 仕入先マスタにない発行元を新しく登録する (請求書の連絡先・振込先。同じ名前の仕入先があれば作らない = 何度でも同じ)
  */
 
 export type ContactField = "fax" | "phone" | "registrationNumber" | "postalCode" | "address" | "contactName" | "email";
@@ -33,10 +41,35 @@ export interface SupplierContactInput {
   source: string;
   /** 仕入先のメモに足す文 (例: 本社の FAX 番号) */
   note?: string;
+  /** お客様に確かめていただいた項目: 登録済みの値と違っても置き換える */
+  replace?: ContactField[];
+  /** メモから外す行 (この文を含む行。古くなった注意など) */
+  noteDrop?: string[];
+}
+
+/** 新しく登録する仕入先 (請求書の発行元) */
+export interface NewSupplierInput extends Omit<SupplierContactInput, "supplier" | "replace" | "noteDrop"> {
+  name: string;
+  kana?: string;
+  kind?: SupplierKind;
+  /** いつもの科目 (PURCHASE_ACCOUNTS) */
+  category: string;
+  payMethod: PurchasePayMethod;
+  bookAs?: BookAs;
+  cycle?: SupplierPayProfile["cycle"];
+  feeBearer?: "ours" | "theirs";
+  fee?: number;
+  /** 銀行の受取人マスタの手数料区分 (写し) */
+  bankFeeBearer?: "ours" | "theirs";
+  nonInvoice?: boolean;
+  bank?: PayeeBank;
+  /** 振込先の文 (口座の画面の表示用。銀行・支店・番号・名義) */
+  bankInfo?: string;
 }
 
 export interface SupplierContactsSpec {
   suppliers: SupplierContactInput[];
+  create?: NewSupplierInput[];
   /** 自社の番号 (店舗の FAX など、システムに登録のない番号) */
   ownNumbers?: string[];
 }
@@ -49,12 +82,26 @@ export interface SupplierContactRow {
   fills: { field: ContactField; value: string }[];
   same: ContactField[];
   differs: { field: ContactField; current: string; given: string }[];
+  /** お客様に確かめていただいた値で置き換える項目 */
+  replaces: { field: ContactField; current: string; value: string }[];
   /** メモに足す文 (まだ書いていないときだけ) */
   noteAdd?: string;
+  /** メモから外す行 */
+  noteDrops: string[];
+}
+
+export interface NewSupplierRow {
+  name: string;
+  /** create = 新しく登録 / exists = 同じ名前の仕入先がある (作らない) */
+  action: "create" | "exists";
+  supplierId?: string;
+  source: string;
+  values?: Omit<Supplier, "id" | "createdAt" | "updatedAt">;
 }
 
 export interface SupplierContactsPlan {
   rows: SupplierContactRow[];
+  created: NewSupplierRow[];
   problems: string[];
 }
 
@@ -124,17 +171,62 @@ function ownDigits(db: Pick<Database, "stores" | "settings">, extra: string[] | 
   return new Set(list.map((x) => normFax(x)).filter((d) => d.length >= 10));
 }
 
+interface CheckCtx {
+  db: Pick<Database, "suppliers" | "faxNumbers">;
+  own: Set<string>;
+  seenFax: Map<string, string>;
+  seenReg: Map<string, string>;
+  problems: string[];
+}
+
+/** 1 つの項目を確かめて、入れる値を返す (問題は ctx.problems へ)。selfId = その仕入先 (新しく登録する仕入先は名前) */
+function checkField(ctx: CheckCtx, selfId: string, label: string, field: ContactField, raw: string | undefined): string | undefined {
+  if (raw === undefined || !clean(raw)) return undefined;
+  const n = normalizeValue(field, raw);
+  if (n.problem) {
+    ctx.problems.push(`${label}: ${n.problem}`);
+    return undefined;
+  }
+  const value = n.value!;
+  if ((field === "fax" || field === "phone") && ctx.own.has(normFax(value))) {
+    ctx.problems.push(`${label}: ${CONTACT_FIELD_LABEL[field]} ${value} は一畳屋の番号です (仕入先の番号として入れません)`);
+    return undefined;
+  }
+  if (field === "fax") {
+    const d = normFax(value);
+    const other = ctx.db.suppliers.find((x) => x.id !== selfId && normFax(x.fax) === d);
+    if (other) ctx.problems.push(`${label}: FAX ${value} は「${other.name}」に登録されています`);
+    const dup = ctx.seenFax.get(d);
+    if (dup && dup !== selfId) ctx.problems.push(`${label}: FAX ${value} が本文のほかの仕入先と同じです`);
+    ctx.seenFax.set(d, selfId);
+    const entry = ctx.db.faxNumbers.find((x) => x.number === d);
+    if (entry && entry.kind !== "supplier") ctx.problems.push(`${label}: FAX ${value} は FAX 番号の台帳に「${entry.label || entry.kind}」として登録されています`);
+    if (entry?.kind === "supplier" && entry.supplierId && entry.supplierId !== selfId) ctx.problems.push(`${label}: FAX ${value} は FAX 番号の台帳でほかの仕入先にひも付いています`);
+  }
+  if (field === "registrationNumber") {
+    const other = ctx.db.suppliers.find((x) => x.id !== selfId && normRegistration(x.registrationNumber) === value);
+    if (other) ctx.problems.push(`${label}: 登録番号 ${value} は「${other.name}」に登録されています`);
+    const dup = ctx.seenReg.get(value);
+    if (dup && dup !== selfId) ctx.problems.push(`${label}: 登録番号 ${value} が本文のほかの仕入先と同じです`);
+    ctx.seenReg.set(value, selfId);
+  }
+  return value;
+}
+
+const PAY_METHODS = new Set<PurchasePayMethod>(["transfer", "bulk_transfer", "cash", "card", "debit", "other"]);
+const BOOKS = new Set<BookAs>(["payable", "accrued", "expense"]);
+const ACCOUNTS = new Set<string>(PURCHASE_ACCOUNTS);
+
 export function planSupplierContacts(db: Pick<Database, "suppliers" | "stores" | "settings" | "faxNumbers">, spec: SupplierContactsSpec): SupplierContactsPlan {
   const problems: string[] = [];
   const rows: SupplierContactRow[] = [];
-  const own = ownDigits(db, spec.ownNumbers);
-  const seenFax = new Map<string, string>();
-  const seenReg = new Map<string, string>();
+  const created: NewSupplierRow[] = [];
+  const ctx: CheckCtx = { db, own: ownDigits(db, spec.ownNumbers), seenFax: new Map(), seenReg: new Map(), problems };
   const seenSupplier = new Set<string>();
   for (const input of spec.suppliers ?? []) {
     const label = clean(input.supplier);
     const s = label ? findSupplier(db.suppliers, label) : undefined;
-    const row: SupplierContactRow = { supplier: label, supplierId: s?.id, name: s?.name, source: clean(input.source), fills: [], same: [], differs: [] };
+    const row: SupplierContactRow = { supplier: label, supplierId: s?.id, name: s?.name, source: clean(input.source), fills: [], same: [], differs: [], replaces: [], noteDrops: [] };
     rows.push(row);
     if (!s) {
       problems.push(`仕入先「${label}」が見つかりません (取引先コードか名前)`);
@@ -143,68 +235,135 @@ export function planSupplierContacts(db: Pick<Database, "suppliers" | "stores" |
     if (seenSupplier.has(s.id)) problems.push(`${s.name}: 本文に 2 回あります`);
     seenSupplier.add(s.id);
     if (!row.source) problems.push(`${s.name}: 読み取った資料 (source) を書いてください`);
+    const replace = new Set(input.replace ?? []);
+    for (const f of replace) if (!FIELDS.includes(f) || input[f] === undefined) problems.push(`${s.name}: 置き換える項目「${f}」の値がありません`);
     for (const field of FIELDS) {
-      const raw = input[field];
-      if (raw === undefined || !clean(raw)) continue;
-      const n = normalizeValue(field, raw);
-      if (n.problem) {
-        problems.push(`${s.name}: ${n.problem}`);
-        continue;
-      }
-      const value = n.value!;
-      if ((field === "fax" || field === "phone") && own.has(normFax(value))) {
-        problems.push(`${s.name}: ${CONTACT_FIELD_LABEL[field]} ${value} は一畳屋の番号です (仕入先の番号として入れません)`);
-        continue;
-      }
-      if (field === "fax") {
-        const d = normFax(value);
-        const other = db.suppliers.find((x) => x.id !== s.id && normFax(x.fax) === d);
-        if (other) problems.push(`${s.name}: FAX ${value} は「${other.name}」に登録されています`);
-        const dup = seenFax.get(d);
-        if (dup && dup !== s.id) problems.push(`${s.name}: FAX ${value} が本文のほかの仕入先と同じです`);
-        seenFax.set(d, s.id);
-        const entry = db.faxNumbers.find((x) => x.number === d);
-        if (entry && entry.kind !== "supplier") problems.push(`${s.name}: FAX ${value} は FAX 番号の台帳に「${entry.label || entry.kind}」として登録されています`);
-        if (entry?.kind === "supplier" && entry.supplierId && entry.supplierId !== s.id) problems.push(`${s.name}: FAX ${value} は FAX 番号の台帳でほかの仕入先にひも付いています`);
-      }
-      if (field === "registrationNumber") {
-        const other = db.suppliers.find((x) => x.id !== s.id && normRegistration(x.registrationNumber) === value);
-        if (other) problems.push(`${s.name}: 登録番号 ${value} は「${other.name}」に登録されています`);
-        const dup = seenReg.get(value);
-        if (dup && dup !== s.id) problems.push(`${s.name}: 登録番号 ${value} が本文のほかの仕入先と同じです`);
-        seenReg.set(value, s.id);
-      }
+      const value = checkField(ctx, s.id, s.name, field, input[field]);
+      if (value === undefined) continue;
       const current = clean(s[field]);
       if (!current) row.fills.push({ field, value });
       else if (sameValue(field, current, value)) row.same.push(field);
+      else if (replace.has(field)) row.replaces.push({ field, current, value });
       else row.differs.push({ field, current, given: value });
     }
     const note = clean(input.note).slice(0, 300);
     if (note && !(s.notes ?? "").includes(note)) row.noteAdd = note;
+    for (const d of input.noteDrop ?? []) {
+      const k = clean(d);
+      if (!k) continue;
+      for (const line of (s.notes ?? "").split("\n")) if (line.includes(k) && !row.noteDrops.includes(line)) row.noteDrops.push(line);
+    }
   }
-  return { rows, problems };
+  const seenNew = new Set<string>();
+  for (const input of spec.create ?? []) {
+    const name = clean(input.name);
+    const source = clean(input.source);
+    const key = supplierKey(name);
+    if (!name || !key) {
+      problems.push("新しく登録する仕入先の名前がありません");
+      continue;
+    }
+    if (seenNew.has(key)) problems.push(`${name}: 本文に 2 回あります`);
+    seenNew.add(key);
+    const existing = db.suppliers.filter((x) => supplierKey(x.name) === key);
+    if (existing.length) {
+      created.push({ name, action: "exists", supplierId: existing[0].id, source });
+      continue;
+    }
+    if (!source) problems.push(`${name}: 読み取った資料 (source) を書いてください`);
+    if (!ACCOUNTS.has(input.category)) problems.push(`${name}: 科目「${input.category}」は仕入の科目にありません`);
+    if (!PAY_METHODS.has(input.payMethod)) problems.push(`${name}: 支払方法「${input.payMethod}」が分かりません`);
+    if (input.bookAs && !BOOKS.has(input.bookAs)) problems.push(`${name}: 計上の区分「${input.bookAs}」が分かりません`);
+    if (input.bank) for (const b of bankProblems(input.bank)) problems.push(`${name}: 振込先の口座の ${b}`);
+    const contact: Partial<Record<ContactField, string>> = {};
+    for (const field of FIELDS) {
+      const v = checkField(ctx, `new:${key}`, name, field, input[field]);
+      if (v !== undefined) contact[field] = v;
+    }
+    if (input.nonInvoice && contact.registrationNumber) problems.push(`${name}: 非インボイスなのに登録番号があります`);
+    const profile: SupplierPayProfile = {};
+    if (input.cycle) profile.cycle = input.cycle;
+    if (input.feeBearer) profile.feeBearer = input.feeBearer;
+    if (input.fee != null && Number.isFinite(input.fee)) profile.fee = Math.max(0, Math.round(input.fee));
+    if (input.bankFeeBearer) profile.bankFeeBearer = input.bankFeeBearer;
+    if (input.nonInvoice) profile.nonInvoice = true;
+    if (input.bookAs) profile.bookAs = input.bookAs;
+    if (input.bank) profile.bank = { ...input.bank };
+    const notes = [clean(input.note), `請求書から登録 (${source})`].filter(Boolean).join("\n");
+    created.push({
+      name,
+      action: "create",
+      source,
+      values: {
+        name,
+        kana: input.kana ? kanaForSave(input.kana) : undefined,
+        kind: input.kind ?? "supplier",
+        category: input.category,
+        payMethod: input.payMethod,
+        paymentTerms: "月末締め 翌月末払い",
+        closingDay: DEFAULT_SUPPLIER_TERMS.closingDay,
+        payMonthOffset: DEFAULT_SUPPLIER_TERMS.payMonthOffset ?? undefined,
+        payDay: DEFAULT_SUPPLIER_TERMS.payDay,
+        bankInfo: clean(input.bankInfo) || undefined,
+        ...contact,
+        notes,
+        payProfile: profile,
+        active: true,
+      },
+    });
+  }
+  return { rows, created, problems };
 }
 
-/** 空の項目を入れる (呼ぶ側で mutate と変更履歴)。入れた仕入先と項目を返す */
-export function applySupplierContacts(db: Pick<Database, "suppliers">, plan: SupplierContactsPlan, now: string): { supplier: Supplier; row: SupplierContactRow; changes: { field: string; before: string | null; after: string }[] }[] {
-  const out: { supplier: Supplier; row: SupplierContactRow; changes: { field: string; before: string | null; after: string }[] }[] = [];
+export interface SupplierContactWrite {
+  supplier: Supplier;
+  row: SupplierContactRow;
+  changes: { field: string; before: string | null; after: string }[];
+}
+
+/** 空の項目を入れる・確かめた値で置き換える (呼ぶ側で mutate と変更履歴)。入れた仕入先と項目を返す */
+export function applySupplierContacts(db: Pick<Database, "suppliers">, plan: SupplierContactsPlan, now: string): SupplierContactWrite[] {
+  const out: SupplierContactWrite[] = [];
   for (const row of plan.rows) {
     const s = row.supplierId ? db.suppliers.find((x) => x.id === row.supplierId) : undefined;
     if (!s) continue;
-    const changes: { field: string; before: string | null; after: string }[] = [];
+    const changes: SupplierContactWrite["changes"] = [];
     for (const f of row.fills) {
       if (clean(s[f.field])) continue; // 確認のあとに人が入れた値は変えない
       s[f.field] = f.value;
       changes.push({ field: f.field, before: null, after: f.value });
     }
-    if (row.noteAdd && !(s.notes ?? "").includes(row.noteAdd)) {
+    for (const r of row.replaces) {
+      if (clean(s[r.field]) !== r.current) continue; // 確認のあとに変わっていれば変えない
+      s[r.field] = r.value;
+      changes.push({ field: r.field, before: r.current, after: r.value });
+    }
+    if (row.noteDrops.length || row.noteAdd) {
       const before = s.notes ?? null;
-      s.notes = [s.notes, row.noteAdd].filter(Boolean).join("\n");
-      changes.push({ field: "notes", before, after: s.notes });
+      let lines = (s.notes ?? "").split("\n").filter((l) => !row.noteDrops.includes(l));
+      if (row.noteAdd && !lines.join("\n").includes(row.noteAdd)) lines = [...lines, row.noteAdd];
+      const after = lines.filter(Boolean).join("\n");
+      if (after !== (before ?? "")) {
+        s.notes = after || undefined;
+        changes.push({ field: "notes", before, after });
+      }
     }
     if (!changes.length) continue;
     s.updatedAt = now;
     out.push({ supplier: s, row, changes });
+  }
+  return out;
+}
+
+/** 新しい仕入先を登録する (同じ名前の仕入先が登録のあとにできていれば作らない) */
+export function applyNewSuppliers(db: Pick<Database, "suppliers">, plan: SupplierContactsPlan, newId: () => string, now: string): Supplier[] {
+  const out: Supplier[] = [];
+  for (const c of plan.created) {
+    if (c.action !== "create" || !c.values) continue;
+    if (db.suppliers.some((x) => supplierKey(x.name) === supplierKey(c.name))) continue;
+    const s: Supplier = { id: newId(), ...structuredClone(c.values), createdAt: now, updatedAt: now };
+    db.suppliers.push(s);
+    out.push(s);
   }
   return out;
 }

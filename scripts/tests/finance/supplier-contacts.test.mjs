@@ -5,6 +5,7 @@
  * 2. FAX 番号の表示 (書かれた区切りのまま。4 桁の市外局番を 3 桁で区切らない)・発注書の送信先
  * 3. 計画: 空の項目だけ・違う値は知らせる・自社の番号・ほかの仕入先と同じ番号・携帯電話の FAX・見つからない仕入先
  * 4. 開発担当用の手直し (/api/cron/data-fix?task=supplier-contacts): 確認 → 書き込み → 2 回目は何もしない
+ * 5. お客様のご確認のあと (2026-12-09): 確かめた値の置き換え (replace)・古いメモの行を外す (noteDrop)・新しい仕入先の登録 (create)
  * データはこのファイルの中の架空の仕入先・番号だけ
  */
 import fs from "node:fs";
@@ -178,13 +179,66 @@ section("4. 開発担当用の手直し (/api/cron/data-fix?task=supplier-contac
   const t2 = store.getDb().suppliers.find((s) => s.id === "t2");
   eq([j.applied, j.result.filled, t1.fax, t1.registrationNumber, t2.fax, t2.phone], [true, 2, "0999-12-3456", REG_A, "0999-44-0002", "0999-11-0000"], "書き込み (登録済みの電話は変えない)");
   const audit = store.getDb().auditLogs.find((a) => a.entity === "supplier" && a.entityId === "t1");
-  ok(audit && /お預かりした請求書から連絡先を登録/.test(audit.summary) && audit.changes?.some((c) => c.field === "fax" && c.after === "0999-12-3456"), "変更履歴 (変更前・変更後)");
+  ok(audit && /お預かりした資料から連絡先を登録/.test(audit.summary) && audit.changes?.some((c) => c.field === "fax" && c.after === "0999-12-3456"), "変更履歴 (変更前・変更後)");
   j = await (await call("&apply=1", spec)).json();
   eq([j.applied, j.result.filled], [true, 0], "2 回目は何もしない");
   j = await (await call("&apply=1", { suppliers: [{ supplier: "9902", fax: "0999-12-3456", source: "x" }] })).json();
   eq([j.applied, j.problems.length > 0], [false, true], "問題があれば書き込まない");
   j = await (await call("", {})).json();
   ok(j.error, "本文がなければ断る");
+  const create = { suppliers: [], create: [{ name: "見本ルーフ", category: "リフォーム外注", kind: "partner", payMethod: "bulk_transfer", fax: "0999-88-0001", source: "見本の請求書" }] };
+  j = await (await call("", create)).json();
+  eq([j.applied, j.created], [false, [{ name: "見本ルーフ", action: "create" }]], "新しい仕入先の確認");
+  j = await (await call("&apply=1", create)).json();
+  const made = store.getDb().suppliers.find((s) => s.name === "見本ルーフ");
+  ok(j.applied && j.result.created === 1 && made?.fax === "0999-88-0001" && store.getDb().auditLogs.some((a) => a.action === "create" && a.entityId === made.id), "新しい仕入先を登録 (変更履歴)");
+  j = await (await call("&apply=1", create)).json();
+  eq([j.result.created, store.getDb().suppliers.filter((s) => s.name === "見本ルーフ").length], [0, 1], "2 回目は作らない");
+}
+
+/* ================================================================== */
+section("5. 置き換え・メモの行を外す・新しい仕入先 (2026-12-09)");
+{
+  const db = baseDb();
+  db.suppliers[2].notes = "登録番号は手書きで未登録\n請求書の担当者: 見本様";
+  const REG_C = makeReg("999900003333");
+  const BANK = { bankCode: "0999", bankName: "ﾐﾎﾝ", branchCode: "123", branchName: "ﾎﾝﾃﾝ", type: "1", number: "0123456", holder: "ﾐﾎﾝﾃﾞﾝｷ" };
+  const spec = {
+    suppliers: [
+      { supplier: "903", fax: "0999-66-0009", replace: ["fax"], source: "お客様のご確認", noteDrop: ["手書きで未登録"], note: "発注書に先方の担当者名は印字しない" },
+      { supplier: "902", phone: "0999-11-9999", source: "x" },
+    ],
+    create: [
+      { name: "見本電機", kana: "みほんでんき", kind: "partner", category: "修繕費", payMethod: "bulk_transfer", feeBearer: "ours", fee: 165, registrationNumber: REG_C, fax: "0999-77-0001", phone: "0999-77-0000", bank: BANK, source: "見本の請求書" },
+      { name: "株式会社見本商店", category: "修繕費", payMethod: "transfer", source: "x" },
+    ],
+  };
+  const p = SC.planSupplierContacts(db, spec);
+  eq(p.problems, [], "問題なし");
+  eq(p.rows[0].replaces.map((r) => [r.field, r.current, r.value]), [["fax", "0999-22-0001", "0999-66-0009"]], "確かめた FAX は置き換える");
+  eq(p.rows[1].replaces.length + p.rows[1].differs.length, 1, "replace のない項目は今までどおり知らせるだけ");
+  eq(p.rows[0].noteDrops, ["登録番号は手書きで未登録"], "古いメモの行");
+  eq([p.created[0].action, p.created[0].values.kana, p.created[0].values.payProfile.fee, p.created[0].values.closingDay, p.created[0].values.payMonthOffset], ["create", "ミホンデンキ", 165, 31, 1], "新しい仕入先 (フリガナはカタカナ・月末締め翌月末払い)");
+  eq([p.created[1].action, p.created[1].supplierId], ["exists", "a"], "同じ名前の仕入先があれば作らない");
+  const w = SC.applySupplierContacts(db, p, "2026-12-09T00:00:00Z");
+  eq([db.suppliers[2].fax, db.suppliers[2].notes], ["0999-66-0009", "請求書の担当者: 見本様\n発注書に先方の担当者名は印字しない"], "書き込み (置き換え・メモ)");
+  ok(w[0].changes.some((c) => c.field === "fax" && c.before === "0999-22-0001"), "変更前の値を残す");
+  let n = 0;
+  const made = SC.applyNewSuppliers(db, p, () => `new${++n}`, "2026-12-09T00:00:00Z");
+  eq([made.length, made[0].id, made[0].registrationNumber, made[0].payProfile.bank.number], [1, "new1", REG_C, "0123456"], "新しい仕入先を登録");
+  const again = SC.planSupplierContacts(db, spec);
+  eq([again.created[0].action, again.rows[0].replaces.length, again.rows[0].noteDrops.length, again.rows[0].noteAdd], ["exists", 0, 0, undefined], "2 回目は何もしない");
+  const bad = SC.planSupplierContacts(baseDb(), {
+    suppliers: [],
+    create: [
+      { name: "例示A", category: "存在しない科目", payMethod: "bulk_transfer", fax: "0999-22-0001", source: "x" },
+      { name: "例示B", category: "修繕費", payMethod: "bulk_transfer", nonInvoice: true, registrationNumber: REG_C, bank: { ...BANK, branchCode: "12" }, source: "x" },
+    ],
+  });
+  ok(bad.problems.some((x) => /科目/.test(x)), "仕入の科目にない科目は断る");
+  ok(bad.problems.some((x) => /例示A: FAX 0999-22-0001 は「例示内装」/.test(x)), "新しい仕入先もほかの仕入先と同じ FAX は断る");
+  ok(bad.problems.some((x) => /非インボイスなのに登録番号/.test(x)), "非インボイスと登録番号の食い違い");
+  ok(bad.problems.some((x) => /支店コード/.test(x)), "口座の形を確かめる");
 }
 
 console.log(`\n${pass} passed, ${fails.length} failed`);

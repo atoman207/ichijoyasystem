@@ -58,7 +58,7 @@ import { applyCashLink, planCashLink, type CashLinkInput } from "@/lib/cash-link
 import { applyLedgerCorrections, planLedgerCorrections, type LedgerCorrectionSpec } from "@/lib/ledger-corrections";
 import { applyPersonMigrate, personMigrateCsv, type PersonMigrateSpec } from "@/lib/person-migrate";
 import { applySupplierMaster, planSupplierMaster, type SupplierMasterSpec } from "@/lib/payables/supplier-master";
-import { applySupplierContacts, CONTACT_FIELD_LABEL, planSupplierContacts, type SupplierContactsSpec } from "@/lib/payables/supplier-contacts";
+import { applyNewSuppliers, applySupplierContacts, CONTACT_FIELD_LABEL, planSupplierContacts, type SupplierContactsSpec } from "@/lib/payables/supplier-contacts";
 import { payablesDataFix } from "@/lib/payables/ap-data-fix";
 import { applyCashlessSetup, planCashlessSetup, type CashlessSetupSpec } from "@/lib/cashless/setup";
 import { intakePayPayMail, planPayPayMail, type PayPayMailInput } from "@/lib/cashless/mail";
@@ -162,7 +162,10 @@ export const maxDuration = 60;
  *   task = supplier-contacts: 仕入先の FAX・電話・登録番号・住所・先方の担当者を、お預かりした請求書から仕入先マスタに入れる (お客様のご依頼 2026-12-08。
  *     src/lib/payables/supplier-contacts.ts)。本文 (JSON) = { suppliers: [{ supplier (取引先コードか名前), fax?, phone?, registrationNumber?, postalCode?, address?,
  *     contactName?, email?, source (読み取った資料), note? }], ownNumbers? (自社の番号) }。番号・名前はコードに書かない。空の項目だけ入れ、違う値は変えずに知らせる。
- *     自社の番号・ほかの仕入先と同じ FAX と登録番号・検査用数字の合わない登録番号は断る。既定は確認だけ、apply=1 で書き込み (仕入先ごとに変更履歴)。何度実行しても同じ
+ *     自社の番号・ほかの仕入先と同じ FAX と登録番号・検査用数字の合わない登録番号は断る。既定は確認だけ、apply=1 で書き込み (仕入先ごとに変更履歴)。何度実行しても同じ。
+ *     2026-12-09 から: 項目の replace: [項目] (お客様に確かめていただいた値で置き換え)・noteDrop: [文] (古いメモの行を外す)・
+ *     create: [{ name, kana?, kind?, category, payMethod, bookAs?, cycle?, feeBearer?, fee?, bankFeeBearer?, nonInvoice?, bank?, bankInfo?, 連絡先の項目, source, note? }]
+ *     (仕入先マスタにない発行元を登録。同じ名前の仕入先があれば作らない)
  *   task = payables-takeover / purchase-import / transfer-statement: 仕入先と以前の買掛残高の引き継ぎ (残高の手直し overrides)・月の仕入の一括登録 (外す行 exclude)・
  *     銀行の総合振込の明細 (src/lib/payables/ap-data-fix.ts に本文の形)。画面 /payables/takeover と同じ処理。既定は確認だけ、apply=1 で書き込み
  *   task = material-items: 材料移動の品目と単価 (お客様のご回答 2026-12-04「材料移動の11月分の品目・単価は登録していただいて結構」)。
@@ -1541,28 +1544,38 @@ async function faxLinesFix(url: URL, req: Request) {
 
 async function supplierContactsFix(url: URL, req: Request) {
   const spec = (await req.json().catch(() => null)) as SupplierContactsSpec | null;
-  if (!spec || typeof spec !== "object" || !Array.isArray(spec.suppliers) || !spec.suppliers.length) return NextResponse.json({ error: "本文 (JSON) の suppliers を送ってください" }, { status: 400 });
+  if (!spec || typeof spec !== "object" || !Array.isArray(spec.suppliers) || (!spec.suppliers.length && !(Array.isArray(spec.create) && spec.create.length)))
+    return NextResponse.json({ error: "本文 (JSON) の suppliers か create を送ってください" }, { status: 400 });
   const plan = planSupplierContacts(await syncDb(), spec);
   const summary = {
     suppliers: plan.rows.length,
-    fill: plan.rows.filter((r) => r.fills.length || r.noteAdd).length,
-    fields: plan.rows.reduce((a, r) => a + r.fills.length, 0),
+    fill: plan.rows.filter((r) => r.fills.length || r.replaces.length || r.noteAdd || r.noteDrops.length).length,
+    fields: plan.rows.reduce((a, r) => a + r.fills.length + r.replaces.length, 0),
+    replaces: plan.rows.filter((r) => r.replaces.length).map((r) => ({ supplier: r.name ?? r.supplier, replaces: r.replaces })),
     differs: plan.rows.filter((r) => r.differs.length).map((r) => ({ supplier: r.name ?? r.supplier, differs: r.differs })),
+    created: plan.created.map((c) => ({ name: c.name, action: c.action, supplierId: c.supplierId })),
     problems: plan.problems,
     rows: plan.rows,
+    newSuppliers: plan.created,
   };
   if (url.searchParams.get("apply") !== "1" || plan.problems.length) return NextResponse.json({ ok: !plan.problems.length, applied: false, ...summary });
   const result = await mutate((db) => {
     const now = nowIso();
     const mp = planSupplierContacts(db, spec);
-    if (mp.problems.length) return { filled: 0, problems: mp.problems };
+    if (mp.problems.length) return { filled: 0, created: 0, problems: mp.problems };
+    const made = applyNewSuppliers(db, mp, () => newId("sup"), now);
+    for (const s of made) {
+      const src = mp.created.find((c) => c.name === s.name)?.source ?? "";
+      addAudit(db, { userId: SYSTEM_USER, action: "create", entity: "supplier", entityId: s.id, entityLabel: s.name, summary: `${s.kind === "partner" ? "協力業者" : "仕入先"}を登録 (${s.name}・お客様のご依頼。${src})`, storeId: "hq" });
+    }
     const w = applySupplierContacts(db, mp, now);
     for (const f of w) {
-      const what = f.changes.map((c) => (c.field === "notes" ? "メモ" : `${CONTACT_FIELD_LABEL[c.field as keyof typeof CONTACT_FIELD_LABEL]} ${c.after}`)).join("・");
-      addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "supplier", entityId: f.supplier.id, entityLabel: f.supplier.name, summary: `お預かりした請求書から連絡先を登録 (${f.row.source}: ${what})`, storeId: "hq", changes: f.changes });
+      const what = f.changes.map((c) => (c.field === "notes" ? "メモ" : `${CONTACT_FIELD_LABEL[c.field as keyof typeof CONTACT_FIELD_LABEL]} ${c.before ? `${c.before} → ` : ""}${c.after}`)).join("・");
+      addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "supplier", entityId: f.supplier.id, entityLabel: f.supplier.name, summary: `お預かりした資料から連絡先を登録 (${f.row.source}: ${what})`, storeId: "hq", changes: f.changes });
     }
-    if (w.length) addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "data", entityId: "supplier-contacts", entityLabel: "仕入先の連絡先の登録", summary: `お預かりした請求書から ${w.length} 社の FAX・電話・登録番号などを登録しました`, storeId: "hq" });
-    return { filled: w.length, problems: [] as string[] };
+    if (w.length || made.length)
+      addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "data", entityId: "supplier-contacts", entityLabel: "仕入先の連絡先の登録", summary: `お預かりした資料から ${w.length} 社の FAX・電話・登録番号などを登録し、${made.length} 社を新しく登録しました`, storeId: "hq" });
+    return { filled: w.length, created: made.length, problems: [] as string[] };
   });
   if (result.problems.length) return NextResponse.json({ ok: false, applied: false, ...summary, problems: result.problems });
   return NextResponse.json({ ok: true, applied: true, ...summary, result, at: nowIso() });
