@@ -9,6 +9,7 @@ import { Avatar, Badge, StatusBadge } from "@/components/ui";
 import { TASK_STATUS } from "@/lib/constants";
 import { blocks, inlines, segments } from "@/lib/chat/text";
 import { EMOJI_GROUPS } from "@/lib/chat/emoji";
+import { channelInitial, channelInitialColor } from "@/lib/chat/channel-initial";
 import { CHAT_REACTIONS, isPrivateChannel, type ChatChannelView, type ChatFile, type ChatMessageView, type ChatStoreRef, type ChatUser } from "@/lib/chat/types";
 import { dueLabel, fileUrl, fullWhen, sizeLabel, timeLabel } from "./client";
 
@@ -45,7 +46,9 @@ export function UserAvatar({ dir, id, size = 36, presence = false }: { dir: Dir;
  * チャンネルのアイコン (画像があれば画像。DM は相手の顔写真・人数)。
  * 非公開のチャンネル (店舗・店長・非公開で作ったチャンネル。types.ts の isPrivateChannel) は右下に鍵の印 (お客様のご要望 2026-11-26「公開と非公開を区別」)
  */
-export function ChannelIcon({ c, dir, size = 20 }: { c: Pick<ChatChannelView, "kind" | "memberIds" | "visibility" | "color" | "image">; dir: Dir; size?: number }) {
+type IconChannel = Pick<ChatChannelView, "kind" | "memberIds" | "visibility" | "color" | "image"> & { id?: string; name?: string };
+
+export function ChannelIcon({ c, dir, size = 20 }: { c: IconChannel; dir: Dir; size?: number }) {
   const body = <ChannelIconBody c={c} dir={dir} size={size} />;
   if (!isPrivateChannel(c)) return body;
   const b = Math.min(22, Math.max(11, Math.round(size * 0.42)));
@@ -59,7 +62,7 @@ export function ChannelIcon({ c, dir, size = 20 }: { c: Pick<ChatChannelView, "k
   );
 }
 
-function ChannelIconBody({ c, dir, size }: { c: Pick<ChatChannelView, "kind" | "memberIds" | "visibility" | "color" | "image">; dir: Dir; size: number }) {
+function ChannelIconBody({ c, dir, size }: { c: IconChannel; dir: Dir; size: number }) {
   if (c.kind === "dm") {
     const others = c.memberIds.filter((id) => id !== dir.me.id);
     if (others.length <= 1) return <UserAvatar dir={dir} id={others[0] ?? dir.me.id} size={size} presence={size <= 24} />;
@@ -73,7 +76,15 @@ function ChannelIconBody({ c, dir, size }: { c: Pick<ChatChannelView, "kind" | "
   if (c.image)
     // eslint-disable-next-line @next/next/no-img-element -- ログインした社員だけが読める画像 (next/image の最適化を通さない)
     return <img src={c.image} alt="" width={size} height={size} className="shrink-0 bg-subtle object-cover" style={{ width: size, height: size, borderRadius: radius }} loading="lazy" draggable={false} />;
-  // 鍵は右下の印で表すので、アイコン自体は種類だけで決める (店長 = 人の集まり・追加したチャンネル = #)
+  // 追加したチャンネル (グループ) で画像がなければ、名前の先頭の 1 文字 (お客様のご要望 2026-12-09「■6」。「整理整頓」→「整」)
+  const initial = c.kind === "custom" ? channelInitial(c.name) : "";
+  if (initial)
+    return (
+      <span className="flex shrink-0 items-center justify-center font-bold leading-none text-white select-none" style={{ width: size, height: size, borderRadius: radius, background: c.color ?? channelInitialColor(c.id ?? c.name), fontSize: Math.max(10, Math.round(size * 0.52)) }} aria-hidden data-testid="channel-initial">
+        {initial}
+      </span>
+    );
+  // 鍵は右下の印で表すので、アイコン自体は種類だけで決める (店長 = 人の集まり・名前に文字のない追加したチャンネル = #)
   const Icon = c.kind === "all" ? Megaphone : c.kind === "store" ? Store : c.kind === "managers" ? UsersRound : Hash;
   return (
     <span className="flex shrink-0 items-center justify-center text-white" style={{ width: size, height: size, borderRadius: radius, background: c.color ?? (c.kind === "all" ? "#4a5ae8" : c.kind === "managers" ? "#8a5a00" : "#64748b") }}>

@@ -167,7 +167,7 @@ export function MaterialPoBuilder({ action, rows, suppliers, rules, returnTo, ca
                   <input className="field h-9 py-1 text-sm" value={st.unit} onChange={(e) => set(r.key, { unit: e.target.value })} maxLength={10} data-testid="po-builder-unit" />
                 </label>
                 <label className="col-span-2 block @3xl:col-span-2">
-                  <span className="text-[11px] text-ink-3">売上区分 *</span>
+                  <span className="text-[11px] text-ink-3">区分 *</span>
                   <select className={`field h-9 py-1 text-sm ${st.category ? "" : "border-critical"}`} value={st.category} onChange={(e) => set(r.key, { category: e.target.value })} data-testid="po-builder-category">
                     <option value="">選んでください</option>
                     {categories.map((c) => (
@@ -229,7 +229,7 @@ export function MaterialPoBuilder({ action, rows, suppliers, rules, returnTo, ca
         </ol>
         {missing > 0 && <p className="mt-2 text-xs text-critical-ink">仕入先を選んでいない材料が {missing} 件あります。</p>}
         {badQty > 0 && <p className="mt-2 text-xs text-critical-ink">数量が空か 0 の材料が {badQty} 件あります。</p>}
-        {noCategory > 0 && <p className="mt-2 text-xs text-critical-ink">売上区分を選んでいない材料が {noCategory} 件あります。</p>}
+        {noCategory > 0 && <p className="mt-2 text-xs text-critical-ink">区分を選んでいない材料が {noCategory} 件あります。</p>}
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <PendingButton type="submit" className={buttonClass("primary", "md")} disabled={missing > 0 || badQty > 0 || noCategory > 0 || !rows.length} data-testid="po-builder-submit">
             <FileText className="h-4 w-4" aria-hidden /> 発注書を作る (下書き)

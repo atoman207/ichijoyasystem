@@ -68,7 +68,8 @@ export function StockListEditor({
     const t = q.trim().normalize("NFKC");
     return t ? rows.filter((r) => `${r.name} ${r.note ?? ""}`.normalize("NFKC").includes(t)) : rows;
   }, [rows, q]);
-  const json = JSON.stringify(rows.filter((r) => r.name.trim()).map(({ id, name, category, note: n }) => ({ id, name, category, note: n })));
+  const json = JSON.stringify(rows.filter((r) => r.name.trim()).map(({ id, name, category, note: n, except }) => ({ id, name, category, note: n, except })));
+  const isAll = storeId === "all";
 
   return (
     <form action={action} className="space-y-3">
@@ -76,7 +77,13 @@ export function StockListEditor({
       <input type="hidden" name="storeId" value={storeId} />
       <input type="hidden" name="items" value={json} />
       <input type="hidden" name="returnTo" value={returnTo} />
-      {!saved && <p className="rounded-lg bg-info-soft px-3 py-2 text-xs text-info-ink">{storeName} の一覧はまだ保存していません。今は既定の一覧 (障子紙・網戸の網・引手。どの引手も在庫を使う) で判定しています。店舗の品揃えに合わせて直して保存してください。</p>}
+      {!saved && (
+        <p className="rounded-lg bg-info-soft px-3 py-2 text-xs text-info-ink">
+          {isAll
+            ? "全店共通在庫の一覧はまだ保存していません。今は既定の一覧 (い草の畳表・化学表の銀白 100A・畳縁・障子紙・網戸の網) で判定しています。全店で在庫している材料に合わせて直して保存してください。"
+            : `${storeName} の一覧はまだ保存していません。今は既定の一覧 (障子紙・網戸の網・引手。どの引手も在庫を使う) で判定しています。店舗の品揃えに合わせて直して保存してください。`}
+        </p>
+      )}
       <div className="flex flex-wrap items-end gap-2">
         <label className="block min-w-[12rem] flex-1">
           <span className="text-[11px] text-ink-3">一覧から探す</span>
@@ -85,11 +92,12 @@ export function StockListEditor({
         <span className="text-xs text-ink-2">{rows.filter((r) => r.name.trim()).length} 品目</span>
       </div>
       <div className="overflow-x-auto rounded-xl border border-line">
-        <table className="w-full min-w-[560px] text-sm">
+        <table className="w-full min-w-[720px] text-sm">
           <thead className="bg-subtle text-left text-[11px] text-ink-3">
             <tr>
               <th className="px-2 py-1.5">品目名 (品番・名前。言葉がすべて材料名・品番にあれば在庫品)</th>
               <th className="w-36 px-2 py-1.5">区分</th>
+              <th className="w-48 px-2 py-1.5">除く言葉 (空白区切り。当たれば発注)</th>
               <th className="px-2 py-1.5">メモ</th>
               <th className="w-10 px-2 py-1.5" />
             </tr>
@@ -111,6 +119,9 @@ export function StockListEditor({
                   </select>
                 </td>
                 <td className="px-2 py-1">
+                  <input className="field h-8 py-0.5 text-sm" value={r.except ?? ""} onChange={(e) => update(r.id, { except: e.target.value })} disabled={!canEdit} maxLength={200} placeholder="例: 紋縁 純金縁" aria-label="除く言葉" />
+                </td>
+                <td className="px-2 py-1">
                   <input className="field h-8 py-0.5 text-sm" value={r.note ?? ""} onChange={(e) => update(r.id, { note: e.target.value })} disabled={!canEdit} maxLength={120} aria-label="メモ" />
                 </td>
                 <td className="px-2 py-1 text-right">
@@ -124,7 +135,7 @@ export function StockListEditor({
             ))}
             {!shown.length && (
               <tr>
-                <td colSpan={4} className="px-2 py-3 text-center text-xs text-ink-3">
+                <td colSpan={5} className="px-2 py-3 text-center text-xs text-ink-3">
                   {rows.length ? "探した言葉の品目はありません" : "品目がありません (在庫品はなし = すべて発注の対象)"}
                 </td>
               </tr>
@@ -141,7 +152,7 @@ export function StockListEditor({
           </div>
           <details className="rounded-xl border border-line px-3 py-2">
             <summary className="cursor-pointer text-sm font-medium text-accent">まとめて貼り付ける (Excel・スプレッドシートの列のコピーも)</summary>
-            <p className="mt-1 text-[11px] text-ink-3">1 行に 1 品目。2 列目に区分 (襖・障子・網戸・引手・カーテン・クロス・畳・その他)、3 列目にメモを入れられます (区分が空なら品目名から推し量ります)。同じ品目は 1 つにします。</p>
+            <p className="mt-1 text-[11px] text-ink-3">1 行に 1 品目。2 列目に区分 (襖・障子・網戸・引手・カーテン・クロス・畳・その他)、3 列目にメモを入れられます (区分が空なら品目名から推し量ります)。「除く: 紋縁 純金縁」と書いた欄は除く言葉にします。同じ品目は 1 つにします。</p>
             <textarea className="field mt-1 min-h-[120px] text-sm" value={paste} onChange={(e) => setPaste(e.target.value)} placeholder={"引手 S-186\t引手\n引手 丸型 ブロンズ\nのぞみ177\t襖\n障子紙 雲竜"} data-testid="stock-paste" />
             <button type="button" className={buttonClass("secondary", "sm", "mt-1")} disabled={!paste.trim()} onClick={() => { addMany(parseStockText(paste, tmp)); setPaste(""); }} data-testid="stock-paste-add">
               <ClipboardPaste className="h-3.5 w-3.5" aria-hidden /> 貼り付けた品目を足す
@@ -168,7 +179,7 @@ export function StockListEditor({
           {note && <p className="text-xs text-ink-2">{note}</p>}
           <div className="border-t border-line pt-3">
             <PendingButton type="submit" className={buttonClass("primary", "md")} data-testid="stock-save">
-              {storeName} の在庫品一覧を保存する
+              {isAll ? "全店共通在庫の一覧を保存する" : `${storeName} の在庫品一覧を保存する`}
             </PendingButton>
           </div>
         </>

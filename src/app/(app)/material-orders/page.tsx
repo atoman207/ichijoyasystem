@@ -51,7 +51,7 @@ export default async function MaterialOrdersPage({ searchParams }: { searchParam
     <div>
       <PageHeader
         title="材料発注"
-        description="受注した案件の襖紙・カーテン・クロス・障子紙・網戸の網・引手を見積の明細から自動で一覧にします。店舗の在庫品一覧にある材料は「在庫使用」になり、未発注には出ません。選んだ材料から発注書を作れます (送ると「発注済み」)。電話などで発注したときは「発注済み」を押してください (押した人が発注者・日時が残ります)"
+        description="受注した案件の畳表・畳縁・襖紙・カーテン・クロス・障子紙・網戸の網・引手を見積の明細から自動で一覧にします。全店共通在庫・店舗の在庫にある材料は「在庫使用」になり、未発注には出ません (化学表は銀白 100A のほかは受注ごとに発注)。未発注に出た材料も、在庫があれば「在庫使用」で外せます。選んだ材料から発注書を作れます (送ると「発注済み」)。電話などで発注したときは「発注済み」を押してください (押した人が発注者・日時が残ります)"
         actions={
           <Link href="/material-orders/settings" className={buttonClass("secondary", "sm")}>
             <Settings2 className="h-4 w-4" aria-hidden /> 在庫品一覧・納品先・発注単位

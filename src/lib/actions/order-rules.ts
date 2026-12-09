@@ -2,13 +2,14 @@
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { addAudit, getDb, mutate, nowIso } from "@/lib/db/store";
+import { addAudit, getDb, mutate, newId, nowIso } from "@/lib/db/store";
 import type { StoreId } from "@/lib/db/types";
 import { canEditStockList, canManageOrderRules } from "@/lib/auth/permissions";
-import { MAX_STOCK_ITEMS, cleanStockItems, stockListOf, writeStockList, type StockItem } from "@/lib/material-orders/stock-list";
+import { ALL_STORES_STOCK, MAX_STOCK_ITEMS, cleanStockItems, stockListOf, writeStockList, type StockItem } from "@/lib/material-orders/stock-list";
 import { cleanDeliveryRules, readDeliveryRules, writeDeliveryRules, DELIVERY_MODE_LABEL } from "@/lib/purchase-delivery";
 import { readOrderMemory, writeOrderMemory } from "@/lib/material-orders/order-memory";
 import { MATERIAL_CATEGORY } from "@/lib/material-orders/plan";
+import { MAX_SUPPLIER_DEFAULTS, defaultKey, mergeSupplierDefaults, planSupplierDefaults, readSupplierDefaults, writeSupplierDefaults, type SupplierDefault } from "@/lib/material-orders/supplier-defaults";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
 
 /**
@@ -23,7 +24,7 @@ function revalidateAll() {
   revalidatePath("/purchase-orders", "layout");
 }
 
-const itemText = (x: StockItem) => `${x.name}${x.category ? ` (${MATERIAL_CATEGORY[x.category]})` : ""}`;
+const itemText = (x: StockItem) => `${x.name}${x.category ? ` (${MATERIAL_CATEGORY[x.category]})` : ""}${x.except ? ` [除く ${x.except}]` : ""}`;
 
 /** 店舗の在庫品一覧を保存する (画面の表の内容をまるごと) */
 export async function saveStockList(formData: FormData) {
@@ -31,8 +32,10 @@ export async function saveStockList(formData: FormData) {
   const storeId = str(formData, "storeId") as StoreId;
   const ret = safeReturn(str(formData, "returnTo"), `${PAGE}?tab=stock&store=${encodeURIComponent(storeId)}`);
   const db0 = getDb();
-  if (!db0.stores.some((s) => s.id === storeId)) fail(ret, "店舗を選んでください。");
-  if (!canEditStockList(user, storeId)) fail(ret, "この店舗の在庫品一覧を変える権限がありません。");
+  const isAll = storeId === ALL_STORES_STOCK;
+  if (!isAll && !db0.stores.some((s) => s.id === storeId)) fail(ret, "店舗を選んでください。");
+  // 全店共通在庫は店長・本部・管理者 (お客様のご要望 2026-12-09「■2」)
+  if (isAll ? !canManageOrderRules(user) : !canEditStockList(user, storeId)) fail(ret, isAll ? "全店共通在庫の一覧は店長・本部・管理者が変えられます。" : "この店舗の在庫品一覧を変える権限がありません。");
   let raw: unknown;
   try {
     raw = JSON.parse(str(formData, "items") || "[]");
@@ -51,7 +54,7 @@ export async function saveStockList(formData: FormData) {
     const added = items.filter((x) => !bk.has(itemText(x))).map(itemText);
     const removed = before.items.filter((x) => !ak.has(itemText(x))).map(itemText);
     writeStockList(db, storeId, items, user.id, now);
-    const store = db.stores.find((s) => s.id === storeId);
+    const store = isAll ? { name: "全店共通在庫" } : db.stores.find((s) => s.id === storeId);
     summary = `${store?.name ?? storeId} の在庫品一覧を保存 (${items.length} 品目${added.length ? `・追加 ${added.length}` : ""}${removed.length ? `・削除 ${removed.length}` : ""})`;
     addAudit(db, {
       userId: user.id,
@@ -60,7 +63,7 @@ export async function saveStockList(formData: FormData) {
       entityId: `store_stock_items:${storeId}`,
       entityLabel: `在庫品一覧 (${store?.name ?? storeId})`,
       summary,
-      storeId,
+      storeId: isAll ? "hq" : storeId,
       changes: [{ field: "stockItems", before: removed.slice(0, 50).join("、") || (before.saved ? "" : "既定の一覧"), after: added.slice(0, 50).join("、") }],
     });
   });
@@ -135,4 +138,83 @@ export async function deleteOrderMemoryEntry(formData: FormData) {
   });
   revalidateAll();
   redirect(withMsg(ret, "消しました。次に発注したときにまた覚えます。"));
+}
+
+/* 材料ごとの既定の発注先 (お客様のご要望 2026-12-09「■2」: Excel で取り込み、発注のときの初期値にする) */
+
+const defaultText = (x: SupplierDefault) => `${x.name || x.code}${x.code && x.name ? ` (${x.code})` : ""} → ${x.supplierName}`;
+
+/** Excel・CSV の一覧を取り込む (同じ品目は新しい発注先で置き換える。仕入先マスタに当たらない行は取り込まずに知らせる) */
+export async function importSupplierDefaults(formData: FormData) {
+  const user = await requireActionUser();
+  const ret = safeReturn(str(formData, "returnTo"), `${PAGE}?tab=suppliers`);
+  if (!canManageOrderRules(user)) fail(ret, "材料ごとの発注先を変える権限がありません (店長・本部・管理者)。");
+  const file = formData.get("file");
+  if (!(file instanceof File) || !file.size) fail(ret, "Excel (.xlsx) か CSV のファイルを選んでください。");
+  const f = file as File;
+  if (f.size > 4 * 1024 * 1024) fail(ret, "ファイルが大きすぎます (4 MB まで)。");
+  if (!/\.(xlsx|xlsm|csv|txt|tsv)$/i.test(f.name)) fail(ret, "Excel (.xlsx) か CSV のファイルを選んでください (.xls の古い形式は、Excel で .xlsx に保存し直してください)。");
+  const bytes = Buffer.from(await f.arrayBuffer());
+  let plan: ReturnType<typeof planSupplierDefaults> | undefined;
+  try {
+    plan = planSupplierDefaults(f.name, bytes, getDb().suppliers, () => newId("msd"));
+  } catch {
+    fail(ret, "ファイルを読み取れませんでした。Excel (.xlsx) か CSV で保存し直してください。");
+  }
+  const p = plan!;
+  if (p.noHeader) fail(ret, "見出しの行が見つかりません。1 行目に「品名」(または品番) と「発注先」(または仕入先) の見出しを入れてください。");
+  if (!p.items.length) fail(ret, `取り込める行がありませんでした。${p.unmatched.length ? `仕入先マスタにない発注先: ${p.unmatched.slice(0, 8).map((u) => u.supplier).join("、")}` : ""}`);
+  let summary = "";
+  await mutate((db) => {
+    const cur = readSupplierDefaults(db).items;
+    const merged = mergeSupplierDefaults(cur, p.items);
+    writeSupplierDefaults(db, merged.items, user.id, nowIso());
+    summary = `材料ごとの発注先を取り込み (${f.name}・${p.items.length} 品目: 追加 ${merged.added}・変更 ${merged.replaced})`;
+    addAudit(db, { userId: user.id, action: "update", entity: "setting", entityId: "material_supplier_defaults", entityLabel: "材料ごとの発注先", summary, changes: [{ field: "supplierDefaults", before: `${cur.length} 品目`, after: `${merged.items.length} 品目` }] });
+  });
+  revalidateAll();
+  const missing = [...new Set(p.unmatched.map((u) => u.supplier))];
+  const note = missing.length ? ` 仕入先マスタにない発注先の ${p.unmatched.length} 行は取り込んでいません (${missing.slice(0, 6).join("、")}${missing.length > 6 ? " ほか" : ""})。仕入先マスタに登録してから、もう一度取り込んでください。` : "";
+  redirect(withMsg(ret, `${summary}。材料発注から発注書を作るとき、この発注先が初めから入ります (発注のときに変えられます)。${note}`));
+}
+
+/** 1 品目を足す・直す */
+export async function saveSupplierDefault(formData: FormData) {
+  const user = await requireActionUser();
+  const ret = safeReturn(str(formData, "returnTo"), `${PAGE}?tab=suppliers`);
+  if (!canManageOrderRules(user)) fail(ret, "材料ごとの発注先を変える権限がありません (店長・本部・管理者)。");
+  const name = str(formData, "name").normalize("NFKC").replace(/\s+/g, " ").trim().slice(0, 80);
+  const code = str(formData, "code").normalize("NFKC").trim().slice(0, 40);
+  const supplierId = str(formData, "supplierId");
+  if (!name && !code) fail(ret, "品名か品番を入れてください。");
+  const supplier = getDb().suppliers.find((s) => s.id === supplierId);
+  if (!supplier) fail(ret, "発注先 (仕入先) を選んでください。");
+  await mutate((db) => {
+    const cur = readSupplierDefaults(db).items;
+    if (cur.length >= MAX_SUPPLIER_DEFAULTS) fail(ret, `材料ごとの発注先は ${MAX_SUPPLIER_DEFAULTS} 品目までです。`);
+    const it: SupplierDefault = { id: newId("msd"), name, ...(code ? { code } : {}), supplierId: supplier!.id, supplierName: supplier!.name };
+    const before = cur.find((x) => defaultKey(x) === defaultKey(it));
+    const merged = mergeSupplierDefaults(cur, [it]);
+    writeSupplierDefaults(db, merged.items, user.id, nowIso());
+    addAudit(db, { userId: user.id, action: "update", entity: "setting", entityId: "material_supplier_defaults", entityLabel: `材料ごとの発注先 (${name || code})`, summary: `材料「${name || code}」の発注先を ${supplier!.name} に`, changes: [{ field: "supplierDefaults", before: before ? defaultText(before) : "", after: defaultText(it) }] });
+  });
+  revalidateAll();
+  redirect(withMsg(ret, `「${name || code}」の発注先を ${supplier!.name} にしました。`));
+}
+
+/** 1 品目を消す */
+export async function deleteSupplierDefault(formData: FormData) {
+  const user = await requireActionUser();
+  const ret = safeReturn(str(formData, "returnTo"), `${PAGE}?tab=suppliers`);
+  if (!canManageOrderRules(user)) fail(ret, "材料ごとの発注先を変える権限がありません (店長・本部・管理者)。");
+  const id = str(formData, "id");
+  await mutate((db) => {
+    const cur = readSupplierDefaults(db).items;
+    const it = cur.find((x) => x.id === id);
+    if (!it) fail(ret, "品目が見つかりません。画面を開き直してください。");
+    writeSupplierDefaults(db, cur.filter((x) => x.id !== id), user.id, nowIso());
+    addAudit(db, { userId: user.id, action: "delete", entity: "setting", entityId: "material_supplier_defaults", entityLabel: `材料ごとの発注先 (${it!.name || it!.code})`, summary: `材料「${it!.name || it!.code}」の発注先 (${it!.supplierName}) を消しました`, changes: [{ field: "supplierDefaults", before: defaultText(it!), after: "" }] });
+  });
+  revalidateAll();
+  redirect(withMsg(ret, "消しました。"));
 }

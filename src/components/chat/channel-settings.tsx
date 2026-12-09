@@ -88,7 +88,7 @@ export interface ImageChoice {
 }
 
 /** 画像の欄 (選ぶ・外す。いまの画像の上に選んだ画像を重ねて見せる) */
-export function ChannelImageField({ dir, channel, kind, value, onChange, label, note }: { dir: Dir; channel?: Pick<ChatChannelView, "kind" | "memberIds" | "visibility" | "color" | "image" | "imageInherited">; kind: ChatChannelView["kind"]; value: ImageChoice; onChange: (v: ImageChoice) => void; label: string; note?: string }) {
+export function ChannelImageField({ dir, channel, kind, value, onChange, label, note, name }: { dir: Dir; channel?: Pick<ChatChannelView, "kind" | "memberIds" | "visibility" | "color" | "image" | "imageInherited"> & { id?: string }; kind: ChatChannelView["kind"]; value: ImageChoice; onChange: (v: ImageChoice) => void; label: string; note?: string; name?: string }) {
   const input = useRef<HTMLInputElement>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -113,7 +113,7 @@ export function ChannelImageField({ dir, channel, kind, value, onChange, label, 
     <div>
       <span className="mb-1 block text-xs font-medium text-ink-2">{label}</span>
       <div className="flex items-center gap-3">
-        <ChannelIcon c={{ kind, memberIds: channel?.memberIds ?? [], visibility: channel?.visibility, color: channel?.color, image: shown }} dir={dir} size={64} />
+        <ChannelIcon c={{ kind, memberIds: channel?.memberIds ?? [], visibility: channel?.visibility, color: channel?.color, image: shown, id: channel?.id, name }} dir={dir} size={64} />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={() => input.current?.click()} disabled={busy} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line px-3 text-xs text-ink hover:bg-subtle disabled:opacity-60" data-testid="chat-channel-image-pick">
@@ -138,7 +138,7 @@ export function ChannelImageField({ dir, channel, kind, value, onChange, label, 
 
 const imageLabel = (kind: ChatChannelView["kind"]) => (kind === "store" ? "店舗の画像" : kind === "managers" ? "店長のチャンネルの画像 (本部の画像)" : kind === "all" ? "全社のチャンネルの画像" : "チャンネルの画像 (任意)");
 const imageNote = (kind: ChatChannelView["kind"]) =>
-  kind === "store" ? "店舗の外観・ロゴなど。正方形に切り抜いて小さくしてから登録します。" : kind === "managers" ? "本部の外観・ロゴなど。登録しないときは本部のチャンネルの画像を使います。" : undefined;
+  kind === "store" ? "店舗の外観・ロゴなど。正方形に切り抜いて小さくしてから登録します。" : kind === "managers" ? "本部の外観・ロゴなど。登録しないときは本部のチャンネルの画像を使います。" : kind === "custom" ? "画像を登録しないときは、チャンネル名の先頭の 1 文字をアイコンにします (例: 整理整頓 →「整」)。" : undefined;
 
 /* ================================================================== */
 /* 削除の確認                                                           */
@@ -319,7 +319,7 @@ export function ChannelDialog({ dir, channel, messages, onClose, onSaved, onDele
             <input value={topic} onChange={(e) => setTopic(e.target.value)} maxLength={200} placeholder={system ? "空にすると既定の説明に戻ります" : "何のためのチャンネルか"} className="h-9 w-full rounded-xl border border-line bg-panel px-3 text-sm outline-none focus:border-accent focus:ring-4 focus:ring-accent/15" />
           </label>
         )}
-        {canImage && <ChannelImageField dir={dir} channel={channel} kind={kind} value={image} onChange={setImage} label={imageLabel(kind)} note={imageNote(kind)} />}
+        {canImage && <ChannelImageField dir={dir} channel={channel} kind={kind} value={image} onChange={setImage} label={imageLabel(kind)} note={imageNote(kind)} name={name} />}
         {!system && canSettings && (
           <fieldset>
             <legend className="mb-1 text-xs font-medium text-ink-2">公開範囲</legend>

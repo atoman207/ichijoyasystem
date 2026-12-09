@@ -181,7 +181,7 @@ let poMat;
     { key: keys[2], supplierId: "sup_sc", qty: "1", unit: "窓", delivery: "store", category: "own" },
   ];
   const bad = await act(staff, () => A.createPurchaseOrdersFromMaterials(form({ plan: JSON.stringify([{ ...plan[1], category: "nonsense" }]), key: [keys[1]], returnTo: "/material-orders" })));
-  ok(bad.err?.includes("売上区分を選び直して"), "存在しない区分は断る");
+  ok(bad.err?.includes("区分を選び直して"), "存在しない区分は断る");
   const r = await act(staff, () => A.createPurchaseOrdersFromMaterials(form({ plan: JSON.stringify(plan), key: keys, returnTo: "/material-orders" })));
   ok(r.msg?.includes("発注書を 1 枚作りました"), "1 枚の発注書にまとまる");
   poMat = db().purchaseOrders.find((p) => p.lines.some((l) => l.materialKey === keys[0]));
@@ -193,15 +193,15 @@ section("発注書の作成: 区分の自動・選択・発行の確かめ");
   const lines = (extra) => JSON.stringify([{ name: "襖紙 のぞみ", code: "のぞみ177", qty: "2", unit: "枚", orderId: "o_q_sc1", ...extra }, { name: "謎の部品", qty: "1", unit: "個" }]);
   const base = { supplierId: "sup_sc", issuedOn: today, deliveryPlace: "店舗", storeId: S };
   const issue = await act(staff, () => PA.savePurchaseOrder(null, form({ ...base, intent: "issue", lines: lines({}) })));
-  ok(issue.err?.includes("2 行目の売上区分"), "区分の決まらない明細があると発行しない (行番号を知らせる)");
+  ok(issue.err?.includes("2 行目の区分"), "区分の決まらない明細があると発行しない (行番号を知らせる)");
   const badCat = await act(staff, () => PA.savePurchaseOrder(null, form({ ...base, intent: "draft", lines: JSON.stringify([{ name: "襖紙", qty: "1", unit: "枚", itemCategory: "zzz" }]) })));
-  ok(badCat.err?.includes("売上区分を選び直して"), "存在しない区分は断る");
+  ok(badCat.err?.includes("区分を選び直して"), "存在しない区分は断る");
   const draft = await act(staff, () => PA.savePurchaseOrder(null, form({ ...base, intent: "draft", lines: lines({}) })));
   ok(draft.msg?.includes("下書きで保存"), "下書きは区分がなくても保存できる");
   const po = db().purchaseOrders.find((p) => p.supplierId === "sup_sc" && p.status === "draft" && p.lines.some((l) => l.name === "謎の部品"));
   eq(po.lines.map((l) => l.itemCategory ?? ""), ["fusuma", ""], "自動で決まる明細は区分を入れる (案件の見積の同じ品番 = 襖)");
   const iss = await act(staff, () => PA.issuePurchaseOrder(po.id));
-  ok(iss.err?.includes("2 行目の売上区分"), "下書きの発行も区分を確かめる");
+  ok(iss.err?.includes("2 行目の区分"), "下書きの発行も区分を確かめる");
   // 以前の明細 (区分を持たない) を開いて同じ内容で保存しても「変更なし」(訂正版にしない)
   await store.mutate((x) => {
     const p = x.purchaseOrders.find((q) => q.id === po.id);

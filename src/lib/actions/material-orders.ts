@@ -433,8 +433,8 @@ export async function createPurchaseOrdersFromMaterials(formData: FormData) {
       const unit = p.unit.normalize("NFKC").trim().slice(0, 10) || row.unit || "式";
       // 売上区分 (選んだ区分 → 案件の見積の明細から自動)
       const itemCategory = p.category || row.salesCategory;
-      if (!itemCategory) fail(builder, `${what}: 売上区分 (畳・襖・カーテン・リフォーム・自社商品・諸経費) を選んでください。`);
-      if (!isSalesCategory(itemCategory) && !isItemCategory(db, itemCategory)) fail(builder, `${what}: 売上区分を選び直してください。`);
+      if (!itemCategory) fail(builder, `${what}: 区分 (畳・襖・カーテン・リフォーム・自社商品・諸経費・消耗品・販促) を選んでください。`);
+      if (!isSalesCategory(itemCategory) && !isItemCategory(db, itemCategory)) fail(builder, `${what}: 区分を選び直してください。`);
       const storeId = resolveStoreId(user, undefined, row.storeId);
       const order = row.orderId ? db.orders.find((o) => o.id === row.orderId) : undefined;
       // 納品先

@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import type { CapturedDocument, Database, User } from "@/lib/db/types";
-import { canRegisterPurchase, canSeeAllStores, canUseBillInbox } from "@/lib/auth/permissions";
+import { canEditSuppliers, canRegisterPurchase, canSeeAllStores, canUseBillInbox } from "@/lib/auth/permissions";
 import { aiEnabled } from "@/lib/ai/provider";
 import { userName } from "@/lib/db/queries";
 import { fmtDate, fmtDateTime, yen } from "@/lib/format";
@@ -201,6 +201,11 @@ function BillDetail({ db, user, d, returnTo, suppliers, supplierName, ai }: { db
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <LinkButton href={`/purchases/new?documentId=${d.id}`}>仕入請求書として登録</LinkButton>
+              {!m.supplierId && d.status === "extracted" && canEditSuppliers(user) && (
+                <LinkButton href={`/purchases/new?documentId=${d.id}#new-supplier`} variant="secondary" size="sm">
+                  仕入先マスタに新しく登録
+                </LinkButton>
+              )}
               {ai && (
                 <form action={readBillNow}>
                   <input type="hidden" name="id" value={d.id} />

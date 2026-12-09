@@ -475,7 +475,7 @@ export function PurchaseOrderEditor({ action, initial, suppliers, products, stor
                   })()}
                 </label>
                 <label className="col-span-2 block @3xl:col-span-2">
-                  <span className="label">売上区分<span className="ml-1 text-critical">*</span></span>
+                  <span className="label">区分<span className="ml-1 text-critical">*</span></span>
                   <select
                     className={`field ${l.name.trim() && !categoryOf(l) ? "border-critical" : ""}`}
                     value={categoryOf(l)}
@@ -515,7 +515,7 @@ export function PurchaseOrderEditor({ action, initial, suppliers, products, stor
             </div>
           ))}
         </div>
-        <p className="mt-2 text-[11px] text-ink-3">売上区分は発注書の明細に載り、仕入先に請求書の明細にも書いていただくことで、請求書の材料費の区分 (畳・襖・カーテン・リフォーム・自社商品・諸経費) と店舗の振り分けに使います。障子の新調はリフォーム、網戸の新調は襖です。発注書の表は「区分・品名・数量・現場名・着日・備考」です (品番・仕様は品名の下、案件番号は現場名の下に載ります)。単価を入れた行は備考に単価を載せます。着日が空の行は全体の希望の着日を載せます。商品名が空の行は保存しません</p>
+        <p className="mt-2 text-[11px] text-ink-3">区分は発注書の明細に載り、仕入先に請求書の明細にも書いていただくことで、請求書の材料費の区分 (畳・襖・カーテン・リフォーム・自社商品・諸経費) と店舗の振り分けに使います。消耗品・販促は材料費ではなく経費 (勘定科目は 消耗品費・販売促進費) になります。障子の新調はリフォーム、網戸の新調は襖です。発注書の表は「区分・品名・数量・現場名・着日・備考」です (品番・仕様は品名の下、案件番号は現場名の下に載ります)。単価を入れた行は備考に単価を載せます。着日が空の行は全体の希望の着日を載せます。商品名が空の行は保存しません</p>
       </section>
 
       {form === "curtain" && (
@@ -583,7 +583,7 @@ export function PurchaseOrderEditor({ action, initial, suppliers, products, stor
         <section className="rounded-2xl border border-line/70 bg-panel p-5 shadow-card" data-testid="po-handwritten">
           <h2 className="mb-1 text-[15px] font-semibold text-ink">{PO_FORM_LABEL[form]} (手書き)</h2>
           <p className="mb-3 text-xs text-ink-3">
-            保存すると、発注先・FAX 番号・現場名 (〇〇邸)・担当者・発注番号・納品先を印字した用紙を印刷できます。手書きしたあと、発注書の画面で撮影・スキャンして取り込み、FAX (または LINE) で送ります。下の明細には案件と売上区分を入れてください (品名は「網戸新調 一式」などで構いません)
+            保存すると、発注先・FAX 番号・現場名 (〇〇邸)・担当者・発注番号・納品先を印字した用紙を印刷できます。手書きしたあと、発注書の画面で撮影・スキャンして取り込み、FAX (または LINE) で送ります。下の明細には案件と区分を入れてください (品名は「網戸新調 一式」などで構いません)
           </p>
           <div className="grid grid-cols-1 gap-3 @3xl:grid-cols-2">
             <label className="block">

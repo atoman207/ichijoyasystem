@@ -11,6 +11,12 @@ import type { Database, MaterialOrderCategory, StoreId } from "@/lib/db/types";
  * import は型だけ (画面・サーバー・テストで共通)
  */
 export const STORE_STOCK_ID = "store_stock_items";
+/**
+ * 全店共通在庫の一覧のキー (お客様のご要望 2026-12-09「■2」: 在庫は 全店共通在庫 + 店舗独自在庫 の二段。
+ * 全店共通在庫 = 畳表・畳縁・襖・障子・網戸など全店で在庫している材料 / 店舗独自在庫 = 全店共通にない、店舗が独自に在庫している材料。
+ * どちらかに当たる材料は、その店舗の受注で発注の対象に出さない)
+ */
+export const ALL_STORES_STOCK = "all";
 /** 1 店舗の品目の上限 */
 export const MAX_STOCK_ITEMS = 1000;
 
@@ -21,6 +27,13 @@ export interface StockItem {
   /** 品目の区分 (空 = どの区分の材料にも当てる) */
   category?: MaterialOrderCategory;
   note?: string;
+  /**
+   * 除く言葉 (空白区切り。どれかが材料名・品番にあれば当てない)。
+   * 例: 全店共通在庫の「畳縁」に除く言葉「紋縁 純金縁」= その 2 つの縁だけ受注ごとに発注する
+   */
+  except?: string;
+  /** どちらの一覧の品目か (読むときに付ける。保存しない) */
+  scope?: "all" | "store";
 }
 
 export interface StoreStockList {
@@ -30,6 +43,20 @@ export interface StoreStockList {
   updatedBy?: string;
   updatedAt?: string;
 }
+
+/**
+ * まだ保存していない全店共通在庫の一覧。
+ * 畳表 (い草) と畳縁は全店で在庫している (今までの材料発注は畳表・畳縁を出していなかった)。化学表 (大建・積水) は受注ごとに発注し、
+ * 常時在庫しているのは大建の銀白 100A だけ (お客様のご要望 2026-12-09「■2」)。化学表の行は「化学表 …」の名前になるため「畳表」には当たらない
+ */
+export const DEFAULT_ALL_STOCK_ITEMS: StockItem[] = [
+  { id: "default-all-omote", name: "畳表", category: "tatami", note: "い草の畳表 (化学表は除く)" },
+  { id: "default-all-100a", name: "化学表 100A", category: "tatami", note: "大建 銀白 100A (常時在庫している化学表)" },
+  { id: "default-all-ginpaku", name: "化学表 銀白", category: "tatami", note: "大建 銀白 100A" },
+  { id: "default-all-heri", name: "畳縁", category: "tatami", note: "発注が要る縁は「除く言葉」に名前を入れる" },
+  { id: "default-all-shoji", name: "障子紙", category: "shoji" },
+  { id: "default-all-amido", name: "網戸の網", category: "amido" },
+];
 
 /** まだ一覧を保存していない店舗の在庫品 (今までと同じく障子・網戸・引手は在庫を使う) */
 export const DEFAULT_STOCK_ITEMS: StockItem[] = [
@@ -53,7 +80,8 @@ function cleanItem(x: unknown, i: number): StockItem | undefined {
   if (!name) return undefined;
   const cat = CATEGORIES.includes(r.category as MaterialOrderCategory) ? (r.category as MaterialOrderCategory) : undefined;
   const note = String(r.note ?? "").trim().slice(0, 120);
-  return { id: String(r.id ?? "").slice(0, 40) || `st${i}`, name, ...(cat ? { category: cat } : {}), ...(note ? { note } : {}) };
+  const except = String(r.except ?? "").normalize("NFKC").replace(/[,，、]/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
+  return { id: String(r.id ?? "").slice(0, 40) || `st${i}`, name, ...(cat ? { category: cat } : {}), ...(note ? { note } : {}), ...(except ? { except } : {}) };
 }
 
 /** 画面から届いた一覧を整える (空の品目は外す・同じ品目と区分は 1 つ) */
@@ -84,17 +112,22 @@ export function readStockLists(db: Partial<Pick<Database, "settings">>): Record<
   return out;
 }
 
-/** 店舗の在庫品一覧 (保存していなければ既定) */
-export function stockListOf(db: Partial<Pick<Database, "settings">>, storeId: StoreId): StoreStockList {
+/** 店舗の在庫品一覧 (保存していなければ既定)。storeId = "all" は全店共通在庫 */
+export function stockListOf(db: Partial<Pick<Database, "settings">>, storeId: StoreId | typeof ALL_STORES_STOCK): StoreStockList {
   const saved = readStockLists(db)[storeId];
-  return saved ? { items: saved.items, saved: true, updatedBy: saved.updatedBy, updatedAt: saved.updatedAt } : { items: DEFAULT_STOCK_ITEMS, saved: false };
+  return saved ? { items: saved.items, saved: true, updatedBy: saved.updatedBy, updatedAt: saved.updatedAt } : { items: storeId === ALL_STORES_STOCK ? DEFAULT_ALL_STOCK_ITEMS : DEFAULT_STOCK_ITEMS, saved: false };
+}
+
+/** 店舗の受注で使う在庫品 (全店共通在庫 + その店舗の在庫。どちらの一覧の品目かの印つき) */
+export function stockItemsFor(db: Partial<Pick<Database, "settings">>, storeId: StoreId): StockItem[] {
+  return [...stockListOf(db, ALL_STORES_STOCK).items.map((x) => ({ ...x, scope: "all" as const })), ...stockListOf(db, storeId).items.map((x) => ({ ...x, scope: "store" as const }))];
 }
 
 /** 一覧を書く (mutate の中で) */
-export function writeStockList(db: Pick<Database, "settings">, storeId: StoreId, items: StockItem[], userId: string, now: string) {
+export function writeStockList(db: Pick<Database, "settings">, storeId: StoreId | typeof ALL_STORES_STOCK, items: StockItem[], userId: string, now: string) {
   const row = db.settings.find((s) => s.id === STORE_STOCK_ID);
   const cur = row && row.value && typeof row.value === "object" ? { ...(row.value as Record<string, unknown>) } : {};
-  cur[storeId] = { items: items.slice(0, MAX_STOCK_ITEMS), updatedBy: userId, updatedAt: now };
+  cur[storeId] = { items: items.slice(0, MAX_STOCK_ITEMS).map((x) => { const y = { ...x }; delete y.scope; return y; }), updatedBy: userId, updatedAt: now };
   if (row) Object.assign(row, { value: cur, updatedBy: userId, updatedAt: now });
   else db.settings.push({ id: STORE_STOCK_ID, value: cur, updatedBy: userId, updatedAt: now });
 }
@@ -117,6 +150,7 @@ export function stockMatch(items: StockItem[], row: { category: MaterialOrderCat
     if (it.category && it.category !== row.category) continue;
     const words = it.name.split(/[\s　]+/).map(stockKey).filter(Boolean);
     if (!words.length || !words.every((w) => text.includes(w))) continue;
+    if (it.except && it.except.split(/[\s　]+/).map(stockKey).some((w) => w && text.includes(w))) continue;
     // 一番くわしい (長い) 品目を当てる (「引手」より「引手 S-186」)
     const len = words.join("").length;
     if (len > bestLen) {
@@ -133,7 +167,7 @@ export function guessStockCategory(name: string): MaterialOrderCategory | undefi
   if (/引手|引き手|取手/.test(t)) return "hikite";
   if (/障子/.test(t)) return "shoji";
   if (/網戸|網/.test(t)) return "amido";
-  if (/畳|たたみ|タタミ|畳表|縁/.test(t)) return "tatami";
+  if (/畳|たたみ|タタミ|畳表|縁|化学表|ゴザ/.test(t)) return "tatami";
   if (/カーテン/.test(t)) return "curtain";
   if (/クロス|壁紙/.test(t)) return "cloth";
   if (/襖|ふすま|フスマ|鳥の子|のぞみ|みやこ|しずか|ごりん|あかつき/.test(t)) return "fusuma";
@@ -165,6 +199,9 @@ export function parseStockText(text: string, newId: () => string): StockItem[] {
     if (!name || /^(品目|品名|材料)(名)?$/.test(name)) continue;
     let category: MaterialOrderCategory | undefined;
     let note = "";
+    // 「除く: 紋縁 純金縁」の欄は除く言葉
+    const exceptCell = cells.findIndex((c, i) => i > 0 && /^除く\s*[:：]?/.test(c));
+    const except = exceptCell > 0 ? cells.splice(exceptCell, 1)[0].replace(/^除く\s*[:：]?\s*/, "").trim() : "";
     const second = cells[1] ?? "";
     const hit = CATEGORY_WORDS.find(([re]) => re.test(second));
     if (hit) {
@@ -177,7 +214,7 @@ export function parseStockText(text: string, newId: () => string): StockItem[] {
     const k = `${stockKey(name)}|${category ?? ""}`;
     if (seen.has(k)) continue;
     seen.add(k);
-    out.push({ id: newId(), name, ...(category ? { category } : {}), ...(note ? { note: note.slice(0, 120) } : {}) });
+    out.push({ id: newId(), name, ...(category ? { category } : {}), ...(note ? { note: note.slice(0, 120) } : {}), ...(except ? { except: except.slice(0, 200) } : {}) });
   }
   return out;
 }

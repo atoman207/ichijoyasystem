@@ -145,7 +145,7 @@ export function linesWithoutCategory(db: Database, lines: PurchaseOrderLine[]): 
 /** 区分の決まらない明細があるときの断りの文 (なければ null) */
 export function categoryProblem(db: Database, lines: PurchaseOrderLine[]): string | null {
   const missing = linesWithoutCategory(db, lines);
-  return missing.length ? `${missing.slice(0, 8).join("・")} 行目の売上区分 (畳・襖・カーテン・リフォーム・自社商品・諸経費) を選んでください。区分は発注書に載り、仕入先の請求書の材料費の区分に使います。` : null;
+  return missing.length ? `${missing.slice(0, 8).join("・")} 行目の区分 (畳・襖・カーテン・リフォーム・自社商品・諸経費・消耗品・販促) を選んでください。区分は発注書に載り、仕入先の請求書の材料費・経費の区分に使います。` : null;
 }
 
 /** 発注書 PDF のデータ (手書きの発注書の様式) */
@@ -277,7 +277,7 @@ export function parseLines(db: Database, user: User, raw: string, newId: (p: str
     const productId = s(r.productId, 60);
     const materialKey = String(r.materialKey ?? "").slice(0, 160);
     const itemCategory = s(r.itemCategory, 40);
-    if (itemCategory && !isSalesCategory(itemCategory) && !isItemCategory(db, itemCategory)) return { error: `${i + 1} 行目: 売上区分を選び直してください。` };
+    if (itemCategory && !isSalesCategory(itemCategory) && !isItemCategory(db, itemCategory)) return { error: `${i + 1} 行目: 区分を選び直してください。` };
     lines.push({
       id: s(r.id, 60) || newId("pol"),
       orderId: orderId || undefined,

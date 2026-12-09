@@ -61,7 +61,7 @@ export function MaterialList({ db, user, rows, returnTo, showCase, poFormId, fol
             </ul>
             {folded.length > 0 && (
               <details className="border-t border-line px-3 py-1.5" data-testid="material-stock-fold">
-                <summary className="cursor-pointer text-xs text-ink-2">在庫品一覧にある材料 {folded.length} 件 (在庫を使うので発注しません)</summary>
+                <summary className="cursor-pointer text-xs text-ink-2">在庫にある材料 {folded.length} 件 (全店共通在庫・店舗の在庫。発注しません)</summary>
                 <ul className="mt-1 divide-y divide-line">
                   {folded.map((r) => (
                     <MaterialRowView key={r.key} r={r} canEdit={canEdit} returnTo={returnTo} orderedByName={name(r.orderedBy)} />
@@ -214,10 +214,10 @@ function MaterialRowView({ r, canEdit, returnTo, orderedByName, poFormId }: { r:
           </div>
           {r.spec && <div className="mt-0.5 text-[11px] text-ink-3">{r.spec}</div>}
           {r.note && <div className="mt-0.5 text-[11px] text-ink-2">メモ: {r.note}</div>}
-          {r.stockItem && r.status === "stock" && (
-            <div className="mt-0.5 flex items-center gap-1 text-[11px] text-info-ink">
+          {r.status === "stock" && (
+            <div className="mt-0.5 flex items-center gap-1 text-[11px] text-info-ink" data-testid="material-stock-note">
               <Package className="h-3.5 w-3.5" aria-hidden />
-              店舗の在庫品一覧「{r.stockItem}」にあるため在庫を使います
+              {r.stockItem ? `${r.stockScope === "all" ? "全店共通在庫" : "店舗の在庫"}「${r.stockItem}」にあるため在庫を使います` : "在庫を使います (「在庫使用」を選びました)"}
             </div>
           )}
           {r.purchaseOrders.length > 0 && (
@@ -246,17 +246,28 @@ function MaterialRowView({ r, canEdit, returnTo, orderedByName, poFormId }: { r:
         </div>
         {canEdit && (
           <div className="flex flex-wrap items-center gap-1.5">
-            {r.stockItem && r.status === "stock" && (
+            {r.status === "stock" && (
               <form action={setMaterialStatus}>
                 <input type="hidden" name="returnTo" value={returnTo} />
                 <input type="hidden" name="key" value={r.key} />
                 <input type="hidden" name="status" value="unordered" />
                 <PendingButton type="submit" className={buttonClass("secondary", "sm")}>
-                  在庫がないので発注する
+                  {r.stockItem ? "在庫がないので発注する" : "未発注に戻す"}
                 </PendingButton>
               </form>
             )}
-            {r.status !== "ordered" && !(r.stockItem && r.status === "stock") && (
+            {/* 発注の対象に出ていても在庫があるとき (お客様のご要望 2026-12-09「■2」) */}
+            {r.status === "unordered" && !r.purchaseOrders.length && (
+              <form action={setMaterialStatus}>
+                <input type="hidden" name="returnTo" value={returnTo} />
+                <input type="hidden" name="key" value={r.key} />
+                <input type="hidden" name="status" value="stock" />
+                <PendingButton type="submit" className={buttonClass("secondary", "sm")} data-testid="material-use-stock">
+                  在庫使用
+                </PendingButton>
+              </form>
+            )}
+            {r.status !== "ordered" && r.status !== "stock" && (
               <form action={setMaterialStatus}>
                 <input type="hidden" name="returnTo" value={returnTo} />
                 <input type="hidden" name="key" value={r.key} />

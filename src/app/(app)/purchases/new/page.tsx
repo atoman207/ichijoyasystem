@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canRegisterPurchase } from "@/lib/auth/permissions";
+import { canEditSuppliers, canRegisterPurchase } from "@/lib/auth/permissions";
 import { createPurchase } from "@/lib/actions/purchases";
 import { toDateKey } from "@/lib/format";
 import { Card, Flash, Note, PageHeader } from "@/components/ui";
@@ -14,6 +14,8 @@ import { fixedDraft, fixedRows } from "@/lib/payables/fixed-lines";
 import { billNotices } from "@/lib/bills/inbox";
 import { noticeAmountText, noticeInvoiceNo, readNoticeAmount } from "@/lib/bills/notice-amount";
 import { dueDateFor, supplierTermsOrDefault } from "@/lib/suppliers";
+import { supplierDraftFromBill } from "@/lib/bills/new-supplier";
+import { NewSupplierFromBill } from "@/components/bills/NewSupplierFromBill";
 
 export default async function NewPurchasePage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
@@ -45,6 +47,8 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
   const nSupplier = notice?.supplierId ? db.suppliers.find((s) => s.id === notice.supplierId) : undefined;
   const nSug = notice && nAmt ? suggestFor(db, notice.supplierId, undefined, nAmt.amount) : undefined;
   const nInvoiceDate = notice ? toDateKey(new Date(notice.receivedAt)) : "";
+  // 仕入先マスタにない請求元: 読み取った連絡先・振込先を初期値にして仕入先を新しく登録する (お客様のご要望 2026-12-09「■1」。本部・管理者)
+  const newSupplier = doc && doc.kind === "supplier_invoice" && !supplierId && (!inbox || canSeeBillDoc(user, doc)) && canEditSuppliers(user) ? supplierDraftFromBill(db, doc) : undefined;
 
   return (
     <div className="max-w-4xl">
@@ -86,6 +90,7 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
           </Note>
         </div>
       )}
+      {newSupplier && <NewSupplierFromBill documentId={doc!.id} draft={newSupplier} />}
       <Card className="mt-4">
         <PurchaseForm
           db={db}
@@ -108,7 +113,7 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
             documentId: doc?.id,
             supplierId,
             ...(sug ? { storeId: sug.storeId, account: sug.account, bookAs: sug.bookAs, splits: sug.splits } : inbox && doc ? { storeId: doc.storeId } : {}),
-            newSupplierName: !matched && ex.supplier ? ex.supplier : undefined,
+            newSupplierName: !supplierId && ex.supplier ? ex.supplier : undefined,
             invoiceDate: ex.invoiceDate ?? toDateKey(new Date()),
             dueDate: ex.dueDate,
             amount: ex.amount,

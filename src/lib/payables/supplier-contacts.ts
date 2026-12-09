@@ -176,7 +176,7 @@ const sameValue = (field: ContactField, a: string, b: string): boolean =>
   field === "fax" || field === "phone" ? normFax(a) === normFax(b) : field === "registrationNumber" ? normRegistration(a) === normRegistration(b) : clean(a) === clean(b);
 
 /** 自社の番号 (数字だけ) */
-function ownDigits(db: Pick<Database, "stores" | "settings">, extra: string[] | undefined): Set<string> {
+export function ownDigits(db: Pick<Database, "stores" | "settings">, extra?: string[]): Set<string> {
   const doc = documentSettings(db);
   const list = [...db.stores.map((s) => s.phone), doc.tel, doc.fax, process.env.FAX_NUMBER, ...(extra ?? [])];
   return new Set(list.map((x) => normFax(x)).filter((d) => d.length >= 10));

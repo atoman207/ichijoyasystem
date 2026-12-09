@@ -12,8 +12,19 @@ import { autoItemCategory, isShojiNew, lineKind } from "@/lib/line-kind";
  * ブラウザーとサーバーの両方から使う (import は line-kind だけ)
  */
 
-/** 発注書で選ぶ区分 (お客様の試算表の 6 区分・この順) */
-export const SALES_CATEGORY_IDS = ["tatami", "fusuma", "curtain", "reform", "own", "misc"] as const;
+/**
+ * 発注書で選ぶ区分 (お客様の試算表の 6 区分・この順) + 経費の 2 区分。
+ * 消耗品・販促 (お客様のご要望 2026-12-09「■4」) は売上の区分ではなく経費 (案分経費)。
+ * 管理会計の品目には入れない (見積の明細の品目・材料費の区分には使わない = EXPENSE_CATEGORY_IDS)
+ */
+export const SALES_CATEGORY_IDS = ["tatami", "fusuma", "curtain", "reform", "own", "misc", "consumable", "promo"] as const;
+
+/** 経費の区分 (材料費にしない。仕入の科目は 消耗品費・販売促進費、管理会計は案分経費) */
+export const EXPENSE_CATEGORY_IDS = ["consumable", "promo"] as const;
+
+export function isExpenseCategory(id: string | undefined): boolean {
+  return Boolean(id) && (EXPENSE_CATEGORY_IDS as readonly string[]).includes(id!);
+}
 
 /** 発注書・請求書に書く短い呼び名 */
 export const SALES_CATEGORY_SHORT: Record<string, string> = {
@@ -23,6 +34,8 @@ export const SALES_CATEGORY_SHORT: Record<string, string> = {
   reform: "リフォーム",
   own: "自社商品",
   misc: "諸経費",
+  consumable: "消耗品",
+  promo: "販促",
   other: "その他",
 };
 
@@ -34,6 +47,8 @@ export const SALES_CATEGORY_NOTE: Record<string, string> = {
   reform: "クロス・内装工事・障子の新調 (外注)",
   own: "ミニ畳など自社の商品",
   misc: "送料・処分費など",
+  consumable: "店舗・工場で使う消耗品 (材料費にしない)",
+  promo: "チラシ・ハガキ・ノベルティなど (材料費にしない)",
 };
 
 export function salesCategoryShort(id: string | undefined, names?: Record<string, string>): string {
@@ -106,6 +121,8 @@ export function writtenSalesCategory(text: string | undefined): string | undefin
     if (/^(リフォーム|リホーム|内装|クロス)/.test(part)) return "reform";
     if (/^自社/.test(part)) return "own";
     if (/^(諸経費|経費|送料|その他経費)/.test(part)) return "misc";
+    if (/^消耗品/.test(part)) return "consumable";
+    if (/^(販促|販売促進)/.test(part)) return "promo";
     return undefined;
   };
   // 「畳・襖」のように 2 つ以上の区分が並んでいれば決めない
@@ -115,7 +132,7 @@ export function writtenSalesCategory(text: string | undefined): string | undefin
 
 /**
  * 区分 → 仕入の勘定科目 (お使いの買掛一覧の科目。constants.ts の PURCHASE_ACCOUNTS にあるもの)。
- * 協力業者 (外注) のリフォーム・自社商品は外注の科目。諸経費は決めない (前回の科目のまま)
+ * 協力業者 (外注) のリフォーム・自社商品は外注の科目。消耗品 = 消耗品費・販促 = 販売促進費。諸経費は決めない (前回の科目のまま)
  */
 export function salesCategoryAccount(category: string | undefined, partner = false): string | undefined {
   switch (category) {
@@ -129,6 +146,10 @@ export function salesCategoryAccount(category: string | undefined, partner = fal
       return partner ? "リフォーム外注" : "リフォーム材料";
     case "own":
       return partner ? "自社商品外注費" : "自社商品材料";
+    case "consumable":
+      return "消耗品費";
+    case "promo":
+      return "販売促進費";
     default:
       return undefined;
   }

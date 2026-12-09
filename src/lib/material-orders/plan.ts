@@ -1,7 +1,8 @@
 import type { Database, MaterialOrder, MaterialOrderCategory, MaterialOrderStatus, Order, Quote, QuoteItem, StoreId } from "@/lib/db/types";
 import type { Tone } from "@/lib/constants";
 import { lineKind } from "@/lib/line-kind";
-import { stockListOf, stockMatch } from "./stock-list";
+import { stockItemsFor, stockMatch, type StockItem } from "./stock-list";
+import { brandIndex, findBrand, heriText, tatamiLineInfo, type BrandIndex } from "@/lib/mgmt/tatami-auto";
 import { quoteLineSalesCategory } from "@/lib/mgmt/categories";
 import { materialSalesCategory } from "@/lib/sales-category";
 
@@ -14,7 +15,10 @@ import { materialSalesCategory } from "@/lib/sales-category";
  *   中サイズ (中ウラ・中襖) = 襖 2 枚で紙 1 枚 / 小サイズ (天袋・地袋・天ウラ) = 襖 3 枚で紙 1 枚 (両面は倍)。仏間一式など枚数の分からない行は空 (手で入れる)
  * - カーテン・クロス: 都度発注 (見積の数量・単位のまま)
  * - 障子紙・網戸の網・引手も出し、店舗ごとの在庫品一覧 (stock-list.ts。お客様のご回答 2026-12-08「■3 ⑤」) に当たる行は「在庫使用」にして未発注に出さない
- *   (在庫がなくなったら行の「在庫がないので発注する」で未発注に)。畳表は合志工場の在庫から使うため出さない。
+ *   (在庫がなくなったら行の「在庫がないので発注する」で未発注に)。
+ * - 畳表・畳縁 (お客様のご要望 2026-12-09「■2」): 畳の明細の畳表 (表替え・新調) と縁も出す。在庫品は 全店共通在庫 + 店舗独自在庫 の二段
+ *   (stock-list.ts の stockItemsFor)。化学表 (原価表の種類「化学畳表」か、大建・積水の言葉) は「化学表 …」の名前にして、い草の「畳表」と分ける
+ *   (化学表は受注ごとに発注。常時在庫は大建の銀白 100A だけ = 全店共通在庫の既定の一覧)
  *   リフォームは案件ごとに手で足す (見積の明細から選ぶ・手書きの発注一覧を撮影して読み取る)
  * 人が決めたこと (発注状況・発注者・発注日時・発注数量・メモ) だけを material_orders に保存する (key = auto:<受注>:<明細>:<品番の番号>)。
  * 在庫補充など案件にひも付かない発注・リフォームの手配は行ごと保存する。
@@ -121,9 +125,51 @@ const NEW_WORK = /新調|新規|製作|新品/;
 const countable = (qty: number, unit: string | undefined) => qty > 0 && (!unit || /^(枚|本|面|組|ヶ所|か所|箇所|個|ヶ|ケ|つ|セット)$/.test(unit));
 const CLOTH = /クロス|壁紙/;
 
-/** 受注 1 件の見積の明細から、発注が要る材料 (襖紙・カーテン・クロス) */
-export function autoMaterials(o: Pick<Order, "id">, q: Pick<Quote, "items"> | undefined): AutoMaterial[] {
+/** 化学表 (大建・積水の和紙表・樹脂表) の言葉。原価表に登録のない書き方でも化学表として発注の対象にする */
+export const CHEM_OMOTE_WORDS = /化学表|和紙表|和紙|健やか|すこやか|ダイケン|大建|清流|美草|セキスイ|積水|カクテル|樹脂表|銀白|100\s*A/i;
+
+/** 明細の畳表・縁の銘柄の文 (品名の作業の言葉を外したもの) */
+function brandWords(text: string): string {
+  return text
+    .normalize("NFKC")
+    .replace(/畳表替え?|表替え?|表張替え?|畳新調|新調|裏返し?|畳|半帖|半畳|一帖|[0-9.]+\s*(?:帖|畳|枚)/g, " ")
+    .replace(/[\/／・,、()（）]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * 畳の明細から畳表・畳縁の行 (お客様のご要望 2026-12-09「■2」)。brands = 原価表の銘柄 (あれば化学表かどうかと材料の名前をそこから)。
+ * 縁の明細のある見積は縁の明細から、なければ畳の行の「縁」「へり」の後ろの銘柄から (縁無・裏返しの表は出さない)
+ */
+function tatamiMaterials(o: Pick<Order, "id">, items: QuoteItem[], brands?: BrandIndex): AutoMaterial[] {
   const out: AutoMaterial[] = [];
+  const infos = items.map((it) => ({ it, info: tatamiLineInfo(it.name, it.spec, it.qty) }));
+  const hasHeriLines = infos.some((x) => x.info?.kind === "heri");
+  for (const { it, info } of infos) {
+    if (!info) continue;
+    const text = `${it.name} ${it.spec ?? ""}`.trim();
+    const where = `${text} (${it.qty}${it.unit})`;
+    if (info.kind === "tatami" && (info.tatami === "omote" || info.tatami === "new")) {
+      const hit = brands ? findBrand(brands, "omote", text) : {};
+      const chem = hit.material ? hit.material.kind === "chem_omote" : CHEM_OMOTE_WORDS.test(text);
+      const brand = hit.material?.name ?? brandWords(text);
+      const n = Math.ceil(info.equiv);
+      out.push({ key: `auto:${o.id}:${it.id}:omote`, orderId: o.id, lineId: it.id, category: "tatami", name: `${chem ? "化学表" : "畳表"}${brand ? ` ${brand}` : ""}`, qtyAuto: n > 0 ? n : undefined, unit: "枚", spec: `${where} → ${chem ? "化学表 (受注ごとに発注)" : "畳表"}${info.half ? "・半畳を含む" : ""}` });
+    }
+    const heriSource = info.kind === "heri" ? text : !hasHeriLines && info.kind === "tatami" && !info.herinashi ? heriText(text) : undefined;
+    if (heriSource !== undefined && (info.kind === "heri" || heriSource.trim())) {
+      const hit = brands ? findBrand(brands, "heri", heriSource) : {};
+      const brand = hit.material?.name ?? brandWords(heriSource.replace(/縁|へり|ヘリ/g, " "));
+      out.push({ key: `auto:${o.id}:${it.id}:heri`, orderId: o.id, lineId: it.id, category: "tatami", name: `畳縁${brand ? ` ${brand}` : ""}`, qtyAuto: info.pieces > 0 ? info.pieces : undefined, unit: "畳", spec: `${where} → 畳縁` });
+    }
+  }
+  return out;
+}
+
+/** 受注 1 件の見積の明細から、発注が要る材料 (襖紙・カーテン・クロス・障子紙・網戸の網・引手・畳表・畳縁)。brands = 原価表の銘柄 */
+export function autoMaterials(o: Pick<Order, "id">, q: Pick<Quote, "items"> | undefined, brands?: BrandIndex): AutoMaterial[] {
+  const out: AutoMaterial[] = tatamiMaterials(o, q?.items ?? [], brands);
   for (const it of q?.items ?? []) {
     const k = lineKind(it.name, it.spec)?.kind;
     const text = `${it.name} ${it.spec ?? ""}`.trim();
@@ -206,6 +252,8 @@ export interface MaterialRow {
   urgent: boolean;
   /** 店舗の在庫品一覧に当たった品目名 (自動の行。保存していなければ「在庫使用」) */
   stockItem?: string;
+  /** 当たった在庫品の一覧 (all = 全店共通在庫 / store = 店舗独自在庫) */
+  stockScope?: "all" | "store";
   /** この材料を入れた発注書 (取り消したものを除く) */
   purchaseOrders: { id: string; number: string; status: string }[];
   /**
@@ -215,7 +263,7 @@ export interface MaterialRow {
   salesCategory?: string;
 }
 
-type PlanDb = Pick<Database, "orders" | "quotes" | "customers" | "schedule" | "materialOrders"> & Partial<Pick<Database, "settings" | "purchaseOrders" | "products">>;
+type PlanDb = Pick<Database, "orders" | "quotes" | "customers" | "schedule" | "materialOrders"> & Partial<Pick<Database, "settings" | "purchaseOrders" | "products" | "materials">>;
 
 /** 材料の行の印 → 入れた発注書 (取り消したものを除く。明細の materialKey) */
 export function materialPoIndex(db: Partial<Pick<Database, "purchaseOrders">>): Map<string, { id: string; number: string; status: string }[]> {
@@ -265,11 +313,14 @@ export function materialRows(db: PlanDb, today: string, opts: { orderIds?: strin
   const quotes = new Map(db.quotes.map((q) => [q.id, q]));
   const customers = new Map(db.customers.map((c) => [c.id, c]));
   const rows: MaterialRow[] = [];
-  const stockOf = new Map<string, ReturnType<typeof stockListOf>["items"]>();
+  const stockOf = new Map<string, StockItem[]>();
   const stockItems = (storeId: StoreId) => {
-    if (!stockOf.has(storeId)) stockOf.set(storeId, stockListOf(db, storeId).items);
+    if (!stockOf.has(storeId)) stockOf.set(storeId, stockItemsFor(db, storeId));
     return stockOf.get(storeId)!;
   };
+  // 原価表の畳表・畳縁の銘柄 (化学表かどうか・材料の名前。原価表がなければ言葉で判定)
+  let brands: BrandIndex | undefined;
+  const brandsOf = () => (brands ??= db.materials?.length ? brandIndex({ materials: db.materials, settings: db.settings }) : undefined);
   const base = (o: Order | undefined, storeId: StoreId) => {
     const c = o ? customers.get(o.customerId) : undefined;
     return { orderId: o?.id, orderNumber: o?.number, orderStatus: o?.status, quoteId: o?.quoteId, customerId: c?.id, customerName: c?.name, caseTitle: o?.title, storeId: o?.storeId ?? storeId, ...(o ? caseDates(db, o.id, today) : {}) };
@@ -301,7 +352,10 @@ export function materialRows(db: PlanDb, today: string, opts: { orderIds?: strin
       lineId: auto?.lineId,
       warnings,
       urgent: false,
-      stockItem: auto && m.status === "stock" ? stockMatch(stockItems(o?.storeId ?? m.storeId), auto)?.name : undefined,
+      ...(() => {
+        const hit = auto && m.status === "stock" ? stockMatch(stockItems(o?.storeId ?? m.storeId), auto) : undefined;
+        return { stockItem: hit?.name, stockScope: hit?.scope };
+      })(),
       purchaseOrders: [],
     };
   };
@@ -310,7 +364,8 @@ export function materialRows(db: PlanDb, today: string, opts: { orderIds?: strin
     if (only ? !only.has(o.id) : !OPEN_ORDER.includes(o.status)) continue;
     if (store && o.storeId !== store) continue;
     if (o.status === "cancelled" || o.source === "import") continue;
-    for (const a of autoMaterials(o, o.quoteId ? quotes.get(o.quoteId) : undefined)) {
+    const q = o.quoteId ? quotes.get(o.quoteId) : undefined;
+    for (const a of autoMaterials(o, q, q?.items.some((it) => /畳|縁|へり|ヘリ|表替|裏返/.test(`${it.name} ${it.spec ?? ""}`)) ? brandsOf() : undefined)) {
       seenKeys.add(a.key);
       const m = saved.get(a.key);
       if (m) {
@@ -319,7 +374,7 @@ export function materialRows(db: PlanDb, today: string, opts: { orderIds?: strin
       }
       // 店舗の在庫品一覧にある材料は在庫を使う (未発注に出さない)
       const stock = stockMatch(stockItems(o.storeId), a);
-      rows.push({ key: a.key, ...base(o, o.storeId), category: a.category, name: a.name, code: a.code, spec: a.spec, qtyAuto: a.qtyAuto, qty: a.qtyAuto, qtyEdited: false, unit: a.unit, status: stock ? "stock" : "unordered", source: "auto", lineId: a.lineId, warnings: a.qtyAuto === undefined && !stock ? [a.unit === "枚" ? "枚数を入れてください" : "数量を入れてください"] : [], urgent: false, stockItem: stock?.name, purchaseOrders: [] });
+      rows.push({ key: a.key, ...base(o, o.storeId), category: a.category, name: a.name, code: a.code, spec: a.spec, qtyAuto: a.qtyAuto, qty: a.qtyAuto, qtyEdited: false, unit: a.unit, status: stock ? "stock" : "unordered", source: "auto", lineId: a.lineId, warnings: a.qtyAuto === undefined && !stock ? [a.unit === "枚" ? "枚数を入れてください" : "数量を入れてください"] : [], urgent: false, stockItem: stock?.name, stockScope: stock?.scope, purchaseOrders: [] });
     }
   }
   // 保存した自動の行のうち、明細から消えた・受注が完了した行 (発注の記録を残す)

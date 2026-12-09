@@ -142,9 +142,11 @@ await store.mutate((x) => {
 });
 {
   const autos = P.autoMaterials({ id: "o_mo" }, db().quotes.find((q) => q.id === "q_mo"));
-  eq(autos.map((a) => [a.category, a.code ?? "", a.qtyAuto]), [["fusuma", "のぞみ177", 8], ["fusuma", "しずか164", 1], ["hikite", "S-186", 6], ["curtain", "FT-1234", 2], ["cloth", "SP-2201", 30]], "襖紙 (両面 4 → 8 枚・天袋 2 → 1 枚)・引手・カーテン・クロス。畳・工事の行は出さない");
+  eq(autos.map((a) => [a.category, a.code ?? "", a.qtyAuto]), [["tatami", "", 6], ["fusuma", "のぞみ177", 8], ["fusuma", "しずか164", 1], ["hikite", "S-186", 6], ["curtain", "FT-1234", 2], ["cloth", "SP-2201", 30]], "畳表 (2026-12-09 から)・襖紙 (両面 4 → 8 枚・天袋 2 → 1 枚)・引手・カーテン・クロス。工事の行は出さない");
   const all = P.materialRows(db(), today, { storeId: S }).filter((r) => r.orderId === "o_mo");
-  eq([all.length, all.find((r) => r.category === "hikite")?.status, all.find((r) => r.category === "hikite")?.stockItem], [5, "stock", "引手"], "引手は既定の在庫品一覧で「在庫使用」(未発注に出さない)");
+  eq([all.length, all.find((r) => r.category === "hikite")?.status, all.find((r) => r.category === "hikite")?.stockItem], [6, "stock", "引手"], "引手は既定の在庫品一覧で「在庫使用」(未発注に出さない)");
+  const omote = all.find((r) => r.category === "tatami");
+  eq([omote?.status, omote?.stockItem, omote?.stockScope], ["stock", "畳表", "all"], "畳表は全店共通在庫で「在庫使用」");
   const rows = all.filter((r) => r.status === "unordered");
   eq(rows.length, 4, "未発注は 4 件");
   eq([rows[0].pickup, rows[0].delivery, rows[0].customerName, rows[0].orderNumber], ["2031-06-11", "2031-06-12", "架空 花子", "O-2031-9971"], "引取日・納品日・お客様・受注番号");

@@ -6,6 +6,7 @@ import { canEditMaterialOrder, canManagePurchaseOrders, canSeeAllStores } from "
 import { createPurchaseOrdersFromMaterials } from "@/lib/actions/material-orders";
 import { rowsByKeys } from "@/lib/material-orders/plan";
 import { memoryOf, readOrderMemory } from "@/lib/material-orders/order-memory";
+import { readSupplierDefaults, supplierDefaultFor } from "@/lib/material-orders/supplier-defaults";
 import { readDeliveryRules } from "@/lib/purchase-delivery";
 import { isSitePath } from "@/lib/site-path";
 import { toDateKey } from "@/lib/format";
@@ -35,6 +36,7 @@ export default async function MaterialPurchasePage({ searchParams }: { searchPar
   const rows = all.filter((r) => canEditMaterialOrder(user, r.storeId) && r.status !== "ordered" && !r.purchaseOrders.length);
   const skipped = all.length - rows.length;
   const memory = readOrderMemory(db);
+  const defaults = readSupplierDefaults(db).items;
   const { rules } = readDeliveryRules(db);
   const suppliers = db.suppliers
     .filter((s) => s.active !== false)
@@ -44,9 +46,11 @@ export default async function MaterialPurchasePage({ searchParams }: { searchPar
   const allStores = canSeeAllStores(user);
   const builderRows: BuilderRow[] = rows.map((r) => {
     const m = memoryOf(memory, { code: r.code, name: r.name });
-    // 仕入先: 前回の発注先 → 材料の行の発注先の名前が 1 社に当たる → なし
+    // 仕入先: 材料ごとの発注先 (設定) → 前回の発注先 → 材料の行の発注先の名前が 1 社に当たる → なし (お客様のご要望 2026-12-09「■2」)
+    const def = supplierDefaultFor(defaults, { category: r.category, name: r.name, code: r.code });
     const byName = r.supplierName ? db.suppliers.filter((s) => s.active !== false && (nameKey(s.name).includes(nameKey(r.supplierName!)) || nameKey(r.supplierName!).includes(nameKey(s.name)))) : [];
-    const supplierId = m?.supplierId && active.has(m.supplierId) ? m.supplierId : byName.length === 1 ? byName[0].id : "";
+    const defId = def && active.has(def.supplierId) ? def.supplierId : "";
+    const supplierId = defId || (m?.supplierId && active.has(m.supplierId) ? m.supplierId : byName.length === 1 ? byName[0].id : "");
     const order = r.orderId ? db.orders.find((o) => o.id === r.orderId) : undefined;
     const customer = order ? db.customers.find((c) => c.id === order.customerId) : undefined;
     const storeId = allStores ? r.storeId : user.storeId;
@@ -68,7 +72,7 @@ export default async function MaterialPurchasePage({ searchParams }: { searchPar
       learned: m ? { unit: m.unit, lastQty: m.lastQty, lastAt: m.lastAt, supplierName: m.supplierName, count: m.count, fixed: m.fixed } : undefined,
       supplierId,
       category: r.salesCategory,
-      supplierHint: m?.supplierName ? `前回の発注先: ${m.supplierName}` : r.supplierName ? `材料の発注先: ${r.supplierName}${supplierId ? "" : " (仕入先の登録に当たりません)"}` : undefined,
+      supplierHint: defId ? `材料ごとの発注先: ${db.suppliers.find((s) => s.id === defId)?.name ?? def!.supplierName}${m?.supplierName && m.supplierId !== defId ? ` (前回は ${m.supplierName})` : ""}` : m?.supplierName ? `前回の発注先: ${m.supplierName}` : r.supplierName ? `材料の発注先: ${r.supplierName}${supplierId ? "" : " (仕入先の登録に当たりません)"}` : undefined,
     };
   });
   return (

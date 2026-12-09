@@ -7,7 +7,7 @@ import { mainCategory, orderCategorySales } from "./categories";
 import { storeLoc } from "./stock";
 import { defaultExpenseClass } from "./expense-class";
 import { isLiveMaterial } from "@/lib/mgmt/material-usable";
-import { poNumbersIn, SALES_CATEGORY_SHORT, writtenSalesCategory } from "@/lib/sales-category";
+import { isExpenseCategory, poNumbersIn, SALES_CATEGORY_SHORT, writtenSalesCategory } from "@/lib/sales-category";
 
 /**
  * 仕入請求書の明細の振り分け (店舗・案件・品目・費用区分)
@@ -236,7 +236,14 @@ export function classifyLine(ctx: Ctx, line: PurchaseLineAlloc["ocr"]): Classifi
   const orderMain = orderSales ? mainCategory(orderSales, "other") : undefined;
   const purposeName = material ? material.name : `${line.name}${line.code ? ` ${line.code}` : ""}`;
   const purposeDependent = material ? PURPOSE_DEPENDENT.includes(material.kind) : PURPOSE_WORDS.test(`${line.name} ${line.code ?? ""} ${line.spec ?? ""}`);
-  if (written) {
+  // 消耗品・販促 (発注書の経費の区分。お客様のご要望 2026-12-09「■4」) は材料費にせず案分経費 (品目 = その他)
+  const expenseCat = isExpenseCategory(written) ? written : !written && isExpenseCategory(fromPo) ? fromPo : undefined;
+  if (expenseCat) {
+    itemCategory = "other";
+    reasons.push(written ? `請求書の明細の区分「${line.categoryText}」(経費)` : `発注書 ${poHit.po!.number} の明細の区分 (${SALES_CATEGORY_SHORT[expenseCat]}。経費)`);
+    conf += written ? 20 : 15;
+    if (written && fromPo && fromPo !== written) review.push(`請求書の区分 (${SALES_CATEGORY_SHORT[written] ?? written}) と発注書 ${poHit.po!.number} の区分 (${SALES_CATEGORY_SHORT[fromPo] ?? fromPo}) が違います`);
+  } else if (written) {
     itemCategory = written;
     reasons.push(`請求書の明細の区分「${line.categoryText}」`);
     conf += 20;
@@ -272,7 +279,10 @@ export function classifyLine(ctx: Ctx, line: PurchaseLineAlloc["ocr"]): Classifi
 
   // 6) 費用区分
   let costType: CostType | undefined;
-  if (supplier?.kind === "partner" || /外注/.test(purchase.account ?? "")) {
+  if (expenseCat) {
+    costType = "common_expense";
+    reasons.push(`${SALES_CATEGORY_SHORT[expenseCat]}は案分経費`);
+  } else if (supplier?.kind === "partner" || /外注/.test(purchase.account ?? "")) {
     costType = "outsource";
     reasons.push(supplier?.kind === "partner" ? "協力業者 (外注)" : "勘定科目が外注費");
   } else if (material && STOCKED.includes(material.kind) && !order && (storeId ?? purchase.storeId) === "hq") {
