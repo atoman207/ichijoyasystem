@@ -30,7 +30,7 @@ export interface PunchResult {
   unregistered?: boolean;
 }
 
-const NOT_REGISTERED: PunchResult = { ok: false, unregistered: true, message: "この端末は打刻端末として登録されていません。本部・管理者に登録を依頼してください。" };
+const NOT_REGISTERED: PunchResult = { ok: false, unregistered: true, message: "この端末は打刻端末として登録されていません。店長・本部・管理者に登録を依頼してください。" };
 
 /** 画面を開いているあいだの更新 (全社員の今日の出退勤) */
 export async function punchBoard(): Promise<PunchResult> {
@@ -144,7 +144,7 @@ export async function createPunchCode(formData: FormData): Promise<void> {
   redirect(withMsg(back, `登録番号は ${code.slice(0, 4)}-${code.slice(4)} です (30 分・1 回だけ使えます)。番号は下の「打刻端末」にも出ています。`));
 }
 
-/** 今使っている端末を打刻端末にする (本部・管理者がその端末でログインしているとき) */
+/** 今使っている端末を打刻端末にする (店長 (自店舗)・本部・管理者がその端末でログインしているとき) */
 export async function registerCurrentDevice(formData: FormData): Promise<void> {
   const user = await requireActionUser();
   const back = safeReturn(str(formData, "returnTo"), "/attendance?tab=setup#devices");

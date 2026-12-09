@@ -26,7 +26,7 @@ export default async function PunchPage({ searchParams }: { searchParams: Promis
         <IchijoyaLogo title="一畳屋" className="h-9 w-auto self-center" />
         <div className="rounded-2xl border border-line bg-panel p-5 shadow-card">
           <h1 className="text-lg font-semibold text-ink">この端末を打刻端末に登録</h1>
-          <p className="mt-2 text-sm text-ink-2">打刻は、登録した店舗の端末 (事務所のタブレット・店舗用携帯電話・デスクトップパソコン) で行います。本部・管理者が「勤怠 → 設定 → 打刻端末」で出した登録番号を入れてください。</p>
+          <p className="mt-2 text-sm text-ink-2">打刻は、登録した店舗の端末 (事務所のタブレット・店舗用携帯電話・デスクトップパソコン) で行います。店長・本部・管理者が「勤怠 → 設定 → 打刻端末」で出した登録番号を入れてください。</p>
           {err && <p className="mt-3 rounded-lg border border-critical/40 bg-critical-soft/60 px-3 py-2 text-sm text-critical-ink" role="alert">{err}</p>}
           <form action={registerPunchDevice} className="mt-4 space-y-3">
             <label className="block">

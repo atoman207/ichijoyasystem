@@ -25,6 +25,8 @@ export function LogTab({ ctx }: { ctx: Ctx }) {
   const who = employees.some((u) => u.id === sp.user) ? sp.user : undefined;
   const kind: PunchLogKind = sp.kind === "stamp" || sp.kind === "changes" ? sp.kind : "all";
   const devices = punchDevices(db);
+  /** 登録の記録に出す端末 (店長は自店舗の端末) */
+  const ownDevices = devices.filter((d) => canManagePunchDevices(user, d.storeId));
   const device = sp.device && (sp.device === "personal" || sp.device === "approval" || devices.some((d) => d.id === sp.device)) ? sp.device : undefined;
   const rows = punchLogRows(db, { from, to, users: employees, userId: who, device, kind });
   const shown = rows.slice(0, SHOW_MAX);
@@ -154,7 +156,7 @@ export function LogTab({ ctx }: { ctx: Ctx }) {
       {canManagePunchDevices(user) && (
         <Card padded={false}>
           <div className="p-4 pb-2">
-            <CardHeader title="打刻端末の登録の記録" description="どの端末を、いつ、だれが登録したか・登録を外したか。登録・名前の変更・登録を外す操作は 勤怠 → 設定 の「打刻端末」で行います" />
+            <CardHeader title="打刻端末の登録の記録" description="どの端末を、いつ、だれが登録したか・登録を外したか (店長は自店舗の端末)。登録・名前の変更・登録を外す操作は 勤怠 → 設定 の「打刻端末」で行います" />
           </div>
           <Table className="rounded-none border-0 shadow-none" minWidth="min-w-[760px]">
             <thead>
@@ -168,8 +170,8 @@ export function LogTab({ ctx }: { ctx: Ctx }) {
               </tr>
             </thead>
             <tbody>
-              {devices.length === 0 && <EmptyRow colSpan={6}>打刻端末はまだ登録されていません</EmptyRow>}
-              {devices.map((d) => (
+              {ownDevices.length === 0 && <EmptyRow colSpan={6}>打刻端末はまだ登録されていません</EmptyRow>}
+              {ownDevices.map((d) => (
                 <Tr key={d.id}>
                   <Td className="font-medium">{d.name}</Td>
                   <Td>

@@ -1,6 +1,6 @@
-import { canManageAttendanceRules, canManagePunchDevices } from "@/lib/auth/permissions";
+import { canManageAttendance, canManageAttendanceRules, canManagePunchDevices } from "@/lib/auth/permissions";
 import { createPunchCode, registerCurrentDevice, updatePunchDevice } from "@/lib/actions/punch";
-import { activePunchCodes, punchDevices } from "@/lib/hr/devices";
+import { activePunchCodes, punchDeviceStores, punchDevices } from "@/lib/hr/devices";
 import { fmtDateTime } from "@/lib/format";
 import { saveAttendanceProfiles, saveAttendanceRules, saveExtraStaff, saveSharoushi } from "@/lib/actions/timecard";
 import { attendanceEmployees, fixedOvertimeOf, hourlyRateOn, shiftOf, staffCategory, STAFF_CATEGORIES, STAFF_CATEGORY, WEEKDAY_JA } from "@/lib/hr/timecard";
@@ -9,7 +9,7 @@ import { Badge, Card, CardHeader, Field, Input, Note, Select, Textarea, buttonCl
 import { documentSettings } from "@/lib/doc-settings";
 import type { Ctx } from "./parts";
 
-/** 勤怠の設定: 打刻端末 (本部・管理者) / 決まり (管理者) / 社員ごと (区分・社員番号・シフト・固定残業・時給。本部・管理者) / 勤務表にだけ載せる社員 (アカウントなし) / 労務士の宛先と文面 (本部・管理者) */
+/** 勤怠の設定: 打刻端末 (店長は自店舗・本部・管理者は全店舗。店長に見えるのはこのカードだけ) / 決まり (管理者) / 社員ごと (区分・社員番号・シフト・固定残業・時給。本部・管理者) / 勤務表にだけ載せる社員 (アカウントなし) / 労務士の宛先と文面 (本部・管理者) */
 export function SetupTab({ ctx }: { ctx: Ctx }) {
   const { db, user, today, settings: s, clerks } = ctx;
   const rules = canManageAttendanceRules(user);
@@ -20,6 +20,8 @@ export function SetupTab({ ctx }: { ctx: Ctx }) {
   return (
     <div className="space-y-4">
       {canManagePunchDevices(user) && <DevicesCard ctx={ctx} />}
+      {/* ここから下は本部・管理者 (店長は打刻端末だけ) */}
+      {canManageAttendance(user) && (<>
       <Card>
         <CardHeader title="決まり" description={rules ? "シフト (始業・終業・休憩)・法定休日・固定残業・インセンティブの単価。変えた日から勤務表の計算が変わります (作った勤務表は作り直すと反映)" : "管理者が変更します"} />
         <form action={saveAttendanceRules} className="space-y-4">
@@ -412,18 +414,22 @@ export function SetupTab({ ctx }: { ctx: Ctx }) {
         </form>
         {!s.sharoushi.to && <div className="mt-3"><Note tone="warn">送り先がまだ設定されていません。</Note></div>}
       </Card>
+      </>)}
     </div>
   );
 }
 
 /** 店舗の打刻端末 (登録・名前・登録を外す。お客様のご要望 2026-12-01「■5」)。src/lib/hr/devices.ts */
 function DevicesCard({ ctx }: { ctx: Ctx }) {
-  const { db, device } = ctx;
-  const devices = punchDevices(db);
-  const codes = activePunchCodes(db);
+  const { db, device, user } = ctx;
+  // 店長は自店舗の端末だけ (登録番号・一覧・店舗の選択)。お客様のご連絡 2026-12-09
+  const mine = (storeId: string) => canManagePunchDevices(user, storeId);
+  const devices = punchDevices(db).filter((d) => mine(d.storeId));
+  const codes = activePunchCodes(db).filter((c) => mine(c.storeId));
   const back = "/attendance?tab=setup#devices";
   const nameOf = (id: string) => db.users.find((u) => u.id === id)?.name ?? "-";
-  const storeOptions = db.stores.map((st) => (
+  const allStores = punchDeviceStores(db.stores, user).length === db.stores.length;
+  const storeOptions = punchDeviceStores(db.stores, user).map((st) => (
     <option key={st.id} value={st.id}>
       {st.name}
     </option>
@@ -431,7 +437,10 @@ function DevicesCard({ ctx }: { ctx: Ctx }) {
   const stats = { live: devices.filter((d) => !d.revokedAt), gone: devices.filter((d) => d.revokedAt) };
   return (
     <Card id="devices">
-      <CardHeader title={`打刻端末 (${stats.live.length})`} description="打刻できる店舗の端末 (事務所のタブレット・店舗用携帯電話・デスクトップパソコン)。登録した端末では、ログインせずに全社員が名前を押して打刻できます (どの店舗の端末でも)" />
+      <CardHeader
+        title={`打刻端末 (${stats.live.length})`}
+        description={`打刻できる端末 (事務所のタブレット・店舗のデスクトップパソコン・店舗用携帯電話・店長のスマートフォン)。登録した端末では、ログインせずに全社員が名前を押して打刻できます (どの店舗の端末でも)。${allStores ? "" : "店長は自店舗に置く端末を登録・変更できます。"}`}
+      />
       {codes.length > 0 && (
         <div className="mb-3 space-y-1 rounded-xl border-2 border-accent/40 bg-accent-soft/30 p-3">
           {codes.map((c) => (
@@ -467,7 +476,7 @@ function DevicesCard({ ctx }: { ctx: Ctx }) {
                 <Field label="置いてある店舗"><Select name="storeId" required>{storeOptions}</Select></Field>
               </div>
               <PendingButton type="submit" className={buttonClass("secondary", "sm")}>この端末を打刻端末にする</PendingButton>
-              <p className="text-xs text-ink-3">個人のスマートフォン・パソコンは登録しないでください。</p>
+              <p className="text-xs text-ink-3">登録した端末では、ログインしないまま全社員の名前で打刻できます。打刻に使う端末だけを登録し、スマートフォンをなくしたとき・使わなくなったときは下の一覧で「登録を外す」を押してください。</p>
             </form>
           )}
         </div>

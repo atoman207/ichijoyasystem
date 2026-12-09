@@ -10,8 +10,8 @@ import { LeaveError } from "./apply";
  * ------------------------------------------------------------
  * 合志店の事務所のタブレット・各店舗の店舗用携帯電話・デスクトップパソコンを「打刻端末」に登録し、その端末でだけ打刻できる。
  * 登録した端末では、ログインせずに打刻の画面 (/punch) から全社員が名前を選んで 出勤・退勤 を押す (所属店舗に関係なく、出勤と退勤で違う端末でもよい)。
- * - 登録: 本部・管理者が 勤怠 → 設定 →「打刻端末」で登録番号 (8 桁・30 分・1 回だけ) を出し、端末で /punch を開いて入れる
- *   (本部・管理者がその端末でログインしているときは「この端末を登録」)
+ * - 登録: 本部・管理者 (全店舗) と店長 (自店舗。お客様のご連絡 2026-12-09) が 勤怠 → 設定 →「打刻端末」で登録番号 (8 桁・30 分・1 回だけ) を出し、端末で /punch を開いて入れる
+ *   (その端末でログインしているときは「この端末を打刻端末にする」。店長のスマートフォンも登録できる)
  * - 端末には長い期間の Cookie (httpOnly) を置き、サーバーには端末ごとの印のハッシュだけを持つ (settings の id = attendance_devices)。
  *   なくした端末・使わない端末は「登録を外す」ですぐに打刻できなくなる。どの端末で打刻したかは打刻の記録に残る
  */
@@ -21,6 +21,7 @@ export const PUNCH_COOKIE = "ichijoya_punch";
 /** ブラウザーの上限 (400 日)。打刻・画面の更新のたびに延ばす */
 export const PUNCH_COOKIE_MAX_AGE = 400 * 24 * 60 * 60;
 const CODE_MINUTES = 30;
+const DENY = "打刻端末の登録・変更は、その店舗の店長・本部スタッフ・管理者が行います。";
 
 export interface PunchDevice {
   id: string;
@@ -80,12 +81,15 @@ export const activePunchDevices = (db: Pick<Database, "settings">) => punchDevic
 /** まだ使っていない登録番号 (期限の前だけ。設定の画面に出す) */
 export const activePunchCodes = (db: Pick<Database, "settings">, now = new Date()): PunchCode[] => read(db).codes.filter((c) => c.expiresAt > now.toISOString());
 
+/** この人が登録・変更できる店舗 (設定の画面の「置いてある店舗」) */
+export const punchDeviceStores = <S extends { id: StoreId }>(stores: S[], actor: User): S[] => stores.filter((s) => canManagePunchDevices(actor, s.id));
+
 /** 登録番号を出す (8 桁・30 分・1 回だけ) */
 export function issuePunchCode(db: Database, actor: User, input: { name: string; storeId: StoreId }, now = new Date()): { code: string; expiresAt: string } {
-  if (!canManagePunchDevices(actor)) throw new LeaveError("打刻端末の登録は本部スタッフ・管理者が行います。");
   const name = input.name.trim().slice(0, 40);
   if (!name) throw new LeaveError("端末の名前を入力してください (例: 合志店 事務所のタブレット)。");
   if (!db.stores.some((s) => s.id === input.storeId)) throw new LeaveError("店舗を選んでください。");
+  if (!canManagePunchDevices(actor, input.storeId)) throw new LeaveError(DENY);
   const code = String(randomInt(0, 100_000_000)).padStart(8, "0");
   const expiresAt = new Date(now.getTime() + CODE_MINUTES * 60_000).toISOString();
   write(db, actor.id, (v) => ({ ...v, codes: [...v.codes.filter((c) => c.expiresAt > now.toISOString()), { code, name, storeId: input.storeId, createdBy: actor.id, expiresAt }].slice(-20) }));
@@ -106,27 +110,27 @@ export function registerByCode(db: Database, code: string, userAgent: string | u
   const digits = code.normalize("NFKC").replace(/\D/g, "");
   const v = read(db);
   const hit = v.codes.find((c) => c.code === digits && c.expiresAt > now.toISOString());
-  if (digits.length !== 8 || !hit) throw new LeaveError("登録番号が違うか、期限 (30 分) を過ぎています。本部・管理者に新しい登録番号を出してもらってください。");
+  if (digits.length !== 8 || !hit) throw new LeaveError("登録番号が違うか、期限 (30 分) を過ぎています。店長・本部・管理者に新しい登録番号を出してもらってください。");
   write(db, hit.createdBy, (x) => ({ ...x, codes: x.codes.filter((c) => c.code !== hit.code) }));
   return addDevice(db, hit.createdBy, { name: hit.name, storeId: hit.storeId, userAgent }, now);
 }
 
-/** ログインしている本部・管理者が、今の端末を登録する */
+/** ログインしている店長 (自店舗)・本部・管理者が、今の端末を登録する */
 export function registerThisDevice(db: Database, actor: User, input: { name: string; storeId: StoreId; userAgent?: string }, now = new Date()): { device: PunchDevice; token: string } {
-  if (!canManagePunchDevices(actor)) throw new LeaveError("打刻端末の登録は本部スタッフ・管理者が行います。");
   const name = input.name.trim().slice(0, 40);
   if (!name) throw new LeaveError("端末の名前を入力してください。");
   if (!db.stores.some((s) => s.id === input.storeId)) throw new LeaveError("店舗を選んでください。");
+  if (!canManagePunchDevices(actor, input.storeId)) throw new LeaveError(DENY);
   return addDevice(db, actor.id, { name, storeId: input.storeId, userAgent: input.userAgent }, now);
 }
 
 export function renamePunchDevice(db: Database, actor: User, id: string, input: { name: string; storeId: StoreId }): PunchDevice {
-  if (!canManagePunchDevices(actor)) throw new LeaveError("打刻端末の変更は本部スタッフ・管理者が行います。");
   const d = read(db).devices.find((x) => x.id === id);
   if (!d) throw new LeaveError("打刻端末が見つかりません。");
   const name = input.name.trim().slice(0, 40);
   if (!name) throw new LeaveError("端末の名前を入力してください。");
   if (!db.stores.some((s) => s.id === input.storeId)) throw new LeaveError("店舗を選んでください。");
+  if (!canManagePunchDevices(actor, d.storeId) || !canManagePunchDevices(actor, input.storeId)) throw new LeaveError(DENY);
   write(db, actor.id, (v) => ({ ...v, devices: v.devices.map((x) => (x.id === id ? { ...x, name, storeId: input.storeId } : x)) }));
   addAudit(db, { userId: actor.id, action: "update", entity: "settings", entityId: PUNCH_DEVICES_ID, entityLabel: `打刻端末 ${name}`, summary: `打刻端末の名前・店舗を変更 (${d.name} → ${name})`, storeId: input.storeId });
   return { ...d, name, storeId: input.storeId };
@@ -134,9 +138,9 @@ export function renamePunchDevice(db: Database, actor: User, id: string, input: 
 
 /** 登録を外す (すぐに打刻できなくなる。記録は残す) */
 export function revokePunchDevice(db: Database, actor: User, id: string, now = new Date()): PunchDevice {
-  if (!canManagePunchDevices(actor)) throw new LeaveError("打刻端末の登録を外すのは本部スタッフ・管理者が行います。");
   const d = read(db).devices.find((x) => x.id === id);
   if (!d || d.revokedAt) throw new LeaveError("打刻端末が見つからないか、すでに登録を外しています。");
+  if (!canManagePunchDevices(actor, d.storeId)) throw new LeaveError(DENY);
   write(db, actor.id, (v) => ({ ...v, devices: v.devices.map((x) => (x.id === id ? { ...x, revokedAt: now.toISOString(), revokedBy: actor.id } : x)) }));
   addAudit(db, { userId: actor.id, action: "delete", entity: "settings", entityId: PUNCH_DEVICES_ID, entityLabel: `打刻端末 ${d.name}`, summary: `打刻端末の登録を外しました (${d.name})`, storeId: d.storeId });
   return d;

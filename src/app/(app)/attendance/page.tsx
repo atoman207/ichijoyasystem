@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { toDateKey } from "@/lib/format";
-import { canApproveAttendance, canApproveLeave, canManageAttendance, canUseSpecialShift, canViewAttendance, canViewPunchTimes } from "@/lib/auth/permissions";
+import { canApproveAttendance, canApproveLeave, canManageAttendance, canUseSpecialShift, canViewAttendance, canViewPunchTimes, canManagePunchDevices } from "@/lib/auth/permissions";
 import { currentPunchDevice } from "@/lib/hr/punch-cookie";
 import { attendanceTablesReady } from "@/lib/hr/tables";
 import { attendanceSettings } from "@/lib/hr/timecard";
@@ -50,7 +50,7 @@ export default async function AttendancePage({ searchParams }: { searchParams: P
     { id: "monthly", label: "労務士へ送る勤務表", show: canViewAttendance(user) },
     { id: "incentive", label: "インセンティブ", show: canManageAttendance(user) },
     { id: "archive", label: "保管・出力", show: true },
-    { id: "setup", label: "設定", show: canManageAttendance(user) },
+    { id: "setup", label: "設定", show: canManageAttendance(user) || canManagePunchDevices(user) },
   ].filter((t) => t.show);
   // 以前の月次表の画面 (?id= / ?month=) は「労務士へ送る勤務表」
   const fallback = (sp.id || sp.month) && tabs.some((t) => t.id === "monthly") ? "monthly" : "stamp";

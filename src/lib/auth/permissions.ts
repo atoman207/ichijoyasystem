@@ -1230,8 +1230,15 @@ export function canViewPunchTimes(user: User): boolean {
 }
 
 /** 店舗の打刻端末の登録・変更・登録を外す: 本部スタッフ・管理者 (src/lib/hr/devices.ts) */
-export function canManagePunchDevices(user: User): boolean {
-  return user.active && canSeeAllStores(user);
+/**
+ * 打刻端末の登録・名前の変更・登録を外す (src/lib/hr/devices.ts)。本部スタッフ・管理者は全店舗、店長は自店舗に置く端末
+ * (お客様のご連絡 2026-12-09「店長から、打刻端末の設定ができない (設定ボタンが表示されていない)」: 各店舗のデスクトップパソコンと店長のスマートフォンを店長が登録する)。
+ * storeId を省くと「どこかの店舗の端末を扱えるか」(画面に出すか)
+ */
+export function canManagePunchDevices(user: User, storeId?: StoreId): boolean {
+  if (!user.active) return false;
+  if (user.role === "admin" || user.role === "hq_staff") return true;
+  return user.role === "store_manager" && Boolean(user.storeId) && (storeId === undefined || storeId === user.storeId);
 }
 
 /** 変則勤務 (イベントなどの勤務時間) の登録・変更: 本部スタッフ・管理者は全員、店長は自店舗の社員 (src/lib/hr/special-shift.ts) */

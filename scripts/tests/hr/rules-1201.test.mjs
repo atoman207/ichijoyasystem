@@ -141,8 +141,19 @@ section("■9 固定残業 (社員ごと・適用する/しない・適用開始
 
 section("■5 店舗の打刻端末");
 {
-  throws(() => D.issuePunchCode(db, mgrK, { name: "端末", storeId: "koshi" }), "本部", "店長・一般社員は登録できない");
   const t0 = new Date("2031-02-03T08:00:00+09:00");
+  // 店長は自店舗に置く端末を登録できる (お客様のご連絡 2026-12-09「店長から、打刻端末の設定ができない」)
+  throws(() => D.issuePunchCode(db, mgrK, { name: "端末", storeId: "chuo" }), "その店舗の店長", "店長はほかの店舗の端末を登録できない");
+  throws(() => D.issuePunchCode(db, staff, { name: "端末", storeId: "koshi" }), "その店舗の店長", "一般社員は登録できない");
+  throws(() => D.registerThisDevice(db, mgrK, { name: "端末", storeId: "chuo" }, t0), "その店舗の店長", "店長はほかの店舗の端末として登録できない");
+  const mc = D.issuePunchCode(db, mgrK, { name: "合志店 デスクトップ", storeId: "koshi" }, t0);
+  const md = D.registerByCode(db, mc.code, "UA", t0);
+  const mp = D.registerThisDevice(db, mgrK, { name: "合志店 店長のスマートフォン", storeId: "koshi" }, t0);
+  ok(D.deviceOfToken(db, md.token)?.storeId === "koshi" && D.deviceOfToken(db, mp.token)?.name === "合志店 店長のスマートフォン", "店長は登録番号でも「この端末を打刻端末にする」でも自店舗の端末を登録できる");
+  throws(() => D.renamePunchDevice(db, mgrK, mp.device.id, { name: "x", storeId: "chuo" }), "その店舗の店長", "店長は端末をほかの店舗へ移せない");
+  eq(D.punchDeviceStores(db.stores, mgrK).map((s) => s.id), ["koshi"], "店長の店舗の選択肢は自店舗だけ");
+  D.revokePunchDevice(db, mgrK, md.device.id);
+  D.revokePunchDevice(db, mgrK, mp.device.id);
   const c = D.issuePunchCode(db, hq, { name: "合志店 事務所のタブレット", storeId: "koshi" }, t0);
   ok(/^\d{8}$/.test(c.code), "登録番号は 8 桁");
   throws(() => D.registerByCode(db, "00000000", "UA", t0), "登録番号が違う", "違う番号では登録できない");
@@ -424,7 +435,8 @@ section("表の列・権限");
   ok(cols("attendance_requests").includes("comp") && cols("attendance_requests").includes("exception"), "attendance_requests に comp・exception");
   ok(cols("leave_requests").includes("exception") && cols("leave_requests").includes("source"), "leave_requests に exception・source");
   ok(P.canExceptLeave(admin) && !P.canExceptLeave(hq) && !P.canExceptLeave(mgrK), "例外は管理者だけ");
-  ok(P.canManagePunchDevices(hq) && P.canManagePunchDevices(admin) && !P.canManagePunchDevices(mgrK) && !P.canManagePunchDevices(staff), "打刻端末の登録は本部・管理者");
+  ok(P.canManagePunchDevices(hq, "chuo") && P.canManagePunchDevices(admin, "chuo") && !P.canManagePunchDevices(staff), "打刻端末の登録は本部・管理者 (全店舗)");
+  ok(P.canManagePunchDevices(mgrK) && P.canManagePunchDevices(mgrK, "koshi") && !P.canManagePunchDevices(mgrK, "chuo"), "店長は自店舗の打刻端末だけ");
 }
 
 summary();
