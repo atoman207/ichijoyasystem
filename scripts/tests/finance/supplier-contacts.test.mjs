@@ -247,6 +247,14 @@ section("5. 置き換え・メモの行を外す・新しい仕入先 (2026-12-0
   const wc = SC.applySupplierContacts(db2, pc2, "2026-12-09T00:00:00Z");
   eq([db2.suppliers[0].category, wc[0].changes[0]], ["リフォーム外注", { field: "category", before: "未分類", after: "リフォーム外注" }], "科目の変更 (変更前・変更後)");
   eq(SC.planSupplierContacts(db2, { suppliers: [{ supplier: "901", category: "リフォーム外注", source: "x" }] }).rows[0].category, undefined, "2 回目は何もしない");
+  // 銀行の受取人マスタの手数料区分の写し (お客様が銀行で当方負担に変えた。2026-12-09)
+  db2.suppliers[0].payProfile = { ...db2.suppliers[0].payProfile, feeBearer: "ours", bankFeeBearer: "theirs" };
+  ok(SC.planSupplierContacts(db2, { suppliers: [{ supplier: "901", bankFeeBearer: "both", source: "x" }] }).problems.some((x) => /手数料区分/.test(x)), "手数料区分は ours か theirs");
+  const pb = SC.planSupplierContacts(db2, { suppliers: [{ supplier: "901", bankFeeBearer: "ours", source: "お客様のご連絡 (銀行の受取人マスタを変更)" }] });
+  eq(pb.rows[0].bankFeeBearer, { current: "theirs", value: "ours" }, "銀行の手数料区分の写しを変える");
+  const wb = SC.applySupplierContacts(db2, pb, "2026-12-09T00:00:00Z");
+  eq([db2.suppliers[0].payProfile.bankFeeBearer, db2.suppliers[0].payProfile.code, wb[0].changes[0]], ["ours", "901", { field: "payProfile.bankFeeBearer", before: "先方負担", after: "当方負担" }], "写しだけを変える (ほかの項目は残す)");
+  eq(SC.planSupplierContacts(db2, { suppliers: [{ supplier: "901", bankFeeBearer: "ours", source: "x" }] }).rows[0].bankFeeBearer, undefined, "2 回目は何もしない");
 }
 
 console.log(`\n${pass} passed, ${fails.length} failed`);

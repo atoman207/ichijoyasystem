@@ -23,6 +23,8 @@ import { bankProblems, type PayeeBank } from "./zengin";
  * - replace: お客様に確かめていただいた値は、登録済みの値と違っても置き換える (例: 以前の登録から入れた FAX 番号が古かった)
  * - noteDrop: 古くなったメモの行を外す (例: 「登録番号は未登録」の注意)
  * - category: いつもの科目をお客様に確かめていただいた科目に変える (例: 初めの請求書だけ修繕費で、ふだんはリフォーム外注)
+ * - bankFeeBearer: 銀行の受取人マスタの手数料区分の写し (payProfile.bankFeeBearer) を、お客様が銀行で変えた区分にそろえる
+ *   (例: 2026-12-09 橋之口電機を当方負担に変更。総合振込の「手数料の負担が銀行と違う」の注意が消える)
  * - create: 仕入先マスタにない発行元を新しく登録する (請求書の連絡先・振込先。同じ名前の仕入先があれば作らない = 何度でも同じ)
  */
 
@@ -48,10 +50,12 @@ export interface SupplierContactInput {
   noteDrop?: string[];
   /** いつもの科目 (PURCHASE_ACCOUNTS)。お客様に確かめていただいた科目に変える */
   category?: string;
+  /** 銀行の受取人マスタの手数料区分 (お客様が銀行で変えた区分) */
+  bankFeeBearer?: "ours" | "theirs";
 }
 
 /** 新しく登録する仕入先 (請求書の発行元) */
-export interface NewSupplierInput extends Omit<SupplierContactInput, "supplier" | "replace" | "noteDrop" | "category"> {
+export interface NewSupplierInput extends Omit<SupplierContactInput, "supplier" | "replace" | "noteDrop" | "category" | "bankFeeBearer"> {
   name: string;
   kana?: string;
   kind?: SupplierKind;
@@ -93,6 +97,8 @@ export interface SupplierContactRow {
   noteDrops: string[];
   /** いつもの科目を変える */
   category?: { current: string; value: string };
+  /** 銀行の受取人マスタの手数料区分の写しを変える */
+  bankFeeBearer?: { current?: "ours" | "theirs"; value: "ours" | "theirs" };
 }
 
 export interface NewSupplierRow {
@@ -254,6 +260,8 @@ export function planSupplierContacts(db: Pick<Database, "suppliers" | "stores" |
     const cat = clean(input.category);
     if (cat && !ACCOUNTS.has(cat)) problems.push(`${s.name}: 科目「${cat}」は仕入の科目にありません`);
     else if (cat && cat !== s.category) row.category = { current: s.category, value: cat };
+    if (input.bankFeeBearer !== undefined && input.bankFeeBearer !== "ours" && input.bankFeeBearer !== "theirs") problems.push(`${s.name}: 手数料区分は ours (当方負担) か theirs (先方負担) です`);
+    else if (input.bankFeeBearer && input.bankFeeBearer !== s.payProfile?.bankFeeBearer) row.bankFeeBearer = { current: s.payProfile?.bankFeeBearer, value: input.bankFeeBearer };
     const note = clean(input.note).slice(0, 300);
     if (note && !(s.notes ?? "").includes(note)) row.noteAdd = note;
     for (const d of input.noteDrop ?? []) {
@@ -349,6 +357,11 @@ export function applySupplierContacts(db: Pick<Database, "suppliers">, plan: Sup
     if (row.category && s.category === row.category.current) {
       s.category = row.category.value;
       changes.push({ field: "category", before: row.category.current, after: row.category.value });
+    }
+    if (row.bankFeeBearer && s.payProfile?.bankFeeBearer === row.bankFeeBearer.current) {
+      s.payProfile = { ...(s.payProfile ?? {}), bankFeeBearer: row.bankFeeBearer.value };
+      const L = { ours: "当方負担", theirs: "先方負担" };
+      changes.push({ field: "payProfile.bankFeeBearer", before: row.bankFeeBearer.current ? L[row.bankFeeBearer.current] : null, after: L[row.bankFeeBearer.value] });
     }
     if (row.noteDrops.length || row.noteAdd) {
       const before = s.notes ?? null;

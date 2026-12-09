@@ -1549,8 +1549,8 @@ async function supplierContactsFix(url: URL, req: Request) {
   const plan = planSupplierContacts(await syncDb(), spec);
   const summary = {
     suppliers: plan.rows.length,
-    fill: plan.rows.filter((r) => r.fills.length || r.replaces.length || r.noteAdd || r.noteDrops.length || r.category).length,
-    fields: plan.rows.reduce((a, r) => a + r.fills.length + r.replaces.length + (r.category ? 1 : 0), 0),
+    fill: plan.rows.filter((r) => r.fills.length || r.replaces.length || r.noteAdd || r.noteDrops.length || r.category || r.bankFeeBearer).length,
+    fields: plan.rows.reduce((a, r) => a + r.fills.length + r.replaces.length + (r.category ? 1 : 0) + (r.bankFeeBearer ? 1 : 0), 0),
     replaces: plan.rows.filter((r) => r.replaces.length).map((r) => ({ supplier: r.name ?? r.supplier, replaces: r.replaces })),
     differs: plan.rows.filter((r) => r.differs.length).map((r) => ({ supplier: r.name ?? r.supplier, differs: r.differs })),
     created: plan.created.map((c) => ({ name: c.name, action: c.action, supplierId: c.supplierId })),
@@ -1570,7 +1570,7 @@ async function supplierContactsFix(url: URL, req: Request) {
     }
     const w = applySupplierContacts(db, mp, now);
     for (const f of w) {
-      const what = f.changes.map((c) => (c.field === "notes" ? "メモ" : c.field === "category" ? `科目 ${c.before} → ${c.after}` : `${CONTACT_FIELD_LABEL[c.field as keyof typeof CONTACT_FIELD_LABEL]} ${c.before ? `${c.before} → ` : ""}${c.after}`)).join("・");
+      const what = f.changes.map((c) => (c.field === "notes" ? "メモ" : c.field === "category" ? `科目 ${c.before} → ${c.after}` : c.field === "payProfile.bankFeeBearer" ? `銀行の登録の手数料区分 ${c.before ?? ""} → ${c.after}` : `${CONTACT_FIELD_LABEL[c.field as keyof typeof CONTACT_FIELD_LABEL]} ${c.before ? `${c.before} → ` : ""}${c.after}`)).join("・");
       addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "supplier", entityId: f.supplier.id, entityLabel: f.supplier.name, summary: `お預かりした資料から連絡先を登録 (${f.row.source}: ${what})`, storeId: "hq", changes: f.changes });
     }
     if (w.length || made.length)
