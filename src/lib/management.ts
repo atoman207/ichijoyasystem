@@ -1,4 +1,4 @@
-import type { Channel, Database, Order, Quote, ServiceCategory, StoreId, User } from "@/lib/db/types";
+import type { Channel, Database, Expense, Order, PurchaseInvoice, Quote, ServiceCategory, StoreId, User } from "@/lib/db/types";
 import { canSeeAllStoreFigures } from "@/lib/auth/permissions";
 import { addDays, fmtMonth, toDateKey, toMonthKey } from "@/lib/format";
 import { CATEGORY_LABEL, CHANNEL_LABEL, ROLE_LABEL } from "@/lib/constants";
@@ -8,18 +8,22 @@ import { adjustmentDate, adjustmentLines } from "@/lib/mgmt/attribution";
 import { taxRate } from "@/lib/sales-ledger";
 import { SCORE_QUESTIONS, type ScoreKey } from "@/lib/survey";
 import { isOpeningPurchase } from "@/lib/payables/opening";
+import { orderTaxIndex } from "@/lib/billing";
 
 /**
  * 経営ダッシュボード (レポート) の集計
  * ------------------------------------------------------------
  * 期間 (から〜まで)・店舗・担当者で絞り込み、売上・受注・問い合わせ・施工・請求・入金・経費・仕入を集計する。
- * - 売上: 受注の売上計上日 (施工完了) が期間内のもの (キャンセルを除く)。税込
+ * - 売上: 受注の売上計上日 (施工完了) が期間内のもの (キャンセルを除く)
+ * - 税抜 / 税込 (お客様のご要望 2026-12-10「■8」: 既定は税抜・切り替えられる。filter.tax)。税抜は 売上・受注 = 受注の金額 − 消費税 (見積・請求書の税、
+ *   なければ 10% の内税。売上配分の税区分で免税などにした受注は 0 = 月別売上集計表と同じ)・仕入と経費 = 金額 − 消費税額・配分 = 税抜の額。
+ *   請求・入金・未入金残高・期日超過はお金の動きなので、いつも税込。畳原価は登録の値のまま。指定のないとき (AI アシスタントなど) は税込
  * - 受注: 契約日が期間内のもの (キャンセルを除く)
  * - 請求: 請求日が期間内のもの (下書き・無効を除く) / 入金: 入金日が期間内のもの
  * - 経費: 日付が期間内で、承認済・精算済のもの (承認待ちは別に数える)
  * - 仕入: 請求日が期間内のもの (支払却下を除く)
  * - 畳原価: 売上に数えた受注の畳原価 (販売管理ソフトの売上台帳から移行した値)
- * - 簡易粗利 = 売上 − 畳原価 − 仕入 − 経費 (税込のまま。会計上の利益ではない。AI アシスタントの simple_gross と同じ)
+ * - 簡易粗利 = 売上 − 畳原価 − 仕入 − 経費 (税込のときは税込のまま = AI アシスタントの simple_gross と同じ。会計上の利益ではない)
  * - 店舗間の売上の配分 (お客様のご要望 2026-11-23「■3」: 内部受注の配分を経営ダッシュボードにも): 売上は施工店舗に付け、
  *   内部受注・本部の特殊配分・手入力の調整 (管理会計の sales_adjustments) を「配分」として依頼元 +・施工店舗 − で別に示す
  *   (配分後の売上・配分後の簡易粗利。全店では 0。計上日と金額は管理会計の元帳と同じ。担当者で絞ったときは数えない)
@@ -32,7 +36,10 @@ import { isOpeningPurchase } from "@/lib/payables/opening";
  * 店舗のロールは自店舗だけ。担当者で絞ると、その人が担当・施工担当の受注と、その人の問い合わせ・見積・経費・仕入だけを数える
  */
 
-export type PeriodPreset = "today" | "this_week" | "this_month" | "last_month" | "last_3m" | "last_6m" | "last_12m" | "this_year" | "last_year" | "custom";
+export type PeriodPreset = "today" | "this_week" | "this_month" | "last_month" | "this_fy" | "last_fy" | "last_3m" | "last_6m" | "last_12m" | "this_year" | "last_year" | "custom";
+
+/** 会社の期 (決算期) の始まりの月: 7 月〜翌 6 月 (お客様のご連絡 2026-12-10「■8」: 今期 = 2026-07-01〜) */
+export const MGMT_FY_START_MONTH = 7;
 
 export const PERIOD_LABEL: Record<PeriodPreset, string> = {
   // 今日・今週 (お客様のご要望 2026-11-29「■2」: 日々の売上・週単位の実績)。週は月曜から日曜 (予定表の週と同じ)
@@ -40,6 +47,9 @@ export const PERIOD_LABEL: Record<PeriodPreset, string> = {
   this_week: "今週 (月〜日)",
   this_month: "今月",
   last_month: "先月",
+  // 今期・前期 (会社の期 7 月〜翌 6 月。お客様のご要望 2026-12-10「■8」: 既定は今期)
+  this_fy: "今期 (7月〜)",
+  last_fy: "前期",
   last_3m: "直近3か月",
   last_6m: "直近6か月",
   last_12m: "直近12か月",
@@ -59,7 +69,7 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const validDate = (v?: string) => (v && DATE_RE.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00`)) ? v : undefined);
 const slash = (d: string) => d.replaceAll("-", "/");
 
-/** 画面・CSV の検索条件から期間を決める (既定: 直近12か月)。指定期間は最長 5 年 */
+/** 画面・CSV の検索条件から期間を決める (既定: 今期 = 7 月〜翌 6 月)。指定期間は最長 5 年 */
 export function resolvePeriod(sp: { period?: string; from?: string; to?: string; months?: string }, now = new Date()): Period {
   const y = now.getFullYear();
   const m = now.getMonth();
@@ -68,7 +78,9 @@ export function resolvePeriod(sp: { period?: string; from?: string; to?: string;
   const today = toDateKey(now);
   // 旧画面の ?months=3|6|12 も受け付ける
   const legacy = sp.months === "3" ? "last_3m" : sp.months === "6" ? "last_6m" : sp.months === "12" ? "last_12m" : undefined;
-  let preset = ((sp.period && sp.period in PERIOD_LABEL ? sp.period : undefined) ?? legacy ?? (sp.from || sp.to ? "custom" : "last_12m")) as PeriodPreset;
+  let preset = ((sp.period && sp.period in PERIOD_LABEL ? sp.period : undefined) ?? legacy ?? (sp.from || sp.to ? "custom" : "this_fy")) as PeriodPreset;
+  // 今期の始まりの年 (7 月より前なら前の年の 7 月から)
+  const fyStart = m + 1 >= MGMT_FY_START_MONTH ? y : y - 1;
   let from: string;
   let to: string;
   switch (preset) {
@@ -88,6 +100,14 @@ export function resolvePeriod(sp: { period?: string; from?: string; to?: string;
     case "last_month":
       from = monthStart(y, m - 1);
       to = monthEnd(y, m - 1);
+      break;
+    case "this_fy":
+      from = monthStart(fyStart, MGMT_FY_START_MONTH - 1);
+      to = monthEnd(fyStart + 1, MGMT_FY_START_MONTH - 2);
+      break;
+    case "last_fy":
+      from = monthStart(fyStart - 1, MGMT_FY_START_MONTH - 1);
+      to = monthEnd(fyStart, MGMT_FY_START_MONTH - 2);
       break;
     case "last_3m":
     case "last_6m":
@@ -167,6 +187,16 @@ export interface MgmtFilter {
   storeId?: StoreId;
   /** 担当者のキー (社員 ID、またはアカウントのない人は "name:<名前>"。order-staff.ts) */
   staffId?: string;
+  /** ex = 税抜 / in = 税込 (指定なし = 税込。経営ダッシュボードの画面・CSV の既定は税抜) */
+  tax?: MgmtTax;
+}
+
+export type MgmtTax = "ex" | "in";
+export const MGMT_TAX_LABEL: Record<MgmtTax, string> = { ex: "税抜", in: "税込" };
+
+/** 画面・CSV の検索条件の税抜 / 税込 (既定は税抜) */
+export function resolveTax(v: string | undefined): MgmtTax {
+  return v === "in" ? "in" : "ex";
 }
 
 export interface MgmtTotals {
@@ -420,16 +450,34 @@ export function managementReport(db: Database, user: User, filter: MgmtFilter, n
   const expenses = db.expenses.filter((e) => inStores.has(e.storeId) && (!staff || e.submittedBy === staff));
   const purchases = db.purchases.filter((p) => inStores.has(p.storeId) && p.status !== "rejected" && !isOpeningPurchase(p) && (!staff || p.registeredBy === staff));
 
+  // ---- 税抜 / 税込 (filter.tax。税抜は 受注・仕入・経費・配分。請求・入金・残高はいつも税込) ----
+  const ex = filter.tax === "ex";
+  const taxOf = ex ? orderTaxIndex(db) : undefined;
+  const noTax = ex ? new Set((db.orderAttributions ?? []).filter((a) => a.taxCategory === "exempt" || a.taxCategory === "non_taxable" || a.taxCategory === "out_of_scope").map((a) => a.orderId)) : undefined;
+  const netCache = new Map<string, number>();
+  const oAmt = (o: Order): number => {
+    if (!ex) return o.total;
+    let v = netCache.get(o.id);
+    if (v === undefined) {
+      v = o.total - (noTax!.has(o.id) ? 0 : taxOf!(o));
+      netCache.set(o.id, v);
+    }
+    return v;
+  };
+  const eAmt = (e: Pick<Expense, "amount" | "taxAmount">) => (ex ? e.amount - (e.taxAmount ?? 0) : e.amount);
+  const pAmt = (p: Pick<PurchaseInvoice, "amount" | "taxAmount">) => (ex ? p.amount - (p.taxAmount ?? 0) : p.amount);
+
   // ---- 店舗間の売上の配分 (内部受注・本部の特殊配分・手入力の調整。管理会計の元帳 src/lib/mgmt/ledger.ts と同じ行・同じ計上日) ----
   // 計上日 = 調整の日付、なければ受注の売上計上日 (施工完了前は未計上)。取消しの行は負の金額で打ち消す。
-  // 本部の特殊配分で「原価のみ計上」の行は売上を動かさない。税抜で計算した行は計上日の税率で税込にそろえる (この画面の売上は税込)。
+  // 本部の特殊配分で「原価のみ計上」の行は売上を動かさない。税込のときは税抜で計算した行を計上日の税率で税込に、税抜のときは税込の行を税抜にそろえる。
   // 担当者で絞ったときは数えない (店舗の単位の配分のため)
   const adjs = staff ? [] : (db.salesAdjustments ?? []).filter((a) => !(a.kind === "hq_special" && a.treatment === "cost_only"));
   const orderIndex = adjs.length ? new Map(db.orders.map((o) => [o.id, o])) : undefined;
   const allocations = adjs.flatMap((a) => {
     const date = adjustmentDate(db, a, orderIndex);
     if (!date) return [];
-    const amount = a.base === "tax_excluded" ? Math.round(a.amount * (1 + taxRate(date))) : a.amount;
+    const rate = taxRate(date);
+    const amount = a.base === "tax_excluded" ? (ex ? a.amount : Math.round(a.amount * (1 + rate))) : ex ? Math.round(a.amount / (1 + rate)) : a.amount;
     return [{ date, lines: adjustmentLines({ fromStoreId: a.fromStoreId, toStoreId: a.toStoreId, amount }) }];
   });
 
@@ -441,17 +489,17 @@ export function managementReport(db: Database, user: User, filter: MgmtFilter, n
       if (o.status === "cancelled") continue;
       const imported = isImportedOrder(o);
       if (inRange(o.salesDate, f)) {
-        t.sales += o.total;
+        t.sales += oAmt(o);
         t.salesCount++;
         t.tatamiCost += o.tatamiCost ?? 0;
         if (imported) {
-          t.importedSales += o.total;
+          t.importedSales += oAmt(o);
           t.importedSalesCount++;
         }
       }
       if (inRange(o.contractDate, f)) {
         t.orderCount++;
-        t.orderAmount += o.total;
+        t.orderAmount += oAmt(o);
         if (imported) t.importedOrderCount++;
         else t.funnelOrders++;
       }
@@ -480,16 +528,16 @@ export function managementReport(db: Database, user: User, filter: MgmtFilter, n
     for (const e of own(expenses)) {
       if (!inRange(e.date, f)) continue;
       if (COUNTED_EXPENSE.includes(e.status)) {
-        t.expenses += e.amount;
+        t.expenses += eAmt(e);
         t.expenseCount++;
       } else if (e.status === "pending_approval") {
-        t.expensesPending += e.amount;
+        t.expensesPending += eAmt(e);
         t.expenseCount++;
       }
     }
     for (const p of own(purchases)) {
       if (!inRange(p.invoiceDate, f)) continue;
-      t.purchases += p.amount;
+      t.purchases += pAmt(p);
       t.purchaseCount++;
     }
     t.gross = t.sales - t.tatamiCost - t.purchases - t.expenses;
@@ -517,19 +565,19 @@ export function managementReport(db: Database, user: User, filter: MgmtFilter, n
   for (const o of orders) {
     if (o.status === "cancelled") continue;
     bump(o.salesDate, (r) => {
-      r.sales += o.total;
-      r.byStore[o.storeId] = (r.byStore[o.storeId] ?? 0) + o.total;
+      r.sales += oAmt(o);
+      r.byStore[o.storeId] = (r.byStore[o.storeId] ?? 0) + oAmt(o);
       r.tatamiCost += o.tatamiCost ?? 0;
     });
-    bump(o.contractDate, (r) => (r.orderAmount += o.total));
+    bump(o.contractDate, (r) => (r.orderAmount += oAmt(o)));
     if (inRange(o.salesDate, prevMonthsRange)) {
       const row = monthMap.get(shiftYears(o.salesDate!.slice(0, 10), 1).slice(0, 7));
-      if (row) row.prevSales += o.total;
+      if (row) row.prevSales += oAmt(o);
     }
   }
   for (const p of payments) bump(p.date, (r) => (r.received += p.amount));
-  for (const e of expenses) if (COUNTED_EXPENSE.includes(e.status)) bump(e.date, (r) => (r.expenses += e.amount));
-  for (const p of purchases) bump(p.invoiceDate, (r) => (r.purchases += p.amount));
+  for (const e of expenses) if (COUNTED_EXPENSE.includes(e.status)) bump(e.date, (r) => (r.expenses += eAmt(e)));
+  for (const p of purchases) bump(p.invoiceDate, (r) => (r.purchases += pAmt(p)));
   for (const a of allocations) {
     bump(a.date, (r) => {
       for (const line of a.lines) {
@@ -545,10 +593,10 @@ export function managementReport(db: Database, user: User, filter: MgmtFilter, n
   const systemOrders = periodOrders.filter((o) => !isImportedOrder(o));
   const pipeline = PIPELINE.map((p) => {
     const rows = systemOrders.filter((o) => p.statuses.includes(o.status));
-    return { ...p, count: rows.length, amount: rows.reduce((a, o) => a + o.total, 0) };
+    return { ...p, count: rows.length, amount: rows.reduce((a, o) => a + oAmt(o), 0) };
   });
   const migratedRows = periodOrders.filter((o) => isImportedOrder(o) && o.status !== "cancelled");
-  const migrated = { count: migratedRows.length, amount: migratedRows.reduce((a, o) => a + o.total, 0) };
+  const migrated = { count: migratedRows.length, amount: migratedRows.reduce((a, o) => a + oAmt(o), 0) };
 
   // ---- 請求の状況 (請求日が期間内) ----
   const periodInvoices = invoices.filter((i) => inRange(i.issueDate, range));
@@ -589,9 +637,9 @@ export function managementReport(db: Database, user: User, filter: MgmtFilter, n
       const a = get(k);
       if (contracted) {
         a.orderCount++;
-        a.orderAmount += o.total;
+        a.orderAmount += oAmt(o);
       }
-      if (sold) a.sales += o.total;
+      if (sold) a.sales += oAmt(o);
       seenAt(a, o.storeId);
     }
     if (inRange(o.completedAt, range))
@@ -606,7 +654,7 @@ export function managementReport(db: Database, user: User, filter: MgmtFilter, n
     const k = quoteStaff(q);
     if (k && inRange(q.createdAt, range)) get(k).quotes++;
   }
-  for (const e of expenses) if (inRange(e.date, range) && COUNTED_EXPENSE.includes(e.status)) get(e.submittedBy).expenses += e.amount;
+  for (const e of expenses) if (inRange(e.date, range) && COUNTED_EXPENSE.includes(e.status)) get(e.submittedBy).expenses += eAmt(e);
   const storeName = new Map(db.stores.map((s) => [s.id, s.name]));
   const staffRows: StaffRow[] = [...acc]
     .filter(([key, a]) => key !== "system" && (!staff || key === staff) && a.inquiries + a.quotes + a.orderCount + a.jobsCompleted + a.expenses + a.sales > 0)
@@ -633,7 +681,7 @@ export function managementReport(db: Database, user: User, filter: MgmtFilter, n
   for (const o of orders) {
     if (o.status === "cancelled" || !inRange(o.salesDate, range)) continue;
     const c = cat.get(o.category) ?? { amount: 0, count: 0 };
-    c.amount += o.total;
+    c.amount += oAmt(o);
     c.count++;
     cat.set(o.category, c);
   }
@@ -645,7 +693,7 @@ export function managementReport(db: Database, user: User, filter: MgmtFilter, n
   for (const e of expenses) {
     if (!inRange(e.date, range) || !COUNTED_EXPENSE.includes(e.status)) continue;
     const a = accounts.get(e.account) ?? { amount: 0, count: 0 };
-    a.amount += e.amount;
+    a.amount += eAmt(e);
     a.count++;
     accounts.set(e.account, a);
   }
@@ -709,29 +757,33 @@ export const MGMT_CSV_SECTIONS = {
 
 export type MgmtCsvSection = keyof typeof MGMT_CSV_SECTIONS;
 
-const TOTAL_COLUMNS: [keyof MgmtTotals, string][] = [
-  ["sales", "売上 (税込)"],
-  ["allocation", "内部受注などの配分"],
-  ["salesAllocated", "配分後の売上"],
-  ["salesCount", "売上件数"],
-  ["importedSales", "うち移行データの売上"],
-  ["orderCount", "受注件数"],
-  ["orderAmount", "受注金額"],
-  ["funnelOrders", "受注件数 (システムで登録)"],
-  ["inquiries", "問い合わせ"],
-  ["quotes", "見積"],
-  ["jobsCompleted", "施工完了"],
-  ["invoiced", "請求額"],
-  ["received", "入金額"],
-  ["receivables", "未入金残高 (今日時点)"],
-  ["overdue", "うち期日超過"],
-  ["tatamiCost", "畳原価"],
-  ["purchases", "仕入"],
-  ["expenses", "経費 (承認済・精算済)"],
-  ["expensesPending", "経費 (承認待ち)"],
-  ["gross", "簡易粗利 (売上−畳原価−仕入−経費)"],
-  ["grossAllocated", "配分後の簡易粗利"],
-];
+/** 集計の列 (金額の列に 税抜 / 税込 を書く。請求・入金・残高はいつも税込) */
+function totalColumns(tax: MgmtTax): [keyof MgmtTotals, string][] {
+  const t = MGMT_TAX_LABEL[tax];
+  return [
+    ["sales", `売上 (${t})`],
+    ["allocation", `内部受注などの配分 (${t})`],
+    ["salesAllocated", `配分後の売上 (${t})`],
+    ["salesCount", "売上件数"],
+    ["importedSales", `うち移行データの売上 (${t})`],
+    ["orderCount", "受注件数"],
+    ["orderAmount", `受注金額 (${t})`],
+    ["funnelOrders", "受注件数 (システムで登録)"],
+    ["inquiries", "問い合わせ"],
+    ["quotes", "見積"],
+    ["jobsCompleted", "施工完了"],
+    ["invoiced", "請求額 (税込)"],
+    ["received", "入金額 (税込)"],
+    ["receivables", "未入金残高 (今日時点・税込)"],
+    ["overdue", "うち期日超過 (税込)"],
+    ["tatamiCost", "畳原価"],
+    ["purchases", `仕入 (${t})`],
+    ["expenses", `経費 (承認済・精算済・${t})`],
+    ["expensesPending", `経費 (承認待ち・${t})`],
+    ["gross", "簡易粗利 (売上−畳原価−仕入−経費)"],
+    ["grossAllocated", "配分後の簡易粗利"],
+  ];
+}
 
 /** 今日時点の値 (前年同期と比べない) */
 const POINT_IN_TIME = new Set<keyof MgmtTotals>(["receivables", "overdue"]);
@@ -740,28 +792,31 @@ const percent1 = (v: number | null) => (v === null ? "" : Math.round(v * 1000) /
 const score2 = (v: number | null) => (v === null ? "" : Math.round(v * 100) / 100);
 
 export function mgmtCsvRows(r: MgmtReport, section: MgmtCsvSection, periodLabel: string): (string | number)[][] {
+  const tax = r.filter.tax ?? "in";
+  const tl = MGMT_TAX_LABEL[tax];
+  const TOTAL_COLUMNS = totalColumns(tax);
   switch (section) {
     case "summary":
-      return [["項目", "値", "前年同期"], ["期間", periodLabel, r.previous.label], ...TOTAL_COLUMNS.map(([k, label]) => [label, r.totals[k], POINT_IN_TIME.has(k) ? "" : r.previous.totals[k]])];
+      return [["項目", "値", "前年同期"], ["期間", periodLabel, r.previous.label], ["金額", tl, tl], ...TOTAL_COLUMNS.map(([k, label]) => [label, r.totals[k], POINT_IN_TIME.has(k) ? "" : r.previous.totals[k]])];
     case "monthly":
       return [
-        ["月", "売上", ...r.stores.map((s) => `売上 ${s.name}`), ...r.stores.map((s) => `配分後の売上 ${s.name}`), "前年同月の売上", "受注金額", "入金額", "畳原価", "仕入", "経費", "簡易粗利"],
+        ["月", `売上 (${tl})`, ...r.stores.map((s) => `売上 ${s.name}`), ...r.stores.map((s) => `配分後の売上 ${s.name}`), "前年同月の売上", "受注金額", "入金額 (税込)", "畳原価", "仕入", "経費", "簡易粗利"],
         ...r.months.map((m) => [fmtMonth(m.month), m.sales, ...r.stores.map((s) => m.byStore[s.id] ?? 0), ...r.stores.map((s) => (m.byStore[s.id] ?? 0) + (m.allocByStore[s.id] ?? 0)), m.prevSales, m.orderAmount, m.received, m.tatamiCost, m.purchases, m.expenses, m.sales - m.tatamiCost - m.purchases - m.expenses]),
       ];
     case "stores":
       return [["店舗", ...TOTAL_COLUMNS.map(([, l]) => l), "成約率 (%)", "平均受注単価", "前年同期の売上", "前年同期比 (%)"], ...r.storeRows.map((s) => [s.storeName, ...TOTAL_COLUMNS.map(([k]) => s[k]), percent1(s.winRate), s.avgOrder, s.prevSales, percent1(s.salesGrowth)])];
     case "staff":
-      return [["担当者", "役割", "所属", "アカウント", "問い合わせ (担当)", "見積", "受注件数", "受注金額", "売上 (担当)", "施工完了", "経費"], ...r.staffRows.map((s) => [s.name, s.role, s.storeName, s.hasAccount ? (s.active ? "あり" : "あり (無効)") : "なし", s.inquiries, s.quotes, s.orderCount, s.orderAmount, s.sales, s.jobsCompleted, s.expenses])];
+      return [["担当者", "役割", "所属", "アカウント", "問い合わせ (担当)", "見積", "受注件数", `受注金額 (${tl})`, `売上 (担当・${tl})`, "施工完了", `経費 (${tl})`], ...r.staffRows.map((s) => [s.name, s.role, s.storeName, s.hasAccount ? (s.active ? "あり" : "あり (無効)") : "なし", s.inquiries, s.quotes, s.orderCount, s.orderAmount, s.sales, s.jobsCompleted, s.expenses])];
     case "pipeline":
-      return [["状態", "件数", "金額"], ...r.pipeline.map((p) => [p.label, p.count, p.amount]), ["移行データ (販売管理ソフトの売上・入金済として移行)", r.migrated.count, r.migrated.amount]];
+      return [["状態", "件数", `金額 (${tl})`], ...r.pipeline.map((p) => [p.label, p.count, p.amount]), ["移行データ (販売管理ソフトの売上・入金済として移行)", r.migrated.count, r.migrated.amount]];
     case "invoices":
-      return [["状態", "件数", "請求額", "未入金残高"], ...r.invoiceStatus.map((i) => [i.label, i.count, i.amount, i.balance])];
+      return [["状態", "件数", "請求額 (税込)", "未入金残高 (税込)"], ...r.invoiceStatus.map((i) => [i.label, i.count, i.amount, i.balance])];
     case "categories":
-      return [["種別", "件数", "売上"], ...r.categories.map((c) => [c.label, c.count, c.amount])];
+      return [["種別", "件数", `売上 (${tl})`], ...r.categories.map((c) => [c.label, c.count, c.amount])];
     case "channels":
       return [["入口", "件数"], ...r.channels.map((c) => [c.label, c.count])];
     case "expenses":
-      return [["勘定科目", "件数", "金額"], ...r.expenseAccounts.map((e) => [e.account, e.count, e.amount])];
+      return [["勘定科目", "件数", `金額 (${tl})`], ...r.expenseAccounts.map((e) => [e.account, e.count, e.amount])];
     case "surveys":
       return [["店舗", "回答数", "返信率 (%)", ...SCORE_QUESTIONS.map((q) => `${q.no} ${q.label}`), "次回も依頼したい (%)"], ...r.surveys.map((s) => [s.storeName, s.n, percent1(s.replyRate), ...SCORE_QUESTIONS.map((q) => score2(s.scores[q.key])), percent1(s.againRate)])];
   }

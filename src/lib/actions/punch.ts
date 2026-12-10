@@ -12,6 +12,7 @@ import { punchEmployees } from "@/lib/hr/timecard";
 import { issuePunchCode, registerByCode, registerThisDevice, renamePunchDevice, revokePunchDevice, touchPunchDevice } from "@/lib/hr/devices";
 import { clearPunchCookie, currentPunchDevice, extendPunchCookie, setPunchCookie } from "@/lib/hr/punch-cookie";
 import { punchBoardRows, type PunchRow } from "@/lib/hr/punch-board";
+import { runTrialResetIfDue } from "@/lib/hr/trial-reset-run";
 import { fail, requireActionUser, safeReturn, str, withErr, withMsg } from "./guards";
 
 /**
@@ -37,6 +38,8 @@ export async function punchBoard(): Promise<PunchResult> {
   await syncDb();
   const device = await currentPunchDevice();
   if (!device) return NOT_REGISTERED;
+  // 勤怠の確認の期間が過ぎていれば、先にその期間の記録を消す (src/lib/hr/trial-reset.ts)
+  await runTrialResetIfDue();
   const now = new Date();
   return { ok: true, message: "", rows: punchBoardRows(getDb(), now), now: now.toISOString() };
 }
@@ -48,6 +51,7 @@ export async function punch(userId: string, kind: "in" | "out"): Promise<PunchRe
   if (!device) return NOT_REGISTERED;
   const missing = await attendanceTablesMissing();
   if (missing) return { ok: false, message: missing };
+  await runTrialResetIfDue();
   const target = punchEmployees(getDb()).find((u) => u.id === String(userId));
   if (!target || !canStampAttendance(target)) return { ok: false, message: "社員が見つかりません。画面を読み直してください。" };
   if (kind !== "in" && kind !== "out") return { ok: false, message: "出勤か退勤を選んでください。" };

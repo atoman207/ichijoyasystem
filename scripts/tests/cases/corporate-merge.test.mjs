@@ -183,6 +183,17 @@ const D = await imp("lib/duplicates.ts");
   const CA = await imp("lib/actions/customers.ts");
   await act(u("u_cm"), () => CA.createCustomer(form({ name: "(株)新しい会社", type: "individual", storeId: S })));
   eq(db().customers.find((c) => c.name === "(株)新しい会社")?.type, "corporate", "法人格の書かれた名前は、種別を選び忘れても法人・施設");
+  // 表記の違う同じ会社 (英字とカタカナ。お客様のご連絡 2026-12-10「■13」: WOODSTYLE / ウッドスタイル)
+  await store.mutate((x) => {
+    x.customers.push({ id: "c_kana_t1", code: "T-90901", name: "カクウスタイル", type: "individual", phone: "", postalCode: "", address: "", storeId: S, preferredChannel: "phone", firstContactChannel: "phone", tags: [], notes: "", createdAt: now, updatedAt: now });
+  });
+  eq(D.companyKanaKey("株式会社KAKUUSTYLE", "カブシキガイシャ カクウスタイル"), "カクウスタイル", "会社の読み: 法人格の読みと空白を除く");
+  eq(D.companyKanaKey("かくうすたいる", ""), "カクウスタイル", "カタカナ・ひらがなだけのお名前はお名前を読みにする");
+  eq(D.companyKanaKey("田中", ""), "", "漢字だけで読みのないお名前は比べない");
+  const k1 = D.findDuplicateCustomers(db(), { name: "株式会社KAKUUSTYLE", kana: "カクウスタイル" });
+  ok(D.needsConfirmation(k1) && k1.check.some((m) => m.code === "T-90901" && /読み/.test(m.reasons.join())), "英字の会社名と同じ読みのカタカナの登録は「表記の違う同じ会社の可能性」");
+  ok(D.linkCandidates(k1).check.some((m) => m.code === "T-90901"), "紐付けの候補にも出る");
+  ok(!D.findDuplicateCustomers(db(), { name: "加久 素多居留", kana: "カクウスタイル" }).check.some((m) => m.code === "T-90901"), "どちらも会社でないときは読みだけで候補にしない (個人の同じ読みは多い)");
 }
 
 section("3. 統合");

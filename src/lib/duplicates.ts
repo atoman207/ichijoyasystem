@@ -1,6 +1,7 @@
 import type { Customer, Database, StoreId } from "@/lib/db/types";
 import { notesPhones } from "@/lib/customer-contacts";
-import { companyInAddress, companyMatcher } from "@/lib/company-name";
+import { companyInAddress, companyMatcher, hasLegalForm } from "@/lib/company-name";
+import { toKatakana } from "@/lib/kana";
 import { addressMatch } from "@/lib/customer-match";
 
 /**
@@ -11,7 +12,9 @@ import { addressMatch } from "@/lib/customer-match";
  * - high: 住所+氏名、住所+電話、電話のみ (住所の入力がない／同じ)、メール、氏名+郵便番号
  * - check: 住所のみ・同じ姓+地区、電話は一致するが住所が異なる (別住所の可能性)
  *   会社 (法人) は、会社名が同じ・登録済みの会社の名前を含むお名前 (「○○ハウス 現場の名前」)・会社の事業名・住所の欄に書かれた会社名
- *   (お客様のご要望 2026-12-03「■1」: 同じ会社を案件ごとに登録しない。src/lib/company-name.ts)
+ *   (お客様のご要望 2026-12-03「■1」: 同じ会社を案件ごとに登録しない。src/lib/company-name.ts)。
+ *   表記の違う同じ会社 (英字の「WOODSTYLE」とカタカナの「ウッドスタイル」) は読み (フリガナ。カタカナだけのお名前はお名前) が同じなら check
+ *   (お客様のご連絡 2026-12-10「■13」。companyKanaKey)
  * - sameName (参考): 氏名だけが一致
  * high と check があるときは、確認のうえで登録する (顧客登録・問い合わせからの登録・CSV 取込)
  */
@@ -87,6 +90,16 @@ export function addressesRelated(a: string | undefined, b: string | undefined): 
   return short.length >= 6 && long.includes(short);
 }
 
+const KANA_ONLY = /^[ァ-ヺー・ヽヾ\s　]+$/u;
+/** 会社の読み (フリガナ。なければカタカナだけのお名前) を比べる形: カタカナ・空白なし・法人格の読み (カブシキガイシャ など) を除く。4 文字未満は比べない */
+export function companyKanaKey(name: string | undefined, kana: string | undefined): string {
+  const pick = kana?.trim() ? kana : KANA_ONLY.test(toKatakana(name ?? "").trim()) ? name : "";
+  const k = toKatakana(pick ?? "")
+    .replace(/[\s　・]+/g, "")
+    .replace(/(カブシキガイシャ|カブシキカイシャ|ユウゲンガイシャ|ユウゲンカイシャ|ゴウドウガイシャ|ゴウドウカイシャ|イッパンシャダンホウジン|シャカイフクシホウジン|イリョウホウジン|\(カ\)|\(ユ\)|\(ド\))/gu, "");
+  return k.length >= 4 && /^[ァ-ヺーヽヾ]+$/u.test(k) ? k : "";
+}
+
 /** 氏名の最初の語 (姓)。空白がなければ全体 */
 function surname(name: string): string {
   const first = (name ?? "").normalize("NFKC").trim().split(/[\s　]+/)[0] ?? "";
@@ -111,6 +124,8 @@ export function findDuplicateCustomers(db: Pick<Database, "customers">, input: D
 
   const companyByName = companyMatcher(input.name);
   const companyByAddress = companyInAddress(input.address);
+  const kanaKey = companyKanaKey(input.name, input.kana);
+  const inputCompany = hasLegalForm(input.name);
 
   for (const c of db.customers) {
     if (c.id === excludeId) continue;
@@ -167,6 +182,11 @@ export function findDuplicateCustomers(db: Pick<Database, "customers">, input: D
     const company = companyByName(c) ?? companyByAddress(c);
     if (company) {
       check.unshift(view(c, [company.reason], true));
+      continue;
+    }
+    // 表記の違う同じ会社 (英字・漢字とカタカナ): 読みが同じ (どちらかが会社のときだけ。個人の同じ読みは多いため比べない)
+    if (kanaKey && (inputCompany || c.type === "corporate" || hasLegalForm(c.name)) && companyKanaKey(c.name, c.kana) === kanaKey && cName !== name) {
+      check.unshift(view(c, [`読み (フリガナ) が同じ会社「${c.name}」(表記の違う同じ会社の可能性)`], true));
       continue;
     }
 

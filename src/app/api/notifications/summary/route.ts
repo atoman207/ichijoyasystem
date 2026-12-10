@@ -4,6 +4,7 @@ import { liveSignature } from "@/lib/notify-live";
 import { triggerInquiryFollowups } from "@/lib/inquiry-followup";
 import { triggerInboundMail } from "@/lib/inbound/mail";
 import { triggerAttendanceAuto } from "@/lib/hr/attendance-auto";
+import { triggerTrialReset } from "@/lib/hr/trial-reset-run";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -18,5 +19,7 @@ export async function GET() {
   triggerInboundMail();
   // 締めのあとの勤務表の自動作成 (10 分に 1 回まで。締めの翌日から 9 日間だけ。src/lib/hr/attendance-auto.ts)
   triggerAttendanceAuto();
+  // 勤怠の確認の期間の記録の消去 (期間の翌日 0:00 から 1 回だけ。定期処理の予備。src/lib/hr/trial-reset-run.ts)
+  triggerTrialReset();
   return NextResponse.json(liveSignature(user), { headers: { "Cache-Control": "private, no-store" } });
 }

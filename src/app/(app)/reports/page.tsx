@@ -6,7 +6,7 @@ import { getDb } from "@/lib/db/store";
 import { canSeeAllStoreFigures, canViewReports } from "@/lib/auth/permissions";
 import { policyReader } from "@/lib/access-policy";
 import { fmtShortMonth, fmtMonth, pct, toDateKey, yen } from "@/lib/format";
-import { PERIOD_LABEL, growth, managementReport, resolvePeriod, staffOptions, type MgmtCsvSection, type PeriodPreset } from "@/lib/management";
+import { MGMT_TAX_LABEL, PERIOD_LABEL, growth, managementReport, resolvePeriod, resolveTax, staffOptions, type MgmtCsvSection, type MgmtTax, type PeriodPreset } from "@/lib/management";
 import { SCORE_QUESTIONS } from "@/lib/survey";
 import type { StoreId } from "@/lib/db/types";
 import { BarList, StackedBarChart } from "@/components/charts";
@@ -52,7 +52,10 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   const storeFilter = allStores && db.stores.some((s) => s.id === sp.store) ? (sp.store as StoreId) : undefined;
   const people = staffOptions(db, user);
   const staffFilter = sp.staff && people.some((u) => u.key === sp.staff) ? sp.staff : undefined;
-  const r = managementReport(db, user, { from: period.from, to: period.to, storeId: storeFilter, staffId: staffFilter }, now);
+  // 金額は既定で税抜・税込に切り替えられる (お客様のご要望 2026-12-10「■8」)。請求・入金・未入金残高はいつも税込
+  const tax = resolveTax(sp.tax);
+  const tl = MGMT_TAX_LABEL[tax];
+  const r = managementReport(db, user, { from: period.from, to: period.to, storeId: storeFilter, staffId: staffFilter, tax }, now);
   const t = r.totals;
   const prev = r.previous.totals;
   const base = r.previous.base;
@@ -60,7 +63,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
 
   // 同じ条件の CSV・担当者で絞ったリンク
   const params = (extra: Record<string, string | undefined> = {}) =>
-    new URLSearchParams(Object.entries({ period: period.preset, from: period.preset === "custom" ? period.from : undefined, to: period.preset === "custom" ? period.to : undefined, store: storeFilter, staff: staffFilter, ...extra }).filter(([, v]) => v) as [string, string][]).toString();
+    new URLSearchParams(Object.entries({ period: period.preset, from: period.preset === "custom" ? period.from : undefined, to: period.preset === "custom" ? period.to : undefined, store: storeFilter, staff: staffFilter, tax: tax === "in" ? "in" : undefined, ...extra }).filter(([, v]) => v) as [string, string][]).toString();
   const csv = (section: MgmtCsvSection) => `/api/reports?section=${section}&${params()}`;
   const staffHref = (key: string) => `/reports?${params({ staff: key })}`;
 
@@ -93,18 +96,31 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
     <div>
       <PageHeader title="経営ダッシュボード" description={`${period.label} · ${scopeText} · 今日 ${toDateKey(now).replaceAll("-", "/")}`} actions={<a href={csv("summary")} download className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-panel px-3 text-xs font-medium text-ink hover:bg-subtle"><Download className="h-3.5 w-3.5" aria-hidden /> 概要を CSV で書き出す</a>} />
 
-      {/* よく使う期間はワンクリック (お客様のご要望 2026-11-29「■2」: 今日・今週の実績をすぐに確認) */}
-      <nav aria-label="期間をすぐに切り替える" className="mb-2 flex flex-wrap gap-1.5">
-        {(["today", "this_week", "this_month", "last_month", "this_year"] as PeriodPreset[]).map((p) => (
+      {/* よく使う期間はワンクリック (お客様のご要望 2026-11-29「■2」: 今日・今週の実績をすぐに確認 / 2026-12-10「■8」: 既定は今期)。右に 税抜 / 税込 */}
+      <nav aria-label="期間をすぐに切り替える" className="mb-2 flex flex-wrap items-center gap-1.5">
+        {(["this_fy", "last_fy", "today", "this_week", "this_month", "last_month", "this_year"] as PeriodPreset[]).map((p) => (
           <Link
             key={p}
-            href={`/reports?${new URLSearchParams(Object.entries({ period: p, store: storeFilter, staff: staffFilter }).filter(([, v]) => v) as [string, string][]).toString()}`}
+            href={`/reports?${new URLSearchParams(Object.entries({ period: p, store: storeFilter, staff: staffFilter, tax: tax === "in" ? "in" : undefined }).filter(([, v]) => v) as [string, string][]).toString()}`}
             aria-current={period.preset === p ? "page" : undefined}
             className={`inline-flex h-8 items-center rounded-full border px-3 text-xs font-medium ${period.preset === p ? "border-accent bg-accent text-white" : "border-line bg-panel text-ink hover:bg-subtle"}`}
           >
             {PERIOD_LABEL[p].replace(/ \(.*\)$/, "")}
           </Link>
         ))}
+        <span className="ml-auto inline-flex overflow-hidden rounded-full border border-line" role="group" aria-label="金額の表示">
+          {(["ex", "in"] as MgmtTax[]).map((x) => (
+            <Link
+              key={x}
+              href={`/reports?${params({ tax: x === "in" ? "in" : undefined })}`}
+              aria-current={tax === x ? "page" : undefined}
+              className={`inline-flex h-8 items-center px-3 text-xs font-medium ${tax === x ? "bg-accent text-white" : "bg-panel text-ink hover:bg-subtle"}`}
+              data-testid={`reports-tax-${x}`}
+            >
+              {MGMT_TAX_LABEL[x]}
+            </Link>
+          ))}
+        </span>
       </nav>
 
       <form method="get" className="mb-4 flex flex-wrap items-end gap-2 rounded-xl border border-line bg-panel p-3">
@@ -138,29 +154,36 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
             {people.map((u) => <option key={u.key} value={u.key}>{u.name}{u.hasAccount ? (u.active ? "" : " (退職)") : " (アカウントなし)"} · {storeMap.get(u.storeId)?.shortName}</option>)}
           </Select>
         </label>
+        <label className="block">
+          <span className="label">金額</span>
+          <Select name="tax" defaultValue={tax} className="w-auto">
+            <option value="ex">税抜</option>
+            <option value="in">税込</option>
+          </Select>
+        </label>
         <button type="submit" className="h-9 rounded-lg bg-accent px-4 text-sm font-medium text-white hover:bg-accent-hover">集計する</button>
         <p className="basis-full text-[11px] text-ink-3">「から・まで」は期間で「期間を指定」を選んだときに使います。売上は施工完了 (売上計上日)、受注は契約日、請求は請求日、入金は入金日で数えます。未入金残高は今日時点の値です。前年同期は同じ期間の 1 年前 (今日をまたぐ期間は今日まで) と比べます。</p>
       </form>
 
       <div className="mb-4 grid grid-cols-1 gap-3 @md:grid-cols-2 @3xl:grid-cols-3 @6xl:grid-cols-5">
-        <Stat label="売上 (税込・施工完了)" value={yen(t.sales)} sub={<>{line(`${t.salesCount.toLocaleString("ja-JP")} 件`)}{line(`${growthText(base.sales, prev.sales)} (前年同期 ${yen(prev.sales)})`)}</>} />
-        <Stat label="受注 (契約日)" value={yen(t.orderAmount)} sub={<>{line(`${t.orderCount.toLocaleString("ja-JP")} 件 · 平均 ${yen(t.orderCount ? t.orderAmount / t.orderCount : 0)}`)}{line(growthText(base.orderAmount, prev.orderAmount))}</>} />
+        <Stat label={`売上 (${tl}・施工完了)`} value={yen(t.sales)} sub={<>{line(`${t.salesCount.toLocaleString("ja-JP")} 件`)}{line(`${growthText(base.sales, prev.sales)} (前年同期 ${yen(prev.sales)})`)}</>} />
+        <Stat label={`受注 (${tl}・契約日)`} value={yen(t.orderAmount)} sub={<>{line(`${t.orderCount.toLocaleString("ja-JP")} 件 · 平均 ${yen(t.orderCount ? t.orderAmount / t.orderCount : 0)}`)}{line(growthText(base.orderAmount, prev.orderAmount))}</>} />
         <Stat
           label="問い合わせ → 見積 → 受注 (システムで登録)"
           value={<span className="text-xl whitespace-nowrap">{`${t.inquiries.toLocaleString("ja-JP")} → ${t.quotes.toLocaleString("ja-JP")} → ${t.funnelOrders.toLocaleString("ja-JP")}`}</span>}
           sub={<>{line(`${t.quotes ? `見積化率 ${t.inquiries ? pct(t.quotes / t.inquiries, 1) : "-"}` : "見積の記録なし"} · 施工完了 ${t.jobsCompleted.toLocaleString("ja-JP")} 件`)}{t.importedOrderCount > 0 && line(`移行データの受注 ${t.importedOrderCount.toLocaleString("ja-JP")} 件は含めていません`)}</>}
         />
-        <Stat label="請求 / 入金" value={<span className="text-xl">{yen(t.invoiced)}</span>} sub={<>{line(`入金 ${yen(t.received)} · 請求 ${t.invoiceCount.toLocaleString("ja-JP")} 件`)}{t.invoiceCount === 0 && hasMigrated && line("移行データには請求書・入金の記録がありません")}</>} />
-        <Stat label="未入金残高 (今日時点)" value={yen(t.receivables)} sub={t.overdue > 0 ? `期日超過 ${yen(t.overdue)} (${t.overdueCount} 件)` : "期日超過なし"} tone={t.overdue > 0 ? "critical" : undefined} href="/finance" />
+        <Stat label="請求 / 入金 (税込)" value={<span className="text-xl">{yen(t.invoiced)}</span>} sub={<>{line(`入金 ${yen(t.received)} · 請求 ${t.invoiceCount.toLocaleString("ja-JP")} 件`)}{t.invoiceCount === 0 && hasMigrated && line("移行データには請求書・入金の記録がありません")}</>} />
+        <Stat label="未入金残高 (今日時点・税込)" value={yen(t.receivables)} sub={t.overdue > 0 ? `期日超過 ${yen(t.overdue)} (${t.overdueCount} 件)` : "期日超過なし"} tone={t.overdue > 0 ? "critical" : undefined} href="/finance" />
       </div>
       <div className="mb-5 grid grid-cols-1 gap-3 @md:grid-cols-2 @5xl:grid-cols-4">
         <Stat label="畳原価" value={yen(t.tatamiCost)} sub="売上に数えた受注の畳原価 (販売管理ソフトの売上台帳)" accent="warn" />
-        <Stat label="仕入 (請求日)" value={yen(t.purchases)} sub={t.purchaseCount ? `${t.purchaseCount.toLocaleString("ja-JP")} 件` : "この期間の記録なし"} accent="warn" />
-        <Stat label="経費 (承認済・精算済)" value={yen(t.expenses)} sub={t.expenseCount ? (t.expensesPending ? `承認待ち ${yen(t.expensesPending)}` : "承認待ちなし") : "この期間の記録なし"} accent="warn" />
+        <Stat label={`仕入 (${tl}・請求日)`} value={yen(t.purchases)} sub={t.purchaseCount ? `${t.purchaseCount.toLocaleString("ja-JP")} 件` : "この期間の記録なし"} accent="warn" />
+        <Stat label={`経費 (${tl}・承認済・精算済)`} value={yen(t.expenses)} sub={t.expenseCount ? (t.expensesPending ? `承認待ち ${yen(t.expensesPending)}` : "承認待ちなし") : "この期間の記録なし"} accent="warn" />
         <Stat
           label="簡易粗利 (売上 − 畳原価 − 仕入 − 経費)"
           value={yen(t.gross)}
-          sub={<>{line(`売上比 ${t.sales ? pct(t.gross / t.sales, 1) : "-"} · ${growthText(base.gross, prev.gross)}`)}{line(noCostRecords ? "仕入・経費の記録がまだないため、畳原価だけを引いています (会計上の利益ではありません)" : "税込のまま計算 (会計上の利益ではありません)")}</>}
+          sub={<>{line(`売上比 ${t.sales ? pct(t.gross / t.sales, 1) : "-"} · ${growthText(base.gross, prev.gross)}`)}{line(noCostRecords ? "仕入・経費の記録がまだないため、畳原価だけを引いています (会計上の利益ではありません)" : `${tl}で計算 (会計上の利益ではありません)`)}</>}
           tone={t.gross < 0 ? "critical" : undefined}
           accent="good"
         />
@@ -168,7 +191,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
 
       <div className="mb-4 grid grid-cols-1 gap-4 @5xl:grid-cols-2">
         <Card>
-          <CardHeader title="月次売上 (店舗別・税込)" description="施工完了 (売上計上日) ベース" action={<CsvLink href={csv("monthly")} />} />
+          <CardHeader title={`月次売上 (店舗別・${tl})`} description="施工完了 (売上計上日) ベース" action={<CsvLink href={csv("monthly")} />} />
           <StackedBarChart data={salesData} series={salesSeries} height={240} title="月次売上" />
         </Card>
         <Card>
@@ -337,7 +360,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       )}
 
       <Note>
-        集計の基準: 売上 = 受注の売上計上日 (施工完了) が期間内 (キャンセルを除く) / 受注 = 契約日が期間内 (キャンセルを除く) / 請求 = 請求日 / 入金 = 入金日 / 経費 = 承認済・精算済 / 仕入 = 請求日 (支払却下を除く) / 簡易粗利 = 売上 − 畳原価 − 仕入 − 経費。金額はすべて税込です。
+        集計の基準: 売上 = 受注の売上計上日 (施工完了) が期間内 (キャンセルを除く) / 受注 = 契約日が期間内 (キャンセルを除く) / 請求 = 請求日 / 入金 = 入金日 / 経費 = 承認済・精算済 / 仕入 = 請求日 (支払却下を除く) / 簡易粗利 = 売上 − 畳原価 − 仕入 − 経費。金額は{tax === "ex" ? "税抜です (売上・受注は見積・請求書の消費税を、なければ 10% の内税を引いた額。仕入・経費は消費税額を引いた額)。請求・入金・未入金残高はお金の動きのため税込のままです。上の「税込」で切り替えられます" : "税込です。上の「税抜」で切り替えられます"}。畳原価は登録の値のままです。
         {hasMigrated && " 販売管理ソフトから移行した受注 (移行データ) は契約日 = 売上計上日のため、受注と売上が同じ金額になります。"}
       </Note>
     </div>

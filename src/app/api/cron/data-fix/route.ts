@@ -5,6 +5,7 @@ import { payablesSetupFix, payeeMasterFix } from "@/lib/data-fix/payables-1205";
 import { mandayAllowanceFix, postingTargetsFix } from "@/lib/data-fix/kpi-1210";
 import { cashlessRematchFix, duesRateFix } from "@/lib/data-fix/client-1207";
 import { mailSendersFix } from "@/lib/data-fix/mail-senders";
+import { attendanceTrialFix } from "@/lib/data-fix/client-1210";
 import { timingSafeEqual } from "node:crypto";
 import { addAudit, mutate, newId, nowIso, syncDb } from "@/lib/db/store";
 import { importCompassAr } from "@/lib/ar-opening-import";
@@ -19,8 +20,9 @@ import { applyLineFixes, planLineFixes } from "@/lib/quote-line-normalize";
 import { isDateKey } from "@/lib/calendar";
 import { addDays, toDateKey } from "@/lib/format";
 import { awaitsDeposit } from "@/lib/payment-status";
+import { bookStartOf } from "@/lib/cashbook";
 import { unrecordedByMethod } from "@/lib/receipts";
-import { voidPayment } from "@/lib/payments";
+import { depositCash, voidPayment } from "@/lib/payments";
 import { applyVoucherFix, applyVoucherRepair, planVoucherFix, planVoucherRepair, type VoucherFixInput, type VoucherRepairInput } from "@/lib/voucher-fix";
 import { isOnsiteQuoteText, isSiteSurveyText, placeholderKind } from "@/lib/schedule-sheet/parse";
 import { SHEET_REF_PREFIX, eventFingerprint, sheetSettings, writeSheetSettings } from "@/lib/schedule-sheet/plan";
@@ -136,7 +138,9 @@ export const maxDuration = 60;
  *     既定は確認だけ、apply=1 で書き込み、変更履歴
  *   task = held-cash: 以前の方法で「現場で受け取った (店舗での確認待ち)」と記録したまま、まだ現金出納帳に記帳していない現金の入金を、入金予定に戻す
  *     (お客様のご要望 2026-12-02「■2」: 現金出納帳への記帳をもって入金確定・売掛金の消込)。入金の記録を取り消し (変更履歴に内容と理由。現金出納帳の行はないので
- *     打ち消しの行は作らない)、請求書・案件の状態を戻す。領収書はそのまま = 現金出納帳の「現金の入金予定」に出る。既定は確認だけ、apply=1 で書き込み
+ *     打ち消しの行は作らない)、請求書・案件の状態を戻す。領収書はそのまま = 現金出納帳の「現金の入金予定」に出る。既定は確認だけ、apply=1 で書き込み。
+ *     done=<YYYY-MM-DD>&payment=<入金の ID> = 以前の現金出納帳 (スプレッドシート) で処理済みの現金 (お客様のご連絡 2026-12-10「■14」) は、入金予定に戻さず
+ *     その日付で店舗での確認を済ませる (depositCash。日付は店舗の繰越の日より前だけ = 帳簿の外の行・現金出納帳の残高は変わらない。二重に数えない)
  *   task = corporate-merge: 法人の顧客の重複の統合と登録項目の修正 (お客様のご要望 2026-12-03「■1」。src/lib/corporate-merge.ts)。会社・お客様の名前はコードに書かず、
  *     本文 (JSON) = { slips: [{ no, code, site }], merges: [{ from, to, reason, site?, pairs? }], pairs: [{ ledger, slips, reason, total? }], fields, brands, skip,
  *     duplicates: [{ remove, keep, reason }] (お客様が確かめた二重登録の取り消し), stores: [{ number, store, reason }] (売上の店舗の訂正) } (顧客コード・受注番号・伝票№) で受け取る。
@@ -194,6 +198,8 @@ export const maxDuration = 60;
  *   task = avatars: 社員の顔写真を登録する (お客様のご要望 2026-11-26「顔写真は弊社ホームページのスタッフ紹介から」)。写真と社員はコードに書かず、
  *     本文 (JSON) = { photos: [{ userId, name (確かめ用。社員の名前と同じ), image (JPEG・PNG・WebP の base64。512 KB まで), note? }] } で受け取る。
  *     今の写真と同じ中身なら何もしない。前の写真は以前の写真に残し、ファイルは消さない (src/lib/avatar-photos.ts)。既定は確認だけ、apply=1 で書き込み、社員ごとに変更履歴
+ *   task = attendance-trial: 勤怠の確認の期間の最後の日 (?until=YYYY-MM-DD。お客様のご連絡 2026-12-10「■7」。src/lib/data-fix/client-1210.ts・src/lib/hr/trial-reset.ts)。
+ *     翌日 0:00 に確認の期間の打刻・申請を消す (移行した有給・振休の残日数と設定は残す)。既定は確認だけ、apply=1 で決める
  */
 export async function POST(req: Request) {
   const secret = (process.env.CRON_SECRET ?? "").trim();
@@ -253,6 +259,7 @@ export async function POST(req: Request) {
   if (task === "posting-targets") return postingTargetsFix(url, req);
   if (task === "cashless-rematch") return cashlessRematchFix(url);
   if (task === "mail-senders") return mailSendersFix(url, req);
+  if (task === "attendance-trial") return attendanceTrialFix(url);
   if (task === "payee-master") return payeeMasterFix(url, req);
   if (task === "payables-setup") return payablesSetupFix(url, req);
   if (task === "payables-takeover" || task === "purchase-import" || task === "transfer-statement") return payablesDataFix(task, url, req);
@@ -1103,6 +1110,8 @@ async function customerCreatorsFix(url: URL) {
 /** 以前の「現場で受け取った現金 (店舗での確認待ち)」を入金予定に戻す (task = held-cash) */
 async function heldCashFix(url: URL) {
   const apply = url.searchParams.get("apply") === "1";
+  const done0 = url.searchParams.get("done");
+  if (done0) return heldCashDoneFix(url, done0, apply);
   const db0 = await syncDb();
   const rows = db0.payments
     .filter((p) => awaitsDeposit(p))
@@ -1123,6 +1132,24 @@ async function heldCashFix(url: URL) {
     }
   });
   return NextResponse.json({ ok: true, applied: true, count: done.length, done, at: nowIso() });
+}
+
+/** held-cash の done: 以前の現金出納帳で処理済みの現金を、繰越の日より前の日付で店舗での確認済みにする (帳簿の外の行。残高は変わらない) */
+async function heldCashDoneFix(url: URL, date: string, apply: boolean) {
+  const id = url.searchParams.get("payment") ?? "";
+  const db0 = await syncDb();
+  const p = db0.payments.find((x) => x.id === id);
+  const inv = p ? db0.invoices.find((i) => i.id === p.invoiceId) : undefined;
+  const problems: string[] = [];
+  if (!isDateKey(date)) problems.push(`日付 ${date} を確かめてください`);
+  if (!p || !inv) problems.push(`入金 ${id} が見つかりません`);
+  else if (!awaitsDeposit(p)) problems.push(`入金 ${id} は店舗での確認待ちではありません`);
+  const start = inv ? bookStartOf(db0.cashEntries, inv.storeId) : undefined;
+  if (inv && (!start || date >= start)) problems.push(`${inv.storeId} の繰越の日 (${start ?? "なし"}) より前の日付だけにしてください (帳簿の中に入ると残高が変わります)`);
+  const row = p && inv ? { payment: p.id, invoice: inv.number, store: inv.storeId, received: p.date, amount: p.amount, date, bookStart: start } : null;
+  if (!apply || problems.length) return NextResponse.json({ ok: !problems.length, applied: false, row, problems });
+  const r = await mutate((db) => depositCash(db, SYSTEM_USER, [id], date));
+  return NextResponse.json({ ok: !r.error, applied: !r.error, row, result: r, at: nowIso() });
 }
 
 /**

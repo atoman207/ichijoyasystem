@@ -4,7 +4,7 @@ import { addAudit, mutate, syncDb } from "@/lib/db/store";
 import { canViewReports } from "@/lib/auth/permissions";
 import { policyReader } from "@/lib/access-policy";
 import { toCsv } from "@/lib/csv";
-import { MGMT_CSV_SECTIONS, managementReport, mgmtCsvRows, resolvePeriod, staffOptions, type MgmtCsvSection } from "@/lib/management";
+import { MGMT_CSV_SECTIONS, MGMT_TAX_LABEL, managementReport, mgmtCsvRows, resolvePeriod, resolveTax, staffOptions, type MgmtCsvSection } from "@/lib/management";
 import type { StoreId } from "@/lib/db/types";
 
 export const maxDuration = 60;
@@ -30,13 +30,15 @@ export async function GET(req: Request) {
   const store = db.stores.some((s) => s.id === sp.store) ? (sp.store as StoreId) : undefined;
   const staffOption = sp.staff ? staffOptions(db, user).find((o) => o.key === sp.staff) : undefined;
   const staff = staffOption?.key;
-  const report = managementReport(db, user, { from: period.from, to: period.to, storeId: store, staffId: staff });
+  // 税抜 / 税込 (既定は税抜。お客様のご要望 2026-12-10「■8」)
+  const tax = resolveTax(sp.tax);
+  const report = managementReport(db, user, { from: period.from, to: period.to, storeId: store, staffId: staff, tax });
   const scope = [report.filter.storeId ? db.stores.find((s) => s.id === report.filter.storeId)?.name : report.stores.length === 1 ? report.stores[0].name : "全店舗", staffOption ? `担当 ${staffOption.name}` : ""].filter(Boolean).join(" · ");
-  const label = `経営ダッシュボード (${MGMT_CSV_SECTIONS[section]} · ${period.label} · ${scope})`;
+  const label = `経営ダッシュボード (${MGMT_CSV_SECTIONS[section]} · ${period.label} · ${scope} · ${MGMT_TAX_LABEL[tax]})`;
   await mutate((d) => {
     addAudit(d, { userId: user.id, action: "export", entity: "data", entityId: `report_${section}`, entityLabel: label, summary: `データを書き出し: ${label}`, storeId: report.stores.length === 1 ? report.stores[0].id : undefined });
   });
-  const name = `report_${section}_${period.from}_${period.to}${report.stores.length === 1 ? `_${report.stores[0].id}` : ""}.csv`;
+  const name = `report_${section}_${period.from}_${period.to}${report.stores.length === 1 ? `_${report.stores[0].id}` : ""}_${tax === "ex" ? "taxex" : "taxin"}.csv`;
   return new NextResponse(toCsv(mgmtCsvRows(report, section, period.label)), {
     headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="${name}"; filename*=UTF-8''${encodeURIComponent(name)}` },
   });

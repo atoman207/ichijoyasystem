@@ -7,6 +7,7 @@ import { canApproveLeave, canManageLeaveGrants, canManageLeaveSettings, canViewL
 import { hrSettings, leaveEmployees } from "@/lib/hr/leave";
 import { hrTablesReady } from "@/lib/hr/tables";
 import { Flash, LinkTabs, Note, PageHeader } from "@/components/ui";
+import { TrialNote } from "@/components/attendance/TrialNote";
 import type { Ctx } from "./parts";
 import { MeTab } from "./tab-me";
 import { ApproveTab } from "./tab-approve";
@@ -55,6 +56,7 @@ export default async function LeavePage({ searchParams }: { searchParams: Promis
       <p className="mb-3 text-sm text-ink-2">
         <Link href="/attendance" className="text-accent underline-offset-2 hover:underline">勤怠 (打刻・勤務表・休日出勤の申請・労務士へ送る勤務表)</Link>
       </p>
+      <TrialNote db={db} today={today} />
       {!ready && <Note tone="warn">有給・休日出勤の表がまだデータベースにありません。システムの更新が終わるまで、表示は空で、登録はできません。</Note>}
       <LinkTabs current={`/leave?tab=${tab}`} items={tabs.map((t) => ({ href: `/leave?tab=${t.id}`, label: t.label, count: "count" in t && t.count ? t.count : undefined }))} />
       {tab === "me" && <MeTab ctx={ctx} />}

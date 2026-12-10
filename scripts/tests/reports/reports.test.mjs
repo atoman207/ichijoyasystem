@@ -154,7 +154,7 @@ section("9. CSV");
 const summaryCsv = M.mgmtCsvRows(r, "summary", "テスト期間");
 eq(summaryCsv[0], ["項目", "値", "前年同期"], "概要に前年同期の列");
 eq(summaryCsv.find((x) => x[0] === "簡易粗利 (売上−畳原価−仕入−経費)")?.slice(1), [t.gross, r.previous.totals.gross], "概要の簡易粗利");
-eq(summaryCsv.find((x) => x[0] === "未入金残高 (今日時点)")?.[2], "", "今日時点の値は前年同期と比べない");
+eq(summaryCsv.find((x) => x[0] === "未入金残高 (今日時点・税込)")?.[2], "", "今日時点の値は前年同期と比べない");
 eq(M.mgmtCsvRows(r, "pipeline", "").at(-1), ["移行データ (販売管理ソフトの売上・入金済として移行)", 3, 385000], "進み具合の CSV に移行データの行");
 eq(M.mgmtCsvRows(r, "staff", "")[0][3], "アカウント", "担当者別の CSV にアカウントの列");
 eq(M.mgmtCsvRows(r, "surveys", "").length, r.surveys.length + 1, "アンケートの CSV");
@@ -197,7 +197,7 @@ section("内部受注などの店舗間の配分 (お客様のご要望 2026-11-
   const rk = M.managementReport(d2, mgrK, FILTER, NOW);
   eq(rk.totals.allocation, rk.storeRows.find((x) => x.storeId === "koshi")?.allocation ?? 6600, "店舗のロールは自店舗の配分だけ");
   const csvRows = M.mgmtCsvRows(ra, "stores", "期間");
-  ok(csvRows[0].includes("内部受注などの配分") && csvRows[0].includes("配分後の売上"), "CSV にも配分と配分後の売上");
+  ok(csvRows[0].includes("内部受注などの配分 (税込)") && csvRows[0].includes("配分後の売上 (税込)"), "CSV にも配分と配分後の売上");
 }
 
 section("期間「今日」「今週」(お客様のご要望 2026-11-29「■2」)");
@@ -212,6 +212,41 @@ section("期間「今日」「今週」(お客様のご要望 2026-11-29「■2�
   ok(Object.keys(M.PERIOD_LABEL).slice(0, 2).join(",") === "today,this_week", "期間の選択肢の先頭に「今日」「今週」");
   const r1 = M.managementReport(db, admin, { from: t.from, to: t.to }, NOW);
   ok(Array.isArray(r1.months) && r1.months.length === 1, "1 日の期間でも月の表は 1 か月で集計できる");
+}
+
+section("今期 (7 月〜) の既定と税抜 / 税込 (お客様のご要望 2026-12-10「■8」)");
+{
+  const d = M.resolvePeriod({}, NOW);
+  eq([d.preset, d.from, d.to], ["this_fy", "2030-07-01", "2031-06-30"], "既定は今期 (6/15 なら前の年の 7/1 〜 6/30)");
+  const d2 = M.resolvePeriod({}, new Date("2031-07-01T09:00:00+09:00"));
+  eq([d2.from, d2.to], ["2031-07-01", "2032-06-30"], "7/1 から新しい期");
+  const l = M.resolvePeriod({ period: "last_fy" }, NOW);
+  eq([l.from, l.to], ["2029-07-01", "2030-06-30"], "前期 = ひとつ前の 7 月〜 6 月");
+  eq(M.resolveTax(undefined), "ex", "金額の既定は税抜");
+  eq(M.resolveTax("in"), "in", "税込に切り替えられる");
+  const rin = M.managementReport(db, admin, { ...FILTER, tax: "in" }, NOW);
+  const rex = M.managementReport(db, admin, { ...FILTER, tax: "ex" }, NOW);
+  const rdef = M.managementReport(db, admin, FILTER, NOW);
+  eq(rdef.totals.sales, rin.totals.sales, "指定のないとき (AI アシスタントなど) は税込のまま");
+  ok(rex.totals.sales < rin.totals.sales && rex.totals.sales > 0, `税抜の売上は税込より少ない (${rex.totals.sales} < ${rin.totals.sales})`);
+  const o1 = db.orders.find((o) => o.id === "o1");
+  const r1in = M.managementReport(db, admin, { from: "2031-05-10", to: "2031-05-10", tax: "in" }, NOW);
+  const r1ex = M.managementReport(db, admin, { from: "2031-05-10", to: "2031-05-10", tax: "ex" }, NOW);
+  eq([r1in.totals.sales, r1ex.totals.sales], [o1.total, o1.total - (o1.total - Math.round(o1.total / 1.1))], "見積・請求書のない受注は 10% の内税を引く (110,000 → 100,000)");
+  eq(rex.totals.received, rin.totals.received, "入金はいつも税込");
+  eq(rex.totals.receivables, rin.totals.receivables, "未入金残高はいつも税込");
+  eq(rex.totals.tatamiCost, rin.totals.tatamiCost, "畳原価は登録の値のまま");
+  // 仕入・経費は消費税額を引く
+  const d3 = { ...db, purchases: [{ ...db.purchases[0], amount: 11000, taxAmount: 1000 }], expenses: [{ ...db.expenses[0], amount: 5500, taxAmount: 500 }] };
+  const p3ex = M.managementReport(d3, admin, { ...FILTER, tax: "ex" }, NOW);
+  const p3in = M.managementReport(d3, admin, { ...FILTER, tax: "in" }, NOW);
+  eq([p3ex.totals.purchases, p3ex.totals.expenses, p3in.totals.purchases, p3in.totals.expenses], [10000, 5000, 11000, 5500], "仕入・経費: 税抜 = 金額 − 消費税額");
+  // 売上配分の税区分で免税にした受注は消費税を引かない
+  const d4 = { ...db, orderAttributions: [{ orderId: "o1", taxCategory: "exempt" }] };
+  eq(M.managementReport(d4, admin, { from: "2031-05-10", to: "2031-05-10", tax: "ex" }, NOW).totals.sales, o1.total, "免税の受注は税抜でも同じ金額");
+  const csvEx = M.mgmtCsvRows(rex, "summary", "期間");
+  ok(csvEx.some((row) => row[0] === "売上 (税抜)") && csvEx.some((row) => row[0] === "入金額 (税込)"), "CSV の列の名前に 税抜 / 税込");
+  ok(M.mgmtCsvRows(rin, "summary", "期間").some((row) => row[0] === "売上 (税込)"), "税込の CSV は 売上 (税込)");
 }
 
 console.log(`\n${pass} passed, ${fails.length} failed`);

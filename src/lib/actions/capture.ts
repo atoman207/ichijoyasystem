@@ -11,9 +11,9 @@ import { extractDocument, FIELD_KEYS, normalizeExtracted, type LineItem, type Oc
 import { calcSheet, compareTranscription } from "@/lib/quote-sheet-calc";
 import { REGISTER_TARGETS } from "@/lib/capture-fields";
 import { DOCUMENT_KIND_LABEL } from "@/lib/constants";
-import { fillSurveyStaff, findOrderByNumber, findOrderByPostcard, storeFromPostcard, surveyFromExtracted } from "@/lib/survey-link";
+import { registerSurveyFromDoc, SurveyRegisterError } from "@/lib/survey-register";
 import { assertCaseStore, assertStore, choice, fail, requireActionUser, resolveStoreId, safeReturn, str, withErr, withMsg } from "./guards";
-import { canEditCaseStore } from "@/lib/auth/permissions";
+import { canAccessStore, canEditCaseStore } from "@/lib/auth/permissions";
 import { customerHasPhone } from "@/lib/customer-contacts";
 import { buildCaseMap, quoteLinkForCase } from "@/lib/case-group";
 import { sampleAllowed } from "@/lib/ai/sample";
@@ -333,38 +333,20 @@ export async function saveExtraction(formData: FormData) {
     if (intent === "confirm") doc.status = "confirmed";
     addAudit(d, { userId: user.id, action: "update", entity: "document", entityId: id, entityLabel: doc.fileName, summary: intent === "confirm" ? "取込書類の読取内容を確認・確定" : "取込書類の読取内容を確認・修正", storeId: doc.storeId });
     if (intent === "survey") {
-      // 案件: 入力された受注番号 → はがき No. で売上台帳の「ハガキ」欄と照合
-      const ref = str(formData, "orderRef").normalize("NFKC").trim().split(/\s+/)[0]?.toUpperCase() ?? "";
-      const no = extracted.postcardNo as string | undefined;
-      // 案件: 入力された受注番号 → はがきに書いた受注番号 → はがき No. と売上台帳の「ハガキ」欄 (お客様のご確認 2026-11-30)
-      const order = ref ? findOrderByNumber(d, ref) : (findOrderByNumber(d, extracted.orderNumber as string | undefined) ?? findOrderByNumber(d, no) ?? findOrderByPostcard(d, no, { storeId: storeFromPostcard(no), date: extracted.answeredOn as string | undefined }));
-      if (ref && !order) fail(back, `受注番号「${ref}」が見つかりません。番号を確認してください。`);
-      if (order) assertStore(user, order.storeId, back);
-      const users = new Set(d.users.map((u) => u.id));
-      const pickUser = (v: string) => (v && users.has(v) ? v : undefined);
-      const sv = surveyFromExtracted(d, {
-        extracted,
-        order,
-        storeId: order?.storeId ?? storeFromPostcard(no) ?? doc.storeId,
-        clerkUserId: pickUser(str(formData, "clerkUserId")),
-        // 担当を選んでいない欄は受注の作業の担当から (はがきに担当者の名前がなくても ②③ の担当と KPI に入る)
-        ...fillSurveyStaff(d, order, { salesUserId: pickUser(str(formData, "salesUserId")), deliveryUserIds: formData.getAll("deliveryUserIds").map(String).filter((v) => users.has(v)) }),
-        documentId: doc.id,
-        userId: user.id,
-      });
-      if ("error" in sv) fail(back, sv.error);
-      d.surveys.push(sv.survey);
-      surveyId = sv.survey.id;
-      doc.status = "confirmed";
-      doc.linkedType = "survey";
-      doc.linkedId = sv.survey.id;
-      if (order) {
-        relinkDocumentAttachments(d, doc.id, { type: "order", id: order.id, customerId: order.customerId, storeId: order.storeId });
-        if (!order.postcardNo && sv.survey.postcardNo) order.postcardNo = sv.survey.postcardNo;
-        order.progressNotes.push({ id: newId("pn"), at: nowIso(), userId: user.id, kind: "note", body: `お客様アンケートを登録 (はがき No.${sv.survey.postcardNo ?? "-"} / ①${sv.survey.phoneScore ?? "-"} ②${sv.survey.salesScore ?? "-"} ③${sv.survey.craftsmanScore ?? "-"} ④${sv.survey.finishScore ?? "-"})` });
-        order.updatedAt = nowIso();
+      // 案件・担当・重複の確かめは はがきをまとめて読み取る画面と共通 (src/lib/survey-register.ts)
+      try {
+        const sv = registerSurveyFromDoc(d, user, doc, extracted, {
+          orderRef: str(formData, "orderRef"),
+          clerkUserId: str(formData, "clerkUserId"),
+          salesUserId: str(formData, "salesUserId"),
+          deliveryUserIds: formData.getAll("deliveryUserIds").map(String),
+          canAccess: (storeId) => canAccessStore(user, storeId),
+        });
+        surveyId = sv.id;
+      } catch (e) {
+        if (e instanceof SurveyRegisterError) fail(back, e.message);
+        throw e;
       }
-      addAudit(d, { userId: user.id, action: "create", entity: "survey", entityId: sv.survey.id, entityLabel: `はがき No.${sv.survey.postcardNo ?? "-"}`, summary: `お客様アンケートを登録 (はがきの写真から${order ? ` / 受注 ${order.number}` : " / 案件未設定"})`, storeId: sv.survey.storeId });
     }
   });
   revalidatePath("/capture");

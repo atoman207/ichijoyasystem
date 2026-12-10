@@ -77,7 +77,8 @@ export default async function SurveysPage({ searchParams }: { searchParams: Prom
         title="KPI · お客様アンケート"
         actions={
           <>
-            <LinkButton href="/capture?kind=survey_postcard" size="sm">はがきを撮影して登録</LinkButton>
+            <LinkButton href="/kpi/surveys/bulk" size="sm">はがきをまとめて読み取る</LinkButton>
+            <LinkButton href="/capture?kind=survey_postcard" variant="secondary" size="sm">はがきを撮影して登録</LinkButton>
             <LinkButton href="/kpi/surveys/new" variant="secondary" size="sm">手入力で登録</LinkButton>
           </>
         }

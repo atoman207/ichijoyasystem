@@ -1,7 +1,10 @@
 import type { Metadata, Viewport } from "next";
-import { syncDb } from "@/lib/db/store";
+import { getDb, syncDb } from "@/lib/db/store";
 import { currentPunchDevice } from "@/lib/hr/punch-cookie";
 import { punchBoardRows } from "@/lib/hr/punch-board";
+import { trialNotice } from "@/lib/hr/trial-reset";
+import { runTrialResetIfDue } from "@/lib/hr/trial-reset-run";
+import { toDateKey } from "@/lib/format";
 import { registerPunchDevice } from "@/lib/actions/punch";
 import { PunchBoard } from "@/components/attendance/PunchBoard";
 import { IchijoyaLogo } from "@/components/brand/Logo";
@@ -35,17 +38,20 @@ export default async function PunchPage({ searchParams }: { searchParams: Promis
             </label>
             <PendingButton type="submit" className={buttonClass("primary", "md", "w-full")}>登録する</PendingButton>
           </form>
-          <p className="mt-4 text-xs text-ink-3">個人のスマートフォンからは打刻できません。有給・振休・打刻修正などの申請は、個人のスマートフォンからログインして行えます。</p>
+          <p className="mt-4 text-xs text-ink-3">個人のスマートフォンからは打刻できません。有給休暇・振替休日・打刻修正・休日出勤の申請は、打刻端末の画面 (名前を押して「申請する」) か、個人のスマートフォンからログインして行えます。</p>
         </div>
       </main>
     );
   }
+  // 勤怠の確認の期間が過ぎていれば、先にその期間の記録を消す (src/lib/hr/trial-reset.ts)
+  await runTrialResetIfDue();
   const now = new Date();
   return (
     <PunchBoard
       device={{ name: device.name, storeId: device.storeId }}
       stores={db.stores.map((s) => ({ id: s.id, name: s.shortName || s.name, color: s.color }))}
-      initial={punchBoardRows(db, now)}
+      initial={punchBoardRows(getDb(), now)}
+      trial={trialNotice(getDb(), toDateKey(now))}
       initialNow={now.toISOString()}
       notice={err ? { tone: "error", text: err } : msg ? { tone: "ok", text: msg } : undefined}
     />

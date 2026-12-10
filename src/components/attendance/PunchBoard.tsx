@@ -1,15 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, LogIn, LogOut, RefreshCw, TriangleAlert, Undo2, X } from "lucide-react";
+import { Check, FilePenLine, Info, LogIn, LogOut, RefreshCw, TriangleAlert, Undo2, X } from "lucide-react";
 import { punch, punchBoard, undoPunch, type PunchResult } from "@/lib/actions/punch";
 import type { PunchRow } from "@/lib/hr/punch-board";
 import { Avatar } from "@/components/ui";
 import { LiveClock } from "./LiveClock";
+import { PunchApply } from "./PunchApply";
 
 /**
  * 店舗の打刻端末の画面 (お客様のご要望 2026-12-01「■5」)。名前を押す → 出勤 / 退勤 を押す、だけで打刻できる (ログインなし)。
- * 押したあとは数秒で一覧に戻り、押し間違いは「取り消す」(同じ端末・5 分以内)。20 秒ごとに全社員の出退勤を読み直す
+ * 押したあとは数秒で一覧に戻り、押し間違いは「取り消す」(同じ端末・5 分以内)。20 秒ごとに全社員の出退勤を読み直す。
+ * 名前を押したあとの「申請する」から 有給休暇・振替休日・打刻修正・休日出勤 を申請できる (パスワードで本人を確かめる。PunchApply.tsx。お客様のご要望 2026-12-10「■7」)
  */
 
 const REFRESH_MS = 20_000;
@@ -21,6 +23,8 @@ interface Props {
   initial: PunchRow[];
   initialNow: string;
   notice?: { tone: "ok" | "error"; text: string };
+  /** 勤怠の運用の確認の期間 (この日までの打刻・申請は翌日 0:00 に消える。src/lib/hr/trial-reset.ts) */
+  trial?: { until: string; startsOn: string };
 }
 
 const STATE: Record<PunchRow["state"], { label: string; className: string }> = {
@@ -30,9 +34,10 @@ const STATE: Record<PunchRow["state"], { label: string; className: string }> = {
   outOnly: { label: "退勤だけ", className: "text-critical-ink" },
 };
 
-export function PunchBoard({ device, stores, initial, notice }: Props) {
+export function PunchBoard({ device, stores, initial, notice, trial }: Props) {
   const [rows, setRows] = useState(initial);
   const [pickedId, setPickedId] = useState<string | null>(null);
+  const [applying, setApplying] = useState(false);
   const [busy, setBusy] = useState<"in" | "out" | "undo" | null>(null);
   const [done, setDone] = useState<{ ok: boolean; message: string; userId?: string; kind?: "in" | "out" } | null>(notice ? { ok: notice.tone === "ok", message: notice.text } : null);
   const [offline, setOffline] = useState(false);
@@ -81,10 +86,10 @@ export function PunchBoard({ device, stores, initial, notice }: Props) {
 
   // 名前を押したまま離れたとき (打刻しないまま 30 秒) は一覧に戻す
   useEffect(() => {
-    if (!pickedId) return;
+    if (!pickedId || applying) return;
     const t = setTimeout(() => setPickedId(null), 30_000);
     return () => clearTimeout(t);
-  }, [pickedId]);
+  }, [pickedId, applying]);
 
   const order = useMemo(() => [...stores.filter((s) => s.id === device.storeId), ...stores.filter((s) => s.id !== device.storeId)], [stores, device.storeId]);
   const groups = order.map((s) => ({ store: s, rows: rows.filter((r) => r.storeId === s.id) })).filter((g) => g.rows.length && (storeId === "all" || g.store.id === storeId));
@@ -124,6 +129,14 @@ export function PunchBoard({ device, stores, initial, notice }: Props) {
       <div className="my-3">
         <LiveClock />
       </div>
+      {trial && (
+        <p className="mb-3 flex items-start gap-2 rounded-xl border border-info/40 bg-info-soft px-3 py-2.5 text-sm text-info-ink" data-testid="punch-trial">
+          <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+          <span>
+            {Number(trial.until.slice(5, 7))}月{Number(trial.until.slice(8))}日までの打刻・申請は、運用を確かめるための記録です。{Number(trial.startsOn.slice(5, 7))}月{Number(trial.startsOn.slice(8))}日 0:00 にすべて消え、{Number(trial.startsOn.slice(5, 7))}月{Number(trial.startsOn.slice(8))}日からの打刻・申請が正式な勤怠の記録になります (移行した有給・振休の残日数と設定は残ります)。
+          </span>
+        </p>
+      )}
 
       {done && (
         <div className={`mb-4 flex flex-wrap items-center gap-3 rounded-2xl border-2 px-4 py-4 text-lg font-semibold ${done.ok ? "border-good/50 bg-good-soft text-good-ink" : "border-critical/50 bg-critical-soft text-critical-ink"}`} role="status" aria-live="assertive" data-testid="punch-done">
@@ -140,7 +153,15 @@ export function PunchBoard({ device, stores, initial, notice }: Props) {
         </div>
       )}
 
-      {picked ? (
+      {picked && applying ? (
+        <PunchApply
+          person={{ userId: picked.userId, name: picked.name, avatar: picked.avatar }}
+          onClose={() => {
+            setApplying(false);
+            setPickedId(null);
+          }}
+        />
+      ) : picked ? (
         <section className="rounded-2xl border border-line bg-panel p-5 shadow-card" data-testid="punch-person">
           <div className="flex items-center gap-4">
             <Avatar name={picked.name} id={picked.userId} size={64} src={picked.avatar} />
@@ -165,7 +186,10 @@ export function PunchBoard({ device, stores, initial, notice }: Props) {
               {busy === "out" ? <RefreshCw className="h-8 w-8 animate-spin" aria-hidden /> : <LogOut className="h-8 w-8" aria-hidden />} 退勤
             </button>
           </div>
-          {(picked.clockIn || picked.clockOut) && <p className="mt-3 text-sm text-ink-3">打刻済みの時刻を直すときは、ログインして「勤怠」から打刻修正を申請してください。</p>}
+          <button type="button" onClick={() => setApplying(true)} disabled={Boolean(busy)} className="mt-4 inline-flex min-h-14 w-full items-center justify-center gap-2 rounded-2xl border border-line bg-subtle/60 text-lg font-medium text-ink hover:bg-subtle" data-testid="punch-apply-start">
+            <FilePenLine className="h-6 w-6" aria-hidden /> 申請する (有給休暇・振替休日・打刻修正・休日出勤)
+          </button>
+          {(picked.clockIn || picked.clockOut) && <p className="mt-3 text-sm text-ink-3">打刻済みの時刻を直すときは「申請する」→「打刻修正」で申請します。</p>}
         </section>
       ) : (
         <>
@@ -201,7 +225,7 @@ export function PunchBoard({ device, stores, initial, notice }: Props) {
               </div>
             </section>
           ))}
-          <p className="text-xs text-ink-3">名前を押して「出勤」「退勤」を押します。所属の店舗に関係なく、どの店舗の打刻端末でも打刻できます。時刻はサーバーの時刻で記録します。</p>
+          <p className="text-xs text-ink-3">名前を押して「出勤」「退勤」を押します。有給休暇・振替休日・打刻修正・休日出勤の申請は、名前を押して「申請する」から (ログインのパスワードで本人を確かめます)。所属の店舗に関係なく、どの店舗の打刻端末でも打刻できます。時刻はサーバーの時刻で記録します。</p>
         </>
       )}
     </main>

@@ -3,6 +3,9 @@ import type { Database, Order, StoreId, SurveyResponse, User } from "@/lib/db/ty
 import { newId, nowIso } from "@/lib/db/store";
 import { normPostcardNo, tagComment } from "@/lib/survey";
 import { deliveryStaffOf, workStaffOf } from "@/lib/work-staff";
+import { foldName } from "@/lib/survey-workbook/staff";
+import { staffInitials } from "@/lib/schedule-sheet/initials";
+import { toKatakana } from "@/lib/kana";
 
 /**
  * アンケートはがきを案件・担当者に紐づける
@@ -61,6 +64,22 @@ export function findOrderByNumber(db: Pick<Database, "orders">, raw: string | un
   return db.orders.find((o) => o.number.toUpperCase() === want);
 }
 
+/** はがきの案件: 入力された受注番号 → はがきに書いた受注番号 → はがき No. → 売上台帳の「ハガキ」欄 (確認だけ。書き込まない。書類取込とまとめて読み取る画面で共通) */
+export function surveyOrderOf(db: Pick<Database, "orders">, extracted: Record<string, unknown>, orderRef?: string): { order?: Order; how: "ref" | "order_number" | "postcard_no" | "ledger" | "none"; refMissing?: boolean } {
+  const ref = (orderRef ?? "").normalize("NFKC").trim().split(/\s+/)[0]?.toUpperCase() ?? "";
+  const no = extracted.postcardNo as string | undefined;
+  if (ref) {
+    const o = findOrderByNumber(db, ref);
+    return o ? { order: o, how: "ref" } : { how: "none", refMissing: true };
+  }
+  const byNumber = findOrderByNumber(db, extracted.orderNumber as string | undefined);
+  if (byNumber) return { order: byNumber, how: "order_number" };
+  const byNo = findOrderByNumber(db, no);
+  if (byNo) return { order: byNo, how: "postcard_no" };
+  const ledger = findOrderByPostcard(db, no, { storeId: storeFromPostcard(no), date: extracted.answeredOn as string | undefined });
+  return ledger ? { order: ledger, how: "ledger" } : { how: "none" };
+}
+
 /**
  * 受注の担当をはがきの ② 営業担当・③ 工事担当に (お客様のご確認 2026-11-30「担当者名を書かなくても自動で紐付け」)。
  * 作業の担当 (施工完了・売上確定で確定した実績。まだなら予定の担当者から) の 見積 = 営業担当、引取・納品・施工 = 工事担当。どれもなければ受注の施工担当
@@ -96,18 +115,60 @@ export function findSurveyByPostcard(db: Pick<Database, "surveys">, no: string |
 }
 
 const clean = (s: string) => s.normalize("NFKC").replace(/[\s　]/g, "").replace(/(様|さん|君|くん)$/, "");
+const KANA_NAME = /^[ァ-ヺー]+$/u;
 
-/** 手書きの名前 (「、」区切りで複数可) から社員の ID を探す。同じ名字が複数いるときは担当店舗の社員を優先し、決められなければ空 */
+/**
+ * 手書きの名前 (「、」区切りで複数可) から社員の ID を探す (お客様のご要望 2026-12-10「■9」: 略字も認識する)。
+ * 上から順に、当たる社員が 1 人に決まる段で決める (同じ段に 2 人以上いるときは担当店舗の社員が 1 人ならその人、決まらなければ空 = 間違えて担当にしない):
+ *  1. 氏名  2. 名字  3. 名前  4. 氏名の書き始め (2 文字以上)  5. 読み (カタカナ・ひらがなで書いた名前。アカウントの読み)
+ *  6. 1 文字の略字 (予定表と同じ: 名字の 1 文字目 → 名前の 1 文字目 → 名字・名前の 2 文字目以降。「社」= 社長。src/lib/schedule-sheet/initials.ts)
+ * 旧字体 (髙・﨑・澤 など) と肩書き (店長・社長・さん) はそろえてから比べる (src/lib/survey-workbook/staff.ts の foldName)
+ */
 export function matchStaff(users: User[], names: string | undefined, storeId?: StoreId): string[] {
   const out: string[] = [];
+  const active = users.filter((u) => u.active && u.id !== "system" && !u.id.startsWith("u_review"));
+  const parts = active.map((u) => {
+    const [sur = "", ...giv] = u.name.normalize("NFKC").trim().split(/[\s　]+/);
+    const [kSur = "", ...kGiv] = toKatakana(u.kana ?? "").trim().split(/[\s　]+/);
+    return { u, full: foldName(u.name), sur: foldName(sur), giv: foldName(giv.join("")), kFull: kSur + kGiv.join(""), kSur, kGiv: kGiv.join("") };
+  });
+  const pickOne = (list: typeof parts): User | undefined => {
+    if (list.length === 1) return list[0].u;
+    const here = list.filter((p) => p.u.storeId === storeId);
+    return here.length === 1 ? here[0].u : undefined;
+  };
+  let initials: ReturnType<typeof staffInitials> | undefined;
   for (const raw of (names ?? "").split(/[、,，・/／\n]+/)) {
-    const name = clean(raw);
+    const cleaned = clean(raw);
+    // 「社長」「社」だけ = 肩書きに社長のある社員 (foldName は肩書きを外すので先に見る)
+    if (cleaned === "社長" || cleaned === "社") {
+      initials ??= staffInitials(active);
+      const id = initials("社長", storeId).userId;
+      if (id && !out.includes(id)) out.push(id);
+      continue;
+    }
+    const name = foldName(cleaned);
     if (name.length < 1) continue;
-    const active = users.filter((u) => u.active);
-    const full = active.filter((u) => clean(u.name) === name);
-    const bySurname = active.filter((u) => clean(u.name.split(/[\s　]/)[0] ?? "") === name || (name.length >= 2 && clean(u.name).startsWith(name)));
-    const cands = full.length ? full : bySurname;
-    const pick = cands.length === 1 ? cands[0] : cands.filter((u) => u.storeId === storeId).length === 1 ? cands.find((u) => u.storeId === storeId) : undefined;
+    const kana = toKatakana(name);
+    const tiers: (typeof parts)[] = [
+      parts.filter((p) => p.full === name),
+      parts.filter((p) => p.sur === name),
+      parts.filter((p) => p.giv && p.giv === name),
+      name.length >= 2 ? parts.filter((p) => p.full.startsWith(name)) : [],
+      KANA_NAME.test(kana) && kana.length >= 2 ? parts.filter((p) => p.kFull === kana || p.kSur === kana || (p.kGiv && p.kGiv === kana)) : [],
+    ];
+    let pick: User | undefined;
+    for (const t of tiers) {
+      if (!t.length) continue;
+      pick = pickOne(t);
+      break;
+    }
+    // 1 文字の略字 (「緒」「マ」「社」など)。名前で当たらなかったときだけ
+    if (!pick && !tiers.some((t) => t.length) && [...name].length === 1) {
+      initials ??= staffInitials(active);
+      const id = initials(name, storeId).userId;
+      pick = id ? active.find((u) => u.id === id) : undefined;
+    }
     if (pick && !out.includes(pick.id)) out.push(pick.id);
   }
   return out;

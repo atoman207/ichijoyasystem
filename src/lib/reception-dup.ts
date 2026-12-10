@@ -18,7 +18,7 @@ import type { ReceptionFields } from "@/lib/reception";
  */
 export function receptionNewCustomerChecks(db: Database, user: User, f: ReceptionFields, today?: string): { matches: DuplicateMatch[]; sheet: PlaceholderMatch[] } {
   const typedName = f.customerName || f.companyName;
-  const dup = findDuplicateCustomers(db, { name: typedName, phone: f.phone, otherPhones: [f.otherPhone].filter(Boolean), email: f.email, postalCode: f.postalCode, address: f.address });
+  const dup = findDuplicateCustomers(db, { name: typedName, kana: f.kana, phone: f.phone, otherPhones: [f.otherPhone].filter(Boolean), email: f.email, postalCode: f.postalCode, address: f.address });
   const link = linkCandidates(dup);
   const matches = [...link.high, ...link.check];
   // メモの会社名 (お名前の欄が現場のお名前のとき) が登録済みの会社に当たる (お客様のご要望 2026-12-03「■1」: 同じ会社を案件ごとに登録しない)

@@ -8,6 +8,7 @@ import { attendanceTablesReady } from "@/lib/hr/tables";
 import { attendanceSettings } from "@/lib/hr/timecard";
 import { kpiSettings } from "@/lib/kpi-settings";
 import { Flash, LinkTabs, Note, PageHeader } from "@/components/ui";
+import { TrialNote } from "@/components/attendance/TrialNote";
 import type { Ctx } from "./parts";
 import { StampTab } from "./tab-stamp";
 import { SheetTab } from "./tab-sheet";
@@ -62,6 +63,7 @@ export default async function AttendancePage({ searchParams }: { searchParams: P
         title="勤怠"
         description="店舗の打刻端末での出勤・退勤、全員の出退勤、打刻の記録 (どの端末で・取消し・修正)、打刻修正・休日出勤 (振休の前取り) の申請と承認、有給・振休の残日数、労務士へ送る勤務表。打刻から勤務表の数字まで自動で計算します"
       />
+      <TrialNote db={db} today={today} />
       {!ctx.ready && <Note tone="warn">勤怠の表がまだデータベースにありません。システムの更新が終わるまで、表示は空で、打刻・登録はできません。</Note>}
       <LinkTabs current={`/attendance?tab=${tab}`} items={tabs.map((t) => ({ href: `/attendance?tab=${t.id}`, label: t.label, count: "count" in t && t.count ? t.count : undefined }))} />
       {tab === "stamp" && <StampTab ctx={ctx} />}
