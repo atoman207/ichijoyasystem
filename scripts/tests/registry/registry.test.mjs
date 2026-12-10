@@ -45,6 +45,21 @@ section("読み取り: 表・Word・PowerPoint・zip・文字");
   eq(t.split("\n"), ["地区 |  | お客様名", "松橋町 |  | 川村", "| 見出し", "2026-05-27 | 1500"], "空の行・後ろの空のセルを除き、同じ行の続きは 1 行・先頭の空のセルは「| 」・日付は YYYY-MM-DD");
   ok(E.rowsToText(Array.from({ length: 5000 }, (_, i) => [`行${i}`, "あいうえおかきくけこ"]), 2000).includes("…(以下"), "長い表は上限で打ち切り、打ち切ったことを書く");
 
+  // 列で意味が決まる表 (書類保管期限 = 1 行目が「永年 | 10年 | 7年」): 先頭が空の行に始まりの列を書き、AI には列の印をつけて渡す (table-view.ts)
+  const TV = await imp("lib/registry/table-view.ts");
+  const keep = E.rowsToText([["永年", "10年", "7年", "5年"], ["財務報告書", "株主総会議事録", "仕訳帳", "マニフェスト"], ["退職者履歴書", "取締役会議事録", "現金出納帳", "受注簿"], ["", "総勘定元帳", "買掛帳"], ["", "", "", "地方税関係"]]);
+  eq(keep.split("\n").slice(3), ["[B列] 総勘定元帳 | 買掛帳", "[D列] 地方税関係"], "表らしい表は、先頭が空の行に始まりの列を書く (まとめると何列目か分からない)");
+  const view = TV.tableView(keep).split("\n");
+  eq(view.slice(0, 2), ["A:永年 | B:10年 | C:7年 | D:5年", "A:財務報告書 | B:株主総会議事録 | C:仕訳帳 | D:マニフェスト"], "列の印をつける (見出しと同じ印の列として読める)");
+  eq(view.slice(3), ["B:総勘定元帳 | C:買掛帳", "D:地方税関係"], "先頭が空の行は、始まりの列から印をつける");
+  const fromB = E.rowsToText([["", "店舗", "合志", "中央", "西"], ["", "チラシ", "1000", "800", "600"], ["", "DM", "", "300", "200"]]);
+  eq(TV.tableView(fromB).split("\n"), ["B:店舗 | C:合志 | D:中央 | E:西", "B:チラシ | C:1000 | D:800 | E:600", "B:DM | D:300 | E:200"], "B 列から始まる表も列の印 (空のセルは省く)");
+  eq(TV.tableView("永年 | 10年 | 7年\n財務報告書 | 株主総会議事録 | 仕訳帳\n退職者履歴書 | 取締役会議事録 | 現金出納帳\n| 総勘定元帳 | 買掛帳").split("\n")[3], "(B列以降・位置不明) 総勘定元帳 | 買掛帳", "以前の読み取り (先頭の空のセルをまとめた行) は列の位置が分からないと書く");
+  const proseRows = [["見出し"], ["", "説明の文"], ["", "次の説明", "続き"]];
+  eq(E.rowsToText(proseRows), "見出し\n| 説明の文\n| 次の説明 | 続き", "文章のシート (表らしくない) の読み取りは今までどおり");
+  eq(TV.tableView(E.rowsToText(proseRows)), E.rowsToText(proseRows), "文章の節には列の印をつけない");
+  eq([TV.columnLetter(0), TV.columnLetter(25), TV.columnLetter(26), TV.columnIndex("AA")], ["A", "Z", "AA", 26], "列の名前");
+
   const xs = E.xlsxSections(xlsxBuffer([["価格表", [["品名", "単価"], ["表替え", 13200]]], ["空", []]]));
   eq(xs.map((s) => s.title), ["価格表", "空"], ".xlsx はシートごとの節 (ライブラリなし)");
   ok(xs[0].text.includes("表替え | 13200"), ".xlsx の値を読む");
@@ -217,6 +232,13 @@ const mdb = M.openMaterials();
   eq(ks.map((h) => h.doc.id), ["d_koshi"], "店舗の資料は所属店舗のものだけ (合志店の店長に中央店の資料を出さない)");
   eq(M.searchMaterials(mdb, "ポスティング", { visibilities: vis(hq) }).length, 2, "本部はすべての店舗の資料");
   ok(M.searchMaterials(mdb, "表替えの価格はいくら？", { visibilities: vis(koshiMgr) }).some((h) => h.doc.id === "d_minutes"), "質問の文 (助詞つき) でも言葉に分けて探す");
+  // 質問の言い回し (いくら・とき・こと・〜する) は探す言葉にしない (生の質問で、関係のない予定表・チラシが上に来ていた)
+  eq(M.searchTerms("宇土市の不動産賃貸の遠方工事の諸経費はいくら？"), ["宇土市", "不動産賃貸", "遠方工事", "諸経費"], "「いくら」は探す言葉にしない");
+  eq(M.searchTerms("社員が退職したときに連絡する事務所は？"), ["社員", "退職", "連絡", "事務所"], "「〜とき」を外し、「連絡する事務所」は動詞と名詞の境で分けて「する」を外す");
+  eq(M.searchTerms("2025年11月の価格改定会議で決まったことは？"), ["2025年11月", "価格改定会議"], "「決まったこと」は探す言葉にしない");
+  eq(M.searchTerms("仕訳帳は何年保管する？"), ["仕訳帳", "保管"], "「何年」は区切り・「保管する」は「保管」");
+  eq(M.searchTerms("お問い合わせの引き取りの支払い方法"), ["お問い合わせ", "引き取り", "支払い方法"], "送り仮名のある言葉 (問い合わせ・引き取り・支払い) は分けない");
+  eq(M.searchTerms("マイトスタットは1畳いくら？"), ["マイトスタット", "1畳"], "言葉の終わりの「いくら」も外す");
 
   // 全角・半角の書き方のゆれ / 置き場所の言葉 / 以前の版は後ろ / 文字のない資料
   put("d_wide", "09_事務手続き・書式/届出・様式/ＦＡＸ送付状.xlsx", [{ title: "様式", text: "ＦＡＸ送付状 Ｒ８年度 ｱﾝｹｰﾄのお願い" }]);
@@ -384,6 +406,23 @@ section("AI の道具: 資料庫の検索・資料を読む・データ台帳 (�
     const fallback = await tool("search_materials").run(db, admin, { query: "玉名店の看板.jpg" }, new Date());
     ok(fallback.text.includes("玉名店の看板.jpg"), "中身のない写真だけのときは、ファイルの名前を返す");
     for (const id of ["d_deliv", "d_sign", "d_pdf"]) M.deleteDoc(mdb, id);
+  }
+  {
+    // 列で意味が決まる表: 検索の抜粋・全文・先に渡す候補を列の印つきで渡す (AI が列を数え違えて 7 年の書類を 10 年と答えた)
+    const text = E.rowsToText([["永年", "10年", "7年"], ["財務報告書", "株主総会議事録", "仕訳帳"], ["退職者履歴書", "取締役会議事録", "現金出納帳"], ["", "", "売掛帳"]]);
+    const rel = "09_事務手続き・書式/書類保管期限.xlsx";
+    const { doc, chunks } = B.buildDoc({ id: "d_keep", origin: "client", folder: "09_事務手続き・書式", folderLabel: C.FOLDER_LABEL["09_事務手続き・書式"], path: "書類保管期限.xlsx", name: "書類保管期限.xlsx", ext: "xlsx", kind: "spreadsheet", sha1: "d_keep", sections: [{ title: "保管期限", text }] }, C.classifyPath(rel, "spreadsheet"));
+    M.upsertDoc(mdb, doc, chunks);
+    const s = await tool("search_materials").run(db, admin, { query: "仕訳帳 保管" }, new Date());
+    ok(s.text.includes("C:仕訳帳") && s.text.includes("C:7年") && s.text.includes("表の読み方"), "検索の抜粋: 表は列の印つき (表の最初の行も)・表の読み方を添える");
+    const full = await tool("read_material").run(db, admin, { doc_id: "d_keep" }, new Date());
+    ok(full.text.includes("A:財務報告書 | B:株主総会議事録 | C:仕訳帳") && full.text.includes("C:売掛帳") && full.text.includes("表の読み方"), "全文も列の印つき");
+    const pre = TOOLS.materialsPrefetch(admin, "仕訳帳は何年保管するきまり？");
+    ok(pre?.text.includes("クライアント資料の候補") && pre.text.includes("C:仕訳帳") && pre.sources.some((x) => x.href === "/registry/materials/d_keep"), "質問の文で資料庫を先に探して渡す (列の印つき・根拠のリンク)");
+    eq(TOOLS.materialsPrefetch(admin, "仕訳帳は何年保管するきまり？", { exclude: pre.chunkIds }), null, "すでに渡した節は除く");
+    eq(TOOLS.materialsPrefetch(admin, "受注登録の操作の流れ"), null, "当てはまる資料がなければ渡さない");
+    ok(TOOLS.materialsAvailable(), "資料庫が使えるか");
+    M.deleteDoc(mdb, "d_keep");
   }
   const priceChunk = M.getChunks(mdb, "d_manual").find((c) => c.section.includes("業者価格表"));
   const r4 = await tool("read_material").run(db, koshiStaff, { chunk_id: priceChunk.id }, new Date());

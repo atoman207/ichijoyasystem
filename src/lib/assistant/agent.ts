@@ -10,7 +10,7 @@ import { listChatLogs, searchDocs } from "@/lib/chatbot/store";
 import { analysisCatalog, analysisText, runAnalysis, type AnalysisResult, type AnalysisSpec } from "./analyze";
 import { getRecord, lastSearchSource, listSchedule, searchAll, storeScopeNote, RECORD_TYPE_LABEL } from "./search";
 import { scheduleSuggestTool, scheduleTools } from "./schedule-tool";
-import { materialsForGuides, registryTools } from "./registry-tool";
+import { materialChunksText, materialsAvailable, materialsForGuides, materialsPrefetch, registryTools } from "./registry-tool";
 import { ACTION_LABEL, proposalText, proposeAction, type ProposedAction } from "./actions";
 import { assistantReadUser, outOfScopeRefusal } from "./scope";
 import { checkCalcInputs, evaluate, formatCalc } from "./calc";
@@ -417,8 +417,9 @@ function systemPrompt(db: Database, user: User, now: Date): string {
     "## 道具の使い方のこつ",
     "- 顧客の質問 (「○○様の施工履歴」「前回の担当者」) は search_records (types: customer) → get_record (type: customer)。",
     "- 「似たような工事」は search_records で工事内容・品名の言葉を探す (types: order, quote)。",
-    "- 会議・決定事項・ルールは search_records (types: knowledge, schedule, thread) と search_guides の両方を見る。",
-    "- クライアントの資料 (社内総合マニュアル・顧客対応マニュアル・議事録・研修・作業手順・点検とテレアポ・イベント・チラシの計画と配布・SNS・情報媒体・事務の手続き・書類の保管期限・車両・縁・補助金・取引先の請求書と契約・行政の様式) は search_materials で探し、必要なら read_material で全文を読む。社内資料 (search_guides) に無いときも資料庫を探す。答えには資料名とリンクを添える。",
+    "- 会議・決定事項・ルールは search_records (types: knowledge, schedule, thread)・search_guides・search_materials (議事録・マニュアル) を見る。",
+    "- クライアントの資料 (社内総合マニュアル・顧客対応マニュアル・議事録・研修・作業手順・点検とテレアポ・イベント・チラシの計画と配布・SNS・情報媒体・事務の手続き・書類の保管期限・車両・縁・補助金・取引先の請求書と契約・行政の様式) は search_materials で探し、必要なら read_material で全文を読む。社内資料 (search_guides) に無いときも資料庫を探す。答えには資料名とリンクを添える。社内のルール・決まり・料金・会議の決定について「資料に見当たりません」と答えるのは、search_materials を言葉を変えて (言い換え: 目安 → 時期・タイミング、いくら → 価格・料金・円) 呼んでも無かったときだけ。社内のルール・料金・目安は資料に書かれた内容だけで答え、一般的な知識で補わない (「一般的には」と書かない)。",
+    "- 商品・作業の決まった料金 (「○○はいくら」「1 畳いくら」) は、売上の平均単価ではなく、商品の登録 (query_database・search_records) と社内の料金の資料 (search_materials: 社内総合マニュアル・顧客対応マニュアルの価格表) で確かめ、どちらの値かを書く。原価・仕入れ値・原価単価を聞かれたときに、お客様への販売価格 (価格表の金額) を原価として答えない。原価の資料が見当たらなければ「見られる資料には原価の表がありません」と答える (閲覧の範囲の外の資料のことがある)。",
     "- 社内の活動 (誰が・いつ・何を登録・変更・削除・承認・取込したか、最近の変更、操作の多い人・日) は data_registry (view: activity)。どんなデータがあるか・いつからのデータか・データの置き場所は data_registry (view: catalog)、クライアント資料の内訳は data_registry (view: materials)、写真・スキャンを含む資料のファイルの場所は data_registry (view: files)。資料に「注意」が付いていたら、答えにも短く添える (納品物は作った時点の内容・以前の版・文字のない資料)。",
     "- 仕入先・発注履歴は search_records (types: supplier) → get_record (type: supplier)。",
     "- 売上の分析は analyze (subject: sales)。商品名は表記ゆれがあるので、まず品名の一覧を見てから絞る。",
@@ -737,7 +738,19 @@ const DEEP_ONLY = /なぜ|原因|理由|分析|傾向|課題|改善|対策|総�
  */
 const OPERATION = /変更|登録|削除|入力|追加|設定|作成|修正|紐付|紐づ|ひも付|反映|移動|変え|消す|消し|取り込|取込|編集|直す|直し|印刷|送信|送る|出力|開く|開け|見る|見れ|見られ|確認|申請|承認|撮影|アップロード/;
 const ASKS_HOW = /には|方法|手順|仕方|やり方|どうしたら|どうすれば|どうやって|どこで|どこから|どこに|どの画面|できますか|できる[？?]|できない[？?]/;
-const isAnalytical = (q: string) => ANALYTICAL.test(q) && !/(?<!お客)様/.test(q) && !(SPECIFIC_ASK.test(q) && !DEEP_ONLY.test(q)) && !(OPERATION.test(q) && ASKS_HOW.test(q) && !/なぜ|原因|課題|改善|対策|分析|傾向/.test(q));
+/**
+ * 会議・議事録・マニュアル・規程の中身を聞く質問 (「7 月の全体会議で達成手当はどう変わった？」) は、「全体」「どう」があっても総合的な分析にしない
+ * (資料庫の議事録で答える。会社の全体像を先に用意して業績の数字で答えていた)
+ */
+const MATERIAL_ASK = /会議|議事録|ミーティング|打ち合わせ|打合せ|マニュアル|規程|規定|規則|ルール|決まり|きまり|研修|手当/;
+const BUSINESS_ASK = /なぜ|原因|分析|傾向|課題|改善|対策|業績|売上|利益|粗利|件数|状況/;
+const isAnalytical = (q: string) => ANALYTICAL.test(q) && !/(?<!お客)様/.test(q) && !(SPECIFIC_ASK.test(q) && !DEEP_ONLY.test(q)) && !(OPERATION.test(q) && ASKS_HOW.test(q) && !/なぜ|原因|課題|改善|対策|分析|傾向/.test(q)) && !(MATERIAL_ASK.test(q) && !BUSINESS_ASK.test(q));
+/** 操作の質問 (画面・ボタンの手順を聞いている。クライアント資料の昔の手順を混ぜない) */
+const isOperationQuestion = (q: string) => OPERATION.test(q) && ASKS_HOW.test(q);
+/** 「資料に見当たりません」という答え (資料庫を探さずに書いたときは、探してから書き直させる) */
+const NOT_FOUND_TEXT = /見当たり(ません|ませんでした)|見つかり(ません|ませんでした)|(記録|記載|資料|基準|決まり|ルール|情報)(が|は|も)(ありません|ない|見当たりません)|確認できません|確認できませんでした|分かりませんでした|わかりませんでした|(明記|記載|記入)されていません|書かれていません|判別できません|一般的(に|には|な目安|な基準)/;
+/** データの質問のうち、クライアント資料に答えのありそうなもの (料金の決まり・ルール・手順・会議など) */
+const MATERIAL_TOPIC = /いくら|料金|価格|単価|費用|経費|ルール|決まり|きまり|規程|規定|規則|マニュアル|手順|方法|会議|議事録|研修|保管|期限|目安|基準|様式|書式|理念|手当|連絡先|事務所/;
 
 /** 管理会計で答える質問 (管理会計を見られる人だけ) */
 const MGMT_QUESTION = /粗利|損益|利益|原価率|材料費|外注費|内部受注|案分|按分|共通経費|独立採算|管理会計|管理売上|仕入請求書|仕入明細/;
@@ -807,6 +820,9 @@ export async function runAgent(db: Database, user: User, history: AgentTurn[], q
   }
   // 操作の質問は、使い方の資料を先に探して質問に添える (AI が資料を見ずに一般的な手順を答えないように)
   let prefetched: AgentSource[] = [];
+  // 先に添えたクライアント資料 (回答で使わなかったものは根拠に出さない) と、その節の ID (抜粋だけで答えられなかったときに全文を渡す)
+  const matPrefetched: AgentSource[] = [];
+  const matChunkIds: string[] = [];
   // 「A 店から B 店に X 円の工事を依頼したら、それぞれいくら？」は、先に計算しておく (AI の往復を 1 回減らし、計算させない)
   const split = parseStoreSplitQuestion(db, question);
   if (split || opts.prefetchGuides || deep || (canViewMgmt(readUser) && MGMT_QUESTION.test(question))) progress({ type: "phase", phase: "prepare", label: "関係する資料・データを用意しています" });
@@ -817,7 +833,34 @@ export async function runAgent(db: Database, user: User, history: AgentTurn[], q
     const guides = await execute({ id: "prefetch", name: "search_guides", args: { query: guideQuery } });
     prefetched = out.sources.slice(before);
     out.tools.pop();
-    messages[messages.length - 1] = { role: "user", content: `${question}\n\n---\n参考資料 (システムが自動で探した使い方・社内資料。操作の案内はここに書かれた画面・ボタンの名前と手順だけを使う。足りなければ search_guides で探し直す)\n${guides.slice(0, 9000)}` };
+    // 操作の質問でなければ、クライアント資料 (資料庫) も質問の文で探して添える (社内のルール・料金・会議の決定などを使い方の資料だけで「見当たりません」と答えないように)
+    // 使い方の資料は 9,000 文字まで (その後ろに付いた資料庫の候補は切れることがある。切れずに渡した節だけを重ねない)
+    const guidesShown = guides.slice(0, 9000);
+    let matText = "";
+    if (!isOperationQuestion(question)) {
+      const shownIds = [...guidesShown.matchAll(/chunk_id: (\S+)/g)].map((m) => m[1]);
+      matChunkIds.push(...shownIds);
+      // 資料庫の読み取りに失敗しても回答は続ける (資料の候補を添えないだけ)
+      let mats: ReturnType<typeof materialsPrefetch> = null;
+      try {
+        mats = materialsPrefetch(readUser, guideQuery, { exclude: shownIds });
+      } catch (err) {
+        console.warn("[assistant] materials prefetch failed:", (err as Error).message);
+      }
+      if (mats) {
+        matChunkIds.push(...mats.chunkIds);
+        matText = `\n\n${mats.text}`;
+        // 回答の確かめ (guard.ts) の根拠にも入れる (資料の金額・日付を根拠のない数字と見ないように)
+        toolOutputs.push(mats.text);
+        out.usedKnowledge = true;
+        for (const src of mats.sources) {
+          if (out.sources.some((x) => x.href === src.href) || out.sources.length >= 20) continue;
+          out.sources.push(src);
+          matPrefetched.push(src);
+        }
+      }
+    }
+    messages[messages.length - 1] = { role: "user", content: `${question}\n\n---\n参考資料 (システムが自動で探した使い方・社内資料。操作の案内はここに書かれた画面・ボタンの名前と手順だけを使う。足りなければ search_guides で探し直す)\n${guidesShown}${matText}` };
   }
   // 総合的な分析は、全体像を先に用意する (1 回分の往復を省き、必ず全体から考える)
   // 管理会計の質問 (店舗別の粗利益・損益・原価率・内部受注・案分): 管理会計の店舗別損益を先に渡す (経営ダッシュボードの簡易粗利と混ぜない)
@@ -873,6 +916,32 @@ ${r}` };
     ]);
     res = { ...res, calls: [...first.calls, ...res.calls], rounds: first.rounds + res.rounds };
   }
+  // 資料庫を探さずに「見当たりません」と答えた (社内のルール・料金・会議の決定などの質問): 1 回だけ search_materials で探させて書き直させる
+  // (2026-12-10 の確認: 使い方の資料だけを見て「見当たりません」と答えた質問が、資料庫の社内総合マニュアル・議事録に答えがあった)
+  const searchedMaterials = () => res.calls.some((c) => c.name === "search_materials" || c.name === "read_material");
+  if (!writeRequest && !split && !searchedMaterials() && NOT_FOUND_TEXT.test(res.text) && !isOperationQuestion(question) && (!opts.dataQuestion || MATERIAL_TOPIC.test(question)) && Date.now() - t0 < 60_000 && materialsAvailable()) {
+    const first = res;
+    progress({ type: "reset" });
+    progress({ type: "phase", phase: "checking", label: "クライアント資料も探しています" });
+    // 先に添えた候補の節は、全文を渡す (AI が抜粋だけで「金額は分からない」と答え、read_material を呼ばなかった)
+    let full = "";
+    try {
+      full = matChunkIds.length ? materialChunksText(readUser, matChunkIds.slice(0, 6)) : "";
+    } catch (err) {
+      console.warn("[assistant] materials full text failed:", (err as Error).message);
+    }
+    if (full) toolOutputs.push(full);
+    try {
+      const again = await loop([
+        ...messages,
+        { role: "assistant", content: first.text },
+        { role: "user", content: `(システムの注意: ${full ? "まだクライアントの資料 (資料庫) の全文を確かめていません。下の全文に答えがあれば、その内容で答える。" : "まだクライアントの資料 (資料庫) を探していません。"}社内のルール・決まり・料金・会議の決定・手順は資料庫 (社内総合マニュアル・顧客対応マニュアル・議事録・研修など) にあることが多いので、${full ? "下の全文に無ければ" : ""}質問の大事な言葉 (言い換えも) で search_materials を呼び、抜粋で分からなければ read_material で全文を読んでから、質問への最終の回答を書いてください。資料に答えがあれば、資料名とリンクを添えて答える。資料にも無ければ、前の回答のとおり見当たらないと答えてよい。探し直したことやこの注意には触れない)${full ? `\n\n## 先に添えた資料の全文 (システムが用意)\n${full}` : ""}` },
+      ]);
+      if (again.text.trim()) res = { ...again, calls: [...first.calls, ...again.calls], rounds: first.rounds + again.rounds };
+    } catch (err) {
+      console.warn("[assistant] materials re-check failed:", (err as Error).message);
+    }
+  }
   // 回答を道具の結果と突き合わせる (根拠のない数字・リンク・画面の名前・実行したような書き方)。問題があれば 1 回だけ確かめ直させる
   const verify = (answer: string) =>
     checkAnswer(answer, buildEvidence([...toolOutputs, question, historyText], out.tables, out.sources.map((x) => x.href)), {
@@ -881,6 +950,8 @@ ${r}` };
       dataQuestion: opts.dataQuestion ?? false,
       writeRequest,
       docsText: guideDocsText(),
+      // クライアント資料で答えた (操作の質問でない): 「」は資料の言葉の引用で、画面・ボタンの名前ではない
+      materialAnswer: !isOperationQuestion(question) && (searchedMaterials() || (matChunkIds.length > 0 && /\/registry\/materials\//.test(answer))),
     });
   let issues = verify(res.text);
   const checks: AnswerChecks = { issues: [], retried: false, fixed: [] };
@@ -913,6 +984,11 @@ ${r}` };
   }
   // 先に探した使い方の資料は、データを調べて答えたときは根拠から外す (関係のない資料が並ばないように)
   if (out.usedData && prefetched.length) out.sources = out.sources.filter((x) => !prefetched.includes(x));
+  // 先に添えたクライアント資料は、回答が使った (リンク・資料名を書いた) ものだけ根拠に残す
+  if (matPrefetched.length) {
+    const used = (x: AgentSource) => Boolean(x.href && res.text.includes(x.href)) || (x.label.replace(/\.[^.]+$/, "").length >= 4 && res.text.includes(x.label.replace(/\.[^.]+$/, "")));
+    out.sources = out.sources.filter((x) => !matPrefetched.includes(x) || used(x));
+  }
   let text = res.text
     .replace(/^\s*\[分析条件[:：].*$/gm, "")
     // 本文の途中に出た内部の印 (「…集計しています[分析条件]」)

@@ -405,6 +405,45 @@ section("総合的な分析にする質問 (全体像を先に用意する) と�
 }
 
 /* ================================================================== */
+section("クライアント資料 (資料庫): 会議の質問は総合的な分析にしない・資料を先に探して添える・探さずに「見当たりません」なら探させる");
+{
+  const MDB = await imp("lib/registry/materials-db.ts");
+  const BUILD = await imp("lib/registry/build.ts");
+  const CLS = await imp("lib/registry/classify.ts");
+  const mdb = MDB.openMaterials();
+  const rel = "07_議事録・会議/議事録.xlsx";
+  const built = BUILD.buildDoc({ id: "d_mtg", origin: "client", folder: "07_議事録・会議", folderLabel: "議事録・会議", path: "議事録.xlsx", name: "議事録.xlsx", ext: "xlsx", kind: "spreadsheet", sha1: "d_mtg", sections: [{ title: "議事録", text: "全体会議 2026.7.1\n| 【達成手当変更点】今季から粗利ベース 粗利＝売上－材料原価－リフォーム外注費" }] }, CLS.classifyPath(rel, "spreadsheet"));
+  MDB.upsertDoc(mdb, built.doc, built.chunks);
+  resetBreaker();
+  requests.length = 0;
+  handler = () => oaText("今季から粗利ベースに変わりました ([議事録](/registry/materials/d_mtg))。");
+  const r = await askChatbot(db, admin, [], "2026年7月の全体会議で達成手当はどう変わった？");
+  const sent0 = requests[0] ? allText(requests[0]) : "";
+  ok(!sent0.includes("会社の全体像 (business_overview の結果"), "会議の中身を聞く質問 (「全体会議」「どう変わった」) は総合的な分析にしない");
+  ok(sent0.includes("粗利ベース") && sent0.includes("/registry/materials/d_mtg"), "質問の文で資料庫を先に探して添える (使い方の資料が長くても切れない)");
+  ok(r.sources?.some((x) => x.href === "/registry/materials/d_mtg") && !r.answer.includes("使い方の資料にない名前"), "回答が使った資料は根拠に出す");
+  // 資料を探さずに「見当たりません」と答えた: 1 回だけ search_materials で探させて書き直させる
+  requests.length = 0;
+  handler = (e) => {
+    if (lastRole(e) === "tool") return oaText("今季から粗利ベースです ([議事録](/registry/materials/d_mtg))。");
+    if (allText(e).includes("まだクライアントの資料 (資料庫) を探していません")) return oaTools([{ name: "search_materials", args: { query: "達成手当" } }]);
+    return oaText("社内の資料には見当たりませんでした。");
+  };
+  const r2 = await askChatbot(db, admin, [], "賞与の決まりを教えて");
+  ok(requests.some((x) => allText(x).includes("まだクライアントの資料 (資料庫) を探していません")) && r2.answer.includes("粗利ベース"), "資料庫を探さずに「見当たりません」と答えたら、探させて書き直させる");
+  // 操作の質問・資料庫を探したあとの「見当たりません」は探し直させない
+  requests.length = 0;
+  handler = () => oaText("使い方の資料には見当たりません。");
+  await askChatbot(db, admin, [], "見積書の宛名を変更するにはどうしたら良いですか？ (資料庫の確認)");
+  ok(!requests.some((x) => allText(x).includes("まだクライアントの資料 (資料庫) を探していません")), "操作の質問は資料庫を探し直させない (昔の手順を混ぜない)");
+  requests.length = 0;
+  handler = (e) => (lastRole(e) === "tool" ? oaText("資料庫にも見当たりませんでした。") : oaTools([{ name: "search_materials", args: { query: "賞与 規程" } }]));
+  await askChatbot(db, admin, [], "賞与の規程はありますか？");
+  ok(!requests.some((x) => allText(x).includes("まだクライアントの資料 (資料庫) を探していません")), "資料庫を探したうえでの「見当たりません」はそのまま");
+  MDB.deleteDoc(mdb, "d_mtg");
+}
+
+/* ================================================================== */
 section("閲覧範囲: 店舗スタッフの質問で、ほかの店舗のデータ・公開範囲の外の資料を AI に渡さない");
 {
   const now = new Date().toISOString();

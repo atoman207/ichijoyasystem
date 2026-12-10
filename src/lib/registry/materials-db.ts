@@ -514,13 +514,33 @@ export function recentRuns(db: MaterialsSqlite, limit = 20): { id: string; at: s
 /* 検索                                                                  */
 /* ================================================================== */
 
-const PARTICLES = /(?:について|に関して|とは|ですか|ますか|ください|教えて|知りたい|どこ|どう|なに|何|いつ|だれ|誰|[のをはがにでとやもへ、。,.?？!！「」『』()（）\s　])+/;
+const PARTICLES = /(?:について|に関して|とは|ですか|ますか|ください|教えて|知りたい|どこ|どう|なに|何(?:年|か月|ヶ月|カ月|月|日|回|枚|人|件|個|円|割|時間|分|歳)?|いつ|だれ|誰|[のをはがにでとやもへ、。,.?？!！「」『』()（）\s　])+/;
+/**
+ * 質問の言い回しで、探す言葉にしないもの (どの資料にもあり、資料の中身を表さない)。
+ * 生の質問 (「宇土市の遠方工事の諸経費はいくら？」「急に休むときのルールは？」) で探したとき、関係のない予定表・チラシが上に来ていた
+ */
+const QUESTION_WORDS = new Set(["とき", "こと", "もの", "いくら", "ある", "あります", "ありますか", "ない", "する", "します", "した", "したい", "したら", "すれば", "すると", "なる", "なります", "なった", "変わった", "決まった", "いい", "よい", "良い"]);
+/** 「返信する」「保管する」の「する」は外す (資料には「返信」「保管期限」のように書かれる) */
+const VERB_TAIL = /(?:する|します|した|したい|したら|すれば|される|している|できる)$/;
+/** 言葉の終わりの質問の言い回し (「1畳いくら」) */
+const ASK_TAIL = /(?:いくら|ですか|ますか)$/;
 
-/** 検索の言葉に分ける (空白・助詞・記号で区切る。1 文字の言葉は落とす。ただし漢字 1 文字は残す) */
+/** 検索の言葉に分ける (空白・助詞・記号で区切る。1 文字の言葉は落とす。ただし漢字 1 文字は残す。質問の言い回しは落とす) */
 export function searchTerms(query: string): string[] {
-  const parts = query.normalize("NFKC").split(PARTICLES).map((t) => t.trim()).filter(Boolean);
+  const text = query
+    .normalize("NFKC")
+    // 「決まったこと」「休むとき」の こと・とき・もの は区切り
+    .replace(/(?<=[ぁ-ゖ])(?:こと|とき|もの)/g, " ")
+    // 「すすめる目安」「連絡する事務所」: 動詞の終わり (る・た・す・う・だ) から漢字・片仮名に変わるところで区切る
+    // (「問い合わせ」「引き取り」「支払い」は区切らない)
+    .replace(/(?<=[ぁ-ゖ一-鿿][るたすうだ])(?=[一-鿿ァ-ヺ])/g, " ");
+  const parts = text.split(PARTICLES).map((t) => t.trim()).filter(Boolean);
   const out = new Set<string>();
-  for (const p of parts) {
+  for (const raw0 of parts) {
+    const raw = [...raw0].length > 3 ? raw0.replace(ASK_TAIL, "") : raw0;
+    if (!raw || QUESTION_WORDS.has(raw)) continue;
+    const stem = raw.replace(VERB_TAIL, "");
+    const p = [...stem].length >= 2 ? stem : raw;
     if ([...p].length >= 2 || /^[一-鿿]$/.test(p)) out.add(p.toLowerCase());
   }
   return [...out].slice(0, 12);
@@ -562,17 +582,34 @@ export function termVariants(term: string): string[] {
 /** 置き場所の文字 (フォルダーの番号・拡張子を除く) */
 const placeText = (d: Pick<MaterialDoc, "folder" | "path">) => fold(`${d.folder.replace(/^\d+_/, "")}/${d.path}`.replace(/\.[^./]+$/, ""));
 
-function snippetAround(body: string, terms: string[], size = 300): string {
+/**
+ * 本文の抜粋 (size 文字)。探した言葉が一番多く (長い言葉ほど重く) 入るあたりを出す。同じなら前のほう
+ * (以前は最初に出た言葉のあたりで、「マイトスタットは1畳いくら？」に「１畳分の金額」のあたりを出し、価格の行が抜粋から外れていた)
+ */
+export function snippetAround(body: string, terms: string[], size = 300): string {
   const flat = body.replace(/\s*\n\s*/g, " / ");
-  const low = flat.toLowerCase();
-  let at = -1;
-  for (const t of terms.flatMap((x) => termVariants(x).map((v) => v.toLowerCase()))) {
-    const i = low.indexOf(t);
-    if (i >= 0 && (at < 0 || i < at)) at = i;
+  if (flat.length <= size) return flat;
+  const low = fold(flat);
+  const groups = terms.map((x) => ({ w: Math.min(4, [...x].length), vs: [...new Set([x, ...termVariants(x)].map((v) => fold(v)))].filter(Boolean) }));
+  const starts = new Set<number>();
+  for (const g of groups) {
+    for (const v of g.vs) {
+      let n = 0;
+      for (let i = low.indexOf(v); i >= 0 && n < 30; i = low.indexOf(v, i + v.length), n++) starts.add(Math.max(0, i - 60));
+    }
   }
-  if (at < 0 || flat.length <= size) return flat.slice(0, size);
-  const start = Math.max(0, at - 60);
-  return `${start > 0 ? "…" : ""}${flat.slice(start, start + size)}${start + size < flat.length ? "…" : ""}`;
+  if (!starts.size) return `${flat.slice(0, size)}…`;
+  let best = -1;
+  let bestScore = -1;
+  for (const st of [...starts].sort((a, b) => a - b)) {
+    const win = low.slice(st, st + size);
+    const score = groups.reduce((a, g) => a + (g.vs.some((v) => win.includes(v)) ? g.w : 0), 0);
+    if (score > bestScore) {
+      bestScore = score;
+      best = st;
+    }
+  }
+  return `${best > 0 ? "…" : ""}${flat.slice(best, best + size)}${best + size < flat.length ? "…" : ""}`;
 }
 
 /**

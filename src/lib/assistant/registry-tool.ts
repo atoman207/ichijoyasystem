@@ -2,7 +2,8 @@ import "server-only";
 import type { AuditAction, Database, StoreId, User } from "@/lib/db/types";
 import type { ToolDef } from "@/lib/ai/provider";
 import { canSeeAllStores, canViewMaterial, canViewRegistry, knowledgeVisibilities } from "@/lib/auth/permissions";
-import { findDocs, getChunk, getChunks, getDoc, materialsStats, openMaterials, searchMaterials, searchTerms, effVisibility, PLACE_SECTION, type MaterialChunk, type MaterialDoc } from "@/lib/registry/materials-db";
+import { findDocs, getChunk, getChunks, getDoc, materialsStats, openMaterials, searchMaterials, searchTerms, snippetAround, effVisibility, PLACE_SECTION, type MaterialChunk, type MaterialDoc, type MaterialHit } from "@/lib/registry/materials-db";
+import { TABLE_NOTE, tableHeader, tableView } from "@/lib/registry/table-view";
 import { isCautionNote, isOldPath, REGISTRY_CATEGORIES } from "@/lib/registry/classify";
 import { activityReport, activityText } from "@/lib/registry/activity";
 import { catalogText, dataCatalog, dataStores } from "@/lib/registry/catalog";
@@ -35,6 +36,19 @@ const resolveStore = (db: Database, v: unknown): StoreId | undefined => {
 };
 
 const docHref = (id: string) => `/registry/materials/${encodeURIComponent(id)}`;
+
+/**
+ * AI に渡す抜粋。表計算の表らしい節は列の印 (A: B: …) つきにし、見出しの行が抜粋に入らなければ先頭に添える
+ * (AI が列を数え違えないように。table-view.ts)
+ */
+function excerptOf(doc: Pick<MaterialDoc, "kind">, chunk: Pick<MaterialChunk, "body">, terms: string[], size = 300): { text: string; table: boolean } {
+  if (doc.kind !== "spreadsheet") return { text: snippetAround(chunk.body, terms, size), table: false };
+  const view = tableView(chunk.body);
+  if (view === chunk.body) return { text: snippetAround(chunk.body, terms, size), table: false };
+  const snip = snippetAround(view, terms, size);
+  const head = tableHeader(chunk.body)?.slice(0, 400);
+  return { text: `${head && !snip.includes(head.slice(0, 40)) ? `[表の最初の行] ${head} / … ` : ""}${snip}`, table: true };
+}
 
 /** 節が見られるか (資料の扱い・人が変えた見られる人・店舗) */
 function chunkVisible(user: User, doc: MaterialDoc, c: Pick<MaterialChunk, "visibility">): boolean {
@@ -132,14 +146,18 @@ function runSearch(db: Database, user: User, a: Record<string, unknown>): Regist
     const also = files.lines.length ? `\n名前・場所に当たるファイル (中身の文字なし):\n${files.lines.join("\n")}` : "";
     return { text: `資料庫に「${q}」に当てはまる資料はありませんでした (見られる範囲の資料だけを探しています)。言葉を短く・言い換えてもう一度探すか、search_guides (社内資料・使い方) も見てください。${also}`, summary: files.lines.length ? `${q} → ファイル ${files.lines.length} 件` : `${q} → 0 件`, sources: files.docs.slice(0, 4).map((d) => ({ label: d.name, href: docHref(d.id), kind: "資料庫" })) };
   }
+  let tables = false;
   const text = [
     `資料庫の検索「${q}」: ${top.length} 件 (クライアント資料。見られる範囲だけ)`,
     ...top.map((h) => {
       const d = h.doc;
       const cautions = cautionsOf(d, h.chunk.section);
-      return `### ${h.chunk.head} [開く](${docHref(d.id)})\n${cautions.map((c) => `- 注意: ${c.replace(/^【注意】\s*/, "")}\n`).join("")}- chunk_id: ${h.chunk.id} / 資料: ${placeOf(d)} / 分類: ${h.chunk.category || d.category}${h.chunk.recordDate ? ` / 日付: ${h.chunk.recordDate}` : ""}${d.knowledgeIds.length ? " / 社内資料にも登録済み" : ""}\n- 抜粋: ${h.snippet}`;
+      const ex = excerptOf(d, h.chunk, h.matched);
+      if (ex.table) tables = true;
+      return `### ${h.chunk.head} [開く](${docHref(d.id)})\n${cautions.map((c) => `- 注意: ${c.replace(/^【注意】\s*/, "")}\n`).join("")}- chunk_id: ${h.chunk.id} / 資料: ${placeOf(d)} / 分類: ${h.chunk.category || d.category}${h.chunk.recordDate ? ` / 日付: ${h.chunk.recordDate}` : ""}${d.knowledgeIds.length ? " / 社内資料にも登録済み" : ""}\n- 抜粋: ${ex.text}`;
     }),
     "",
+    ...(tables ? [TABLE_NOTE] : []),
     "必要なら read_material (chunk_id) で全文を読んでから答える。回答には資料名と [開く] のリンクを添える。",
   ].join("\n");
   return {
@@ -161,6 +179,8 @@ function runRead(user: User, a: Record<string, unknown>): RegistryToolResult {
   const chunk = chunkId ? (getChunk(mdb, chunkId) ?? chunks[0]) : chunks[0];
   if (!chunkVisible(user, doc, chunk)) return { text: "この節は見られる範囲の外です。", summary: `${doc.name} → 範囲外`, sources: [] };
   const list = chunks.slice(0, 60).map((c) => `${c.id}: ${c.section || "(本文)"}${c.parts > 1 ? ` (${c.part}/${c.parts})` : ""}`);
+  // 表計算の表らしい節は列の印つき (AI が列を数え違えないように。table-view.ts)
+  const body = doc.kind === "spreadsheet" ? tableView(chunk.body) : chunk.body;
   return {
     text: [
       `## 資料: ${doc.name} [開く](${docHref(doc.id)})`,
@@ -168,7 +188,8 @@ function runRead(user: User, a: Record<string, unknown>): RegistryToolResult {
       `場所: ${placeOf(doc)} / 分類: ${doc.override?.category ?? doc.category} / 見られる人: ${effVisibility(doc)}${doc.recordDate ? ` / 日付: ${doc.recordDate}` : ""}${doc.note ? ` / ${doc.note}` : ""}`,
       "",
       `### 節: ${chunk.head}`,
-      chunk.body,
+      ...(body !== chunk.body ? [TABLE_NOTE] : []),
+      body,
       "",
       chunks.length > 1 ? `### この資料の節 (chunk_id: 名前)\n${list.join("\n")}${chunks.length > 60 ? `\n… ほか ${chunks.length - 60} 節` : ""}` : "",
     ]
@@ -259,8 +280,102 @@ export function materialsForGuides(user: User, query: string, limit = 3): { text
   return {
     text: [
       "## クライアント資料 (資料庫。全文は read_material の chunk_id で読む)",
-      ...hits.map((h) => `### ${h.chunk.head} [開く](${docHref(h.doc.id)})\n- chunk_id: ${h.chunk.id}${h.chunk.recordDate ? ` / 日付: ${h.chunk.recordDate}` : ""}\n- 抜粋: ${h.snippet}`),
+      ...hits.map((h) => `### ${h.chunk.head} [開く](${docHref(h.doc.id)})\n- chunk_id: ${h.chunk.id}${h.chunk.recordDate ? ` / 日付: ${h.chunk.recordDate}` : ""}\n- 抜粋: ${excerptOf(h.doc, h.chunk, h.matched).text}`),
+      ...(hits.some((h) => excerptOf(h.doc, h.chunk, h.matched).table) ? [TABLE_NOTE] : []),
     ].join("\n"),
     sources: [...new Map(hits.map((h) => [h.doc.id, { label: h.doc.name, href: docHref(h.doc.id), kind: "資料庫" }])).values()],
   };
+}
+
+/** 質問の言い方と資料の書き方の違い (質問の言葉 → 資料に多い言い方)。先に渡す候補を探すときだけ使う */
+const SYNONYMS: [RegExp, string[]][] = [
+  [/目安|何年/, ["タイミング", "時期"]],
+  [/いくら|値段/, ["価格", "料金"]],
+  [/ルール|きまり/, ["決まり", "規定"]],
+  [/やり方|仕方/, ["手順", "方法"]],
+];
+
+/** 言い換えた質問 (最大 2 つ) */
+export function synonymQueries(query: string): string[] {
+  const out: string[] = [];
+  for (const [re, words] of SYNONYMS) {
+    if (!re.test(query)) continue;
+    for (const w of words) {
+      const q = query.replace(re, ` ${w} `);
+      if (q !== query && !out.includes(q)) out.push(q);
+    }
+    if (out.length >= 2) break;
+  }
+  return out.slice(0, 2);
+}
+
+/** 資料庫 (VPS の SQLite) が使えるか */
+export function materialsAvailable(): boolean {
+  return Boolean(openMaterials());
+}
+
+/**
+ * 社内のルール・決まり・料金・会議の決定などの質問で、質問の文のままクライアント資料 (資料庫) を探して AI に先に渡す。
+ * AI が search_materials を呼ばずに使い方の資料だけで「見当たりません」と答えていた (2026-12-10 の確認: 24 問中 8 問)。
+ * 使い方の質問に添える materialsForGuides より広く (質問の言葉の半分以上が見出し・中身にある節)、抜粋も長く (根拠の文で答えられるように)。
+ * 納品物 (作った時点の内容)・以前の版・文字のない資料・社内資料に登録済みの節は入れない。exclude = すでに渡した節の ID
+ */
+export function materialsPrefetch(user: User, query: string, opts: { limit?: number; exclude?: string[] } = {}): { text: string; sources: RegistryToolResult["sources"]; chunkIds: string[] } | null {
+  const mdb = openMaterials();
+  if (!mdb || !query.trim()) return null;
+  const limit = opts.limit ?? 5;
+  const skip = new Set(opts.exclude ?? []);
+  // 質問の言葉の言い換え (「目安」→「タイミング」など) でも探して合わせる (資料の書き方と質問の言葉が違って見つからなかった)
+  const best = new Map<string, MaterialHit>();
+  for (const q of [query, ...synonymQueries(query)]) {
+    const n = searchTerms(q).length || 1;
+    for (const h of searchMaterials(mdb, q, { visibilities: knowledgeVisibilities(user), limit: limit * 4, storeId: canSeeAllStores(user) ? undefined : user.storeId })) {
+      if (h.inText.length / n < 0.5) continue;
+      const prev = best.get(h.chunk.id);
+      if (!prev || h.score > prev.score) best.set(h.chunk.id, h);
+    }
+  }
+  const found = [...best.values()]
+    .sort((a, b) => b.score - a.score)
+    .filter((h) => !skip.has(h.chunk.id) && chunkVisible(user, h.doc, h.chunk) && !(h.chunk.knowledge && h.doc.knowledgeIds.length) && !cautionsOf(h.doc, h.chunk.section).length)
+    .slice(0, limit);
+  if (!found.length) return null;
+  // 同じ資料の節はまとめて節の順に並べる (表・説明が節の境で分かれたとき「諸経費 (一式)」の続きの金額の表が離れて、AI がつなげられなかった)
+  const docOrder = [...new Set(found.map((h) => h.doc.id))];
+  const hits = [...found].sort((a, b) => docOrder.indexOf(a.doc.id) - docOrder.indexOf(b.doc.id) || a.chunk.seq - b.chunk.seq);
+  const excerpts = hits.map((h, i) => ({ h, ex: excerptOf(h.doc, h.chunk, h.inText.length ? h.inText : h.matched, 900), cont: i > 0 && hits[i - 1].doc.id === h.doc.id && hits[i - 1].chunk.seq === h.chunk.seq - 1 }));
+  return {
+    text: [
+      "## クライアント資料の候補 (資料庫。システムが質問の言葉で探したもの。社内のルール・決まり・料金・会議の決定・手順などは、ここに答えがあればこの内容で答え、資料名とリンクを添える。質問と関係のない資料は使わない。抜粋で分からなければ read_material の chunk_id で全文を読み、無ければ search_materials で言葉を変えて探す)",
+      ...excerpts.map(({ h, ex, cont }) => `### ${h.doc.name} — ${h.chunk.head}${cont ? " (前の節の続き)" : ""} [開く](${docHref(h.doc.id)})\n- chunk_id: ${h.chunk.id}${h.chunk.recordDate ? ` / 日付: ${h.chunk.recordDate}` : ""}\n- 抜粋: ${ex.text}`),
+      ...(excerpts.some((x) => x.ex.table) ? [TABLE_NOTE] : []),
+    ].join("\n"),
+    sources: [...new Map(hits.map((h) => [h.doc.id, { label: h.doc.name, href: docHref(h.doc.id), kind: "資料庫" }])).values()],
+    chunkIds: hits.map((h) => h.chunk.id),
+  };
+}
+
+/**
+ * 節の全文 (見られる節だけ。表は列の印つき)。先に添えた候補の抜粋だけで AI が「分からない」と答えたとき、全文を渡して書き直させる (agent.ts)
+ */
+export function materialChunksText(user: User, chunkIds: string[], maxChars = 8000): string {
+  const mdb = openMaterials();
+  if (!mdb) return "";
+  const out: string[] = [];
+  let size = 0;
+  let table = false;
+  for (const id of [...new Set(chunkIds)]) {
+    const chunk = getChunk(mdb, id);
+    const doc = chunk ? getDoc(mdb, chunk.docId) : undefined;
+    if (!chunk || !doc || !chunkVisible(user, doc, chunk) || cautionsOf(doc, chunk.section).length) continue;
+    const body = doc.kind === "spreadsheet" ? tableView(chunk.body) : chunk.body;
+    if (body !== chunk.body) table = true;
+    const room = maxChars - size;
+    if (room < 400) break;
+    const text = `### ${doc.name} — ${chunk.head} [開く](${docHref(doc.id)})\n${body.length > room ? `${body.slice(0, room)}…` : body}`;
+    out.push(text);
+    size += text.length;
+  }
+  if (!out.length) return "";
+  return [...out, ...(table ? [TABLE_NOTE] : [])].join("\n\n");
 }

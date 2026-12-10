@@ -320,6 +320,8 @@ export interface CheckContext {
   writeRequest: boolean;
   /** 使い方の資料の全文 (画面・ボタンの名前を確かめる。省略 = 画面の一覧だけで確かめる) */
   docsText?: string;
+  /** クライアント資料 (資料庫) の中身で答えた操作でない質問 (「」は資料の言葉の引用なので、画面・ボタンの名前として確かめない) */
+  materialAnswer?: boolean;
 }
 
 export function checkAnswer(answer: string, ev: Evidence, ctx: CheckContext): AnswerIssue[] {
@@ -353,8 +355,8 @@ export function checkAnswer(answer: string, ev: Evidence, ctx: CheckContext): An
     if (kind === "static") continue;
     issues.push({ kind: "link", detail: href, severity: kind === "unknown" ? "medium" : "low" });
   }
-  // 操作の案内の画面・ボタンの名前 (データを答えたときは、品名などの「」と区別できないので確かめない)
-  if (!ctx.usedData) {
+  // 操作の案内の画面・ボタンの名前 (データを答えたとき・クライアント資料の中身を答えたときは、品名・資料の言葉の「」と区別できないので確かめない)
+  if (!ctx.usedData && !ctx.materialAnswer) {
     const hay = `${norm(ev.text)}\n${catalogLabels}\n${ctx.docsText ? norm(ctx.docsText) : ""}\n${norm(ctx.question)}`;
     for (const name of quotedNames(answer)) {
       const n = norm(name);

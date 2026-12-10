@@ -1,4 +1,5 @@
 import { readXlsx, zipEntries } from "@/lib/xlsx";
+import { columnLetter } from "./table-view";
 
 /**
  * データ台帳: ファイルの中身を文字にする (解読の段階)
@@ -33,14 +34,21 @@ export function rowsToText(rows: unknown[][], maxChars = SECTION_MAX_CHARS): str
   const out: string[] = [];
   let size = 0;
   let prev = "";
-  for (const row of rows) {
+  const table = rows.map((row) => {
     const cells = row.slice(0, MAX_COLS).map(cellText);
     while (cells.length && !cells[cells.length - 1]) cells.pop();
     let first = 0;
     while (first < cells.length && !cells[first]) first++;
+    return { cells, first };
+  });
+  // 列で意味が決まる表 (3 つ以上の列にまたがる行が 3 種類以上。書類保管期限・店舗ごとの列の計画表・B 列から始まる表) は、
+  // 先頭が空の行に始まりの列を「[D列] 」と書く (まとめると何列目か分からず、AI が見出しと取り違えた。table-view.ts)
+  const wide = new Set(table.filter((r) => r.cells.length - r.first >= 3).map((r) => r.cells.join("\u0000")));
+  const tabular = wide.size >= 3;
+  for (const { cells, first } of table) {
     if (first >= cells.length) continue;
-    // 先頭の空のセルは 1 つにまとめる (結合セルの見出しで右にずれた行)
-    const line = `${first > 0 ? "| " : ""}${cells.slice(first).join(" | ")}`;
+    // 先頭の空のセルは 1 つにまとめる (結合セルの見出しで右にずれた行。表らしい節は始まりの列を書く)
+    const line = `${first > 0 ? (tabular ? `[${columnLetter(first)}列] ` : "| ") : ""}${cells.slice(first).join(" | ")}`;
     if (line === prev) continue;
     prev = line;
     if (size + line.length > maxChars) {
