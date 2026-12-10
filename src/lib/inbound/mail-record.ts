@@ -1,13 +1,21 @@
-import type { Database } from "@/lib/db/types";
+import type { Customer, Database, Supplier } from "@/lib/db/types";
 import { addAudit } from "@/lib/db/store";
 import { addInbound } from "@/lib/inbound/feed";
 import { talkOrderers } from "@/lib/supplier-talk";
+import { supplierBySender } from "@/lib/bills/senders";
+import { personsOf } from "@/lib/customer-contacts";
+import { MAIL_SENDER_KIND_LABEL, isOwnDomain, mailSenderOf, mailSenders, noteSeenSender, type MailSender } from "@/lib/inbound/senders";
+import type { SenderAuthResult } from "@/lib/inbound/mail-auth";
 
 /**
  * 会社のメールボックスに届いたメールを記録する (src/lib/inbound/mail.ts が IMAP で読んだあとに呼ぶ。mutate の中)
- * - 差出人がお客様 (顧客のメール)・協力業者・仕入先 (取引先のメール) なら、やりとり履歴 (channel = email・受信) にも残し、その店舗に知らせる
- * - そのほか (未登録の差出人・社員) は通知の一覧だけ (本部・管理者)。迷惑メールを問い合わせにしないため、問い合わせは自動では作らない
- * - 自動送信・メールマガジン (Auto-Submitted・Precedence: bulk/list・List-Id・List-Unsubscribe) は bulk = 一覧だけ (ベルに出さない)
+ * 記録するのは「登録した差出人」のメールだけ (お客様のご質問 2026-12-10「■15」: 届くメールの大半は迷惑メール・広告。src/lib/inbound/senders.ts):
+ * - お客様 (顧客のメール・先方の担当者のメール)・仕入先・協力業者 (仕入先のメール・請求書を送ってくるアドレス・差出人の一覧で仕入先につないだアドレス) は、
+ *   やりとり履歴 (channel = email・受信) にも残し、その店舗 (仕入先は発注した社員) に知らせる
+ * - 差出人の一覧 (行政・金融機関・取引先など) と社員は通知の一覧だけ (一覧で決めた店舗、なければ本部・管理者)
+ * - 登録のない差出人のメールは記録しない (一斉送信でなければ「最近届いた、登録のない差出人」に件数と件名だけを数える)。問い合わせも自動では作らない
+ * - 自社のドメインを名乗り、会社のメールサーバーの送信元の確認に通らないメール (なりすまし) は記録しない
+ * - 自動送信・メールマガジン (Auto-Submitted・Precedence: bulk/list・List-Id・List-Unsubscribe) は bulk = 一覧だけ (ベルに出さない・履歴に残さない)
  * - 自分のアドレスから届いたメール (システムの送信の控えなど) は記録しない
  */
 
@@ -58,27 +66,56 @@ export interface MailPush {
   payload: { title: string; body: string; url: string; tag?: string; priority?: boolean };
 }
 
+/** 記録の結果: unregistered = 登録のない差出人 (記録しない) / forged = 自社のドメインのなりすまし (記録しない) */
+export type MailRecordResult = "recorded" | "duplicate" | "self" | "skipped" | "unregistered" | "forged";
+
+/** 差出人が誰か (お客様 → 仕入先 → 差出人の一覧 → 社員の順) */
+export interface MailSenderMatch {
+  customer?: Customer;
+  supplier?: Supplier;
+  entry?: MailSender;
+  staff?: Database["users"][number];
+}
+
+export function matchMailSender(db: Pick<Database, "customers" | "suppliers" | "users" | "settings">, fromAddress: string | undefined): MailSenderMatch {
+  const addr = (fromAddress ?? "").trim().toLowerCase();
+  if (!addr) return {};
+  const customer = db.customers.find((c) => (c.email ?? "").trim().toLowerCase() === addr || personsOf(c).some((p) => (p.email ?? "").trim().toLowerCase() === addr));
+  if (customer) return { customer };
+  const entry = mailSenderOf(mailSenders(db), addr);
+  const supplier = supplierBySender(db.suppliers, addr)?.supplier ?? (entry?.supplierId ? db.suppliers.find((s) => s.id === entry.supplierId) : undefined);
+  if (supplier || entry) return { supplier, entry };
+  const staff = db.users.find((u) => u.email.toLowerCase() === addr || (u.notifyEmail ?? "").toLowerCase() === addr);
+  return staff ? { staff } : {};
+}
+
 /**
  * suppliersOnly = 仕入先・協力業者 (取引先のメール) のメールだけを記録する (メールの受信の通知がオフのとき。
- * 発注のやりとり = お客様のご要望 2026-12-09「仕入先からの返信は発注した社員のみに通知」)。pushes = 発注した社員へのプッシュ通知を足す
+ * 発注のやりとり = お客様のご要望 2026-12-09「仕入先からの返信は発注した社員のみに通知」)。pushes = 発注した社員へのプッシュ通知を足す。
+ * auth = 会社のメールサーバーの送信元の確認 (mail-auth.ts)。ownDomains = 自社のドメイン (info@ のドメインなど)
  */
-export function recordMail(db: Database, m: MailLike, meta: { id: string; at: string; selfAddresses?: string[]; suppliersOnly?: boolean; pushes?: MailPush[] }): "recorded" | "duplicate" | "self" | "skipped" {
+export function recordMail(db: Database, m: MailLike, meta: { id: string; at: string; selfAddresses?: string[]; suppliersOnly?: boolean; pushes?: MailPush[]; auth?: SenderAuthResult; ownDomains?: string[] }): MailRecordResult {
   const addr = (m.fromAddress ?? "").trim().toLowerCase();
   if (addr && (meta.selfAddresses ?? []).some((a) => a.trim().toLowerCase() === addr)) return "self";
   const logId = `cl_${meta.id}`;
   if (db.commLogs.some((c) => c.id === logId) || (db.settings.find((s) => s.id === "inbound_feed")?.value as { items?: { id: string }[] } | undefined)?.items?.some((i) => i.id === meta.id)) return "duplicate";
-  const customer = addr ? db.customers.find((c) => (c.email ?? "").trim().toLowerCase() === addr) : undefined;
-  const supplier = !customer && addr ? db.suppliers.find((s) => (s.email ?? "").trim().toLowerCase() === addr) : undefined;
-  const staff = !customer && !supplier && addr ? db.users.find((u) => u.email.toLowerCase() === addr || (u.notifyEmail ?? "").toLowerCase() === addr) : undefined;
+  const own = isOwnDomain(addr, meta.ownDomains ?? []);
+  // 自社のドメインを名乗る偽のメール (外から届き、SPF・DKIM が通らない。2026-12-10 の info@ に「【警告】お使いの端末で異常な通信を検知しました」など)
+  if (own && meta.auth?.result === "fail") return "forged";
+  const { customer, supplier, entry, staff } = matchMailSender(db, addr);
   const subject = (m.subject ?? "").trim() || "(件名なし)";
   const body = mailBodyText(m.text ?? "") || "(本文なし)";
   const bulk = isBulkMail(m);
   if (meta.suppliersOnly && (!supplier || bulk)) return "skipped";
-  const storeId = customer?.storeId ?? "hq";
+  const senderName = (m.fromName ?? "").trim();
+  if (!customer && !supplier && !entry && !staff) {
+    if (!bulk && addr) noteSeenSender(db, { address: addr, name: senderName, subject, at: meta.at });
+    return "unregistered";
+  }
+  const storeId = customer?.storeId ?? entry?.storeId ?? "hq";
   // 仕入先様のメール: 発注した社員だけに知らせる (件名・本文の発注番号 → 最近送った発注書。なければ本部・管理者)
   const talk = supplier && !bulk ? talkOrderers(db, supplier.id, `${subject}\n${body}`, meta.at) : undefined;
   if (supplier && talk?.userIds.length && meta.pushes) meta.pushes.push({ userIds: talk.userIds, payload: { title: `${supplier.name} から返信 (メール)`, body: `${talk.po ? `${talk.po.number}: ` : ""}${subject}`.slice(0, 160), url: `/purchase-orders/talk/${supplier.id}`, tag: `talk-${supplier.id}`, priority: true } });
-  const senderName = (m.fromName ?? "").trim();
   if ((customer || supplier) && !bulk) {
     db.commLogs.push({
       id: logId,
@@ -95,19 +132,22 @@ export function recordMail(db: Database, m: MailLike, meta: { id: string; at: st
     });
     addAudit(db, { userId: SYSTEM_USER, action: "create", entity: "comm", entityId: logId, entityLabel: customer?.name ?? supplier?.name ?? "", summary: `メールを受信 (${customer ? `お客様: ${customer.name}` : `協力業者・仕入先: ${supplier!.name}`} · ${subject.slice(0, 40)})`, storeId });
   }
+  const supplierLike = Boolean(supplier) || entry?.kind === "supplier";
   addInbound(db, {
     id: meta.id,
     channel: "email",
     at: meta.at,
-    from: customer ? `${customer.name} 様` : supplier ? supplier.name : staff ? `${staff.name} (社員)` : senderName || addr || "差出人不明",
+    from: customer ? `${customer.name} 様` : supplier ? supplier.name : entry ? entry.name : `${staff!.name} (社員)`,
     fromDetail: addr || undefined,
     subject,
     text: body,
     storeId,
     href: customer ? `/customers/${customer.id}` : supplier ? `/purchase-orders/talk/${supplier.id}` : undefined,
-    ref: customer ? "お客様" : supplier ? (talk?.po ? `発注書 ${talk.po.number} の返信` : "協力業者・仕入先") : staff ? "社員" : bulk ? "自動送信・メールマガジン" : "未登録の差出人",
+    ref: customer ? "お客様" : supplier ? (talk?.po ? `発注書 ${talk.po.number} の返信` : "協力業者・仕入先") : entry ? MAIL_SENDER_KIND_LABEL[entry.kind] : "社員",
     bulk: bulk || undefined,
-    ...(customer ? { party: "customer" as const } : supplier ? { party: "supplier" as const } : {}),
+    // 送信元を確かめられなかったメール (転送・送信元の設定のない会社など。なりすましの可能性もあるため一覧に印を出す)
+    ...(meta.auth?.result === "fail" && !own ? { unverified: true } : {}),
+    ...(customer ? { party: "customer" as const } : supplierLike ? { party: "supplier" as const } : entry ? { party: "other" as const } : {}),
     ...(talk?.userIds.length ? { toUserIds: talk.userIds } : {}),
   });
   return "recorded";

@@ -209,7 +209,7 @@ export default async function ReceptionDetailPage({ params, searchParams }: { pa
         {/* 広い画面では元のメモを欄の横に固定して、見比べながら直す (お客様のご要望 2026-11-25「⑧」) */}
         <div className="order-2 space-y-4 @4xl:sticky @4xl:top-4 @4xl:order-1 @4xl:self-start">
           <Card>
-            <CardHeader title={meta.source === "photo" ? "元のメモ" : meta.source === "audio" || meta.source === "phone_api" ? "通話の文字起こし" : "入力した内容"} />
+            <CardHeader title={meta.source === "photo" ? "元のメモ" : meta.source === "audio" || meta.source === "phone_api" ? "通話の文字起こし" : meta.source === "mail" ? "届いたメール (ホームページのお問い合わせ)" : "入力した内容"} />
             {photo &&
               (photo.kind === "photo" ? (
                 <div className="mb-3">

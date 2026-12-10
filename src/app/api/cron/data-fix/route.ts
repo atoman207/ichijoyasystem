@@ -3,6 +3,7 @@ import { faxLines, lineLabel, parseFaxLines } from "@/lib/fax/lines";
 import { writeFaxLines } from "@/lib/fax/lines-save";
 import { payablesSetupFix, payeeMasterFix } from "@/lib/data-fix/payables-1205";
 import { cashlessRematchFix, duesRateFix } from "@/lib/data-fix/client-1207";
+import { mailSendersFix } from "@/lib/data-fix/mail-senders";
 import { timingSafeEqual } from "node:crypto";
 import { addAudit, mutate, newId, nowIso, syncDb } from "@/lib/db/store";
 import { importCompassAr } from "@/lib/ar-opening-import";
@@ -243,6 +244,7 @@ export async function POST(req: Request) {
   if (task === "internal-order") return internalOrderFix(url, req);
   if (task === "dues-rate") return duesRateFix(url, req);
   if (task === "cashless-rematch") return cashlessRematchFix(url);
+  if (task === "mail-senders") return mailSendersFix(url, req);
   if (task === "payee-master") return payeeMasterFix(url, req);
   if (task === "payables-setup") return payablesSetupFix(url, req);
   if (task === "payables-takeover" || task === "purchase-import" || task === "transfer-statement") return payablesDataFix(task, url, req);

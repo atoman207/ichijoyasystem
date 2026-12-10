@@ -315,7 +315,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   // 1 件なら送り主と関係する記録へ、2 件以上なら一覧へ。確認していない件数はキー (in) で数える
   for (const g of inboundBellGroups(inboundForUser(getDb(), user, { days: INBOUND_BELL_DAYS }))) {
     const latest = g.items[0];
-    const label = g.party === "supplier" ? `仕入先 ${INBOUND_CHANNEL_LABEL[g.channel]}` : INBOUND_CHANNEL_LABEL[g.channel];
+    const label = g.party === "supplier" ? `仕入先 ${INBOUND_CHANNEL_LABEL[g.channel]}` : g.party === "other" ? `関係先 ${INBOUND_CHANNEL_LABEL[g.channel]}` : INBOUND_CHANNEL_LABEL[g.channel];
     const when = new Date(latest.at).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
     notifications.push({
       kind: "inbound",

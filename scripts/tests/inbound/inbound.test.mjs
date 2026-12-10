@@ -6,6 +6,8 @@
  * - src/lib/inbound/slack.ts: 署名・Slack の書式・ボットや編集を数えない・チャンネルの店舗・名前の取得
  * - src/lib/inbound/mail-record.ts・mail.ts: メールの記録と、偽物の IMAP サーバーでの受信 (読み取り専用 = EXAMINE・BODY.PEEK、
  *   2 回目は新しいメールだけ、日本語 (ISO-2022-JP) のメール、自分の送信・メールマガジン)
+ * - src/lib/inbound/senders.ts・web-form.ts: 登録した差出人のメールだけを表示する・登録のない差出人は件数だけ・自社のドメインのなりすまし・
+ *   一覧の貼り付けの読み取り・ホームページのお問い合わせのメール → 問合せ登録の確認待ち (お客様のご質問 2026-12-10「■15」)
  * データは一時フォルダーの JSON (サンプルデータ)。外部 (LINE・Slack・メールサーバー) には接続しない
  */
 import fs from "node:fs";
@@ -247,6 +249,7 @@ const SL = await imp("lib/inbound/slack.ts");
 /* ================================================================== */
 section("メールの記録 (mail-record.ts)");
 const MR = await imp("lib/inbound/mail-record.ts");
+const S = await imp("lib/inbound/senders.ts");
 {
   ok(MR.isBulkMail({ listUnsubscribe: true }) && MR.isBulkMail({ precedence: "bulk" }) && MR.isBulkMail({ autoSubmitted: "auto-generated" }) && !MR.isBulkMail({ autoSubmitted: "no" }) && !MR.isBulkMail({}), "自動送信・メールマガジンの見分け");
   eq(MR.mailBodyText("ご連絡ありがとうございます。\n\n> 前のメール\n> 引用\n\n2026年11月25日 10:00 一畳屋 <info@example.test>:\n古い本文"), "ご連絡ありがとうございます。", "引用・前のメールの全文を外す");
@@ -264,15 +267,97 @@ const MR = await imp("lib/inbound/mail-record.ts");
     const si = F.inboundItems(db()).find((i) => i.id === "mail_1_2");
     eq([si?.from, si?.storeId, Boolean(db().commLogs.find((c) => c.id === "cl_mail_1_2")?.supplierId)], [supplier.name, "hq", true], "取引先のメール → 本部・管理者・やりとり履歴");
   }
-  await store.mutate((d) => MR.recordMail(d, { fromAddress: "unknown@example.test", fromName: "知らない人", subject: "お問い合わせ", text: "和室の工事をお願いしたい" }, { id: "mail_1_3", at }));
-  const un = F.inboundItems(db()).find((i) => i.id === "mail_1_3");
-  ok(un?.storeId === "hq" && un.ref === "未登録の差出人" && !db().commLogs.some((c) => c.id === "cl_mail_1_3") && !db().inquiries.some((i) => (i.detail ?? "").includes("和室の工事をお願いしたい")), "未登録の差出人 → 本部・管理者に知らせるだけ (問い合わせは自動で作らない)");
+  r = await store.mutate((d) => MR.recordMail(d, { fromAddress: "unknown@example.test", fromName: "知らない人", subject: "お問い合わせ", text: "和室の工事をお願いしたい" }, { id: "mail_1_3", at }));
+  const seen1 = S.seenSenders(db()).find((x) => x.address === "unknown@example.test");
+  ok(r === "unregistered" && !F.inboundItems(db()).some((i) => i.id === "mail_1_3") && !db().commLogs.some((c) => c.id === "cl_mail_1_3") && !db().inquiries.some((i) => (i.detail ?? "").includes("和室の工事をお願いしたい")), "登録のない差出人のメールは記録しない (通知・やりとり履歴・問い合わせを作らない)");
+  eq([seen1?.count, seen1?.name, seen1?.subject], [1, "知らない人", "お問い合わせ"], "登録のない差出人は「最近届いた、登録のない差出人」に件数・名前・件名だけを数える");
   await store.mutate((d) => MR.recordMail(d, { fromAddress: "yamada.customer@example.test", subject: "セール", text: "広告", listUnsubscribe: true }, { id: "mail_1_4", at }));
   const bk = F.inboundItems(db()).find((i) => i.id === "mail_1_4");
   ok(bk?.bulk === true && !db().commLogs.some((c) => c.id === "cl_mail_1_4"), "メールマガジンは bulk (ベルに出さない・履歴に残さない)");
   ok(!F.inboundForUser(db(), user("admin", s1.id), { days: 7 }).some((i) => i.id === "mail_1_4") && F.inboundForUser(db(), user("admin", s1.id), { days: 7, includeBulk: true }).some((i) => i.id === "mail_1_4"), "一覧では「自動送信も表示」で見られる");
   r = await store.mutate((d) => MR.recordMail(d, { fromAddress: "info@example.test", subject: "控え", text: "x" }, { id: "mail_1_5", at, selfAddresses: ["INFO@example.test"] }));
   eq(r, "self", "自分のアドレスからのメールは記録しない");
+}
+
+/* ================================================================== */
+section("メールを表示する差出人 (senders.ts。お客様のご質問 2026-12-10「■15」)");
+{
+  // 一覧の貼り付け: お客様の一覧と同じ書き方 (名前は架空)
+  const paste = S.parseSenderPaste(["サンプル実業　中之島　tanaka_h@sample-jitsugyo.example", "サンプル建設　西田　nishida <nishida@sample-kensetsu.example>", "みどり市工事等競争入札参加keiyaku@city.midori.example", "株式会社サンプル <info@sample.example>", "株式会社サンプル 営業 <info@sample.example>", "＠sample-group.example", "読めない行"].join("\n"));
+  eq(paste.rows.map((x) => [x.address, x.name]), [["tanaka_h@sample-jitsugyo.example", "サンプル実業 中之島"], ["nishida@sample-kensetsu.example", "サンプル建設 西田"], ["keiyaku@city.midori.example", "みどり市工事等競争入札参加"], ["info@sample.example", "株式会社サンプル 営業"], ["@sample-group.example", "@sample-group.example"]], "貼り付けた一覧を読む (全角の空白・< >・名前とつながったアドレス・同じアドレスは 1 件・ドメイン)");
+  eq(paste.bad, ["読めない行"], "アドレスのない行は読めない行として返す");
+  const list = [{ address: "kosugi-f+thread100@park.example" }, { address: "@sample-group.example" }, { address: "info@sample.example" }];
+  eq([S.mailSenderOf(list, "INFO@sample.example")?.address, S.mailSenderOf(list, "kosugi-f+thread999@park.example")?.address, S.mailSenderOf(list, "taro@sample-group.example")?.address, S.mailSenderOf(list, "other@park.example")], ["info@sample.example", "kosugi-f+thread100@park.example", "@sample-group.example", undefined], "アドレス (大文字小文字)・「+」の番号違い・ドメインで当てる (ドメインを登録していない会社のほかのアドレスには当てない)");
+  const own = S.ownDomainsOf(["info@ichijoya-sample.example", "一畳屋 <info@ichijoya-sample.example>", "imapuser"]);
+  eq(own, ["ichijoya-sample.example"], "自社のドメイン (メールボックス・送信元のアドレスから)");
+  ok(S.isWebFormMail({ fromAddress: "form@ichijoya-sample.example", subject: "【一畳屋】ホームページからお問い合わせ" }, own, "none"), "ホームページのお問い合わせのフォームのメール (同じサーバーから届くので送信元の確認の結果なし)");
+  ok(!S.isWebFormMail({ fromAddress: "form@ichijoya-sample.example", subject: "【一畳屋】ホームページからお問い合わせ" }, own, "fail"), "自社のドメインを名乗る偽のメールはフォームのメールにしない");
+  ok(!S.isWebFormMail({ fromAddress: "form@other.example", subject: "ホームページからお問い合わせ" }, own, "pass") && !S.isWebFormMail({ fromAddress: "support@ichijoya-sample.example", subject: "【警告】異常な通信" }, own, "none"), "ほかのドメイン・件名の違うメールはフォームのメールにしない");
+
+  const at = new Date().toISOString();
+  const pubAddr = "keiyaku@city.midori.example";
+  const supAddr = "nishida@sample-kensetsu.example";
+  await store.mutate((d) => {
+    S.writeMailSenders(d, [
+      { address: pubAddr, name: "みどり市 工事契約課", kind: "public", addedBy: "t", addedAt: at },
+      { address: "@bank.example", name: "サンプル銀行", kind: "finance", storeId: s2.id, addedBy: "t", addedAt: at },
+      ...(supplier ? [{ address: supAddr, name: "サンプル建設 西田", kind: "supplier", supplierId: supplier.id, addedBy: "t", addedAt: at }] : []),
+      { address: "maeda@sample-kenchiku.example", name: "サンプル建築 前田", kind: "supplier", addedBy: "t", addedAt: at },
+    ], "t");
+  });
+  let r = await store.mutate((d) => MR.recordMail(d, { fromAddress: "Keiyaku@City.Midori.example", fromName: "みどり市", subject: "入札のお知らせ", text: "来月の入札について" }, { id: "mail_2_1", at }));
+  let it = F.inboundItems(db()).find((i) => i.id === "mail_2_1");
+  eq([r, it?.from, it?.storeId, it?.party, it?.ref, Boolean(db().commLogs.find((c) => c.id === "cl_mail_2_1"))], ["recorded", "みどり市 工事契約課", "hq", "other", "行政・公的機関", false], "一覧の差出人 (行政) → 関係先・本部・管理者に知らせる (やりとり履歴には残さない)");
+  await store.mutate((d) => MR.recordMail(d, { fromAddress: "tanto@bank.example", subject: "お振込のご案内", text: "x" }, { id: "mail_2_2", at }));
+  it = F.inboundItems(db()).find((i) => i.id === "mail_2_2");
+  eq([it?.from, it?.storeId, it?.ref], ["サンプル銀行", s2.id, "金融機関"], "ドメインで登録した差出人 → 決めた店舗に知らせる");
+  ok(F.inboundForUser(db(), user("store_staff", s2.id), { days: 7 }).some((i) => i.id === "mail_2_2") && !F.inboundForUser(db(), user("store_staff", s1.id), { days: 7 }).some((i) => i.id === "mail_2_2"), "知らせる店舗の社員だけが見られる");
+  if (supplier) {
+    await store.mutate((d) => MR.recordMail(d, { fromAddress: supAddr, subject: "現場の件", text: "明日伺います" }, { id: "mail_2_3", at }));
+    it = F.inboundItems(db()).find((i) => i.id === "mail_2_3");
+    eq([it?.from, it?.party, it?.href, db().commLogs.find((c) => c.id === "cl_mail_2_3")?.supplierId], [supplier.name, "supplier", `/purchase-orders/talk/${supplier.id}`, supplier.id], "仕入先につないだ差出人 → 仕入先のメール (発注のトーク・やりとり履歴)");
+    r = await store.mutate((d) => MR.recordMail(d, { fromAddress: supAddr, subject: "現場の件 2", text: "x" }, { id: "mail_2_3b", at, suppliersOnly: true }));
+    eq(r, "recorded", "通知がオフでも、仕入先につないだ差出人のメールは記録する");
+    r = await store.mutate((d) => MR.recordMail(d, { fromAddress: pubAddr, subject: "x", text: "x" }, { id: "mail_2_3c", at, suppliersOnly: true }));
+    eq(r, "skipped", "通知がオフのときは、仕入先でない一覧の差出人は記録しない");
+  }
+  await store.mutate((d) => MR.recordMail(d, { fromAddress: "maeda@sample-kenchiku.example", subject: "見積の件", text: "x" }, { id: "mail_2_4", at }));
+  it = F.inboundItems(db()).find((i) => i.id === "mail_2_4");
+  eq([it?.from, it?.party, it?.ref, it?.href], ["サンプル建築 前田", "supplier", "仕入先・協力業者", undefined], "仕入先マスタにない協力業者 (一覧の種類 = 仕入先・協力業者) → 仕入先・協力業者として表示");
+  // お客様の先方の担当者のメール
+  await store.mutate((d) => {
+    const c = d.customers.find((x) => x.id === customer.id);
+    c.contacts = [...(c.contacts ?? []), { id: "pc_t1", person: true, name: "担当 花子", email: "hanako.tanto@example.test" }];
+  });
+  await store.mutate((d) => MR.recordMail(d, { fromAddress: "hanako.tanto@example.test", subject: "日程", text: "x" }, { id: "mail_2_5", at }));
+  eq(F.inboundItems(db()).find((i) => i.id === "mail_2_5")?.party, "customer", "お客様の先方の担当者のメール → お客様のメール");
+  // 自社のドメインのなりすまし (外から届き SPF が通らない) は記録しない・数えない。同じサーバーから届いた社員のメールは表示する
+  const ownD = ["example.test"];
+  const failAuth = { result: "fail", reason: "SPF: softfail" };
+  r = await store.mutate((d) => MR.recordMail(d, { fromAddress: "support@example.test", subject: "【警告】異常な通信", text: "x" }, { id: "mail_2_6", at, auth: failAuth, ownDomains: ownD }));
+  ok(r === "forged" && !F.inboundItems(db()).some((i) => i.id === "mail_2_6") && !S.seenSenders(db()).some((x) => x.address === "support@example.test"), "自社のドメインを名乗る偽のメールは記録しない (登録のない差出人にも数えない)");
+  const staffUser = db().users.find((u) => u.active);
+  r = await store.mutate((d) => MR.recordMail(d, { fromAddress: staffUser.email, subject: "写真", text: "x" }, { id: "mail_2_7", at, auth: failAuth, ownDomains: [staffUser.email.split("@")[1]] }));
+  eq(r, "forged", "社員のアドレスでも、外から届いて送信元の確認に通らなければなりすまし");
+  r = await store.mutate((d) => MR.recordMail(d, { fromAddress: staffUser.email, subject: "写真", text: "x" }, { id: "mail_2_8", at, auth: { result: "none", reason: "" }, ownDomains: [staffUser.email.split("@")[1]] }));
+  eq([r, F.inboundItems(db()).find((i) => i.id === "mail_2_8")?.ref], ["recorded", "社員"], "社員のメール (同じサーバーから届いた) は表示する");
+  // 転送などで送信元を確かめられない登録した差出人のメール: 表示して印を出す (隠さない)
+  await store.mutate((d) => MR.recordMail(d, { fromAddress: pubAddr, subject: "Fwd: 原稿", text: "x" }, { id: "mail_2_9", at, auth: { result: "fail", reason: "DMARC: fail", dmarcFail: true }, ownDomains: ownD }));
+  eq(F.inboundItems(db()).find((i) => i.id === "mail_2_9")?.unverified, true, "送信元を確かめられない登録した差出人のメールは、表示して「送信元を確認できません」の印");
+  // 一斉送信の登録のない差出人は数えない。同じ差出人は件数を足す
+  await store.mutate((d) => MR.recordMail(d, { fromAddress: "news@ads.example", subject: "セール", text: "x", listUnsubscribe: true }, { id: "mail_2_10", at }));
+  ok(!S.seenSenders(db()).some((x) => x.address === "news@ads.example"), "一斉送信 (メールマガジン) の登録のない差出人は数えない");
+  await store.mutate((d) => MR.recordMail(d, { fromAddress: "unknown@example.test", subject: "2 通目", text: "x" }, { id: "mail_2_11", at }));
+  eq(S.seenSenders(db()).find((x) => x.address === "unknown@example.test")?.count, 2, "同じ登録のない差出人は件数を足す");
+  // 登録すると「最近届いた、登録のない差出人」から外れ、次のメールから表示する
+  await store.mutate((d) => {
+    S.writeMailSenders(d, [...S.mailSenders(d), { address: "unknown@example.test", name: "知らない人", kind: "other", addedBy: "t", addedAt: at }], "t");
+    S.dropSeenSenders(d, ["unknown@example.test"]);
+  });
+  r = await store.mutate((d) => MR.recordMail(d, { fromAddress: "unknown@example.test", subject: "3 通目", text: "x" }, { id: "mail_2_12", at }));
+  ok(r === "recorded" && !S.seenSenders(db()).some((x) => x.address === "unknown@example.test"), "登録した差出人は次のメールから表示し、登録のない差出人の一覧から外す");
+  const bells = F.inboundBellGroups(F.inboundForUser(db(), user("admin", s1.id), { days: 7 }));
+  ok(bells.some((g) => g.party === "other" && g.channel === "email") && bells.some((g) => g.party === "supplier" && g.channel === "email"), "ベルはお客様・仕入先・関係先を別の行にする");
 }
 
 /* ================================================================== */
@@ -355,12 +440,14 @@ section("メールの受信 (mail.ts。偽物の IMAP サーバー)");
   ok(F.quoteMailOn(F.inboundSettings(db())), "見積書のメールの取り込みは既定でオン");
   // 経理のメール (PayPay の決済のお知らせ・仕入先の請求書。inbound_settings.financeMail) も既定でオン
   ok(F.financeMailOn(F.inboundSettings(db())), "経理のメールの取り込みは既定でオン");
+  // ホームページのお問い合わせのメール (inbound_settings.formMail) も既定でオン
+  ok(F.formMailOn(F.inboundSettings(db())), "ホームページのお問い合わせのメールの取り込みは既定でオン");
   await store.mutate((d) => {
     const row = d.settings.find((s) => s.id === F.INBOUND_SETTINGS_ID);
-    row.value = { ...row.value, quoteMail: false, financeMail: false };
+    row.value = { ...row.value, quoteMail: false, financeMail: false, formMail: false };
   });
   let r = await M.pollInboundMail({ force: true });
-  eq(r.skipped, "disabled", "通知・見積書・経理のメールの取り込みがすべてオフなら読まない");
+  eq(r.skipped, "disabled", "通知・見積書・経理・ホームページのお問い合わせのメールの取り込みがすべてオフなら読まない");
   await store.mutate((d) => {
     const row = d.settings.find((s) => s.id === F.INBOUND_SETTINGS_ID);
     row.value = { ...row.value, quoteMail: true };
@@ -372,13 +459,13 @@ section("メールの受信 (mail.ts。偽物の IMAP サーバー)");
   await store.mutate((d) => {
     F.feedRow(d).mail = {};
     const row = d.settings.find((s) => s.id === F.INBOUND_SETTINGS_ID);
-    row.value = { ...row.value, mailEnabled: true };
+    row.value = { ...row.value, mailEnabled: true, formMail: true };
   });
   r = await M.pollInboundMail({ force: true });
-  ok(r.ok && r.baseline && r.recorded === 2, `最初の 1 回: 直近 24 時間を読む (お客様 1 通・メールマガジン 1 通。自分の送信は除く) (${JSON.stringify(r)})`);
+  ok(r.ok && r.baseline && r.recorded === 1, `最初の 1 回: 直近 24 時間を読む (お客様 1 通。登録のない差出人のメールマガジン・自分の送信は除く) (${JSON.stringify(r)})`);
   const jp = F.inboundItems(db()).find((i) => i.id === "mail_777_11");
   eq([jp?.subject, jp?.text, jp?.from, jp?.storeId], ["日程の件", "来週の水曜日にお願いします。", `${customer.name} 様`, customer.storeId], "日本語 (ISO-2022-JP) の件名・本文を読み、お客様の店舗に知らせる");
-  ok(F.inboundItems(db()).find((i) => i.id === "mail_777_12")?.bulk === true && !F.inboundItems(db()).some((i) => i.id === "mail_777_13"), "メールマガジンは bulk・自分の送信は記録しない");
+  ok(!F.inboundItems(db()).some((i) => i.id === "mail_777_12") && !F.inboundItems(db()).some((i) => i.id === "mail_777_13"), "登録のない差出人のメールマガジン・自分の送信は記録しない");
   ok(commands.some((c) => c.startsWith("EXAMINE")) && !commands.some((c) => c.startsWith("SELECT")), "メールボックスは読み取り専用で開く (EXAMINE)");
   ok(commands.filter((c) => /FETCH/i.test(c)).every((c) => /BODY\.PEEK\[\]/i.test(c)), "本文は BODY.PEEK で読む (未読のまま)");
   ok(!commands.some((c) => /^(STORE|EXPUNGE|COPY|MOVE|DELETE)\b/i.test(c) || /^UID (STORE|EXPUNGE|COPY|MOVE)/i.test(c)), "フラグの変更・削除・移動をしない");
@@ -387,7 +474,7 @@ section("メールの受信 (mail.ts。偽物の IMAP サーバー)");
   messages.push({ uid: 14, date: new Date(), raw: msg("Unknown <someone@example.test>", "Hello", "", Buffer.from("はじめまして")) });
   commands.length = 0;
   r = await M.pollInboundMail({ force: true });
-  ok(r.ok && !r.baseline && r.recorded === 1 && F.inboundItems(db()).some((i) => i.id === "mail_777_14"), `2 回目: 新しいメールだけ (${JSON.stringify(r)})`);
+  ok(r.ok && !r.baseline && !r.recorded && r.ignored === 1 && !F.inboundItems(db()).some((i) => i.id === "mail_777_14") && S.seenSenders(db()).some((x) => x.address === "someone@example.test"), `2 回目: 新しいメールだけ (登録のない差出人は表示せず、件数だけ数える) (${JSON.stringify(r)})`);
   ok(commands.some((c) => /SEARCH UID 14:\*/i.test(c)), "2 回目は前回より新しい UID だけを探す");
 
   // 決済会社を名乗るメール: 会社のメールサーバーの送信元の確認 (Authentication-Results) で、なりすましを記録しない (inbound/mail-auth.ts)
@@ -412,6 +499,26 @@ section("メールの受信 (mail.ts。偽物の IMAP サーバー)");
     ok(real && !CM.isUnsureTxn(real), "送信元を確かめた PayPay のメールは、これまでどおり取引にする");
     const tp = EV.evidenceDocs(db()).find((d) => d.kind === "settlement_statement" && d.counterparty === "タイムズペイ");
     ok(tp && tp.title === "【タイムズペイ】お振込みのお知らせ", "タイムズペイのお知らせは証憑に保存する");
+  }
+  // ホームページのお問い合わせのフォーム・自社のドメインのなりすまし・一覧の差出人 (お客様のご質問 2026-12-10「■15」)
+  {
+    const ar = (v) => `Authentication-Results: ${v}\r\n`;
+    const u8 = (t) => `=?UTF-8?B?${b64(Buffer.from(t))}?=`;
+    messages.push({ uid: 18, date: new Date(), raw: msg("form@example.test", u8("【一畳屋】ホームページからお問い合わせ"), "Reply-To: sample.okyaku@example.org\r\nX-Mailer: PHPMailer 6.5.3\r\n", Buffer.from("------------------------------\n■お問い合わせ内容\n------------------------------\n■氏名\n見本 花子\n\n■お問い合わせ内容\n和室 6 畳の表替えの見積をお願いします。\n\n■メールアドレス\nsample.okyaku@example.org\n\n■電話番号\n090-0000-1234\n")) });
+    messages.push({ uid: 19, date: new Date(), raw: msg("support@example.test", u8("【警告】お使いの端末で異常な通信を検知しました"), ar("sv708.xserver.jp; dkim=none; spf=softfail smtp.mailfrom=support@example.test; dmarc=none"), Buffer.from("リンクを開いてください")) });
+    messages.push({ uid: 20, date: new Date(), raw: msg(`${u8("みどり市")} <keiyaku@city.midori.example>`, u8("入札のお知らせ"), ar("sv708.xserver.jp; dkim=pass header.d=city.midori.example; spf=pass smtp.mailfrom=keiyaku@city.midori.example; dmarc=pass header.from=city.midori.example"), Buffer.from("来月の入札について")) });
+    const RC = await imp("lib/reception.ts");
+    r = await M.pollInboundMail({ force: true });
+    const doc = db().documents.find((d) => d.id === "doc_mail_777_18");
+    const meta = doc ? RC.receptionMetaOf(doc) : undefined;
+    ok(r.ok && r.forms === 1 && doc?.kind === "reception" && RC.isPendingReception(doc) && meta?.source === "mail" && meta?.channel === "web" && /和室 6 畳の表替え/.test(meta?.text ?? ""), `ホームページのお問い合わせのメール → 問合せ登録の確認待ち (入り方 = メール・入口 = ホームページ) (${JSON.stringify(r)})`);
+    eq(RC.receptionFieldsOf(doc ?? {}).phone, "090-0000-1234", "フォームの電話番号を読み取る (AI なしは言葉の規則)");
+    const fi = F.inboundItems(db()).find((i) => i.id === "mail_777_18");
+    ok(fi?.href === "/inquiries/reception/doc_mail_777_18" && !db().commLogs.some((c) => c.id === "cl_mail_777_18"), "届いたメッセージには問合せ登録の確認待ちへのリンク (同じメールを重ねて記録しない)");
+    ok(!F.inboundItems(db()).some((i) => i.id === "mail_777_19") && !S.seenSenders(db()).some((x) => x.address === "support@example.test"), "自社のドメインを名乗る偽のメール (SPF softfail) は表示しない・数えない");
+    eq(F.inboundItems(db()).find((i) => i.id === "mail_777_20")?.party, "other", "一覧の差出人 (送信元を確かめたメール) は関係先として表示する");
+    r = await M.pollInboundMail({ force: true });
+    ok(r.ok && !r.forms && db().documents.filter((d) => d.id === "doc_mail_777_18").length === 1, "同じフォームのメールは 1 件だけ");
   }
   r = await M.pollInboundMail({ force: true });
   ok(r.ok && r.recorded === 0, "新しいメールがなければ 0 通");

@@ -58,7 +58,7 @@ export const RECEPTION_TYPES = Object.keys(RECEPTION_TYPE_LABEL) as ReceptionTyp
 export const isReceptionType = (v: unknown): v is ReceptionType => typeof v === "string" && v in RECEPTION_TYPE_LABEL;
 
 /** 受付の入り方 */
-export type ReceptionSource = "photo" | "voice" | "text" | "audio" | "phone_api";
+export type ReceptionSource = "photo" | "voice" | "text" | "audio" | "phone_api" | "mail";
 
 export const RECEPTION_SOURCE_LABEL: Record<ReceptionSource, string> = {
   photo: "手書きメモの写真",
@@ -66,6 +66,8 @@ export const RECEPTION_SOURCE_LABEL: Record<ReceptionSource, string> = {
   text: "文章で入力",
   audio: "通話の録音",
   phone_api: "電話のシステム (自動)",
+  /** ホームページのお問い合わせのフォームのメール (src/lib/inbound/web-form.ts) */
+  mail: "ホームページのお問い合わせ (メール・自動)",
 };
 
 /** 受付の入口 (問い合わせの入口 Channel のうち、この画面で選ぶもの) */
@@ -642,7 +644,7 @@ export function receptionRegOf(raw: unknown): ReceptionReg {
 
 export function receptionMetaOf(doc: Pick<CapturedDocument, "extracted">): ReceptionMeta {
   const x = (doc.extracted ?? {}) as Record<string, unknown>;
-  const source = (["photo", "voice", "text", "audio", "phone_api"] as const).find((s) => s === x._source) ?? "text";
+  const source = (["photo", "voice", "text", "audio", "phone_api", "mail"] as const).find((s) => s === x._source) ?? "text";
   return {
     source,
     channel: (typeof x._channel === "string" ? x._channel : source === "phone_api" || source === "audio" ? "phone" : "unknown") as Channel,

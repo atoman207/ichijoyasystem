@@ -2,8 +2,10 @@ import "server-only";
 import { ImapFlow, type MessageStructureObject } from "imapflow";
 import { simpleParser, type ParsedMail } from "mailparser";
 import { getDb, mutate, syncDb } from "@/lib/db/store";
-import { financeMailOn, inboundMailState, inboundSettings, quoteMailOn, setInboundMailState } from "@/lib/inbound/feed";
-import { isBulkMail, recordMail, type MailLike, type MailPush } from "@/lib/inbound/mail-record";
+import { financeMailOn, formMailOn, inboundMailState, inboundSettings, quoteMailOn, setInboundMailState } from "@/lib/inbound/feed";
+import { isBulkMail, matchMailSender, recordMail, type MailLike, type MailPush } from "@/lib/inbound/mail-record";
+import { isWebFormMail, ownDomainsOf } from "@/lib/inbound/senders";
+import { intakeWebFormMail, type WebFormMailJob } from "@/lib/inbound/web-form";
 import { pushLater } from "@/lib/notify/push";
 import { hasQuoteWords, isQuoteMail } from "@/lib/costing/inbox";
 import { intakeQuote, INBOX_FILE_MAX, pdfToText, type IncomingQuote } from "@/lib/costing/inbox-intake";
@@ -21,7 +23,10 @@ import { supplierBySender } from "@/lib/bills/senders";
  * - 接続先: INBOUND_MAIL_HOST・INBOUND_MAIL_PORT (993)・INBOUND_MAIL_USER・INBOUND_MAIL_PASSWORD・INBOUND_MAIL_MAILBOX (INBOX)。
  *   なければ送信と同じ SMTP_HOST・SMTP_USER・SMTP_PASSWORD (Xserver は同じアカウントで IMAP も使える。smtp.〜 は imap.〜 に読み替え)。
  *   INBOUND_MAIL=off で止める
- * - 通知 (やりとり履歴・ベル) は、管理者が 設定 → 外部連携・AI で「メールの受信を通知する」をオンにしたときだけ (settings の inbound_settings.mailEnabled)
+ * - 通知 (やりとり履歴・ベル) は、管理者が 設定 → 外部連携・AI で「メールの受信を通知する」をオンにしたときだけ (settings の inbound_settings.mailEnabled)。
+ *   表示するのは登録した差出人 (お客様・仕入先・協力業者・「メールを表示する差出人」の一覧・社員) のメールだけ。登録のない差出人・自社のドメインの
+ *   なりすましは記録しない (mail-record.ts・senders.ts。お客様のご質問 2026-12-10「■15」)
+ * - ホームページのお問い合わせのフォームのメールは、問合せ登録の確認待ちに取り込む (web-form.ts。inbound_settings.formMail = 既定オン。通知がオフでも動く)
  * - 協力業者様の見積書の取り込み (inbound_settings.quoteMail。既定はオン) だけのときは、メールを記録せず、見積書のメールだけを取り込む
  * - 動くきっかけ: 画面の 1 分ごとの /api/notifications/summary (2 分に 1 回まで・応答は待たない) と定期の /api/cron/inbound-mail
  * - 最初の 1 回は直近 24 時間 (20 通まで) を読み、そのあとは前回より新しい UID だけ。UIDVALIDITY が変わったら起点を作り直す
@@ -125,6 +130,10 @@ export interface MailPollResult {
   quotes?: number;
   /** 経理のメール (PayPay・請求書) として取り込んだメール */
   finance?: number;
+  /** ホームページのお問い合わせとして問合せ登録に取り込んだメール */
+  forms?: number;
+  /** 登録のない差出人のため記録しなかったメール (自社のドメインのなりすましを含む) */
+  ignored?: number;
   error?: string;
 }
 
@@ -157,7 +166,8 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
   const notify = Boolean(set0.mailEnabled);
   const quotesOn = quoteMailOn(set0);
   const financeOn = financeMailOn(set0);
-  if (!notify && !quotesOn && !financeOn) return { ok: true, skipped: "disabled" };
+  const formOn = formMailOn(set0);
+  if (!notify && !quotesOn && !financeOn && !formOn) return { ok: true, skipped: "disabled" };
   if (state.running) return { ok: true, skipped: "running" };
   const st = inboundMailState(db0);
   const now = Date.now();
@@ -174,7 +184,10 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
     const stat = await client.status(cfg.mailbox, { uidNext: true }).catch(() => undefined);
     const lock = await client.getMailboxLock(cfg.mailbox, { readOnly: true });
     let recorded = 0;
+    let ignored = 0;
     let baseline = false;
+    const formJobs: WebFormMailJob[] = [];
+    const formUids = new Set<number>();
     const quoteJobs: IncomingQuote[] = [];
     const financeJobs: FinanceMailJob[] = [];
     const pushes: MailPush[] = [];
@@ -200,11 +213,13 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
           uids = found.filter((u) => u > last).sort((a, b) => a - b).slice(0, PER_RUN);
         }
       }
-      const parsed: { uid: number; at: string; mail: MailLike }[] = [];
+      const parsed: { uid: number; at: string; mail: MailLike; auth: SenderAuthResult }[] = [];
       const quoteMails: { uid: number; at: string; mail: MailLike; needsWords?: boolean }[] = [];
       const financeMails: { uid: number; at: string; mail: MailLike; kind: FinanceMailKind; links: string[]; auth: SenderAuthResult }[] = [];
       // 送信元の確認 (なりすまし): 会社のメールサーバー (INBOUND_MAIL_AUTHSERV。既定は Xserver) が付けた Authentication-Results
       const authserv = authservList(env("INBOUND_MAIL_AUTHSERV"));
+      // 自社のドメイン (info@ と送信元のアドレス。自社のドメインを名乗るなりすましを見分ける・ホームページのフォームのメール)
+      const ownDomains = ownDomainsOf([cfg.user, env("MAIL_FROM")]);
       const customerAddrs = new Set(db0.customers.map((c) => (c.email ?? "").trim().toLowerCase()).filter(Boolean));
       if (uids.length) {
         for await (const m of client.fetch(uids.join(","), { uid: true, internalDate: true, bodyStructure: true, source: { maxLength: SOURCE_MAX } }, { uid: true })) {
@@ -214,15 +229,22 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
             const internal = m.internalDate ? new Date(m.internalDate) : undefined;
             const mail = toMailLike(p);
             const at = internal && !Number.isNaN(internal.getTime()) ? internal.toISOString() : mail.date ?? runAt;
-            parsed.push({ uid: m.uid, at, mail });
+            const auth = senderAuth(authResultsOf(p.headerLines), mail.fromAddress, authserv);
+            parsed.push({ uid: m.uid, at, mail, auth });
             const fileNames = attachmentNames(m.bodyStructure);
             const fromSelf = selfAddresses(cfg).some((a) => a.toLowerCase() === (mail.fromAddress ?? "").trim().toLowerCase());
+            // ホームページのお問い合わせのフォーム → 問合せ登録の確認待ち (ほかの取り込み・通知には重ねない)
+            if (formOn && !baseline && !fromSelf && isWebFormMail(mail, ownDomains, auth.result)) {
+              formUids.add(m.uid);
+              formJobs.push({ sourceKey: `mail_${uidValidity}_${m.uid}`, receivedAt: at, fromAddress: mail.fromAddress, replyTo: p.replyTo?.value?.[0]?.address, subject: mail.subject, text: (mail.text ?? "").slice(0, 20000) });
+              continue;
+            }
             // 経理のメール (PayPay の決済・入金のお知らせ・仕入先の請求書・Web の請求書のお知らせ)。見積書より先に見分ける
             let fin: FinanceMailKind | undefined;
             if (financeOn && !baseline && !fromSelf && financeMails.length < FINANCE_PER_RUN) {
               const like = { ...mail, fileNames, bulk: isBulkMail(mail) };
               fin = isPayPayMail(like) ? "paypay" : isTimesPayMail(like) ? "timespay" : billMailKind(like, db0.suppliers);
-              if (fin) financeMails.push({ uid: m.uid, at, mail, kind: fin, links: htmlLinks(typeof p.html === "string" ? p.html : undefined), auth: senderAuth(authResultsOf(p.headerLines), mail.fromAddress, authserv) });
+              if (fin) financeMails.push({ uid: m.uid, at, mail, kind: fin, links: htmlLinks(typeof p.html === "string" ? p.html : undefined), auth });
             }
             if (!fin && (quotesOn || financeOn) && !baseline && !fromSelf && quoteMails.length < QUOTE_PER_RUN) {
               const bulk = isBulkMail(mail);
@@ -244,7 +266,8 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
           const files = (p.attachments ?? []).filter((a) => a.content && a.size <= INBOX_FILE_MAX).map((a) => ({ name: a.filename || "attachment", bytes: Buffer.from(a.content) }));
           if (!files.length) continue;
           const addr = (q.mail.fromAddress ?? "").trim().toLowerCase();
-          const supplier = addr ? db0.suppliers.find((x) => (x.email ?? "").trim().toLowerCase() === addr) : undefined;
+          // 仕入先マスタのメール・請求書を送ってくるアドレス・「メールを表示する差出人」で仕入先につないだアドレス
+          const supplier = addr ? matchMailSender(db0, addr).supplier : undefined;
           quoteJobs.push({ via: "mail", sourceKey: `mail_${uidValidity}_${q.uid}`, receivedAt: q.at, from: supplier?.name || q.mail.fromName || addr || "差出人不明", fromDetail: addr || undefined, supplierId: supplier?.id, ...(addr ? { senderKey: `m:${addr}` } : {}), ...(q.needsWords ? { needsWords: true } : {}), subject: q.mail.subject, body: mailBodyPreview(q.mail.text), files });
         } catch (err) {
           console.warn("[inbound-mail] quote attachments failed:", q.uid, (err as Error).message);
@@ -274,14 +297,18 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
       // 読んだところまで進める (読めなかったメールで止まらないように)。最初の 1 回は今の最後まで
       const nextLast = baseline ? top : Math.max(st.lastUid ?? 0, ...uids);
       const self = selfAddresses(cfg);
-      // 経理のメール (請求書・PayPay のお知らせ) は仕入先とのやりとりに重ねない (通知がオフのとき)
-      const financeUids = new Set(financeMails.map((f) => f.uid));
+      // 経理のメール (請求書・PayPay のお知らせ)・届いた見積書は、それぞれの画面 (請求書の受信箱・決済の照合・届いた見積書) に取り込むので、
+      // 通知の一覧・仕入先とのやりとりに重ねない (ホームページのフォームのメールは問合せ登録へ)
+      const ownScreens = new Set([...financeMails.map((f) => f.uid), ...quoteMails.filter((q) => !q.needsWords).map((q) => q.uid), ...formUids]);
       await mutate((db) => {
         pushes.length = 0;
+        ignored = 0;
         // 通知がオフでも、仕入先・協力業者のメール (発注の返信) は記録して発注した社員に知らせる (お客様のご要望 2026-12-09)
         for (const p of parsed.sort((a, b) => a.uid - b.uid)) {
-          if (!notify && (baseline || financeUids.has(p.uid))) continue;
-          if (recordMail(db, p.mail, { id: `mail_${uidValidity}_${p.uid}`, at: p.at, selfAddresses: self, suppliersOnly: !notify, pushes }) === "recorded") recorded++;
+          if (ownScreens.has(p.uid) || (!notify && baseline)) continue;
+          const res = recordMail(db, p.mail, { id: `mail_${uidValidity}_${p.uid}`, at: p.at, selfAddresses: self, suppliersOnly: !notify, pushes, auth: p.auth, ownDomains });
+          if (res === "recorded") recorded++;
+          else if (res === "unregistered" || res === "forged") ignored++;
         }
         const cur = inboundMailState(db);
         // ほかのサーバーが先に進めていたら戻さない
@@ -309,7 +336,15 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
       await intakeQuote(job).catch((err) => console.warn("[inbound-mail] quote intake failed:", job.sourceKey, (err as Error).message));
     }
     for (const job of financeJobs) await intakeFinanceMail(job).catch((err) => console.warn("[inbound-mail] finance intake failed:", job.kind, job.sourceKey, (err as Error).message));
-    return { ok: true, recorded, baseline, quotes: quotes || undefined, finance: financeJobs.length || undefined };
+    let forms = 0;
+    for (const job of formJobs) {
+      const res = await intakeWebFormMail(job).catch((err) => {
+        console.warn("[inbound-mail] web form intake failed:", job.sourceKey, (err as Error).message);
+        return "skipped" as const;
+      });
+      if (res === "created") forms++;
+    }
+    return { ok: true, recorded, baseline, quotes: quotes || undefined, finance: financeJobs.length || undefined, forms: forms || undefined, ignored: ignored || undefined };
   } catch (err) {
     const msg = mailError(err);
     console.warn("[inbound-mail]", msg);
@@ -333,7 +368,7 @@ export function triggerInboundMail(): void {
   const t = Date.now();
   if (state.running || t - state.last < THROTTLE_MS) return;
   const set = inboundSettings(getDb());
-  if (!inboundMailConfig() || !(set.mailEnabled || quoteMailOn(set) || financeMailOn(set))) return;
+  if (!inboundMailConfig() || !(set.mailEnabled || quoteMailOn(set) || financeMailOn(set) || formMailOn(set))) return;
   state.last = t;
   pollInboundMail().catch((err) => console.warn("[inbound-mail] failed:", (err as Error).message));
 }

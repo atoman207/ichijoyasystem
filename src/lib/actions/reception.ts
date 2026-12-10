@@ -283,7 +283,7 @@ function logBody(f: ReceptionFields, meta: ReceptionMeta): string {
     meta.call?.recordingUrl ? `録音: ${meta.call.recordingUrl}` : "",
   ].filter(Boolean);
   const raw = meta.text || f.memoText;
-  return [...lines, raw ? `\n--- ${meta.source === "photo" ? "メモの文字" : meta.source === "audio" || meta.source === "phone_api" ? "通話の文字起こし" : "入力した内容"} ---\n${raw}` : ""].filter(Boolean).join("\n").slice(0, 20000);
+  return [...lines, raw ? `\n--- ${meta.source === "photo" ? "メモの文字" : meta.source === "audio" || meta.source === "phone_api" ? "通話の文字起こし" : meta.source === "mail" ? "届いたメール" : "入力した内容"} ---\n${raw}` : ""].filter(Boolean).join("\n").slice(0, 20000);
 }
 
 const MEDIA_REQUIRED = "媒体 (当社を知ったきっかけ) を選んでください。お客様に聞けなかったときは「不明」を選びます。";

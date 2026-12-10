@@ -781,6 +781,14 @@ export function canManageIntegrations(user: User): boolean {
 }
 
 /**
+ * メールを表示する差出人 (会社のメールに届いたメールのうち、システムに表示するアドレス。src/lib/inbound/senders.ts) の登録・変更と、
+ * 最近届いた、登録のない差出人の一覧: 管理者・本部スタッフ (届いたメールの多くは本部・管理者に知らせるため。お客様のご質問 2026-12-10「■15」)
+ */
+export function canManageMailSenders(user: Pick<User, "role" | "active">): boolean {
+  return user.active !== false && (user.role === "admin" || user.role === "hq_staff");
+}
+
+/**
  * 外部から届いたメッセージ (LINE・メール・Slack・Chatwork) の通知を見られるか (src/lib/inbound/feed.ts。お客様のご要望 2026-11-26)。
  * 届いた店舗の社員と、本部・管理者 (全店舗)。お店の決まらないもの (storeId = hq: 未登録の相手・取引先・会社のメール・店舗を決めていない Slack) は本部・管理者だけ
  */

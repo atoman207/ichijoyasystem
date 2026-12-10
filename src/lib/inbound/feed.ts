@@ -49,8 +49,13 @@ export interface InboundItem {
   bulk?: boolean;
   /** Slack: 名前を後から入れるための ID */
   slack?: { channel: string; user?: string };
-  /** 相手の種類 (お客様 / 仕入先・協力業者。お客様のご要望 2026-12-09「お客様とのやり取りと仕入先・協力業者とのやり取りを分かりやすく区別」) */
+  /**
+   * 相手の種類 (お客様 / 仕入先・協力業者 / 関係先 (メールを表示する差出人の一覧の行政・金融機関・取引先など)。
+   * お客様のご要望 2026-12-09「お客様とのやり取りと仕入先・協力業者とのやり取りを分かりやすく区別」)
+   */
   party?: InboundParty;
+  /** メールの送信元を確かめられなかった (転送・送信元の設定のない会社など。なりすましの可能性もあるため一覧に印を出す) */
+  unverified?: boolean;
   /**
    * 知らせる社員 (空でなければこの社員だけ。仕入先様からの発注の返信 = 発注した社員だけ。お客様のご要望 2026-12-09
    * 「仕入先からの返信については、発注した社員のみに通知」。src/lib/supplier-talk.ts の talkOrderers)
@@ -58,8 +63,9 @@ export interface InboundItem {
   toUserIds?: string[];
 }
 
-export type InboundParty = "customer" | "supplier";
-export const INBOUND_PARTY_LABEL: Record<InboundParty, string> = { customer: "お客様", supplier: "仕入先・協力業者" };
+export type InboundParty = "customer" | "supplier" | "other";
+export const INBOUND_PARTY_LABEL: Record<InboundParty, string> = { customer: "お客様", supplier: "仕入先・協力業者", other: "関係先" };
+export const INBOUND_PARTIES: InboundParty[] = ["customer", "supplier", "other"];
 
 export interface InboundMailState {
   /** メールボックスの UIDVALIDITY (変わったら読み直しの起点を作り直す) */
@@ -101,6 +107,11 @@ export interface InboundSettings {
    * (経理の第 2・第 3 段階のご契約 2026-12-01)。既定はオン (false で止める)。通知 (mailEnabled) がオフでも動く。src/lib/finance-mail.ts
    */
   financeMail?: boolean;
+  /**
+   * 会社のメールに届いたホームページのお問い合わせのフォームのメールを、問合せ登録の確認待ちに取り込む (お客様のご質問 2026-12-10「■15」。
+   * src/lib/inbound/web-form.ts)。既定はオン (false で止める)。通知 (mailEnabled) がオフでも動く
+   */
+  formMail?: boolean;
   /** Slack のチャンネル → 知らせる店舗 (決めていないチャンネルは本部・管理者だけ) */
   slackStores?: Record<string, StoreId>;
 }
@@ -146,6 +157,7 @@ export function slackSeenChannels(db: Pick<Database, "settings">): Record<string
 /** 届いた見積書のメールの取り込みが動いているか (既定はオン) */
 export const quoteMailOn = (set: InboundSettings): boolean => set.quoteMail !== false;
 export const financeMailOn = (set: InboundSettings): boolean => set.financeMail !== false;
+export const formMailOn = (set: InboundSettings): boolean => set.formMail !== false;
 
 export function inboundSettings(db: Pick<Database, "settings">): InboundSettings {
   const v = (db.settings ?? []).find((s) => s.id === INBOUND_SETTINGS_ID)?.value;
@@ -217,16 +229,17 @@ export function inboundForUser(db: Pick<Database, "settings">, user: User, opts:
 /** ベルの 1 行 (経路ごと)。件数・最新の送り主と本文 */
 export interface InboundBellGroup {
   channel: InboundChannel;
-  /** supplier = 仕入先・協力業者からのメッセージ (お客様のメッセージとは別の行にする) */
-  party?: "supplier";
+  /** supplier = 仕入先・協力業者 / other = 関係先 (行政・金融機関・取引先など) からのメッセージ (お客様のメッセージとは別の行にする) */
+  party?: "supplier" | "other";
   items: InboundItem[];
 }
 
 export function inboundBellGroups(items: InboundItem[]): InboundBellGroup[] {
   const live = items.filter((i) => !i.bulk);
   return [
-    ...INBOUND_CHANNELS.map((channel) => ({ channel, items: live.filter((i) => i.channel === channel && i.party !== "supplier") })),
+    ...INBOUND_CHANNELS.map((channel) => ({ channel, items: live.filter((i) => i.channel === channel && i.party !== "supplier" && i.party !== "other") })),
     ...INBOUND_CHANNELS.map((channel) => ({ channel, party: "supplier" as const, items: live.filter((i) => i.channel === channel && i.party === "supplier") })),
+    ...INBOUND_CHANNELS.map((channel) => ({ channel, party: "other" as const, items: live.filter((i) => i.channel === channel && i.party === "other") })),
   ].filter((g) => g.items.length > 0);
 }
 
