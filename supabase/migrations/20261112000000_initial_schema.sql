@@ -439,7 +439,8 @@ create table if not exists expenses (
   created_at timestamptz not null,
   updated_at timestamptz not null,
   paid_at date,
-  paid_by text
+  paid_by text,
+  cash_store_id text
 );
 comment on table expenses is '経費';
 
@@ -2214,6 +2215,7 @@ alter table expenses add column if not exists created_at timestamptz not null;
 alter table expenses add column if not exists updated_at timestamptz not null;
 alter table expenses add column if not exists paid_at date;
 alter table expenses add column if not exists paid_by text;
+alter table expenses add column if not exists cash_store_id text;
 alter table approvals add column if not exists type text not null;
 alter table approvals add column if not exists target_id text not null;
 alter table approvals add column if not exists title text not null;

@@ -172,6 +172,27 @@ function keyBytes(b64: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+/**
+ * この端末で本人が「この端末では受け取らない」を選んだ印 (ブラウザーに保存)。印があれば、画面の下の案内 (PushPrompt) を出さず、
+ * 自動で登録し直さない。「この端末で通知を受け取る」を押すと消える
+ */
+export const PUSH_DEVICE_OFF_KEY = "ichijoya:push-device-off";
+export function pushDeviceOff(): boolean {
+  try {
+    return localStorage.getItem(PUSH_DEVICE_OFF_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+function setPushDeviceOff(off: boolean) {
+  try {
+    if (off) localStorage.setItem(PUSH_DEVICE_OFF_KEY, "1");
+    else localStorage.removeItem(PUSH_DEVICE_OFF_KEY);
+  } catch {
+    // 保存できないブラウザー
+  }
+}
+
 /** 「この端末で通知を受け取る」: 許可を取り、配信先をサーバーに登録する (押したときに呼ぶ。iPhone は画面の操作の中でないと許可を聞けない) */
 export async function enablePush(vapidKey: string): Promise<{ ok: boolean; error?: string }> {
   if (!vapidKey) return { ok: false, error: "このサーバーではプッシュ通知を使えません。" };
@@ -199,10 +220,12 @@ export async function enablePush(vapidKey: string): Promise<{ ok: boolean; error
   const res = await fetch("/api/chat/push", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ subscription: sub.toJSON(), ua: navigator.userAgent }) });
   const j = (await res.json().catch(() => ({}))) as { error?: string };
   if (!res.ok) return { ok: false, error: j.error || "通知の登録をサーバーに保存できませんでした。" };
+  setPushDeviceOff(false);
   return { ok: true };
 }
 
 export async function disablePush(): Promise<void> {
+  setPushDeviceOff(true);
   const reg = await swRegistration();
   const sub = await reg?.pushManager.getSubscription().catch(() => null);
   if (!sub) return;

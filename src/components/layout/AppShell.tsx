@@ -30,6 +30,7 @@ import { Avatar, Badge } from "@/components/ui";
 import { IchijoyaLogo } from "@/components/brand/Logo";
 import { ChatbotWidget } from "@/components/chatbot/ChatbotWidget";
 import { ChatIconButton, ChatLive, ChatPinnedButton } from "@/components/chat/ChatBadge";
+import { PushPrompt } from "@/components/chat/PushPrompt";
 import { BackBar } from "./BackBar";
 import { Toaster } from "@/components/ui/Toaster";
 import { toast } from "@/components/ui/toast";
@@ -898,6 +899,9 @@ export function AppShell({
       <Toaster />
       {/* チャットの数の確認・通知音・アプリのアイコンの数字 (表示なし。1 つだけ) */}
       {chat && <ChatLive initial={chat} />}
+      {/* この端末で通知を受け取る案内 (まだ登録していない端末だけ。お客様のご要望 2026-12-10。src/components/chat/PushPrompt.tsx) */}
+      {/* チャットの画面は入力欄が画面の下にあるので出さない (チャットの「通知の設定」に同じボタンがある) */}
+      {chat && !isActive("/chat") && <PushPrompt pushOn={chat.prefs.push} />}
       {/* チャットの画面は入力欄が画面の下にあるため、左下の「質問する」と右下の「↑」を出さない */}
       {!isActive("/chat") && <ChatbotWidget userName={user.name} userId={user.id} avatarSrc={user.avatarSrc} />}
       {!isActive("/chat") && <ScrollTopButton />}

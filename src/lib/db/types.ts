@@ -915,6 +915,11 @@ export interface Expense {
   /** 精算日 (精算済みにした日) と処理した人 */
   paidAt?: string;
   paidBy?: string;
+  /**
+   * 現金で精算する店舗 (お客様のご要望 2026-12-10「経費精算と現金出納帳の連携」: 所属店舗と違う店舗のレジから精算することがある)。
+   * 支払方法が現金のときだけ。精算するとこの店舗の現金出納帳に出金として記帳する。空 = 経費の店舗 (src/lib/expense-cash.ts の expenseCashStore)
+   */
+  cashStoreId?: StoreId;
 }
 
 /** 取引先の区分: supplier = 仕入先 (材料・商品) / partner = 協力業者 (外注・施工の協力会社) */

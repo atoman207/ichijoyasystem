@@ -15,6 +15,7 @@ import { EXPENSE_METHOD_LABEL, PAYMENT_METHOD_LABEL, PURCHASE_STATUS } from "@/l
 import { isOpenPurchase, payDateOf } from "@/lib/suppliers";
 import { Badge, EmptyRow, Flash, LinkButton, LinkTabs, PageHeader, Stat, StatusBadge, StoreTag, Table, Td, Th, Tr } from "@/components/ui";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
+import { expenseCashStore } from "@/lib/expense-cash";
 
 /** 入出金の予定: 未入金 (お客様からの入金待ち) と支払待ち (仕入の支払・経費の精算) の一覧 */
 export default async function FinancePage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
@@ -224,7 +225,7 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
                     <Td className="font-mono text-xs"><Link href={`/expenses/${e.id}`} className="text-accent hover:underline">{e.number}</Link></Td>
                     <Td className="text-xs">{userName(e.submittedBy)}</Td>
                     <Td>{e.vendor}<div className="text-[11px] text-ink-3">{e.account}</div></Td>
-                    <Td className="text-xs">{EXPENSE_METHOD_LABEL[e.paymentMethod]}{e.paymentMethod === "cash" && <Badge tone="neutral" dot={false}>現金出納帳へ</Badge>}</Td>
+                    <Td className="text-xs">{EXPENSE_METHOD_LABEL[e.paymentMethod]}{e.paymentMethod === "cash" && <Badge tone="neutral" dot={false}>{storeMap.get(expenseCashStore(e)!)?.shortName ?? ""}の現金出納帳へ</Badge>}</Td>
                     <Td align="right" className="font-medium">{yen(e.amount)}</Td>
                   </Tr>
                 ))}

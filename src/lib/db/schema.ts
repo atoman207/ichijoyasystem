@@ -546,6 +546,8 @@ export const TABLES: TableDef[] = [
       // Phase 4: 精算の記録
       ["paidAt", "date"],
       ["paidBy", "text"],
+      // 2026-12-10: 現金で精算する店舗 (その店舗の現金出納帳に記帳。空 = 経費の店舗)
+      ["cashStoreId", "text"],
     ],
     orderBy: ["created_at"],
     indexes: [["store_id"], ["status"]],

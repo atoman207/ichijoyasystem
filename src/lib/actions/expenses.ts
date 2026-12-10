@@ -7,7 +7,8 @@ import type { Approval, Database, Expense, User } from "@/lib/db/types";
 import { AUTO_APPROVAL_NOTE, settleOwnApproval } from "@/lib/approval-decide";
 import { toDateKey } from "@/lib/format";
 import { EXPENSE_ACCOUNTS, EXPENSE_METHOD_LABEL } from "@/lib/constants";
-import { approverLabel, approverRole, canPay, canViewExpense } from "@/lib/auth/permissions";
+import { approverLabel, approverRole, canSettleExpense, canViewExpense } from "@/lib/auth/permissions";
+import { cashStoreFromForm, expenseCashStore } from "@/lib/expense-cash";
 import { relinkDocumentAttachments } from "@/lib/attachments";
 import { approvalSettings, manYen } from "@/lib/approval-rules";
 import { payExpense } from "@/lib/payables/pay";
@@ -15,7 +16,7 @@ import { fieldLabel } from "@/lib/field-labels";
 import { isExpenseAccount, mergeCandidates, suggestAccounts, type AccountCandidate } from "@/lib/expense-account";
 import { aiEnabled, generateJson } from "@/lib/ai/provider";
 import { notifyNewApprovals } from "@/lib/notify/approvals";
-import { assertStore, choice, fail, numField, requireActionUser, resolveStoreId, str, withMsg } from "./guards";
+import { assertStore, choice, fail, numField, requireActionUser, resolveStoreId, safeReturn, str, withMsg } from "./guards";
 
 /** 経費の承認の申請。管理者の申請は承認を省略して、その場で承認済みにする (auto = true) */
 function request(db: Database, e: Expense, user: User): { role: "store_manager" | "admin"; approvalId: string; auto: boolean } {
@@ -57,6 +58,15 @@ function readFields(formData: FormData, back: string) {
   };
 }
 
+/**
+ * 現金で精算する店舗 (お客様のご要望 2026-12-10)。現金の経費だけ持つ (法人カード・振込は持たない = 現金出納帳に記帳しない)。
+ * 選ばなかった・使えない店舗は経費の店舗
+ */
+function cashStoreOf(db: Database, formData: FormData, method: Expense["paymentMethod"], storeId: Expense["storeId"]): Expense["cashStoreId"] {
+  if (method !== "cash") return undefined;
+  return cashStoreFromForm(method, str(formData, "cashStoreId"), db.stores) ?? storeId;
+}
+
 export async function createExpense(formData: FormData) {
   const user = await requireActionUser();
   const back = "/expenses/new";
@@ -79,6 +89,7 @@ export async function createExpense(formData: FormData) {
       storeId,
       submittedBy: user.id,
       ...f,
+      cashStoreId: cashStoreOf(db, formData, f.paymentMethod, storeId),
       status: "draft",
       source: doc ? "ocr" : "manual",
       documentId: doc?.id,
@@ -86,7 +97,9 @@ export async function createExpense(formData: FormData) {
       updatedAt: now,
     };
     db.expenses.push(e);
-    addAudit(db, { userId: user.id, action: "create", entity: "expense", entityId: id, entityLabel: e.number, summary: `経費を登録 (${f.vendor} ¥${f.amount.toLocaleString("ja-JP")} / ${e.account})`, storeId });
+    if (!e.cashStoreId) delete e.cashStoreId;
+    const where = e.cashStoreId && e.cashStoreId !== storeId ? ` / 現金で精算する店舗 ${db.stores.find((x) => x.id === e.cashStoreId)?.name ?? e.cashStoreId}` : "";
+    addAudit(db, { userId: user.id, action: "create", entity: "expense", entityId: id, entityLabel: e.number, summary: `経費を登録 (${f.vendor} ¥${f.amount.toLocaleString("ja-JP")} / ${e.account} / ${EXPENSE_METHOD_LABEL[e.paymentMethod]}${where})`, storeId });
     if (doc) {
       doc.status = "confirmed";
       doc.linkedType = "expense";
@@ -116,8 +129,9 @@ export async function updateExpense(id: string, formData: FormData) {
     if (!canViewExpense(user, e)) fail(`/expenses/${id}`, "自分の経費のみ修正できます。");
     if (e.status !== "draft" && e.status !== "rejected") fail(`/expenses/${id}`, "下書き・差戻しの経費のみ修正できます。");
     const before = { ...e };
-    Object.assign(e, f);
-    const changes = diffChanges(before, e, ["vendor", "date", "amount", "taxAmount", "account", "paymentMethod", "description"]);
+    Object.assign(e, f, { cashStoreId: cashStoreOf(db, formData, f.paymentMethod, e.storeId) });
+    if (!e.cashStoreId) delete e.cashStoreId;
+    const changes = diffChanges(before, e, ["vendor", "date", "amount", "taxAmount", "account", "paymentMethod", "description", "cashStoreId"]);
     if (changes.length) {
       e.updatedAt = nowIso();
       addAudit(db, { userId: user.id, action: "update", entity: "expense", entityId: id, entityLabel: e.number, summary: `経費を修正 (${changes.map((c) => fieldLabel("expense", c.field)).join("・")})`, storeId: e.storeId, changes });
@@ -149,24 +163,65 @@ export async function submitExpense(id: string) {
   redirect(withMsg(back, submittedText(role, auto)));
 }
 
-/** 精算 (立て替えた人へ支払う)。現金の経費は店舗の現金出納帳に出金として記帳する */
+/**
+ * 精算 (立て替えた人へ支払う)。現金の経費は「現金で精算する店舗」の現金出納帳に出金として記帳する。
+ * 本部・管理者はすべて、現金の経費は現金で精算する店舗の社員も (permissions.ts の canSettleExpense)
+ */
 export async function markExpensePaid(id: string, formData: FormData) {
   const user = await requireActionUser();
-  const back = `/expenses/${id}`;
-  if (!canPay(user)) fail(back, "精算処理は本部・管理者が行います。");
+  const back = safeReturn(str(formData, "returnTo"), `/expenses/${id}`);
   const paidAt = str(formData, "paidAt") || toDateKey(new Date());
   if (!/^\d{4}-\d{2}-\d{2}$/.test(paidAt)) fail(back, "精算日を正しく入力してください。");
+  if (paidAt > toDateKey(new Date())) fail(back, "精算日に先の日付は入れられません (現金を渡した日にしてください)。");
   let cash = false;
+  let where = "";
   await mutate((db) => {
-    if (!db.expenses.some((x) => x.id === id)) fail("/expenses", "経費が見つかりません。");
+    const e = db.expenses.find((x) => x.id === id);
+    if (!e) fail("/expenses", "経費が見つかりません。");
+    if (!canSettleExpense(user, e)) fail(back, e.paymentMethod === "cash" ? "この経費を精算できるのは、現金で精算する店舗の社員・本部・管理者です。" : "法人カード・振込の経費の精算は本部・管理者が行います。");
     // 決まりは銀行の明細の照合と共通 (src/lib/payables/pay.ts)
     const r = payExpense(db, user.id, id, paidAt);
     if (r.error) fail(back, r.error);
     cash = Boolean(r.cash);
+    const cs = expenseCashStore(e);
+    where = db.stores.find((x) => x.id === cs)?.name ?? "";
   });
   revalidatePath("/expenses");
   revalidatePath("/cashbook");
-  redirect(withMsg(back, cash ? "精算済みにしました。現金出納帳に出金として記帳しました。" : "精算済みにしました。"));
+  redirect(withMsg(back, cash ? `精算済みにしました。${where}の現金出納帳に出金として記帳しました。` : "精算済みにしました。"));
+}
+
+/**
+ * 現金出納帳の画面の「現金で精算する経費」から、選んだ経費をまとめて精算して記帳する (お客様のご要望 2026-12-10「経費精算と現金出納帳の連携」)。
+ * その店舗の現金で精算する承認済みの経費だけ。経費の登録の内容がそのまま現金出納帳の出金になる (手で書き写さない)
+ */
+export async function settleCashExpenses(formData: FormData) {
+  const user = await requireActionUser();
+  const storeId = str(formData, "storeId");
+  const back = safeReturn(str(formData, "returnTo"), `/cashbook?store=${storeId}`);
+  const ids = [...new Set(formData.getAll("expenseId").map(String).filter(Boolean))];
+  if (!ids.length) fail(back, "精算する経費を選んでください。");
+  const paidAt = str(formData, "paidAt") || toDateKey(new Date());
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(paidAt)) fail(back, "精算日を正しく入力してください。");
+  if (paidAt > toDateKey(new Date())) fail(back, "精算日に先の日付は入れられません (現金を渡した日にしてください)。");
+  let total = 0;
+  let count = 0;
+  await mutate((db) => {
+    for (const id of ids) {
+      const e = db.expenses.find((x) => x.id === id);
+      if (!e) fail(back, "経費が見つかりません。画面を開き直してください。");
+      if (expenseCashStore(e) !== storeId) fail(back, `${e.number} はこの店舗の現金で精算する経費ではありません。`);
+      if (!canSettleExpense(user, e)) fail(back, `${e.number} を精算する権限がありません。`);
+      const r = payExpense(db, user.id, id, paidAt);
+      if (r.error) fail(back, `${e.number}: ${r.error}`);
+      if (!r.cash) fail(back, `${e.number} を現金出納帳に記帳できませんでした。画面を開き直してください。`);
+      total += e.amount;
+      count++;
+    }
+  });
+  revalidatePath("/expenses");
+  revalidatePath("/cashbook");
+  redirect(withMsg(back, `経費 ${count} 件 (¥${total.toLocaleString("ja-JP")}) を精算し、現金出納帳に出金として記帳しました。`));
 }
 
 export async function deleteExpense(id: string) {

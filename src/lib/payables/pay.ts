@@ -4,6 +4,7 @@ import { addAudit, nowIso } from "@/lib/db/store";
 import { postCash } from "@/lib/cashbook";
 import { PURCHASE_PAY_METHOD_LABEL } from "@/lib/constants";
 import { isLiveBatch, TRANSFER_PREFIX, transferBatches, transferDrift, liveTransferOf } from "@/lib/payables/transfer";
+import { expenseCashStore } from "@/lib/expense-cash";
 
 /**
  * 支払完了・精算済みの記録 (mutate の中で呼ぶ。仕入請求書の画面の「支払完了」・総合振込の「支払完了」・経費の「精算」と、
@@ -124,10 +125,13 @@ export function payExpense(db: Database, userId: string, id: string, paidAt: str
   e.paidBy = userId;
   e.updatedAt = nowIso();
   let cash = false;
-  if (e.paymentMethod === "cash") {
-    cash = Boolean(postCash(db, { storeId: e.storeId, date: paidAt, direction: "out", amount: e.amount, account: e.account, counterparty: db.users.find((u) => u.id === e.submittedBy)?.name, description: `${e.number} ${e.vendor} の精算${e.description ? ` (${e.description})` : ""}`, source: "expense", sourceId: e.id, userId }));
+  // 現金の経費は「現金で精算する店舗」(空 = 経費の店舗) の現金出納帳に出金として記帳する (お客様のご要望 2026-12-10。src/lib/expense-cash.ts)
+  const cashStore = expenseCashStore(e);
+  if (cashStore) {
+    cash = Boolean(postCash(db, { storeId: cashStore, date: paidAt, direction: "out", amount: e.amount, account: e.account, counterparty: db.users.find((u) => u.id === e.submittedBy)?.name, description: `${e.number} ${e.vendor} の精算${e.description ? ` (${e.description})` : ""}`, source: "expense", sourceId: e.id, userId }));
   }
-  addAudit(db, { userId, action: "status", entity: "expense", entityId: id, entityLabel: e.number, summary: `経費を精算済みに変更 (${yen(e.amount)} / 精算日 ${paidAt})`, storeId: e.storeId });
+  const where = cash && cashStore !== e.storeId ? ` / ${db.stores.find((x) => x.id === cashStore)?.name ?? cashStore}の現金出納帳に記帳` : "";
+  addAudit(db, { userId, action: "status", entity: "expense", entityId: id, entityLabel: e.number, summary: `経費を精算済みに変更 (${yen(e.amount)} / 精算日 ${paidAt}${where})`, storeId: e.storeId });
   return { cash, number: e.number };
 }
 

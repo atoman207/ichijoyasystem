@@ -2,7 +2,8 @@ import Link from "@/components/ui/Link";
 import { notFound, redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canAccessStore, canPay, canViewExpense, skipsApproval } from "@/lib/auth/permissions";
+import { canAccessStore, canSettleExpense, canViewExpense, skipsApproval } from "@/lib/auth/permissions";
+import { expenseCashStore } from "@/lib/expense-cash";
 import { userName } from "@/lib/db/queries";
 import { deleteExpense, markExpensePaid, submitExpense } from "@/lib/actions/expenses";
 import { fmtDate, fmtDateTime, toDateKey, yen } from "@/lib/format";
@@ -28,6 +29,9 @@ export default async function ExpenseDetailPage({ params, searchParams }: { para
   const lastDecision = approvals.filter((a) => a.status === "returned" || a.status === "rejected").sort((a, b) => (b.decidedAt ?? "").localeCompare(a.decidedAt ?? ""))[0];
   const doc = db.documents.find((d) => d.id === e.documentId);
   const cash = db.cashEntries.find((c) => c.source === "expense" && c.sourceId === e.id);
+  // 現金で精算する店舗 (現金の経費だけ。お客様のご要望 2026-12-10)
+  const cashStore = expenseCashStore(e);
+  const storeName = (id: string) => db.stores.find((s) => s.id === id)?.name ?? id;
   const returnTo = `/expenses/${id}`;
   const editable = (e.status === "draft" || e.status === "rejected") && canViewExpense(user, e);
 
@@ -49,7 +53,7 @@ export default async function ExpenseDetailPage({ params, searchParams }: { para
         <div className="space-y-4 @2xl:col-span-2">
           <Card>
             <CardHeader title="内容" />
-            <Dl columns={2} items={[["支払先", e.vendor], ["日付", fmtDate(e.date)], ["金額 (税込)", <span key="a" className="text-lg font-semibold">{yen(e.amount)}</span>], ["うち消費税", yen(e.taxAmount)], ["勘定科目", e.account], ["支払方法", EXPENSE_METHOD_LABEL[e.paymentMethod]], ["内容・用途", e.description || "-"], ["承認者", e.approvedBy ? `${userName(e.approvedBy)} (${fmtDateTime(e.approvedAt)})` : "-"], ["精算", e.paidAt ? `${fmtDate(e.paidAt)} (${userName(e.paidBy)})` : "-"], ["現金出納帳", cash ? <Link key="c" href={`/cashbook?store=${cash.storeId}&month=${cash.date.slice(0, 7)}`} className="text-accent hover:underline">{cash.number} に記帳</Link> : "-"]]} />
+            <Dl columns={2} items={[["支払先", e.vendor], ["日付", fmtDate(e.date)], ["金額 (税込)", <span key="a" className="text-lg font-semibold">{yen(e.amount)}</span>], ["うち消費税", yen(e.taxAmount)], ["勘定科目", e.account], ["支払方法", EXPENSE_METHOD_LABEL[e.paymentMethod]], ...(cashStore ? [["現金で精算する店舗", storeName(cashStore)] as [string, string]] : []), ["内容・用途", e.description || "-"], ["承認者", e.approvedBy ? `${userName(e.approvedBy)} (${fmtDateTime(e.approvedAt)})` : "-"], ["精算", e.paidAt ? `${fmtDate(e.paidAt)} (${userName(e.paidBy)})` : "-"], ["現金出納帳", cash ? <Link key="c" href={`/cashbook?store=${cash.storeId}&month=${cash.date.slice(0, 7)}`} className="text-accent hover:underline">{cash.number} に記帳</Link> : "-"]]} />
             <div className="mt-3"><RecordStamp db={db} targets={[{ entity: "expense", id: e.id }]} created={{ by: e.submittedBy, at: e.createdAt }} approved={e.approvedBy ? [{ by: e.approvedBy, at: e.approvedAt }] : []} /></div>
             {doc && (
               <div className="mt-4 rounded-lg border border-line bg-subtle p-3 text-xs">
@@ -61,15 +65,15 @@ export default async function ExpenseDetailPage({ params, searchParams }: { para
               {editable && <LinkButton href={`/expenses/${e.id}/edit`} variant="secondary">修正する</LinkButton>}
               {editable && <form action={submitExpense.bind(null, e.id)}><Button type="submit">{own ? "確定する (承認不要)" : e.status === "rejected" ? "再申請する" : "承認を申請する"}</Button></form>}
               {(editable || (e.status === "denied" && canViewExpense(user, e))) && <form action={deleteExpense.bind(null, e.id)}><Button type="submit" variant="danger">削除</Button></form>}
-              {e.status === "approved" && canPay(user) && (
+              {e.status === "approved" && canSettleExpense(user, e) && (
                 <form action={markExpensePaid.bind(null, e.id)} className="flex flex-wrap items-end gap-2">
                   <NoEnterSubmit />
-                  <Field label="精算日"><Input type="date" name="paidAt" defaultValue={toDateKey(new Date())} /></Field>
-                  <Button type="submit">精算済みにする</Button>
-                  {e.paymentMethod === "cash" && <span className="text-[11px] text-ink-3">現金の経費は現金出納帳に出金として記帳します</span>}
+                  <Field label="精算日"><Input type="date" name="paidAt" defaultValue={toDateKey(new Date())} max={toDateKey(new Date())} /></Field>
+                  <Button type="submit">{cashStore ? "精算して現金出納帳に記帳" : "精算済みにする"}</Button>
+                  {cashStore && <span className="text-[11px] text-ink-3">{storeName(cashStore)}の現金出納帳に出金として記帳します</span>}
                 </form>
               )}
-              {e.status === "approved" && !canPay(user) && <p className="text-sm text-ink-2">承認済み。本部で精算処理を行います。</p>}
+              {e.status === "approved" && !canSettleExpense(user, e) && <p className="text-sm text-ink-2">{cashStore ? `承認済み。${storeName(cashStore)}で現金を渡して精算します (精算すると${storeName(cashStore)}の現金出納帳に記帳されます)。` : "承認済み。本部で精算処理を行います。"}</p>}
             </div>
           </Card>
           <AttachmentsCard db={db} user={user} parent={{ type: "expense", id: e.id }} returnTo={returnTo} title="レシート・領収書" description="レシートや領収書の写真を登録できます (書類取込で読み取った元の画像もここに表示されます)" />

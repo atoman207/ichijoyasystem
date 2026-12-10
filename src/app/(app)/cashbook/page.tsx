@@ -64,7 +64,9 @@ export default async function CashbookPage({ searchParams }: { searchParams: Pro
   const banks = [...new Set(db.cashEntries.filter((c) => c.source === "manual" && bankAccounts.includes(c.account)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((c) => bankOfEntry(c).bank).filter((x): x is string => Boolean(x)))].slice(0, 12);
 
   return (
-    <div>
+    // key = 店舗: 店舗の切り替えは画面の中の移動 (AutoApplyForm の router.push) なので、入力欄の状態 (金種表の枚数・記帳の科目や店番) が
+    // 前の店舗のまま残らないように、店舗が変わったら画面の欄をすべて作り直す (お客様のご連絡 2026-12-10)
+    <div key={storeId}>
       <Flash msg={sp.msg} err={sp.err} />
       <PageHeader
         title="現金出納帳"

@@ -1453,7 +1453,8 @@ function ChannelRow({ c, dir, active, onClick }: { c: ChatChannelView; dir: Dir;
         <span className="block truncate">{c.name}</span>
         {c.kind === "dm" && c.lastPreview && <span className={clsx("block truncate text-[11px] font-normal", active ? "text-white/80" : "text-ink-3")}>{c.lastPreview}</span>}
       </span>
-      {c.notify === "all" && c.kind !== "dm" && !c.mentions && !unread && <Bell className={clsx("h-3 w-3", active ? "text-white/70" : "text-ink-3")} aria-label="すべて通知" />}
+      {/* 初期設定は「すべて」(2026-12-10)。自分で「自分あてだけ」にしたチャンネルに印を付ける */}
+      {c.notify === "priority" && !c.mentions && !unread && <BellOff className={clsx("h-3 w-3", active ? "text-white/70" : "text-ink-3")} aria-label="自分あてだけ通知" />}
       {c.mentions > 0 ? <Count n={c.mentions} tone="red" /> : unread ? c.notify === "all" ? <Count n={c.unread} tone="blue" /> : <span className={clsx("h-2 w-2 rounded-full", active ? "bg-white" : "bg-ink-2")} aria-label="未読あり" /> : null}
     </button>
   );

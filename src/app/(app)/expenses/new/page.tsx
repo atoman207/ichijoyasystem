@@ -8,8 +8,10 @@ import { EXPENSE_METHOD_LABEL } from "@/lib/constants";
 import { approvalSettings } from "@/lib/approval-rules";
 import { readCandidates } from "@/lib/expense-account";
 import { aiEnabled } from "@/lib/ai/provider";
-import { Button, Card, Field, Flash, FormActions, Input, LinkButton, Note, PageHeader, Select } from "@/components/ui";
+import { Button, Card, Field, Flash, FormActions, Input, LinkButton, Note, PageHeader } from "@/components/ui";
 import { ExpenseFields } from "@/components/features/ExpenseFields";
+import { ExpenseMethodFields } from "@/components/features/ExpenseMethodFields";
+import type { ExpensePaymentMethod } from "@/lib/db/types";
 
 /** 「AI で候補を出す」で AI の応答を待つため */
 export const maxDuration = 60;
@@ -21,6 +23,8 @@ export default async function NewExpensePage({ searchParams }: { searchParams: P
   const own = skipsApproval(user);
   const db = getDb();
   const allStores = canSeeAllStores(user);
+  // 現金で精算する店舗の選択肢 (閉じた店舗は除く。所属店舗と違う店舗で現金精算することがある)
+  const cashStores = db.stores.filter((s) => !s.closedOn).map((s) => ({ id: s.id, name: s.name }));
   const doc = db.documents.find((d) => d.id === sp.documentId && !d.linkedId);
   const ex = (doc?.extracted ?? {}) as { vendor?: string; date?: string; amount?: number; taxAmount?: number; account?: string; paymentMethod?: string; note?: string; items?: { name?: string }[]; _accountCandidates?: unknown };
   const threshold = approvalSettings(db).expenseAdminThreshold;
@@ -44,25 +48,20 @@ export default async function NewExpensePage({ searchParams }: { searchParams: P
       <Card className="mt-4">
         <form action={createExpense} className="space-y-5">
           {doc && <input type="hidden" name="documentId" value={doc.id} />}
-          <div className="grid grid-cols-1 gap-4 @xl:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 @xl:grid-cols-2">
             <Field label="日付" required><Input type="date" name="date" defaultValue={ex.date ?? toDateKey(new Date())} required /></Field>
-            <Field label="支払方法">
-              <Select name="paymentMethod" defaultValue={ex.paymentMethod ?? "cash"}>
-                {(Object.keys(EXPENSE_METHOD_LABEL) as (keyof typeof EXPENSE_METHOD_LABEL)[]).map((m) => <option key={m} value={m}>{EXPENSE_METHOD_LABEL[m]}</option>)}
-              </Select>
-            </Field>
-            <Field label="店舗">
-              <Select name="storeId" defaultValue={doc?.storeId ?? user.storeId} disabled={!allStores}>
-                {db.stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </Select>
-            </Field>
+            <ExpenseMethodFields
+              stores={cashStores}
+              method={ex.paymentMethod && ex.paymentMethod in EXPENSE_METHOD_LABEL ? (ex.paymentMethod as ExpensePaymentMethod) : "cash"}
+              expenseStore={{ value: allStores ? (doc?.storeId ?? user.storeId) : user.storeId, disabled: !allStores, choices: db.stores.map((s) => ({ id: s.id, name: s.name })) }}
+            />
           </div>
           <ExpenseFields
             initial={{ vendor: ex.vendor, amount: ex.amount, taxAmount: ex.taxAmount, account: ex.account ?? preset?.account, description: [ex.note, (ex.items ?? []).map((i) => i.name).filter(Boolean).join("・")].filter(Boolean).join(" / ") || preset?.description }}
             initialCandidates={readCandidates(ex._accountCandidates)}
             aiAvailable={aiEnabled()}
           />
-          <p className="text-[11px] text-ink-3">現金で立て替えた経費は、本部で精算すると店舗の現金出納帳に出金として記帳されます。</p>
+          <p className="text-[11px] leading-relaxed text-ink-3">現金の経費は、承認のあと「現金で精算する店舗」で精算すると、その店舗の現金出納帳に出金として自動で記帳されます (現金出納帳に同じ出金を書く必要はありません)。法人カード・振込の経費は現金出納帳には記帳しません。</p>
           <FormActions>
             <LinkButton href="/expenses" variant="secondary">キャンセル</LinkButton>
             <Button type="submit" name="intent" value="draft" variant="secondary">下書き保存</Button>

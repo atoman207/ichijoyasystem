@@ -3,7 +3,9 @@ import type { Database, StoreId, User } from "@/lib/db/types";
 import { Card, CardHeader, buttonClass } from "@/components/ui";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
-import { canConfirmCashDeposit } from "@/lib/auth/permissions";
+import { canConfirmCashDeposit, canSettleExpense, canViewExpense } from "@/lib/auth/permissions";
+import { cashExpensesFor } from "@/lib/expense-cash";
+import { settleCashExpenses } from "@/lib/actions/expenses";
 import { awaitsDeposit } from "@/lib/payment-status";
 import { confirmCashDeposits } from "@/lib/actions/payments";
 import { CashExpectedForm } from "./CashExpectedForm";
@@ -40,8 +42,76 @@ export function CashExtras({ db, user, storeId, today, returnTo }: { db: Databas
   for (const c of db.cashEntries) if (c.storeId === storeId && inBook(c, start)) byDay.set(c.date, (byDay.get(c.date) ?? 0) + signed(c));
   const deltas = [...byDay.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   const lastVerdict = last ? countVerdict(last.total, last.book) : undefined;
+  // 現金で精算する経費 (お客様のご要望 2026-12-10「経費精算と現金出納帳の連携」: 経費精算で登録した内容をそのまま現金出納帳に記帳する)
+  const exp = cashExpensesFor(db, storeId);
+  const canSettle = exp.ready.filter((e) => canSettleExpense(user, e));
+  const storeName = (id: string) => db.stores.find((s) => s.id === id)?.shortName ?? id;
   return (
     <div className="mb-4 grid grid-cols-1 gap-4 @4xl:grid-cols-5">
+      {(exp.ready.length > 0 || exp.waiting.length > 0) && (
+        <Card id="cash-expenses" className="@4xl:col-span-5">
+          <CardHeader
+            title={`現金で精算する経費${exp.ready.length ? ` (精算待ち ${exp.ready.length} 件 ${yen(exp.ready.reduce((a, e) => a + e.amount, 0))})` : ""}`}
+            description="経費精算で支払方法を「現金」、現金で精算する店舗をこの店舗にして登録した経費です。現金を渡したら選んで「精算して記帳」を押すと、経費の内容がそのまま現金出納帳に出金として記帳されます (同じ出金を手で記帳しないでください)。法人カード・振込の経費はここに出ません"
+          />
+          {exp.ready.length > 0 && (
+            <form action={settleCashExpenses} className="space-y-2" data-testid="cash-expenses-form">
+              <NoEnterSubmit />
+              <input type="hidden" name="storeId" value={storeId} />
+              <input type="hidden" name="returnTo" value={`${returnTo}#cash-expenses`} />
+              <ul className="divide-y divide-line rounded-lg border border-line text-sm">
+                {exp.ready.map((e) => {
+                  const ok = canSettle.includes(e);
+                  return (
+                    <li key={e.id} className="flex flex-wrap items-center gap-2 px-3 py-2" data-testid="cash-expense-row">
+                      {ok && <input type="checkbox" name="expenseId" value={e.id} aria-label={`${e.number} を精算する`} />}
+                      <span className="text-xs tnum text-ink-2">{fmtDate(e.date)}</span>
+                      {canViewExpense(user, e) ? (
+                        <Link href={`/expenses/${e.id}`} className="font-mono text-[11px] text-accent hover:underline">{e.number}</Link>
+                      ) : (
+                        <span className="font-mono text-[11px] text-ink-3">{e.number}</span>
+                      )}
+                      <span className="min-w-0 flex-1">
+                        {e.vendor} <span className="text-xs text-ink-3">{e.account}{e.description ? ` · ${e.description}` : ""}</span>
+                        <span className="block text-[11px] text-ink-3">申請 {name(e.submittedBy)}{e.storeId !== storeId ? ` · 経費の店舗 ${storeName(e.storeId)}` : ""}</span>
+                      </span>
+                      <span className="font-semibold tnum">{yen(e.amount)}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+              {canSettle.length > 0 ? (
+                <div className="flex flex-wrap items-end gap-2">
+                  <label className="block">
+                    <span className="label">精算日 (現金を渡した日)</span>
+                    <input type="date" name="paidAt" defaultValue={today} max={today} className="field w-auto" />
+                  </label>
+                  <PendingButton type="submit" className={buttonClass("primary", "sm")}>
+                    選んだ経費を精算して記帳
+                  </PendingButton>
+                </div>
+              ) : (
+                <p className="text-xs text-ink-3">精算はこの店舗の社員・本部・管理者が行います。</p>
+              )}
+            </form>
+          )}
+          {exp.waiting.length > 0 && (
+            <div className={exp.ready.length ? "mt-3" : ""}>
+              <div className="mb-1 text-xs font-medium text-ink-2">承認待ち ({exp.waiting.length} 件 {yen(exp.waiting.reduce((a, e) => a + e.amount, 0))}) · 承認されると上に出て、精算できます</div>
+              <ul className="divide-y divide-line rounded-lg border border-line bg-subtle text-sm" data-testid="cash-expense-waiting">
+                {exp.waiting.map((e) => (
+                  <li key={e.id} className="flex flex-wrap items-center gap-2 px-3 py-1.5 text-ink-2">
+                    <span className="text-xs tnum">{fmtDate(e.date)}</span>
+                    <span className="font-mono text-[11px] text-ink-3">{e.number}</span>
+                    <span className="min-w-0 flex-1">{e.vendor} <span className="text-xs text-ink-3">{e.account} · 申請 {name(e.submittedBy)}</span></span>
+                    <span className="tnum">{yen(e.amount)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </Card>
+      )}
       <Card id="cash-expected" className="@4xl:col-span-2">
         <CardHeader
           title={`現金の入金予定${expected.length ? ` (${expected.length} 件 ${yen(expectedTotal)})` : ""}`}
@@ -122,7 +192,9 @@ export function CashExtras({ db, user, storeId, today, returnTo }: { db: Databas
             <div className="text-base font-bold tnum">{lastVerdict.state === "match" ? "一致" : `不一致 · 差額 ${lastVerdict.diff > 0 ? "+" : "−"}${yen(Math.abs(lastVerdict.diff))} (現金が${lastVerdict.diff > 0 ? "多い" : "少ない"})`}</div>
           </div>
         )}
-        <CashCountForm storeId={storeId} today={today} returnTo={returnTo} deltas={deltas} initial={last?.counts ?? {}} heldTotal={heldTotal + expected.filter((e) => e.basis === "receipt").reduce((a, e) => a + e.amount, 0)} />
+        {/* key = 店舗: 店舗・月を切り替えても画面の中の移動なので、入れかけの枚数・数えた日が前の店舗のまま残り、
+            ほかの店舗の枚数が出ていた (お客様のご連絡 2026-12-10「金種の数字が他店反映？」)。店舗が変われば欄を作り直す */}
+        <CashCountForm key={storeId} storeId={storeId} today={today} returnTo={returnTo} deltas={deltas} initial={last?.counts ?? {}} heldTotal={heldTotal + expected.filter((e) => e.basis === "receipt").reduce((a, e) => a + e.amount, 0)} />
       </Card>
     </div>
   );

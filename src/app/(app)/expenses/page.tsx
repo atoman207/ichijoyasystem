@@ -6,6 +6,7 @@ import { userName } from "@/lib/db/queries";
 import { fmtDate, toDateKey, yen } from "@/lib/format";
 import { EXPENSE_METHOD_LABEL, EXPENSE_STATUS } from "@/lib/constants";
 import type { ExpenseStatus } from "@/lib/db/types";
+import { expenseCashStore, settlesElsewhere } from "@/lib/expense-cash";
 import { Badge, Button, EmptyRow, Flash, Input, LinkButton, LinkTabs, PageHeader, Select, Stat, StatusBadge, StoreTag, Table, Td, Th, Tr, Pager, paginate } from "@/components/ui";
 
 export default async function ExpensesPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
@@ -94,7 +95,7 @@ export default async function ExpensesPage({ searchParams }: { searchParams: Pro
               <Td className="text-xs text-ink-2">{e.account}</Td>
               <Td className="text-xs text-ink-2">{userName(e.submittedBy)}</Td>
               <Td><StoreTag store={storeMap.get(e.storeId)} short /></Td>
-              <Td className="text-xs text-ink-2">{EXPENSE_METHOD_LABEL[e.paymentMethod]}</Td>
+              <Td className="text-xs text-ink-2">{EXPENSE_METHOD_LABEL[e.paymentMethod]}{settlesElsewhere(e) && <div className="text-[10px] text-ink-3">{storeMap.get(expenseCashStore(e)!)?.shortName ?? ""}で精算</div>}</Td>
               <Td align="right" className="font-medium">{yen(e.amount)}</Td>
               <Td><StatusBadge value={e.status} map={EXPENSE_STATUS} /></Td>
             </Tr>

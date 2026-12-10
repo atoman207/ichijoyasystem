@@ -421,8 +421,13 @@ export function readsOf(userId: string): Map<string, string> {
 
 /* ---------------- 通知の設定 ---------------- */
 
+/**
+ * 通知の初期設定: チャンネルも DM も「すべて」(お客様のご要望 2026-12-10「チャットのメッセージに気付きにくい。通知は初期設定でオンにし、
+ * 必要に応じて各自がオフにする」。以前のチャンネルの初期設定は「自分あてだけ」)。本人が選んだ設定 (channel_prefs) はそのまま
+ */
 export function defaultNotify(ch: Pick<ChannelDef, "kind">): NotifyLevel {
-  return ch.kind === "dm" ? "all" : "priority";
+  void ch;
+  return "all";
 }
 
 export function channelNotify(userId: string): Map<string, NotifyLevel> {

@@ -14,6 +14,7 @@ import { bookAsOf, splitsOf } from "@/lib/payables/book";
 import { apportion } from "@/lib/mgmt/decimal";
 import { isMarkEntry, reducedTaxOf } from "@/lib/cash-marks";
 import { cashAccountsOf, isCustomAccount, type CashAccountMaster } from "@/lib/cash-accounts";
+import { expenseCashStore } from "@/lib/expense-cash";
 
 /**
  * 会計処理用のデータ (仕訳・明細) の出力
@@ -444,13 +445,15 @@ export function buildJournal(db: Database, q: JournalQuery): JournalRow[] {
     }
   }
   for (const e of db.expenses) {
-    if (!storeOk(e.storeId) || !(e.status === "approved" || e.status === "paid")) continue;
-    if (want("expense") && inRange(e.date, q)) {
+    // 現金で精算する店舗 (空 = 経費の店舗。src/lib/expense-cash.ts): 精算の仕訳の貸方 (現金) はその店舗。店舗を選んだ出力では、どちらかの店舗なら精算の行を出す
+    const cashStore = expenseCashStore(e) ?? e.storeId;
+    if (!(e.status === "approved" || e.status === "paid") || !(storeOk(e.storeId) || storeOk(cashStore))) continue;
+    if (want("expense") && storeOk(e.storeId) && inRange(e.date, q)) {
       rows.push({ date: e.date, kind: "expense", ref: e.number, partner: e.vendor, memo: `${e.number} ${e.vendor} ${e.description}`.trim(), debit: side(e.account, s.taxPurchase, e.amount, e.storeId, e.taxAmount), credit: side(s.accrued, s.taxNone, e.amount, e.storeId) });
     }
     if (want("reimburse") && e.status === "paid" && e.paymentMethod !== "card") {
       const date = e.paidAt ?? e.updatedAt.slice(0, 10);
-      if (inRange(date, q)) rows.push({ date, kind: "reimburse", ref: e.number, partner: e.vendor, memo: `${e.number} 経費の精算 (${EXPENSE_METHOD_LABEL[e.paymentMethod]})`, debit: side(s.accrued, s.taxNone, e.amount, e.storeId), credit: side(e.paymentMethod === "cash" ? s.cash : s.bank, s.taxNone, e.amount, e.storeId) });
+      if (inRange(date, q)) rows.push({ date, kind: "reimburse", ref: e.number, partner: e.vendor, memo: `${e.number} 経費の精算 (${EXPENSE_METHOD_LABEL[e.paymentMethod]})`, debit: side(s.accrued, s.taxNone, e.amount, e.storeId), credit: side(e.paymentMethod === "cash" ? s.cash : s.bank, s.taxNone, e.amount, e.paymentMethod === "cash" ? cashStore : e.storeId) });
     }
   }
   const scope = accountingScope(db);

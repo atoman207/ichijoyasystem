@@ -2,7 +2,7 @@ import "server-only";
 import type { Database, User } from "@/lib/db/types";
 import { canViewThread } from "@/lib/auth/permissions";
 import { canAddMembers, canDelete, canEditImage, canManage, canPost, canRemoveMembers, channelImageUrl, dmName, isJoined, visibleChannels, type ChannelDef } from "./channels";
-import { channelNotify, channelStats, handledOf, mentionRows, notifyFor, pendingImportant, pinCounts, readsOf, starsOf, type ChannelStat, type RawMessage } from "./repo";
+import { channelNotify, channelStats, defaultNotify, handledOf, mentionRows, notifyFor, pendingImportant, pinCounts, readsOf, starsOf, type ChannelStat, type RawMessage } from "./repo";
 import { mentionHandled, storesOfUser, viaStore } from "./handled";
 import { parseMentions, preview } from "./text";
 import type { ChatChannelView, ChatCounts, DoneItem, InboxItem, WaitingItem } from "./types";
@@ -210,7 +210,7 @@ export function channelView(
     lastAt: s.lastAt,
     lastUserId: s.lastUserId,
     lastPreview: last,
-    notify: extra.notify ?? (d.kind === "dm" ? "all" : "priority"),
+    notify: extra.notify ?? defaultNotify(d),
     canManage: canManage(user, d),
     canRemoveMembers: canRemoveMembers(user, d),
     canEditImage: canEditImage(user, d),

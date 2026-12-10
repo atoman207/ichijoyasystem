@@ -642,6 +642,16 @@ export function canPay(user: User): boolean {
   return canManageFinance(user);
 }
 
+/**
+ * 経費の精算 (精算済みにする)。本部・管理者はすべて。現金の経費は、現金で精算する店舗 (Expense.cashStoreId。空 = 経費の店舗) の社員も
+ * (お客様のご要望 2026-12-10: 実際に現金を渡した店舗の現金出納帳にそのまま記帳する。src/lib/expense-cash.ts)
+ */
+export function canSettleExpense(user: User, e: Pick<Expense, "paymentMethod" | "storeId" | "cashStoreId">): boolean {
+  if (!user.active) return false;
+  if (canPay(user)) return true;
+  return e.paymentMethod === "cash" && canAccessStore(user, e.cashStoreId || e.storeId);
+}
+
 /** 現金出納帳: 全員が自店舗 (全店舗ロールは全店舗) を閲覧・記帳 */
 export function canViewCashbook(user: User, storeId: StoreId): boolean {
   return user.active && canAccessStore(user, storeId);
@@ -650,6 +660,8 @@ export function canViewCashbook(user: User, storeId: StoreId): boolean {
 /** 現金出納の行の変更・削除: 記帳した本人 (手入力の行)・その店舗の店長・本部スタッフ・管理者。自動の記帳は本部スタッフ・管理者のみ削除できる */
 export function canEditCashEntry(user: User, c: Pick<CashEntry, "storeId" | "recordedBy" | "source">): boolean {
   if (canManageFinance(user)) return true;
+  // 経費の精算の行 (source = expense): 精算した本人・その店舗の店長も削除できる = 精算の取り消し (経費は精算待ちに戻る。修正はできない)
+  if (c.source === "expense") return (c.recordedBy === user.id && canAccessStore(user, c.storeId)) || (user.role === "store_manager" && user.storeId === c.storeId);
   if (c.source !== "manual" && c.source !== "opening") return false;
   return (c.recordedBy === user.id && canAccessStore(user, c.storeId)) || (user.role === "store_manager" && user.storeId === c.storeId);
 }
