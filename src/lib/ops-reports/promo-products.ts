@@ -10,7 +10,8 @@ import type { ItemFact, OrderFact } from "@/lib/assistant/facts";
  *   (移行した受注 = 売上台帳の経過メモの明細、新システム = 見積・請求書の明細。金額は税込)
  * - 畳・襖・障子・網戸: 売上 (税込) = その品目の明細の合計 (縁・防虫加工・引手などの付属を含む)、
  *   枚数 = 本体の明細の数量 (付属を除く)、平均単価 (税抜) = 売上 ÷ 枚数 ÷ 1.1 (シートの「売上/枚数/1.1」)
- * - 畳表・襖紙の内訳 (件数ベース): 受注ごとに一番枚数の多い種類 (キーワード) の列で 1 件
+ * - 畳表・襖紙の内訳 (件数ベース): 1 物件 (受注) に 2 種類以上あれば、それぞれの種類に 1 件ずつ数え、物件件数は 1 件
+ *   (お客様のご確認 2026-12-09「■6」・2026-12-10「■2」。以前は受注ごとに一番枚数の多い種類だけで 1 件)。ヘリ無しの畳は「全ヘリ無し」の列
  * - マイトスタット (防虫加工): 防虫の明細のある受注の件数と枚数
  * - 10 万円以上のリフォーム: クロス・雑工事 (諸経費を除く) の金額が 10 万円以上の受注の件数と、その金額
  * - 畳表の出数: 畳表の種類ごとの枚数 (11 月〜翌 10 月。全てのお客様)
@@ -166,10 +167,14 @@ export interface CatCell {
 export interface ProductMonth {
   month: string;
   cats: Record<ProductCat, CatCell>;
-  /** 畳表の件数ベース (列 → 件数) */
+  /** 畳表の件数ベース (列 → 件数。1 物件に 2 種類あればそれぞれ 1 件) */
   omote: Record<string, number>;
+  /** 畳表の物件件数 (畳の本体の明細のある受注。種類がいくつあっても 1 件) */
+  omoteOrders: number;
   /** 襖紙の件数ベース */
   fusuma: Record<string, number>;
+  /** 襖紙の物件件数 */
+  fusumaOrders: number;
   mite: { orders: number; qty: number };
   reform: { orders: number; sales: number };
   /** 個人のお客様の受注 (明細のあるもの) */
@@ -185,7 +190,7 @@ export interface ProductKpi {
 const lineName = (i: Pick<ItemFact, "product">) => i.product.replace(/^(畳|襖|障子|網戸)\s*/, "").normalize("NFKC");
 const hasAny = (text: string, list: string[]) => list.some((w) => w && text.includes(w));
 const emptyCell = (): CatCell => ({ sales: 0, qty: 0, unitPrice: null });
-const emptyMonth = (month: string): ProductMonth => ({ month, cats: { tatami: emptyCell(), fusuma: emptyCell(), shoji: emptyCell(), amido: emptyCell() }, omote: {}, fusuma: {}, mite: { orders: 0, qty: 0 }, reform: { orders: 0, sales: 0 }, orders: 0 });
+const emptyMonth = (month: string): ProductMonth => ({ month, cats: { tatami: emptyCell(), fusuma: emptyCell(), shoji: emptyCell(), amido: emptyCell() }, omote: {}, omoteOrders: 0, fusuma: {}, fusumaOrders: 0, mite: { orders: 0, qty: 0 }, reform: { orders: 0, sales: 0 }, orders: 0 });
 
 /** 明細の畳表の種類 (出数表の列)。当たらなければ undefined */
 export function omoteGrade(i: Pick<ItemFact, "product">, s: PromoKpiSettings): GradeRule | undefined {
@@ -202,7 +207,6 @@ export function isMainLine(i: Pick<ItemFact, "product" | "qty">, s: PromoKpiSett
 function addOrder(m: ProductMonth, f: Pick<OrderFact, "items">, s: PromoKpiSettings): void {
   let any = false;
   const omoteQty = new Map<string, number>();
-  let heriAll = true;
   let heriMain = 0;
   const fusumaQty = new Map<string, number>();
   let miteQty = 0;
@@ -218,7 +222,6 @@ function addOrder(m: ProductMonth, f: Pick<OrderFact, "items">, s: PromoKpiSetti
         if (i.cat === "tatami") {
           heriMain++;
           const heri = hasAny(t, s.heriNashi);
-          if (!heri) heriAll = false;
           const g = omoteGrade(i, s);
           const col = heri ? "全ヘリ無し" : (g?.group ?? g?.label ?? "その他");
           omoteQty.set(col, (omoteQty.get(col) ?? 0) + i.qty);
@@ -232,14 +235,15 @@ function addOrder(m: ProductMonth, f: Pick<OrderFact, "items">, s: PromoKpiSetti
     if (hasAny(t, s.mite) && i.qty > 0) miteQty += i.qty;
     if ((i.cat === "cloth" || i.cat === "misc") && !/諸経費|出張|運搬|処分/.test(t)) reform += i.amount;
   }
-  // 件数ベース: 受注ごとに一番枚数の多い種類で 1 件 (全部ヘリ無しの受注は「全ヘリ無し」)
-  const top = (q: Map<string, number>) => [...q].sort((a, b) => b[1] - a[1])[0]?.[0];
+  // 件数ベース: 1 物件にある種類ごとに 1 件 (同じ種類の明細が何行あっても 1 件)。物件件数は 1 件
   if (heriMain > 0) {
-    const col = heriAll ? "全ヘリ無し" : top(new Map([...omoteQty].filter(([k]) => k !== "全ヘリ無し"))) ?? "その他";
-    m.omote[col] = (m.omote[col] ?? 0) + 1;
+    for (const col of omoteQty.keys()) m.omote[col] = (m.omote[col] ?? 0) + 1;
+    m.omoteOrders++;
   }
-  const fz = top(fusumaQty);
-  if (fz) m.fusuma[fz] = (m.fusuma[fz] ?? 0) + 1;
+  if (fusumaQty.size > 0) {
+    for (const col of fusumaQty.keys()) m.fusuma[col] = (m.fusuma[col] ?? 0) + 1;
+    m.fusumaOrders++;
+  }
   if (miteQty > 0) {
     m.mite.orders++;
     m.mite.qty += miteQty;
@@ -268,6 +272,8 @@ function sumMonths(month: string, list: ProductMonth[]): ProductMonth {
     }
     for (const [k, v] of Object.entries(m.omote)) t.omote[k] = (t.omote[k] ?? 0) + v;
     for (const [k, v] of Object.entries(m.fusuma)) t.fusuma[k] = (t.fusuma[k] ?? 0) + v;
+    t.omoteOrders += m.omoteOrders;
+    t.fusumaOrders += m.fusumaOrders;
     t.mite.orders += m.mite.orders;
     t.mite.qty += m.mite.qty;
     t.reform.orders += m.reform.orders;

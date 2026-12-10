@@ -6,6 +6,7 @@ import { fmtDate, yen } from "@/lib/format";
 import { contactLine, customerPhoneDigits } from "@/lib/customer-contacts";
 import { siteInfoText } from "@/lib/site-info";
 import { salesFacts } from "./facts";
+import { scheduleViewIndex } from "@/lib/schedule-view";
 
 /**
  * システム内の横断検索 (AI アシスタントの道具)
@@ -636,9 +637,11 @@ export function listSchedule(db: Database, opts: { from: string; to: string; sto
   const kw = opts.keyword ? normText(opts.keyword) : "";
   const staffKw = opts.staff ? normText(opts.staff) : "";
   const kind = opts.kind ? Object.entries(SCHEDULE_KIND).find(([k, v]) => k === opts.kind || v.label.includes(opts.kind!))?.[0] : undefined;
+  // 店舗の予定表と同じ (本部に所属する社員だけが担当の予定は本部。src/lib/schedule-view.ts)
+  const viewIx = scheduleViewIndex(db);
   const list = db.schedule
     .filter((e) => (e.endDate ?? e.date) >= opts.from && e.date <= opts.to)
-    .filter((e) => !store || e.storeId === store.id || e.companyWide)
+    .filter((e) => !store || e.companyWide || viewIx.onStore(e, store.id))
     .filter((e) => !staffKw || e.assigneeIds.some((a) => normText(un(a)).includes(staffKw)))
     .filter((e) => !kind || e.kind === kind)
     .filter((e) => !kw || normText(`${e.title} ${e.memo ?? ""} ${e.location ?? ""}`).includes(kw))

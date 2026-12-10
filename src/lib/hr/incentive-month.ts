@@ -1,5 +1,5 @@
 import type { Database, StoreId, User } from "@/lib/db/types";
-import { monthlyAllowances } from "@/lib/kpi-monthly";
+import { monthlyAllowances, readMonthlyEntries } from "@/lib/kpi-monthly";
 import { kpiSettings } from "@/lib/kpi-settings";
 import { attendancePeriod, attendanceSettings, shiftMonth, staffCategory, type AttendanceSettings, type IncentivePay, type IncentivePeriod } from "./timecard";
 
@@ -150,40 +150,73 @@ export function monthIncentives(db: IncDb, yearMonth: string, users: User[], tod
     }
   }
 
-  // 月次の手当 (前月の分)
+  // 月次の手当: 前月の分 + 支給を遅らせてこの勤務表の月にした月の分 (KPI → インセンティブ の「支給月」。お客様のご連絡 2026-12-09:
+  // 合志店の 10 月分を 11 月分とあわせて 12 月末に)。前月の分でも、支給月をあとの月にしたものはその月の勤務表で
   const prev = shiftMonth(yearMonth, -1);
-  if (rules.manDay.enabled || (rules.slip.enabled && (!rules.slip.until || prev <= rules.slip.until))) {
+  const allowanceMonths: string[] = [];
+  if (rules.manDay.enabled || rules.slip.enabled) {
     try {
-      const fy = fiscalYearFor(prev, kpi.fiscalStartMonth);
       const att = attendanceSettings(db);
-      const rows = monthlyAllowances(db, fy, kpi, { today, officePeople: clerks.length }).filter((r) => r.month === prev);
-      for (const r of rows) {
-        if (r.perPerson <= 0) continue;
+      // この勤務表で支給する月 = 前月 + 支給月をこの月にした 13 か月前までの月 (計算するのはこの月だけ)
+      const fyOf = (m: string) => fiscalYearFor(m, kpi.fiscalStartMonth);
+      const fyNow = fyOf(prev);
+      const wanted = new Map<number, Set<string>>();
+      const want = (m: string) => {
+        const fy = fyOf(m);
+        if (!wanted.has(fy)) wanted.set(fy, new Set());
+        wanted.get(fy)!.add(m);
+      };
+      want(prev);
+      for (const fy of [fyNow - 1, fyNow])
+        for (const [k, e] of Object.entries(readMonthlyEntries(db, fy))) {
+          const m = k.split("|")[1];
+          if (e.payMonth === yearMonth && m < prev && m >= shiftMonth(yearMonth, -13)) want(m);
+        }
+      const rows = [...wanted].flatMap(([fy, ms]) => monthlyAllowances(db, fy, kpi, { today, officePeople: clerks.length, months: [...ms] }));
+      const candidates = rows.filter((r) => r.payMonth === yearMonth).sort((a, b) => a.month.localeCompare(b.month));
+      const storeName = (id: string) => db.stores.find((x) => x.id === id)?.shortName ?? id;
+      for (const r of candidates) {
+        const mm = `${Number(r.month.slice(5))}月`;
+        const late = r.month !== prev ? "・遅れて支給" : "";
         if (r.unit === "office") {
-          if (!rules.slip.enabled || (rules.slip.until && prev > rules.slip.until)) continue;
-          for (const u of users) if (clerks.includes(u.id)) add(u.id, { key: "slip", label: "伝票件数", yen: r.perPerson, pay: rules.slip.pay, detail: `伝票件数の手当 ${Number(prev.slice(5))}月 (1 人あたり)` });
+          if (!rules.slip.enabled || (rules.slip.until && r.month > rules.slip.until)) continue;
+          if (r.perPerson <= 0) continue;
+          if (!allowanceMonths.includes(r.month)) allowanceMonths.push(r.month);
+          for (const u of users) if (clerks.includes(u.id)) add(u.id, { key: "slip", label: "伝票件数", yen: r.perPerson, pay: rules.slip.pay, detail: `伝票件数の手当 ${mm} (1 人あたり${late})` });
         } else {
           if (!rules.manDay.enabled) continue;
+          if (r.needsOvertime) {
+            notes.push(`${storeName(r.unit)}の ${mm}の月間人日は基準以上ですが、総残業代が入っていないため、まだ入れていません。KPI → インセンティブ の「月次の手当」で総残業代 (なければ 0) を入れてください。`);
+            continue;
+          }
+          if (r.perPerson <= 0) continue;
+          if (!allowanceMonths.includes(r.month)) allowanceMonths.push(r.month);
           for (const u of users) {
             if (u.storeId !== (r.unit as StoreId)) continue;
             const c = staffCategory(att, u, clerks);
             if (c !== "craft") continue;
-            add(u.id, { key: "manDay", label: "月間人日", yen: r.perPerson, pay: rules.manDay.pay, detail: `月間人日の手当 ${Number(prev.slice(5))}月 (1 人あたり)` });
+            add(u.id, { key: "manDay", label: "月間人日", yen: r.perPerson, pay: rules.manDay.pay, detail: `月間人日の手当 ${mm} (1 人あたり${late})` });
           }
         }
+      }
+      // 支給月をあとの月にした前月の分 (この勤務表には入れない)
+      for (const r of rows.filter((x) => x.month === prev && x.payMonth > yearMonth && (x.perPerson > 0 || x.needsOvertime))) {
+        notes.push(`${r.unit === "office" ? "事務" : storeName(r.unit)}の ${Number(prev.slice(5))}月分の月次の手当は、${Number(r.payMonth.slice(0, 4))}年${Number(r.payMonth.slice(5))}月の勤務表で支給します (KPI → インセンティブ の「支給月」)。`);
       }
     } catch {
       notes.push("月次の手当 (月間人日・伝票件数) を計算できませんでした。KPI → インセンティブ の月次の手当を確かめてください。");
     }
   }
   if (rules.slip.until && prev > rules.slip.until) notes.push(`事務の伝票件数の手当は ${Number(rules.slip.until.slice(5))}月分 (${rules.slip.until.slice(0, 4)}年) で廃止しています。`);
+  allowanceMonths.sort();
+  const allowanceLabel = (allowanceMonths.length ? allowanceMonths : [prev]).map((m) => `${Number(m.slice(5))}月`).join("・") + "分";
 
   for (const u of users) {
     const a = adjust[u.id];
     if (a?.cash) add(u.id, { key: "adjust", label: "調整 (現金)", yen: a.cash, pay: "cash", detail: a.note ?? "手入力の調整" });
     if (a?.salary) add(u.id, { key: "adjust", label: "調整", yen: a.salary, pay: "salary", detail: a.note ?? "手入力の調整" });
   }
-  return { yearMonth, persons, ranges: { review: rr.label, inspection: ir.label, allowance: `${Number(prev.slice(5))}月分` }, notes };
+  return { yearMonth, persons, ranges: { review: rr.label, inspection: ir.label, allowance: allowanceLabel }, notes };
 }
 
 /** 「インセンティブ￥5,000（現金）」 */

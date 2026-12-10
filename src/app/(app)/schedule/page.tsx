@@ -36,6 +36,7 @@ import { scheduleHref } from "@/lib/schedule-find";
 import { caseCashlessIndex } from "@/lib/cashless/match";
 import { AutoApplyForm } from "@/components/schedule/AutoApplyForm";
 import { ScrollToMark } from "@/components/schedule/ScrollToMark";
+import { scheduleViewIndex } from "@/lib/schedule-view";
 
 type View = "month" | "week" | "staff" | "day" | "list";
 
@@ -111,6 +112,19 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
   };
   const here = link();
 
+  // 予定を出す店舗の予定表 (平島さん = 本部に所属する社員だけが担当の予定は本部の予定表。src/lib/schedule-view.ts。お客様のご連絡 2026-12-10「■3」)
+  const viewIx = scheduleViewIndex(db);
+  // ほかの画面から目印 (hl) つきで開いた予定が、開いた店舗の予定表に出ない予定なら、その予定の店舗の予定表で開き直す
+  if (highlightId && storeFilter) {
+    const hit = db.schedule.find((x) => x.id === highlightId);
+    if (hit && !hit.companyWide && !viewIx.onStore(hit, storeFilter)) {
+      const q = new URLSearchParams();
+      for (const [k, v] of Object.entries(sp)) if (typeof v === "string" && k !== "store") q.set(k, v);
+      q.set("store", viewIx.primaryOf(hit));
+      redirect(`/schedule?${q.toString()}`);
+    }
+  }
+
   // 期間内の全予定。重複は店舗・担当者の絞り込みに関係なく全社の予定で判定する
   // 仮押さえ (点線で表示。押すと計画の画面) も同じ予定表に重ねる
   await expireHoldsNow().catch(() => 0);
@@ -120,14 +134,14 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
   const inRange = [...db.schedule.filter((e) => overlapsRange(e, from, to)), ...holdEvents];
   const { byEvent, pairs } = analyzeConflicts(inRange);
   const kindOk = (e: ScheduleEvent) => !kindParam || (kindParam === "case" || kindParam === "internal" ? SCHEDULE_KIND[e.kind].group === kindParam : e.kind === kindParam);
-  const storeOk = (e: ScheduleEvent) => !storeFilter || e.storeId === storeFilter || Boolean(e.companyWide);
+  const storeOk = (e: ScheduleEvent) => !storeFilter || Boolean(e.companyWide) || viewIx.onStore(e, storeFilter);
   const userOk = (e: ScheduleEvent) => !userParam || e.assigneeIds.includes(userParam);
   const conflictOk = (e: ScheduleEvent) => !onlyConflicts || (byEvent.get(e.id)?.some((l) => !userParam || l.userId === userParam) ?? false);
   const shown = inRange.filter((e) => kindOk(e) && storeOk(e) && userOk(e) && conflictOk(e));
 
   // 担当者別・日表示の行: 店舗の所属メンバー + その店舗の予定に入っている他店舗の応援者
   const activeUsers = db.users.filter((u) => u.active);
-  const helpers = new Set(shown.filter((e) => storeFilter && e.storeId === storeFilter).flatMap((e) => e.assigneeIds));
+  const helpers = new Set(shown.filter((e) => storeFilter && viewIx.onStore(e, storeFilter)).flatMap((e) => e.assigneeIds));
   const rowUsers: CalUser[] = (userParam ? activeUsers.filter((u) => u.id === userParam) : activeUsers.filter((u) => !storeFilter || u.storeId === storeFilter || helpers.has(u.id))).map((u) => ({ id: u.id, name: u.name, title: u.title, storeId: u.storeId, avatar: avatarUrl(u) }));
   const rowIds = new Set(rowUsers.map((u) => u.id));
   const personEvents = inRange.filter((e) => kindOk(e) && conflictOk(e));
@@ -177,7 +191,7 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
   const loadOfStore = new Map(
     carryStores.map((id) => [
       id,
-      storeLoadOf({ db, set: loadSet, storeId: id, events: chainEvents.filter((e) => e.storeId === id && !e.companyWide), leaves: chainLeaves, work: chainWork, closed: (d) => isClosedDay(db, d) }),
+      storeLoadOf({ db, set: loadSet, storeId: id, events: chainEvents.filter((e) => !e.companyWide && viewIx.onStore(e, id)), leaves: chainLeaves, work: chainWork, closed: (d) => isClosedDay(db, d) }),
     ]),
   );
   const carryOf = new Map<StoreId, Map<string, CarryIn>>(carryStores.map((id) => [id, carrySeries({ set: loadSet, storeId: id, from, to, loadOf: loadOfStore.get(id)! })]));
@@ -249,7 +263,7 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
             buildStoreSheet({
               day: anchor,
               storeId: s.id,
-              events: shown.filter((e) => e.storeId === s.id && !e.companyWide && occursOn(e, anchor)),
+              events: shown.filter((e) => !e.companyWide && viewIx.onStore(e, s.id) && occursOn(e, anchor)),
               capacityEvents: leaveEvents,
               work,
               label: (e) => {
@@ -267,7 +281,7 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
 
   const storeTabs = [
     { href: link({ store: "all" }), label: "全社", count: inRange.filter((e) => kindOk(e) && userOk(e)).length },
-    ...db.stores.map((s) => ({ href: link({ store: s.id }), label: s.name, count: inRange.filter((e) => kindOk(e) && userOk(e) && (e.storeId === s.id || e.companyWide)).length })),
+    ...db.stores.map((s) => ({ href: link({ store: s.id }), label: s.name, count: inRange.filter((e) => kindOk(e) && userOk(e) && (e.companyWide || viewIx.onStore(e, s.id))).length })),
   ];
   const caseCount = shown.filter((e) => SCHEDULE_KIND[e.kind].group === "case").length;
   const users = activeUsers;

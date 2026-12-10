@@ -1,15 +1,13 @@
-import { Download } from "lucide-react";
+import { Download, FileSpreadsheet, Printer } from "lucide-react";
 import type { Database, StoreId, User } from "@/lib/db/types";
-import { canSeeAllStoreFigures } from "@/lib/auth/permissions";
-import { salesFacts } from "@/lib/assistant/facts";
 import { yen } from "@/lib/format";
-import { scopeStores } from "@/lib/ops-reports/promo-analysis";
-import { GBP_LABEL, OMOTE_GROUPS, PRODUCT_CATS, PRODUCT_LABEL, formatRules, omoteCounts, productKpis, promoFyMonths, promoFyOf, promoKpiSettings, readGbp, type GbpMetric, type ProductMonth } from "@/lib/ops-reports/promo-products";
+import { GBP_LABEL, PRODUCT_CATS, PRODUCT_LABEL, formatRules, type GbpMetric, type ProductMonth } from "@/lib/ops-reports/promo-products";
+import { mixCols, pctText, promoKpiView } from "@/lib/ops-reports/promo-report";
 import { importGbpSheet, resetPromoKpiSettings, savePromoKpiSettings, saveGbpMonth } from "@/lib/actions/promo-kpi";
 import { Button, Card, CardHeader, Field, Input, Note, Textarea } from "@/components/ui";
 
 const n = (v: number) => v.toLocaleString("ja-JP");
-const pct = (a: number, b: number) => (b ? `${((a / b) * 100).toFixed(1)}%` : "-");
+const pct = pctText;
 const monthLabel = (m: string) => (m === "total" ? "累計" : `${Number(m.slice(5))}月`);
 
 function Csv({ href }: { href: string }) {
@@ -26,30 +24,14 @@ function Csv({ href }: { href: string }) {
  */
 /** user = 閲覧の範囲の写し (見る範囲)、canEdit = 本物の利用者の権限 (設定・取込。本部スタッフ・管理者) */
 export function ProductsTab({ db, user, sp, today, canEdit }: { db: Database; user: User; sp: Record<string, string | undefined>; today: string; canEdit: boolean }) {
-  const s = promoKpiSettings(db);
-  const storeIds = scopeStores(db, user, sp.store).filter((id) => db.stores.find((x) => x.id === id)?.kind === "store");
-  const canAll = canSeeAllStoreFigures(user);
-  const curFy = promoFyOf(today, s.fyStartMonth);
-  const fy = Number(sp.pfy) >= 2015 && Number(sp.pfy) <= curFy + 1 ? Number(sp.pfy) : curFy;
-  const months = promoFyMonths(fy, s.fyStartMonth);
-  const facts = salesFacts(db).facts;
-  const customers = new Map(db.customers.map((c) => [c.id, c]));
-  const kpis = productKpis(facts, customers, storeIds, months, s);
-  const view = (sp.store && kpis.find((k) => k.storeId === sp.store)) || kpis.find((k) => k.storeId === "all") || kpis[0];
-  const storeName = (id: StoreId | "all") => (id === "all" ? "全店" : (db.stores.find((x) => x.id === id)?.shortName ?? id));
-  const shown = view?.months.filter((m) => m.month <= today.slice(0, 7)) ?? [];
-  const fusumaCols = [...s.fusuma.map((r) => r.label), "その他"];
-  // 畳表の出数 (11 月〜翌 10 月。シートの「2025年」= 2024-11〜2025-10)
-  const oy = Number(sp.oy) >= 2015 && Number(sp.oy) <= Number(today.slice(0, 4)) + 1 ? Number(sp.oy) : Number(today.slice(5, 7)) >= 11 ? Number(today.slice(0, 4)) + 1 : Number(today.slice(0, 4));
-  const omoteNow = omoteCounts(facts, `${oy - 1}-11-01`, `${oy}-10-31`, s, storeIds);
-  const omotePrev = omoteCounts(facts, `${oy - 2}-11-01`, `${oy - 1}-10-31`, s, storeIds);
+  // 集計は画面・印刷・Excel・CSV で共通 (src/lib/ops-reports/promo-report.ts)
+  const pv = promoKpiView(db, user, sp, today);
+  const { s, storeIds, canAll, curFy, fy, kpis, view, fusumaCols, oy, omoteNow, omotePrev, gy, gbp, gbpStores } = pv;
+  const storeName = (id: StoreId | "all") => pv.storeName(id);
+  const shown = view?.months.filter((m) => pv.shownMonths.includes(m.month)) ?? [];
   const sumNow = omoteNow.reduce((a, x) => a + x.qty, 0);
   const sumPrev = omotePrev.reduce((a, x) => a + x.qty, 0);
   const domestic = (list: { label: string; qty: number }[]) => list.filter((x) => s.domestic.includes(x.label)).reduce((a, x) => a + x.qty, 0);
-  // Google ビジネスプロフィール (暦年)
-  const gy = Number(sp.gy) >= 2015 && Number(sp.gy) <= Number(today.slice(0, 4)) ? Number(sp.gy) : Number(today.slice(0, 4));
-  const gbp = readGbp(db);
-  const gbpStores = db.stores.filter((x) => canAll || storeIds.includes(x.id));
   const qs = (extra: Record<string, string | number>) => {
     const p = new URLSearchParams({ tab: "products" });
     if (sp.store) p.set("store", sp.store);
@@ -80,6 +62,14 @@ export function ProductsTab({ db, user, sp, today, canEdit }: { db: Database; us
           </label>
         )}
         <Button type="submit" size="sm" variant="secondary">表示</Button>
+        <span className="ml-auto flex flex-wrap items-center gap-2">
+          <a href={`/print/promo-kpi?${new URLSearchParams({ pfy: String(fy), oy: String(oy), gy: String(gy), ...(sp.store ? { store: sp.store } : {}) }).toString()}`} className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-line bg-panel px-3 text-xs font-medium text-ink shadow-xs hover:bg-subtle" data-testid="promo-kpi-print">
+            <Printer className="h-3.5 w-3.5" aria-hidden /> 印刷 (月の会議用)
+          </a>
+          <a href={`/api/promotions/products?${new URLSearchParams({ section: "all", format: "xlsx", pfy: String(fy), oy: String(oy), gy: String(gy), ...(sp.store ? { store: sp.store } : {}) }).toString()}`} download className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-line bg-panel px-3 text-xs font-medium text-ink shadow-xs hover:bg-subtle" data-testid="promo-kpi-xlsx">
+            <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden /> Excel (すべての表)
+          </a>
+        </span>
       </form>
 
       <Note>
@@ -134,8 +124,8 @@ export function ProductsTab({ db, user, sp, today, canEdit }: { db: Database; us
 
       {view && (
         <div className="grid grid-cols-1 gap-4 @5xl:grid-cols-2">
-          <MixCard title={`畳表の内訳 (件数ベース · ${storeName(view.storeId)})`} cols={[...OMOTE_GROUPS]} rows={shown} total={view.total} pick={(m) => m.omote} csv={csv("omote_mix")} />
-          <MixCard title={`襖紙の内訳 (件数ベース · ${storeName(view.storeId)})`} cols={fusumaCols} rows={shown} total={view.total} pick={(m) => m.fusuma} csv={csv("fusuma_mix")} />
+          <MixCard title={`畳表の内訳 (件数ベース · ${storeName(view.storeId)})`} cols={pv.omoteCols} rows={shown} total={view.total} pick={(m) => m.omote} orders={(m) => m.omoteOrders} csv={csv("omote_mix")} />
+          <MixCard title={`襖紙の内訳 (件数ベース · ${storeName(view.storeId)})`} cols={fusumaCols} rows={shown} total={view.total} pick={(m) => m.fusuma} orders={(m) => m.fusumaOrders} csv={csv("fusuma_mix")} />
         </div>
       )}
 
@@ -287,31 +277,30 @@ export function ProductsTab({ db, user, sp, today, canEdit }: { db: Database; us
   );
 }
 
-function MixCard({ title, cols, rows, total, pick, csv }: { title: string; cols: string[]; rows: ProductMonth[]; total: ProductMonth; pick: (m: ProductMonth) => Record<string, number>; csv: string }) {
-  const allCols = [...cols, ...Object.keys(pick(total)).filter((k) => !cols.includes(k))];
-  const sum = (m: ProductMonth) => Object.values(pick(m)).reduce((a, b) => a + b, 0);
-  const t = sum(total);
+function MixCard({ title, cols, rows, total, pick, orders, csv }: { title: string; cols: string[]; rows: ProductMonth[]; total: ProductMonth; pick: (m: ProductMonth) => Record<string, number>; orders: (m: ProductMonth) => number; csv: string }) {
+  const allCols = mixCols(cols, pick(total));
+  const t = orders(total);
   return (
     <Card padded={false}>
       <div className="flex items-center justify-between gap-2 px-5 pt-5">
-        <CardHeader title={title} description="受注ごとに一番枚数の多い種類で 1 件" />
+        <CardHeader title={title} description="1 物件に 2 種類以上あれば、それぞれの種類に 1 件ずつ数えます (物件件数は 1 件)。比率 = 種類の件数 ÷ 物件件数 (合計は 100% を超えることがあります)" />
         <Csv href={csv} />
       </div>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[560px] text-xs">
-          <thead><tr className="bg-subtle text-ink-2"><th className="px-3 py-2 text-left font-medium">月</th>{allCols.map((c) => <th key={c} className="px-1.5 py-2 text-right font-medium">{c}</th>)}<th className="px-3 py-2 text-right font-medium">合計</th></tr></thead>
+          <thead><tr className="bg-subtle text-ink-2"><th className="px-3 py-2 text-left font-medium">月</th>{allCols.map((c) => <th key={c} className="px-1.5 py-2 text-right font-medium">{c}</th>)}<th className="px-3 py-2 text-right font-medium">物件件数</th></tr></thead>
           <tbody>
             {[...rows, total].map((m) => (
               <tr key={m.month} className={`border-t border-line ${m.month === "total" ? "bg-subtle/60 font-semibold" : ""}`}>
                 <td className="px-3 py-1.5">{monthLabel(m.month)}</td>
                 {allCols.map((c) => <td key={c} className="px-1.5 py-1.5 text-right tnum">{pick(m)[c] || ""}</td>)}
-                <td className="px-3 py-1.5 text-right tnum">{sum(m) || ""}</td>
+                <td className="px-3 py-1.5 text-right tnum">{orders(m) || ""}</td>
               </tr>
             ))}
             <tr className="border-t border-line text-ink-2">
               <td className="px-3 py-1.5">比率</td>
               {allCols.map((c) => <td key={c} className="px-1.5 py-1.5 text-right tnum">{pct(pick(total)[c] ?? 0, t)}</td>)}
-              <td className="px-3 py-1.5 text-right tnum">{t ? "100%" : ""}</td>
+              <td className="px-3 py-1.5 text-right tnum" />
             </tr>
           </tbody>
         </table>

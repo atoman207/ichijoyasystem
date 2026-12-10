@@ -29,6 +29,7 @@ import { ConflictBadge, KindBadge, kindStyle } from "@/components/schedule/parts
 import { NewInquiryButton } from "@/components/features/NewInquiryButton";
 import { scheduleWeekHref } from "@/lib/msg-link";
 import { progressIndex } from "@/lib/inquiry-progress";
+import { scheduleViewIndex } from "@/lib/schedule-view";
 
 function greeting(hour: number): string {
   if (hour < 5) return "お疲れさまです";
@@ -77,7 +78,9 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   // 本日の予定: 全店舗ロールは全社、店舗ロールは自店舗 + 全社共通 + 自分が担当の予定 (他店舗の応援など)
   const todayAll = db.schedule.filter((e) => occursOn(e, today));
   const todayConflicts = analyzeConflicts(todayAll).byEvent;
-  const todayMine = todayAll.filter((e) => allStores || e.storeId === user.storeId || e.companyWide || e.assigneeIds.includes(user.id)).sort(compareInDay);
+  // 店舗の予定表と同じ振り分け (本部に所属する社員だけが担当の予定は本部。src/lib/schedule-view.ts)
+  const viewIx = scheduleViewIndex(db);
+  const todayMine = todayAll.filter((e) => allStores || e.companyWide || viewIx.onStore(e, user.storeId) || e.assigneeIds.includes(user.id)).sort(compareInDay);
   const todayEvents = todayMine.slice(0, 8);
   // 見積・受注・施工完了まで進んだ問い合わせ (自動の判定) は未対応・対応中に出さない (お客様のご要望 2026-12-02 夜「■3」。src/lib/inquiry-progress.ts)
   const inquiryProgress = progressIndex(db);

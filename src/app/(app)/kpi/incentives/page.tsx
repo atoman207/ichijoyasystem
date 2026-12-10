@@ -6,8 +6,8 @@ import { basisNotes, denomSummary } from "@/lib/kpi-basis";
 import { saveIncentiveAdjustments, saveIncentiveMembers, saveMonthlyAllowances } from "@/lib/actions/kpi";
 import { computeIncentives } from "@/lib/incentive";
 import { formatAssign, readIncentiveYear } from "@/lib/incentive-year";
-import { monthlyAllowances, monthlyKey } from "@/lib/kpi-monthly";
-import { attendanceSettings } from "@/lib/hr/timecard";
+import { LONG_LEAVE_MIN_DAYS, monthlyAllowances, monthlyKey } from "@/lib/kpi-monthly";
+import { attendanceSettings, shiftMonth } from "@/lib/hr/timecard";
 import { fmtRate, fmtScore, inPeriod, reviewMonths } from "@/lib/kpi";
 import { fiscalRange, fiscalYearOf, isPayable, kpiSettings } from "@/lib/kpi-settings";
 import { resolvePeriod } from "@/lib/kpi-period";
@@ -206,34 +206,58 @@ export default async function IncentivesPage({ searchParams }: { searchParams: P
 
       {monthly.length > 0 && (
         <Card className="mt-4" padded={false} id="monthly">
-          <div className="px-5 pt-5"><CardHeader title="月次の手当 (月間人日・伝票件数)" description={`月締め・翌月に現金で支給。月間人日 = 畳と襖類 (係数後) ÷ 人日が ${settings.incentive.monthly.manDayMin} 以上で (${yen(settings.incentive.monthly.manDayYen)} × 人数 − 総残業代) ÷ 人数、伝票件数 = 事務 1 人 ${settings.incentive.monthly.slipPerClerk} 件 × 人数 以上で (${yen(settings.incentive.monthly.slipYen)} × 人数 − 総残業代) ÷ 人数。目安の値だけでは支給にしません (実績の値かクリアの印を入れます)${slipUntil ? `。事務の伝票件数の手当は ${slipUntil.slice(0, 4)}年${Number(slipUntil.slice(5))}月分で廃止 (勤怠 → 設定)` : ""}`} /></div>
+          <div className="px-5 pt-5">
+            <CardHeader
+              title="月次の手当 (月間人日・伝票件数)"
+              description={`月締め・翌月に現金で支給 (勤怠 → 労務士へ送る勤務表の備考)。月間人日 = 納品の枚数 (畳 + 襖類 (係数後)) ÷ 人日 が ${settings.incentive.monthly.manDayMin} 以上で (${yen(settings.incentive.monthly.manDayYen)} × 人数 − 総残業代) ÷ 人数。人日 = 店舗の職人の人数 × 営業日 (休日出勤を含む)。有給などの単発の休みは差し引かず、連続 ${LONG_LEAVE_MIN_DAYS} 営業日以上休んだときだけその日数を差し引きます (本部・役員・事務・パートは人数に入れません)。目安の人日が基準以上の月は自動でクリアになり、総残業代 (なければ 0) を入れると支給します。伝票件数 = 事務 1 人 ${settings.incentive.monthly.slipPerClerk} 件 × 人数 以上で (${yen(settings.incentive.monthly.slipYen)} × 人数 − 総残業代) ÷ 人数 (実績の値かクリアの印を入れたときだけ)${slipUntil ? `。事務の伝票件数の手当は ${slipUntil.slice(0, 4)}年${Number(slipUntil.slice(5))}月分で廃止 (勤怠 → 設定)` : ""}`}
+            />
+          </div>
           <form action={saveMonthlyAllowances.bind(null, fy)}>
-            <div className="max-h-[36rem] overflow-auto">
-              <table className="w-full min-w-[980px] text-xs">
-                <thead className="sticky top-0"><tr className="bg-subtle text-ink-2"><th className="px-3 py-2 text-left font-medium">月</th><th className="px-2 py-2 text-left font-medium">単位</th><th className="px-2 py-2 text-right font-medium">目安</th><th className="px-2 py-2 text-right font-medium">実績</th><th className="px-2 py-2 text-right font-medium">基準</th><th className="px-2 py-2 text-left font-medium">クリア</th><th className="px-2 py-2 text-right font-medium">人数</th><th className="px-2 py-2 text-right font-medium">総残業代</th><th className="px-3 py-2 text-right font-medium">1 人あたり</th></tr></thead>
+            <div className="max-h-[40rem] overflow-auto">
+              <table className="w-full min-w-[1100px] text-xs">
+                <thead className="sticky top-0"><tr className="bg-subtle text-ink-2"><th className="px-3 py-2 text-left font-medium">月</th><th className="px-2 py-2 text-left font-medium">単位</th><th className="px-2 py-2 text-right font-medium">目安</th><th className="px-2 py-2 text-right font-medium">実績</th><th className="px-2 py-2 text-right font-medium">基準</th><th className="px-2 py-2 text-left font-medium">クリア</th><th className="px-2 py-2 text-right font-medium">人数</th><th className="px-2 py-2 text-right font-medium">総残業代</th><th className="px-2 py-2 text-left font-medium">支給する勤務表</th><th className="px-3 py-2 text-right font-medium">1 人あたり</th></tr></thead>
                 <tbody>
                   {monthlyMonths.flatMap((month) =>
                     monthly.filter((m) => m.month === month).map((m, i) => {
                       const k = monthlyKey(m.unit, m.month);
+                      const payChoices = Array.from({ length: 4 }, (_, j) => shiftMonth(m.month, j + 2));
+                      if (m.entry?.payMonth && !payChoices.includes(m.entry.payMonth)) payChoices.push(m.entry.payMonth);
+                      const ymText = (ym: string) => `${Number(ym.slice(0, 4))}年${Number(ym.slice(5))}月`;
                       return (
-                        <tr key={k} className={`border-t border-line ${i === 0 ? "border-t-line-strong" : ""}`}>
-                          <td className="px-3 py-1.5 tnum">{i === 0 ? `${Number(month.slice(0, 4))}年${Number(month.slice(5))}月` : ""}<input type="hidden" name="mkeys" value={k} /></td>
-                          <td className="px-2 py-1.5">{unitName(m.unit)}</td>
+                        <tr key={k} className={`border-t border-line align-top ${i === 0 ? "border-t-line-strong" : ""}`}>
+                          <td className="px-3 py-1.5 tnum">{i === 0 ? ymText(month) : ""}<input type="hidden" name="mkeys" value={k} /></td>
+                          <td className="px-2 py-1.5">
+                            {unitName(m.unit)}
+                            {m.unit !== "office" && <div className="mt-0.5 max-w-[22rem] text-[10px] leading-snug text-ink-3">{m.autoNote}</div>}
+                          </td>
                           <td className="px-2 py-1.5 text-right tnum text-ink-2" title={m.autoNote}>{m.auto ?? "-"}{m.autoClears && <span className="ml-1 text-[10px] text-good-ink">基準以上</span>}</td>
                           <td className="px-2 py-1.5 text-right">{admin ? <input name={`mv_${k}`} defaultValue={m.entry?.value ?? ""} inputMode="decimal" className="field h-7 w-20 py-0.5 text-right text-xs" aria-label={`${unitName(m.unit)} ${month} の実績`} /> : (m.value ?? "")}</td>
                           <td className="px-2 py-1.5 text-right tnum text-ink-3">{m.threshold}</td>
                           <td className="px-2 py-1.5">
                             {admin ? (
                               <select name={`mc_${k}`} defaultValue={m.entry?.cleared === undefined ? "" : m.entry.cleared ? "1" : "0"} className="field h-7 py-0.5 text-xs" aria-label={`${unitName(m.unit)} ${month} のクリア`}>
-                                <option value="">実績で決める{m.clearedBy === "value" ? ` (${m.cleared ? "クリア" : "未達"})` : ""}</option>
+                                <option value="">{m.unit === "office" ? "実績で決める" : "実績・目安で決める"}{m.clearedBy === "value" || m.clearedBy === "auto" ? ` (${m.cleared ? "クリア" : "未達"})` : ""}</option>
                                 <option value="1">クリア (1)</option>
                                 <option value="0">未達</option>
                               </select>
                             ) : m.cleared ? "クリア" : ""}
                           </td>
                           <td className="px-2 py-1.5 text-right">{admin ? <input name={`mp_${k}`} defaultValue={m.entry?.people ?? ""} placeholder={String(m.people)} inputMode="numeric" className="field h-7 w-14 py-0.5 text-right text-xs" aria-label={`${unitName(m.unit)} ${month} の人数`} /> : m.people}</td>
-                          <td className="px-2 py-1.5 text-right">{admin ? <input name={`mo_${k}`} defaultValue={m.entry?.overtime ?? ""} placeholder="0" inputMode="numeric" className="field h-7 w-24 py-0.5 text-right text-xs" aria-label={`${unitName(m.unit)} ${month} の総残業代`} /> : m.overtime ? yen(m.overtime) : ""}</td>
-                          <td className={`px-3 py-1.5 text-right tnum ${m.perPerson ? "font-semibold text-ink" : "text-ink-3"}`}>{m.cleared ? yen(m.perPerson) : "-"}</td>
+                          <td className="px-2 py-1.5 text-right">{admin ? <input name={`mo_${k}`} defaultValue={m.entry?.overtime ?? ""} placeholder={m.needsOvertime ? "入れてください" : "0"} inputMode="numeric" className={`field h-7 w-24 py-0.5 text-right text-xs ${m.needsOvertime ? "border-warn" : ""}`} aria-label={`${unitName(m.unit)} ${month} の総残業代`} /> : m.overtime ? yen(m.overtime) : ""}</td>
+                          <td className="px-2 py-1.5">
+                            {admin ? (
+                              <select name={`mpay_${k}`} defaultValue={m.entry?.payMonth ?? ""} className="field h-7 py-0.5 text-xs" aria-label={`${unitName(m.unit)} ${month} の支給する勤務表の月`}>
+                                <option value="">{ymText(shiftMonth(m.month, 1))} (翌月)</option>
+                                {payChoices.map((pm) => <option key={pm} value={pm}>{ymText(pm)} (遅れて支給)</option>)}
+                              </select>
+                            ) : (
+                              <span className={m.payMonthSet ? "text-warn-ink" : "text-ink-2"}>{ymText(m.payMonth)}{m.payMonthSet ? " (遅れて支給)" : ""}</span>
+                            )}
+                          </td>
+                          <td className={`px-3 py-1.5 text-right tnum ${m.perPerson ? "font-semibold text-ink" : "text-ink-3"}`}>
+                            {m.needsOvertime ? <span className="text-[11px] font-normal text-warn-ink">総残業代を入れると支給</span> : m.cleared ? yen(m.perPerson) : "-"}
+                            {m.entry?.note && <div className="mt-0.5 text-[10px] font-normal text-ink-3">{m.entry.note}</div>}
+                          </td>
                         </tr>
                       );
                     }),
@@ -244,7 +268,7 @@ export default async function IncentivesPage({ searchParams }: { searchParams: P
             {admin && (
               <div className="flex flex-wrap items-center gap-3 px-5 py-3">
                 <Button type="submit" size="sm" variant="secondary">月次の手当を保存</Button>
-                <span className="text-[11px] text-ink-3">人数の空欄は店舗の有効な社員・事務の人数です。目安の人日は作業日報 (予定表) と同じ計算、伝票件数の目安はシステムの受注の件数です。</span>
+                <span className="text-[11px] text-ink-3">人数の空欄は店舗の職人・事務の人数です。目安の人日は予定表の納品の予定 (作業日報 /work-reports の納品の欄) と勤怠 (休暇・休日出勤) から計算します。支給が遅れた月は「支給する勤務表」をあとの月にすると、その月の勤務表の備考にまとめて入ります。</span>
               </div>
             )}
           </form>

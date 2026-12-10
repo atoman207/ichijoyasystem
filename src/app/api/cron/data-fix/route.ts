@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { faxLines, lineLabel, parseFaxLines } from "@/lib/fax/lines";
 import { writeFaxLines } from "@/lib/fax/lines-save";
 import { payablesSetupFix, payeeMasterFix } from "@/lib/data-fix/payables-1205";
+import { mandayAllowanceFix, postingTargetsFix } from "@/lib/data-fix/kpi-1210";
 import { cashlessRematchFix, duesRateFix } from "@/lib/data-fix/client-1207";
 import { mailSendersFix } from "@/lib/data-fix/mail-senders";
 import { timingSafeEqual } from "node:crypto";
@@ -177,6 +178,11 @@ export const maxDuration = 60;
  *   task = internal-order: 受注の売上の帰属と内部受注 (管理会計 → 売上配分 の「売上の帰属」と同じ処理。src/lib/mgmt/attribution-save.ts)。
  *     本文 (JSON) = { orders: [{ order (番号か ID), received (受注店舗), work (施工店舗), workKind? (normal | reform), reason }] }。税区分・メモは今のまま。
  *     既定は確認だけ (計上する額)、apply=1 で書き込み、変更履歴。何度実行しても同じ
+ *   task = manday-allowance: KPI → インセンティブ の「月次の手当」(月間人日) の入力 (お客様のご回答 2026-12-10「■1」。src/lib/data-fix/kpi-1210.ts)。
+ *     本文 (JSON) = { entries: [{ unit (店舗の ID か office), month (YYYY-MM), cleared?, people?, overtime?, payMonth? (支給する勤務表の月), value?, note?, reason }] }。
+ *     送った項目だけ変える (null = 空に戻す)。既定は確認だけ (変えたあとの手当の表と、支給する勤務表の社員ごとの月次の手当)、apply=1 で書き込み、変更履歴
+ *   task = posting-targets: ポスティングの目標 (KPI → ポスティング の「目標」と同じ。お客様のご回答 2026-12-10「■4」。src/lib/posting-kpi.ts)。
+ *     本文 (JSON) = { from (YYYY-MM-DD。その週の月曜から), stores: { 店舗の ID: 枚数 | null }, users: { 社員の ID: 枚数 | null }, reason }。既定は確認だけ、apply=1 で書き込み、変更履歴
  *   task = tatami-defaults: 畳の材料原価の自動計算の設定 (管理会計 → 材料・単価の「畳の材料原価の自動計算」と同じ確かめ・保存。src/lib/mgmt/tatami-defaults.ts)。
  *     本文 (JSON) = { heriId?, dokoId? (材料の ID か名前), aliases? ([{ from, to }] か文), fixed? ([{ word, unitCost }] か文), migratedFrom? ("YYYY-MM") }。
  *     送らなかった項目は今のまま。原価の金額はコードに書かない。既定は確認だけ (変わる項目・month (既定 = 自動計算を始める月) の店舗ごとの畳原価の今 → あと・
@@ -243,6 +249,8 @@ export async function POST(req: Request) {
   if (task === "paypay-mail") return paypayMailFix(url, req);
   if (task === "internal-order") return internalOrderFix(url, req);
   if (task === "dues-rate") return duesRateFix(url, req);
+  if (task === "manday-allowance") return mandayAllowanceFix(url, req);
+  if (task === "posting-targets") return postingTargetsFix(url, req);
   if (task === "cashless-rematch") return cashlessRematchFix(url);
   if (task === "mail-senders") return mailSendersFix(url, req);
   if (task === "payee-master") return payeeMasterFix(url, req);

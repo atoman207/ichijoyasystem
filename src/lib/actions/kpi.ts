@@ -8,7 +8,7 @@ import { canAccessStore, canManageKpi, canManageSettings } from "@/lib/auth/perm
 import type { QualityKind, StoreId, SurveyResponse } from "@/lib/db/types";
 import { KPI_SETTINGS_ID, QUALITY_CATEGORIES, QUALITY_KIND_LABEL, kpiSettings, parseTiers } from "@/lib/kpi-settings";
 import { extraKey, incentiveYearId, parseAssign, readIncentiveYear, writeIncentiveYearPart, type AssignSegment, type IncentiveExtra } from "@/lib/incentive-year";
-import { readMonthlyEntries, type MonthlyEntry } from "@/lib/kpi-monthly";
+import { monthlyEntryChanges, readMonthlyEntries, validPayMonth, type MonthlyEntry } from "@/lib/kpi-monthly";
 import { MEDIA_OPTIONS, PRIORITY_OPTIONS, normPostcardNo, tagComment } from "@/lib/survey";
 import { fillSurveyStaff, findOrderByNumber, findOrderByPostcard, findSurveyByPostcard, storeFromPostcard, surveyFromExtracted } from "@/lib/survey-link";
 import { analyzeVoices } from "@/lib/ai/voice";
@@ -678,21 +678,28 @@ export async function saveMonthlyAllowances(fy: number, formData: FormData) {
       if (!units.has(unit) || !/^\d{4}-\d{2}$/.test(month ?? "")) continue;
       const label = `${unit === "office" ? "事務" : (db.stores.find((x) => x.id === unit)?.shortName ?? unit)} ${month}`;
       const clearedRaw = str(formData, `mc_${k}`);
+      const payRaw = str(formData, `mpay_${k}`);
+      if (payRaw && !validPayMonth(month, payRaw)) fail(back, `${label} の支給する勤務表の月「${payRaw}」が正しくありません (その月より後・12 か月以内)。`);
+      // メモの欄は画面にない (開発担当の手直しで入れたメモ = お客様のご連絡など) ので、送られなければ今のメモを残す
+      const noteSent = formData.has(`mn_${k}`);
       const entry: MonthlyEntry = {
         value: num(`mv_${k}`, `${label} の実績`, 100000),
         cleared: clearedRaw === "1" ? true : clearedRaw === "0" ? false : undefined,
         people: num(`mp_${k}`, `${label} の人数`, 100),
         overtime: num(`mo_${k}`, `${label} の総残業代`, 100_000_000),
-        note: str(formData, `mn_${k}`).slice(0, 200) || undefined,
+        payMonth: payRaw || undefined,
+        note: noteSent ? str(formData, `mn_${k}`).slice(0, 200) || undefined : cur[k]?.note,
       };
       if (Object.values(entry).some((x) => x !== undefined)) next[k] = entry;
       else delete next[k];
     }
+    const changes = monthlyEntryChanges(db.stores, cur, next);
+    if (!changes.length) return;
     const row = db.settings.find((x) => x.id === incentiveYearId(fy));
     const value = { ...((row?.value ?? {}) as Record<string, unknown>), monthly: next };
     if (row) Object.assign(row, { value, updatedBy: user.id, updatedAt: nowIso() });
     else db.settings.push({ id: incentiveYearId(fy), value, updatedBy: user.id, updatedAt: nowIso() });
-    addAudit(db, { userId: user.id, action: "update", entity: "settings", entityId: incentiveYearId(fy), entityLabel: `${fy}年度 インセンティブ`, summary: `月次の手当 (月間人日・伝票件数) を保存 (${Object.keys(next).length} か月分の入力)` });
+    addAudit(db, { userId: user.id, action: "update", entity: "settings", entityId: incentiveYearId(fy), entityLabel: `${fy}年度 インセンティブ`, summary: `月次の手当 (月間人日・伝票件数) を保存 (${changes.length} か月分を変更)`, changes });
   });
   revalidatePath("/kpi/incentives");
   redirect(withMsg(back, "月次の手当を保存しました。"));

@@ -598,6 +598,22 @@ export function canManageKpi(user: User): boolean {
   return isManagerOrAbove(user) || canSeeAllStores(user);
 }
 
+/** ポスティングの KPI (店舗別・担当者別の配布枚数・物件件数・1 物件あたりの平均) を見る: 全員 (週 1 回の会議で全店舗の比較を共有する。物件の明細のお客様の名前は顧客情報の閲覧の範囲) */
+export function canViewPostingKpi(user: User): boolean {
+  return user.active;
+}
+
+/** ポスティングの店舗の目標 (1 物件あたりの平均配布枚数) の設定・変更: 管理者・本部スタッフは全店舗、店長は自店舗 */
+export function canEditPostingStoreTarget(user: User, storeId: StoreId): boolean {
+  if (!user.active) return false;
+  return user.role === "admin" || user.role === "hq_staff" || (user.role === "store_manager" && user.storeId === storeId);
+}
+
+/** ポスティングの個人の目標 (本部の社員など、店舗の目標で見ない人) の設定・変更: 管理者・本部スタッフ */
+export function canEditPostingUserTarget(user: User): boolean {
+  return user.active && (user.role === "admin" || user.role === "hq_staff");
+}
+
 /** 社員別の KPI・インセンティブ (支給額) を閲覧できる: 管理者・本部スタッフは全員、店長は自店舗の社員、店舗スタッフは自分 */
 export function canViewStaffKpi(user: User, target: Pick<User, "id" | "storeId">): boolean {
   if (canSeeAllStores(user)) return true;

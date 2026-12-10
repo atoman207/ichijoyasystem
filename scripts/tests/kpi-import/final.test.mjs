@@ -278,7 +278,7 @@ section("6. 販促の商品の KPI");
   const jul = koshi.months[0];
   eq([jul.cats.tatami.sales, jul.cats.tatami.qty, jul.cats.tatami.unitPrice], [66000 + 6600 + 13200 + 88000, 10, Math.round((66000 + 6600 + 13200 + 88000) / 10 / 1.1)], "畳: 売上 = 付属を含む明細の合計、枚数 = 本体の数量、平均単価 (税抜) = 売上 ÷ 枚数 ÷ 1.1");
   eq([jul.cats.fusuma.sales, jul.cats.fusuma.qty], [15400, 2], "襖: 引手交換は売上に入れて枚数に数えない");
-  eq(jul.omote, { きずな: 1, 全ヘリ無し: 1 }, "畳表の内訳 (件数ベース): 受注ごとに 1 件・全部ヘリ無しの受注は「全ヘリ無し」");
+  eq(jul.omote, { きずな: 1, 全ヘリ無し: 1 }, "畳表の内訳 (件数ベース): 種類ごとに 1 件・ヘリ無しの畳は「全ヘリ無し」");
   eq(jul.fusuma, { しずか系: 1 }, "襖紙の内訳 (〇〇系)");
   eq(jul.mite, { orders: 1, qty: 6 }, "マイトスタット (防虫加工): 件数と枚数");
   eq(jul.reform, { orders: 1, sales: 120000 }, "10 万円以上のリフォーム (クロス・雑工事。諸経費は除く)");

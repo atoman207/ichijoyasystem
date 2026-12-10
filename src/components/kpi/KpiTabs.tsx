@@ -16,6 +16,8 @@ export function KpiTabs({ current, sp, user }: { current: string; sp: Record<str
     { path: "/kpi/reviews", label: "Google 口コミ" },
     // 整理整頓チェック (src/lib/tidy.ts。インセンティブには入れない)
     { path: "/kpi/tidy", label: "整理整頓" },
+    // ポスティング (週ごとの配布枚数・物件件数・目標。src/lib/posting-kpi.ts)
+    { path: "/kpi/posting", label: "ポスティング" },
     { path: "/kpi/incentives", label: "インセンティブ" },
     ...(user && canImportData(user) ? [{ path: "/kpi/import", label: "スプレッドシートの取込" }, { path: "/kpi/basis", label: "分母・照合" }] : []),
   ];
