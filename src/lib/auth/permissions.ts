@@ -1576,3 +1576,23 @@ export function canManagePromoPlan(user: User): boolean {
 export function canMarkPromoDistributed(user: User, storeId: StoreId): boolean {
   return canEditPromoPlanStore(user, storeId);
 }
+
+/* ---- 棚卸 ---- */
+
+/** 棚卸 (/inventory) のその店舗の棚卸を見る・棚卸表を印刷する: その店舗の社員 (店長を含む)・本部スタッフ・管理者 */
+export function canViewStocktake(user: User, storeId: StoreId): boolean {
+  return Boolean(user.active) && canAccessStore(user, storeId);
+}
+
+/** 棚卸の数量・備考の記入、手書きの棚卸表の撮影・スキャンの読み取りと反映、「記入を終える」: その店舗の社員 (店長を含む)・本部スタッフ・管理者 */
+export function canCountStocktake(user: User, storeId: StoreId): boolean {
+  return Boolean(user.active) && canAccessStore(user, storeId);
+}
+
+/**
+ * 棚卸を始める・単価の確認と手直し・仕入の明細の覚え・確定と取消し・品目マスター・以前の棚卸表の取込・全店舗の集計 (表紙):
+ * 本部スタッフ・管理者 (AI の読み取りの写しでは広げない)
+ */
+export function canManageStocktake(user: User): boolean {
+  return Boolean(user.active) && (user.role === "admin" || user.role === "hq_staff");
+}

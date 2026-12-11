@@ -152,6 +152,8 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const heriBadge = heriKeys.length;
   nav.push({ href: "/office", label: "事務 (事務改善シート・慶弔リスト)", short: "事務", icon: "office", group: "業務支援" });
   nav.push({ href: "/heri", label: "縁在庫 (品番 × 場所の数量・入庫・振り分け・使用・棚卸)", short: "縁在庫", icon: "heri", group: "業務支援", badge: heriBadge || undefined, seenKeys: heriKeys });
+  // 棚卸 (6 月末・12 月末。src/lib/inventory/)。店舗の社員は自店舗、本部・管理者は全店舗
+  nav.push({ href: "/inventory", label: "棚卸 (6 月末・12 月末の在庫の数量と金額)", short: "棚卸", icon: "inventory", group: "業務支援" });
   nav.push({ href: "/kpi", label: "KPI (アンケート・クレーム・口コミ・インセンティブ)", short: "KPI", icon: "kpi", group: "管理" });
   // 経営の数字の画面は、閲覧の範囲の設定で全社員に広げられる (src/lib/access-policy.ts)
   const figureReader = policyReader(getDb(), user);

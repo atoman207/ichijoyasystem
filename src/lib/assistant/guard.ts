@@ -246,6 +246,7 @@ export const NAV_ITEMS: { href: string; label: string; short?: string }[] = [
   { href: "/attendance", label: "勤怠 (出勤・退勤の打刻・勤務表・打刻修正と休日出勤の申請・労務士へ送る勤務表)", short: "勤怠" },
   { href: "/office", label: "事務 (事務改善シート・慶弔リスト)", short: "事務" },
   { href: "/heri", label: "縁在庫 (品番 × 場所の数量・入庫・振り分け・使用・棚卸)", short: "縁在庫" },
+  { href: "/inventory", label: "棚卸 (6 月末・12 月末の在庫の数量と金額)", short: "棚卸" },
   { href: "/work-reports", label: "作業日報 (引取・納品の件数・枚数の月次集計)", short: "作業日報" },
   { href: "/material-orders", label: "材料発注 (襖紙・カーテン・クロス・リフォームの手配・在庫補充)", short: "材料発注" },
   { href: "/promotions", label: "販促と媒体の分析 (チラシ・イベント・DM の反応)", short: "販促分析" },

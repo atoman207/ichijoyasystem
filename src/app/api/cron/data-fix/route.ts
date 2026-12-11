@@ -8,6 +8,7 @@ import { mailSendersFix } from "@/lib/data-fix/mail-senders";
 import { attendanceTrialFix } from "@/lib/data-fix/client-1210";
 import { knowledgePromoteFix } from "@/lib/data-fix/knowledge-1211";
 import { promoPlanWorkbookFix } from "@/lib/data-fix/promo-plan";
+import { stocktakeImportFix } from "@/lib/data-fix/stocktake";
 import { timingSafeEqual } from "node:crypto";
 import { addAudit, mutate, newId, nowIso, syncDb } from "@/lib/db/store";
 import { importCompassAr } from "@/lib/ar-opening-import";
@@ -208,6 +209,8 @@ export const maxDuration = 60;
  *   task = promo-plan-workbook: スプレッドシート「年間チラシ計画」の取込 (販促と媒体の分析 → エリア設定 の取込と同じ。src/lib/data-fix/promo-plan.ts)。
  *     本文 (JSON) = { files: [{ name, base64 }] } (.xlsx か タブごとの CSV「年間チラシ計画 - 町別反応率.csv」) か { file: base64, name }。
  *     既定は確認だけ (件数・町名に分けきれなかったエリア)、apply=1 で書き込み。何度実行しても同じ (画面で直した内容は残す)
+ *   task = stocktake-import: 以前の棚卸表 (スプレッドシートの .xlsx) を棚卸の品目と確定した棚卸として取り込む (src/lib/data-fix/stocktake.ts・src/lib/inventory/import.ts。
+ *     画面の 棚卸 →「以前の棚卸表の取込」と同じ)。本文 (JSON) = { file: ".xlsx の base64", fileName?, date?: "YYYY-MM-DD" }。既定は確認だけ、apply=1 で書く。何度送っても同じ
  */
 export async function POST(req: Request) {
   const secret = (process.env.CRON_SECRET ?? "").trim();
@@ -270,6 +273,7 @@ export async function POST(req: Request) {
   if (task === "attendance-trial") return attendanceTrialFix(url);
   if (task === "knowledge-promote") return knowledgePromoteFix(url, req);
   if (task === "promo-plan-workbook") return promoPlanWorkbookFix(url, req);
+  if (task === "stocktake-import") return stocktakeImportFix(url, req);
   if (task === "payee-master") return payeeMasterFix(url, req);
   if (task === "payables-setup") return payablesSetupFix(url, req);
   if (task === "payables-takeover" || task === "purchase-import" || task === "transfer-statement") return payablesDataFix(task, url, req);
