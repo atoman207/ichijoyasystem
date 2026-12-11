@@ -46,6 +46,10 @@ import { casePersonOf } from "@/lib/case-person";
 import { activePersons, personOption } from "@/lib/customer-contacts";
 import { patternText, quotePatterns, type QuotePattern } from "@/lib/quote-patterns";
 import { isDocumentOriginal } from "@/lib/material-orders/print-sheet";
+import { quoteAccessInfo } from "@/lib/case-access";
+import { taxModeOf } from "@/lib/quote-calc";
+import { caseIdOf } from "@/lib/case-group";
+import { quoteHasInquiryTitle } from "@/lib/doc-title-sync";
 
 /** 手書きの見積書の撮影から開くとき、AI の読み取り (最大 50 秒・行が足りなければ読み直し) を待つ */
 export const maxDuration = 60;
@@ -68,8 +72,12 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
   const caseLink = caseRoot ? quoteLinkForCase(db, caseRoot, caseMap) : undefined;
   const inquiry = db.inquiries.find((i) => i.id === (sp.inquiryId || caseLink?.inquiryId) && !i.deleted);
   const doc = db.documents.find((d) => d.id === sp.documentId);
-  const category = (sp.category ?? inquiry?.category ?? "tatami") as ServiceCategory;
-  const customerId = sp.customerId ?? inquiry?.customerId ?? caseLink?.customerId ?? "";
+  // 既存の見積を複製して新しい見積を作る (お客様のご要望 2026-12-11「■11」): 複製元の見積の内容 (お客様・案件・明細・金額・施工内容など) を初期値にする。
+  // 保存すると新しい番号の見積として登録し、複製元の見積は変えない (この画面では複製元を読むだけ)。見られない見積・削除した見積は複製しない
+  const copyRaw = sp.copyFrom && !doc ? db.quotes.find((x) => x.id === sp.copyFrom && !x.deleted) : undefined;
+  const copySrc = copyRaw && quoteAccessInfo(db, user, copyRaw).access !== "none" ? copyRaw : undefined;
+  const category = (sp.category ?? inquiry?.category ?? copySrc?.category ?? "tatami") as ServiceCategory;
+  const customerId = sp.customerId ?? inquiry?.customerId ?? caseLink?.customerId ?? copySrc?.customerId ?? "";
   const customer = db.customers.find((c) => c.id === customerId);
   // 問い合わせ・案件の店舗 (入力し直さない。全店舗のロールは変えられる)
   const contextStore = inquiry?.storeId ?? (caseLink?.storeId || undefined);
@@ -106,6 +114,7 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
     });
     if (!initialItems.length) initialItems = undefined;
   }
+  if (copySrc) initialItems = copySrc.items.map((it) => ({ ...it }));
   // 読み取った住所が印・記号だけ (住所の欄の丸印「㋜」など) なら住所として使わない (maps/address.ts の isPlaceText。2026-11-27)
   const exText = (k: string) => {
     const v = typeof ex[k] === "string" ? (ex[k] as string).trim() : "";
@@ -116,19 +125,22 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
   // 手入力の見積は明細を入れるたびに件名を作る (DocTitleInput の follow。書き換えたらそのまま)
   // パターンごとに作るときは、用紙の件名ではなくそのパターンの明細から
   const ocrTitle = pattern ? "" : exText("title");
-  const defaultTitle = ocrTitle || titleFromItems(initialItems) || (doc && !initialItems?.length ? docTitle : "");
+  // 複製: 件名は複製元のまま (問い合わせの言葉の件名・明細から作った件名のままなら、明細に合わせて作り直す = 見積の編集と同じ)
+  const copyTitleFollows = copySrc ? quoteHasInquiryTitle(db, copySrc) || (Boolean(copySrc.title) && copySrc.title === titleFromItems(copySrc.items)) : false;
+  const defaultTitle = copySrc ? (quoteHasInquiryTitle(db, copySrc) ? titleFromItems(copySrc.items) || copySrc.title : copySrc.title) : ocrTitle || titleFromItems(initialItems) || (doc && !initialItems?.length ? docTitle : "");
   const roomsText = Array.isArray(ex.rooms) ? (ex.rooms as { name?: string; size?: string; tatamiCount?: number }[]).map((r) => [r.name, r.size ?? (r.tatamiCount ? `${r.tatamiCount}畳` : "")].filter(Boolean).join(" ")).filter(Boolean).join("、") : "";
-  const defaultWork = [exText("instructions"), roomsText ? `部屋: ${roomsText}` : "", exText("siteAddress") ? `現場: ${exText("siteAddress")}` : ""].filter(Boolean).join("\n");
+  const defaultWork = copySrc ? (copySrc.workDetails ?? "") : [exText("instructions"), roomsText ? `部屋: ${roomsText}` : "", exText("siteAddress") ? `現場: ${exText("siteAddress")}` : ""].filter(Boolean).join("\n");
   const settings = documentSettings(db);
   // 手書き見積書: 担当者・税込・現場情報 (備考欄以下)・お渡し済み
   const handwritten = doc?.kind === "handwritten_quote";
-  const estimatorDefault = matchStaff(db.users, exText("staffName"), customer?.storeId ?? user.storeId)[0] ?? user.id;
+  const copyEstimator = copySrc ? (copySrc.estimatorId ?? copySrc.createdBy) : undefined;
+  const estimatorDefault = (copyEstimator && db.users.some((u) => u.id === copyEstimator && u.active) ? copyEstimator : undefined) ?? matchStaff(db.users, exText("staffName"), customer?.storeId ?? user.storeId)[0] ?? user.id;
   // 見積は内税 (税込) が標準 (お客様のご要望 2026-11-24「①」)。読み取った見積書が「税抜」のときだけ外税
-  const taxModeDefault: TaxMode = ex.taxMode === "税抜" || (ex.taxMode !== "税込" && ex.taxIncluded === false) ? "excluded" : "included";
-  const siteDefaults = doc ? toSiteInfo({ ...ex, remarks: ex.note }) : undefined;
+  const taxModeDefault: TaxMode = copySrc ? taxModeOf(copySrc) : ex.taxMode === "税抜" || (ex.taxMode !== "税込" && ex.taxIncluded === false) ? "excluded" : "included";
+  const siteDefaults = copySrc ? copySrc.siteInfo : doc ? toSiteInfo({ ...ex, remarks: ex.note }) : undefined;
   const canRegisterCustomer = userCanCreateCustomer(db, user);
   // 見積担当の選択肢: 施工店舗 (案件の店舗) の社員 → 本部 → ほかの店舗 + なし (お客様のご要望 2026-11-27「■2」)
-  const quoteStore = contextStore ?? customer?.storeId ?? user.storeId;
+  const quoteStore = contextStore ?? copySrc?.storeId ?? customer?.storeId ?? user.storeId;
   const docCategoryValue = sp.category ? category : (docCategory ?? category);
   // ほかの画面 (予定表の小さな画面・案件の画面) から開いたとき: 保存のあとその画面に戻る (お客様のご要望 2026-11-25「②」)
   const returnTo = isSitePath(sp.returnTo) ? sp.returnTo : undefined;
@@ -171,14 +183,16 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
   /** この画面の場所 (案件・お客様・戻り先を付けたまま。読み取りの前に断られたとき・顧客の登録のあとに戻る) */
   const here = (extra: Record<string, string | undefined> = {}) => {
     const q = new URLSearchParams();
-    for (const [k, v] of Object.entries({ customerId: sp.customerId, inquiryId: sp.inquiryId, caseId: caseRoot ? sp.caseId : undefined, category: sp.category, returnTo, ...extra })) if (v) q.set(k, v);
+    for (const [k, v] of Object.entries({ customerId: sp.customerId, inquiryId: sp.inquiryId, caseId: caseRoot ? sp.caseId : undefined, category: sp.category, copyFrom: copySrc?.id, returnTo, ...extra })) if (v) q.set(k, v);
     const s = q.toString();
     return s ? `/quotes/new?${s}` : "/quotes/new";
   };
   const newCustomerHref = `/customers/new?${new URLSearchParams({ ...(exText("customerName") ? { name: exText("customerName") } : {}), ...(exText("furigana") ? { kana: exText("furigana") } : {}), ...(exText("phone") ? { phone: exText("phone") } : {}), ...(exText("siteAddress") ? { address: exText("siteAddress") } : {}), returnTo: here({ documentId: doc?.id }) })}`;
   const back = returnTo
     ? { href: returnTo, label: returnTo.startsWith("/schedule") ? "予定表に戻る" : "元の画面に戻る" }
-    : inquiry
+    : copySrc
+      ? { href: `/quotes/${copySrc.id}`, label: "複製元の見積に戻る" }
+      : inquiry
       ? { href: `/inquiries/${inquiry.id}`, label: "問い合わせに戻る" }
       : caseRoot
         ? { href: caseHref(caseRoot), label: "案件に戻る" }
@@ -189,7 +203,7 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
   const form = (
     <Card>
       {choices.searchable && (
-        <CustomerSearch total={choices.total} q={sp.cq} shown={customers.filter((c) => c.id !== customerId).length} keep={{ customerId: sp.customerId, inquiryId: sp.inquiryId, caseId: caseRoot ? sp.caseId : undefined, documentId: sp.documentId, category: sp.category, returnTo: sp.returnTo }} />
+        <CustomerSearch total={choices.total} q={sp.cq} shown={customers.filter((c) => c.id !== customerId).length} keep={{ customerId: sp.customerId, inquiryId: sp.inquiryId, caseId: caseRoot ? sp.caseId : undefined, documentId: sp.documentId, category: sp.category, copyFrom: copySrc?.id, returnTo: sp.returnTo }} />
       )}
       <form action={createQuote} className="space-y-5">
         {/* Enter キーでは保存・確定しない (ボタンを押したときだけ。お客様のご要望 2026-11-30) */}
@@ -197,6 +211,7 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
         {inquiry && <input type="hidden" name="inquiryId" value={inquiry.id} />}
         {caseRoot && <input type="hidden" name="caseId" value={caseRoot} />}
         {returnTo && <input type="hidden" name="returnTo" value={returnTo} />}
+        {copySrc && <input type="hidden" name="copyFrom" value={copySrc.id} />}
         {doc && <><input type="hidden" name="documentId" value={doc.id} /><input type="hidden" name="source" value="ocr" /><input type="hidden" name="paperNo" value={exText("paperNo")} /><input type="hidden" name="quoteDate" value={exText("quoteDate")} /></>}
         {pattern && <><input type="hidden" name="pattern" value={pattern.no} /><input type="hidden" name="patternCount" value={split.patterns.length} /></>}
         {doc && !customerId && (exText("customerName") || exText("phone")) && (
@@ -219,7 +234,7 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
             </Field>
           )}
           <Field label="店舗" hint={contextStoreName ? `${inquiry ? "問い合わせ" : "案件"}の店舗 (${contextStoreName}) を入れています` : undefined}>
-            <Select name="storeId" defaultValue={allStores ? (contextStore ?? customer?.storeId ?? "") : (contextStore ?? user.storeId)} disabled={!allStores}>
+            <Select name="storeId" defaultValue={allStores ? (contextStore ?? copySrc?.storeId ?? customer?.storeId ?? "") : (contextStore ?? user.storeId)} disabled={!allStores}>
               {allStores && <option value="">お客様の担当店舗</option>}
               {db.stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
             </Select>
@@ -230,7 +245,7 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
             </Select>
           </Field>
           <Field label="件名" className="@4xl:col-span-3">
-            <DocTitleInput defaultValue={defaultTitle} follow={!ocrTitle} />
+            <DocTitleInput defaultValue={defaultTitle} follow={copySrc ? copyTitleFollows : !ocrTitle} />
           </Field>
           <Field label="有効期限">
             <Input name="validUntil" type="date" defaultValue={addDays(toDateKey(new Date()), settings.quoteValidDays)} />
@@ -238,26 +253,26 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
         </div>
         {/* お客様の情報の確認・更新 (登録内容と見積書の読み取りを比べる。別の画面に移らずに直せる。お客様のご要望 2026-12-02「■3」) */}
         {/* 先方の担当者 (法人・施設だけ。案件の担当者が決まっていれば初期値に。お客様のご要望 2026-12-03) */}
-        {!placeholder && <PersonPicker initial={customer ? { customerId: customer.id, corporate: customer.type === "corporate", persons: activePersons(customer).map((p) => ({ id: p.id, label: personOption(p) })) } : undefined} defaultValue={casePersonOf(db, inquiry?.id ?? caseRoot).person?.id ?? ""} />}
+        {!placeholder && <PersonPicker initial={customer ? { customerId: customer.id, corporate: customer.type === "corporate", persons: activePersons(customer).map((p) => ({ id: p.id, label: personOption(p) })) } : undefined} defaultValue={copySrc?.customerPersonId ?? casePersonOf(db, inquiry?.id ?? caseRoot).person?.id ?? ""} />}
         {!placeholder && <QuoteCustomerCheck initial={customer ? customerBasicsView(customer) : undefined} read={placeholderRead} />}
         {/* 案件を決めずに開いたとき: どの案件の見積か (同じ案件の予定にひも付けて、受注にしたときに予定を二重にしない。お客様のご要望 2026-11-26「①」) */}
-        {!inquiry && !caseRoot && <QuoteCaseChoice initialCustomerId={customer?.id} initialCustomerName={customer?.name} />}
+        {!inquiry && !caseRoot && <QuoteCaseChoice initialCustomerId={customer?.id} initialCustomerName={customer?.name} initialCaseId={copySrc ? caseIdOf(db, copySrc.id) : undefined} />}
         <div>
           <div className="label">明細</div>
-          <QuoteEditor products={db.products} initialItems={initialItems} autoOnLoad initialDiscount={!pattern && typeof ex.discount === "number" ? ex.discount : 0} initialTaxMode={taxModeDefault} {...itemCategoryProps(db, docCategoryValue)} doko={dokoChoiceInfo(db, toDateKey(new Date()))} />
+          <QuoteEditor products={db.products} initialItems={initialItems} autoOnLoad={!copySrc} initialDiscount={copySrc ? copySrc.discount : !pattern && typeof ex.discount === "number" ? ex.discount : 0} initialTaxMode={taxModeDefault} {...itemCategoryProps(db, docCategoryValue)} doko={dokoChoiceInfo(db, toDateKey(new Date()))} />
         </div>
         <Field label="施工内容 (見積書に印字し、受注に引き継ぎます)" hint="例: 和室6畳 表替え (さくら)。家具の移動・古畳の引取を含みます">
           <Textarea name="workDetails" rows={3} defaultValue={defaultWork} />
         </Field>
         <Field label="備考 (見積書に印字)">
-          <Textarea name="notes" placeholder="例: 施工は 2 日仕上げ。古畳の処分費を含みます。" defaultValue={exText("note")} />
+          <Textarea name="notes" placeholder="例: 施工は 2 日仕上げ。古畳の処分費を含みます。" defaultValue={copySrc ? copySrc.notes : exText("note")} />
         </Field>
         <div className="grid grid-cols-1 gap-4 @xl:grid-cols-2">
           <Field label="施工場所 (お客様の住所と違うとき)" hint="例: ご実家・お子様の家など。空欄ならお客様の住所。受注・予定表・見積書に引き継ぎます">
-            <Input name="siteAddress" defaultValue={exText("siteAddress") && exText("siteAddress") !== customer?.address ? exText("siteAddress") : caseSiteText(db, inquiry?.id ?? caseRoot) || undefined} placeholder={customer?.address ? `空欄 = ${customer.address}` : "熊本県…"} />
+            <Input name="siteAddress" defaultValue={copySrc ? copySrc.siteAddress : exText("siteAddress") && exText("siteAddress") !== customer?.address ? exText("siteAddress") : caseSiteText(db, inquiry?.id ?? caseRoot) || undefined} placeholder={customer?.address ? `空欄 = ${customer.address}` : "熊本県…"} />
           </Field>
           <Field label="領収書の宛名 (お客様名と違うとき)" hint="例: 株式会社○○ (会社名義の領収書)。空欄ならお客様名。受注で変更できます">
-            <Input name="receiptName" defaultValue={undefined} placeholder={customer?.name ? `空欄 = ${customer.name} 様` : "株式会社○○"} />
+            <Input name="receiptName" defaultValue={copySrc?.receiptName} placeholder={customer?.name ? `空欄 = ${customer.name} 様` : "株式会社○○"} />
           </Field>
         </div>
 
@@ -317,7 +332,13 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
   return (
     <div className="max-w-5xl">
       <Flash msg={sp.msg} err={sp.err} />
-      <PageHeader title="見積を作成" back={back} />
+      <PageHeader title={copySrc ? "見積を複製して作成" : "見積を作成"} back={back} />
+      {copySrc && (
+        <p className="mb-3 rounded-xl border border-accent/30 bg-accent-soft/40 px-3 py-2 text-xs leading-relaxed text-ink" data-testid="quote-copy-note">
+          見積 <span className="font-mono">{copySrc.number}</span>{copySrc.version > 1 ? ` (第${copySrc.version}版)` : ""}「{copySrc.title}」の内容を複製しています。品番・枚数など必要な箇所だけ直して保存すると、<strong>新しい番号の見積</strong>として登録します。
+          複製元の見積 ({copySrc.number}) はそのまま残り、ここで直した内容は複製元に影響しません。お客様は複製元と同じお客様を選んでいます (別のお客様の見積にするときは「お客様」を選び直してください)。
+        </p>
+      )}
       {sp.caseId && !caseRoot && <Note tone="warn">指定された案件が見つかりません。お客様を選んで見積を作成してください。</Note>}
       {(inquiry || caseRoot) && (
         <p className="mb-3 rounded-xl border border-accent/30 bg-accent-soft/40 px-3 py-2 text-xs leading-relaxed text-ink" data-testid="quote-context">
@@ -403,7 +424,7 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
           {customer.name} 様は<strong>取引停止</strong>のお客様です{customer.tradeStopNote ? ` (理由: ${customer.tradeStopNote})` : ""}。見積を作る前に店長・管理者に確認してください。
         </Note>
       )}
-      <div className="mt-4">{doc ? form : <QuoteStartChoice initial={sp.method === "photo" ? "photo" : "manual"} photo={photo} manual={form} />}</div>
+      <div className="mt-4">{doc || copySrc ? form : <QuoteStartChoice initial={sp.method === "photo" ? "photo" : "manual"} photo={photo} manual={form} />}</div>
     </div>
   );
 }

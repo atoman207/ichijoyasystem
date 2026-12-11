@@ -14,6 +14,7 @@ import { MapMarkIcon } from "@/components/maps/MapMarkIcon";
 import { Badge, Button, EmptyRow, Flash, Input, LinkButton, PageHeader, Select, StoreTag, Table, Td, Th, Tr, Pager, paginate } from "@/components/ui";
 import { companyKey, isCompany } from "@/lib/company-name";
 import { activePersons, otherPhonesOf, PERSON_NO_NAME } from "@/lib/customer-contacts";
+import { matchesSearch } from "@/lib/search-text";
 
 export default async function CustomersPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
@@ -33,7 +34,8 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
     const qDigits = /^[\d\s()‐－-]+$/.test(q) ? q.replace(/\D/g, "") : "";
     // 会社は (株)・株式会社・字体のゆれをそろえた名前でも (事業名はタグ「事業名:…」で当たる)
     const corpKey = companyKey(q);
-    rows = rows.filter((c) => [c.name, c.kana, customerPhonesText(c), c.address, c.code, c.email ?? "", ...c.tags].join(" ").toLowerCase().includes(q) || (qDigits.length >= 3 && customerPhoneIncludes(c, qDigits)) || (corpKey.length >= 2 && isCompany(c) && companyKey(c.name).includes(corpKey)));
+    // お名前の全角・半角のスペース・スペースのあるなしは区別しない (お客様のご要望 2026-12-11「■16」。src/lib/search-text.ts)
+    rows = rows.filter((c) => matchesSearch([c.name, c.kana, customerPhonesText(c), c.address, c.code, c.email, ...c.tags], q) || (qDigits.length >= 3 && customerPhoneIncludes(c, qDigits)) || (corpKey.length >= 2 && isCompany(c) && companyKey(c.name).includes(corpKey)));
   }
   rows = [...rows].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const paged = paginate(rows, sp.page);

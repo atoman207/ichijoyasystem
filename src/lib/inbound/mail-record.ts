@@ -94,7 +94,7 @@ export function matchMailSender(db: Pick<Database, "customers" | "suppliers" | "
  * 発注のやりとり = お客様のご要望 2026-12-09「仕入先からの返信は発注した社員のみに通知」)。pushes = 発注した社員へのプッシュ通知を足す。
  * auth = 会社のメールサーバーの送信元の確認 (mail-auth.ts)。ownDomains = 自社のドメイン (info@ のドメインなど)
  */
-export function recordMail(db: Database, m: MailLike, meta: { id: string; at: string; selfAddresses?: string[]; suppliersOnly?: boolean; pushes?: MailPush[]; auth?: SenderAuthResult; ownDomains?: string[] }): MailRecordResult {
+export function recordMail(db: Database, m: MailLike, meta: { id: string; at: string; selfAddresses?: string[]; suppliersOnly?: boolean; pushes?: MailPush[]; auth?: SenderAuthResult; ownDomains?: string[]; junk?: boolean }): MailRecordResult {
   const addr = (m.fromAddress ?? "").trim().toLowerCase();
   if (addr && (meta.selfAddresses ?? []).some((a) => a.trim().toLowerCase() === addr)) return "self";
   const logId = `cl_${meta.id}`;
@@ -103,13 +103,17 @@ export function recordMail(db: Database, m: MailLike, meta: { id: string; at: st
   // 自社のドメインを名乗る偽のメール (外から届き、SPF・DKIM が通らない。2026-12-10 の info@ に「【警告】お使いの端末で異常な通信を検知しました」など)
   if (own && meta.auth?.result === "fail") return "forged";
   const { customer, supplier, entry, staff } = matchMailSender(db, addr);
-  const subject = (m.subject ?? "").trim() || "(件名なし)";
+  // Xserver の迷惑メールフィルタは迷惑メールの件名の先頭に「[SPAM]」を付ける (受信箱に残す設定のときも)。表示では外し、迷惑メールの印にする
+  const spamTagged = /^\s*\[SPAM\]/i.test(m.subject ?? "");
+  const junk = Boolean(meta.junk) || spamTagged;
+  const subject = (m.subject ?? "").replace(/^\s*\[SPAM\]\s*/i, "").trim() || "(件名なし)";
   const body = mailBodyText(m.text ?? "") || "(本文なし)";
   const bulk = isBulkMail(m);
   if (meta.suppliersOnly && (!supplier || bulk)) return "skipped";
   const senderName = (m.fromName ?? "").trim();
   if (!customer && !supplier && !entry && !staff) {
-    if (!bulk && addr) noteSeenSender(db, { address: addr, name: senderName, subject, at: meta.at });
+    // 迷惑メールのフォルダのメールは「最近届いた、登録のない差出人」にも数えない (広告・詐欺のメールで一覧が埋まらないように)
+    if (!bulk && addr && !junk) noteSeenSender(db, { address: addr, name: senderName, subject, at: meta.at });
     return "unregistered";
   }
   const storeId = customer?.storeId ?? entry?.storeId ?? "hq";
@@ -147,6 +151,7 @@ export function recordMail(db: Database, m: MailLike, meta: { id: string; at: st
     bulk: bulk || undefined,
     // 送信元を確かめられなかったメール (転送・送信元の設定のない会社など。なりすましの可能性もあるため一覧に印を出す)
     ...(meta.auth?.result === "fail" && !own ? { unverified: true } : {}),
+    ...(junk ? { junk: true } : {}),
     ...(customer ? { party: "customer" as const } : supplierLike ? { party: "supplier" as const } : entry ? { party: "other" as const } : {}),
     ...(talk?.userIds.length ? { toUserIds: talk.userIds } : {}),
   });

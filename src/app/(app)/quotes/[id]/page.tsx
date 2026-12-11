@@ -120,6 +120,8 @@ export default async function QuoteDetailPage({ params, searchParams }: { params
                 <LinkButton href={`/print/proposal/${q.id}`} variant="ghost" size="sm">提案資料を印刷</LinkButton>
               </>
             )}
+            {/* 複製して別の見積を作る (品番・枚数などだけ変えた見積。この見積は変わらない。お客様のご要望 2026-12-11「■11」) */}
+            {!q.deleted && canEditCaseStore(user, q.storeId) && <LinkButton href={`/quotes/new?copyFrom=${q.id}`} variant="secondary" size="sm">この見積を複製</LinkButton>}
             {!viewOnly && ["draft", "approved", "sent", "accepted"].includes(q.status) && !q.pendingChange && !lock.locked && <LinkButton href={`/quotes/${q.id}/edit`} variant="secondary" size="sm">{q.status === "draft" ? "編集" : "変更を申請 (金額・数量・施工内容)"}</LinkButton>}
           </>
         }

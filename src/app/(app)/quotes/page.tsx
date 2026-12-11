@@ -7,6 +7,7 @@ import { fmtDate, yen } from "@/lib/format";
 import { CATEGORY_LABEL, QUOTE_STATUS } from "@/lib/constants";
 import type { QuoteStatus } from "@/lib/db/types";
 import { Badge, Button, EmptyRow, Flash, Input, LinkButton, LinkTabs, PageHeader, Select, StatusBadge, StoreTag, Table, Td, Th, Tr, Pager, paginate } from "@/components/ui";
+import { matchesSearch } from "@/lib/search-text";
 
 export default async function QuotesPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
@@ -21,7 +22,8 @@ export default async function QuotesPage({ searchParams }: { searchParams: Promi
   else if (status && QUOTE_STATUS[status as QuoteStatus]) rows = rows.filter((q) => q.status === status);
   if (allStores && sp.store) rows = rows.filter((q) => q.storeId === sp.store);
   const q = (sp.q ?? "").trim().toLowerCase();
-  if (q) rows = rows.filter((x) => [x.number, x.title, customerName(x.customerId)].join(" ").toLowerCase().includes(q));
+  // お名前のスペース (全角・半角・なし) は区別しない (お客様のご要望 2026-12-11「■16」)
+  if (q) rows = rows.filter((x) => matchesSearch([x.number, x.title, customerName(x.customerId)], q));
   rows = [...rows].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const paged = paginate(rows, sp.page);
   const storeMap = new Map(db.stores.map((s) => [s.id, s]));

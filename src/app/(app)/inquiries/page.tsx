@@ -25,6 +25,7 @@ import { deletedLabel, inquiryDeleteBlocker, inquiryOnlyEvents, isDeletedInquiry
 import { HandledButton } from "@/components/inquiries/HandledButton";
 import { DeleteInquiryButton } from "@/components/inquiries/DeleteInquiry";
 import { buildCaseMap } from "@/lib/case-group";
+import { matchesSearch } from "@/lib/search-text";
 
 export default async function InquiriesPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
@@ -63,7 +64,8 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
     rows = rows.filter((i) => {
       const c = i.customerId ? customerMap.get(i.customerId) : undefined;
       const ct = contactOf(i);
-      if ([i.number, i.contactName, c?.name, c?.kana, i.summary, i.detail, ct.address].join(" ").toLowerCase().includes(q)) return true;
+      // お名前のスペース (全角・半角・なし) は区別しない (お客様のご要望 2026-12-11「■16」)
+      if (matchesSearch([i.number, i.contactName, c?.name, c?.kana, i.summary, i.detail, ct.address], q)) return true;
       return qDigits.length >= 3 && ct.phone.replace(/[^0-9]/g, "").includes(qDigits);
     });
   // 媒体 (入力 + 過去の記録からの推定)・受付日の絞り込み (販促と媒体の分析と同じ判定。件数が一致する)

@@ -79,6 +79,13 @@ export const DEFAULT_MEDIA_RULES: MediaRule[] = [
   ex("SNS", "sns"),
   ex("不明", "unknown"),
   ex("その他", "other"),
+  // 販売管理ソフトの売上媒体名 (2026-12-11「■17」): 「紹介」「店舗」の言葉より先に見る
+  ex("業者紹介", "business"),
+  ex("Google", "web"),
+  ex("リビング", "paper"),
+  has("年DM", "dm"),
+  has("タウンページ", "paper"),
+  has("電話帳", "paper"),
   has("以前", "repeat"),
   has("リピート", "repeat"),
   has("リピーター", "repeat"),
@@ -165,11 +172,12 @@ export function mapMediaText(rules: MediaRule[], text: string | undefined | null
 /* ---------------- 記録ごとの媒体 ---------------- */
 
 /** 媒体の出どころ (input = 問い合わせに入力。ほかは過去の記録からの読み替え = 推定) */
-export type MediaSource = "input" | "quote" | "order" | "survey" | "customer" | "channel" | "none";
+export type MediaSource = "input" | "quote" | "order" | "slip" | "survey" | "customer" | "channel" | "none";
 export const MEDIA_SOURCE_LABEL: Record<MediaSource, string> = {
   input: "入力",
   quote: "見積の媒体欄から推定",
   order: "受注の媒体欄から推定",
+  slip: "販売管理ソフトの案件の媒体から推定",
   survey: "アンケートから推定",
   customer: "顧客の媒体 (販売管理ソフト) から推定",
   channel: "入口 (紹介・イベント) から推定",
@@ -266,7 +274,7 @@ export function customerTagMedia(ix: Pick<MediaIndex, "map">, c: Pick<Customer, 
   return null;
 }
 
-/** 問い合わせの媒体 (入力 > 見積・受注の媒体欄 > 受注のアンケート > 顧客のタグ > 入口) */
+/** 問い合わせの媒体 (入力 > 見積・受注の媒体欄 > 販売管理ソフトの案件の媒体 > 受注のアンケート > 顧客のタグ > 入口) */
 export function inquiryMedia(ix: MediaIndex, inq: Pick<Inquiry, "media" | "quoteId" | "customerId" | "channel">): MediaResult {
   if (inq.media && isMediaKey(inq.media)) return { media: inq.media, source: "input" };
   const q = inq.quoteId ? ix.quotes.get(inq.quoteId) : undefined;
@@ -275,6 +283,8 @@ export function inquiryMedia(ix: MediaIndex, inq: Pick<Inquiry, "media" | "quote
   const o = ix.orderOfQuote(q);
   const fo = fromSiteInfo(ix, o?.siteInfo);
   if (fo) return { media: fo.media, source: "order", raw: fo.raw };
+  const so = o?.slipMedia ? ix.map(o.slipMedia) : null;
+  if (so) return { media: so, source: "slip", raw: o?.slipMedia };
   const fs = fromSurveys(ix, o?.id);
   if (fs) return { media: fs.media, source: "survey", raw: fs.raw };
   const fc = customerTagMedia(ix, inq.customerId ? ix.customers.get(inq.customerId) : undefined);
@@ -284,7 +294,7 @@ export function inquiryMedia(ix: MediaIndex, inq: Pick<Inquiry, "media" | "quote
   return { media: null, source: "none" };
 }
 
-/** 受注の媒体 (問い合わせの媒体 > 受注・見積の媒体欄 > アンケート > 顧客のタグ)。問い合わせのない移行した受注の年度比較に使う */
+/** 受注の媒体 (問い合わせの媒体 > 受注・見積の媒体欄 > 販売管理ソフトの案件の媒体 > アンケート > 顧客のタグ)。問い合わせのない移行した受注の年度比較に使う */
 export function orderMedia(ix: MediaIndex, o: Order, inquiryOfQuote: (quoteId: string) => Inquiry | undefined): MediaResult {
   const inq = o.quoteId ? inquiryOfQuote(o.quoteId) : undefined;
   if (inq) {
@@ -296,6 +306,9 @@ export function orderMedia(ix: MediaIndex, o: Order, inquiryOfQuote: (quoteId: s
   const q = o.quoteId ? ix.quotes.get(o.quoteId) : undefined;
   const fq = fromSiteInfo(ix, q?.siteInfo);
   if (fq) return { media: fq.media, source: "quote", raw: fq.raw };
+  // 販売管理ソフトの伝票の売上媒体名 (案件ごと。顧客の媒体より先。お客様のご要望 2026-12-11「■17」)
+  const sm = o.slipMedia ? ix.map(o.slipMedia) : null;
+  if (sm) return { media: sm, source: "slip", raw: o.slipMedia };
   const fs = fromSurveys(ix, o.id);
   if (fs) return { media: fs.media, source: "survey", raw: fs.raw };
   const fc = customerTagMedia(ix, ix.customers.get(o.customerId));
@@ -340,6 +353,7 @@ export function legacyMediaValues(db: MediaDb, rules: MediaRule[]): { value: str
   };
   for (const q of db.quotes) for (const v of [...(q.siteInfo?.media ?? []), q.siteInfo?.mediaOther]) add(v, "見積の媒体欄");
   for (const o of db.orders) for (const v of [...(o.siteInfo?.media ?? []), o.siteInfo?.mediaOther]) add(v, "受注の媒体欄");
+  for (const o of db.orders) add(o.slipMedia, "販売管理ソフトの案件の媒体");
   for (const s of db.surveys ?? []) for (const v of s.mediaList?.length ? s.mediaList : (s.media ?? "").split(/[、,，/／・\n]/)) add(v, "アンケート");
   for (const c of db.customers) for (const t of c.tags ?? []) {
     const m = /^媒体[:：](.+)$/.exec(t);

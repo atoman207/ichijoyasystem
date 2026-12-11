@@ -4,6 +4,7 @@ import Link from "@/components/ui/Link";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canManageIntegrations, canManageMailSenders, canSeeAllStores } from "@/lib/auth/permissions";
+import { isEmail } from "@/lib/notify/channels";
 import { INBOUND_CHANNELS, INBOUND_CHANNEL_LABEL, INBOUND_PARTIES, INBOUND_PARTY_LABEL, inboundForUser, type InboundChannel, type InboundItem, type InboundParty } from "@/lib/inbound/feed";
 import { Badge, Button, Card, EmptyState, Flash, LinkButton, PageHeader } from "@/components/ui";
 
@@ -44,6 +45,8 @@ export default async function InboundPage({ searchParams }: { searchParams: Prom
   };
   const byDay = new Map<string, InboundItem[]>();
   for (const i of list) byDay.set(day(i.at), [...(byDay.get(day(i.at)) ?? []), i]);
+  /** メールへの返信 (お客様のご質問 2026-12-11「■14」。/mail/new?reply=)。自動送信・メールマガジンには出さない */
+  const canReply = (i: InboundItem) => i.channel === "email" && !i.bulk && isEmail(i.fromDetail);
   const storeName = (id: string) => (id === "hq" ? "本部・管理者" : (db.stores.find((s) => s.id === id)?.name ?? id));
   const tabs: { id?: InboundChannel; label: string }[] = [{ label: "すべて" }, ...INBOUND_CHANNELS.map((c) => ({ id: c, label: INBOUND_CHANNEL_LABEL[c] }))];
 
@@ -55,6 +58,7 @@ export default async function InboundPage({ searchParams }: { searchParams: Prom
         description="LINE・メール・Slack・Chatwork で届いたメッセージです (30 日分)。お客様・仕入先・協力業者・関係先を分けて表示します。メールは登録した差出人のメールだけです (迷惑メール・広告は表示しません)。お客様・案件・取引先にひも付いたものは「開く」でその画面へ。届いた店舗の社員と本部・管理者に、右上のベルとトーストで知らせます (仕入先様からの発注の返信は、発注した社員だけ。自動送信・メールマガジンはベルに出しません)"
         actions={
           <span className="flex flex-wrap gap-2">
+            <LinkButton href="/mail/new?returnTo=/notices/inbound" size="sm">メールを作成</LinkButton>
             <LinkButton href="/notices" size="sm" variant="secondary">変更のお知らせ</LinkButton>
             {canManageMailSenders(user) && <LinkButton href="/notices/inbound/senders" size="sm" variant="secondary">メールを表示する差出人</LinkButton>}
             {canManageIntegrations(user) && <LinkButton href="/settings?tab=integrations#inbound" size="sm" variant="secondary">受信の設定</LinkButton>}
@@ -120,6 +124,11 @@ export default async function InboundPage({ searchParams }: { searchParams: Prom
                             <Badge tone="warn" dot={false}>送信元を確認できません</Badge>
                           </span>
                         )}
+                        {i.junk && (
+                          <span title="メールサーバーの迷惑メールフィルタで「迷惑メール」フォルダに振り分けられたメールです。登録した差出人なので表示しています。メールソフト・Web メールの迷惑メールフォルダでご確認ください">
+                            <Badge tone="warn" dot={false}>迷惑メールフォルダに届きました</Badge>
+                          </span>
+                        )}
                         <span className="ml-auto text-[11px] text-ink-3 tnum">
                           {time(i.at)}
                           {canSeeAllStores(user) && <> · {storeName(i.storeId)}</>}
@@ -127,11 +136,18 @@ export default async function InboundPage({ searchParams }: { searchParams: Prom
                       </div>
                       {i.subject && <div className="mt-1 text-sm font-medium text-ink">{i.subject}</div>}
                       <p className="mt-1 text-[13px] leading-relaxed whitespace-pre-wrap text-ink-2 [overflow-wrap:anywhere]">{i.text}</p>
-                      {i.href && (
-                        <div className="mt-1.5 text-right">
-                          <Link href={i.href} className="text-xs font-medium text-accent hover:underline">
-                            開く →
-                          </Link>
+                      {(i.href || canReply(i)) && (
+                        <div className="mt-1.5 flex justify-end gap-4">
+                          {canReply(i) && (
+                            <Link href={`/mail/new?reply=${encodeURIComponent(i.id)}&returnTo=${encodeURIComponent("/notices/inbound")}`} className="text-xs font-medium text-accent hover:underline" data-testid="inbound-reply">
+                              返信する
+                            </Link>
+                          )}
+                          {i.href && (
+                            <Link href={i.href} className="text-xs font-medium text-accent hover:underline">
+                              開く →
+                            </Link>
+                          )}
                         </div>
                       )}
                     </li>

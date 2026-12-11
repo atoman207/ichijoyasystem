@@ -191,7 +191,7 @@ export function computeIncentives(db: Pick<Database, "orders" | "customers" | "s
   const craftOf = (id: string) => scores.get(id)?.craft;
   const reviewCounts = new Map<string, { n: number; points: number }>();
   for (const r of db.reviews) {
-    if (!inPeriod(r.postedOn, p)) continue;
+    if (!r.userId || !inPeriod(r.postedOn, p)) continue;
     const cur = reviewCounts.get(r.userId) ?? { n: 0, points: 0 };
     reviewCounts.set(r.userId, { n: cur.n + 1, points: cur.points + r.points });
   }

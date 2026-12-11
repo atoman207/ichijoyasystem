@@ -248,7 +248,8 @@ create table if not exists orders (
   customer_person_id text,
   work_staff jsonb,
   posting jsonb,
-  tatami_materials jsonb
+  tatami_materials jsonb,
+  slip_media text
 );
 comment on table orders is '受注・施工 (売上)';
 
@@ -678,7 +679,15 @@ create table if not exists google_reviews (
   source_ref text,
   created_by text not null,
   created_at timestamptz not null,
-  updated_at timestamptz not null
+  updated_at timestamptz not null,
+  google_id text,
+  has_comment boolean,
+  reply text,
+  replied_at timestamptz,
+  staff_name text,
+  staff_by text,
+  google_updated_at timestamptz,
+  unreplied_notice jsonb
 );
 comment on table google_reviews is 'Google 口コミ';
 
@@ -2066,6 +2075,7 @@ alter table orders add column if not exists customer_person_id text;
 alter table orders add column if not exists work_staff jsonb;
 alter table orders add column if not exists posting jsonb;
 alter table orders add column if not exists tatami_materials jsonb;
+alter table orders add column if not exists slip_media text;
 alter table invoices add column if not exists number text not null unique;
 alter table invoices add column if not exists order_id text not null references orders(id);
 alter table invoices add column if not exists customer_id text not null references customers(id);
@@ -2388,6 +2398,14 @@ alter table google_reviews add column if not exists source_ref text;
 alter table google_reviews add column if not exists created_by text not null;
 alter table google_reviews add column if not exists created_at timestamptz not null;
 alter table google_reviews add column if not exists updated_at timestamptz not null;
+alter table google_reviews add column if not exists google_id text;
+alter table google_reviews add column if not exists has_comment boolean;
+alter table google_reviews add column if not exists reply text;
+alter table google_reviews add column if not exists replied_at timestamptz;
+alter table google_reviews add column if not exists staff_name text;
+alter table google_reviews add column if not exists staff_by text;
+alter table google_reviews add column if not exists google_updated_at timestamptz;
+alter table google_reviews add column if not exists unreplied_notice jsonb;
 alter table survey_history add column if not exists fiscal_label text not null;
 alter table survey_history add column if not exists start_year integer not null;
 alter table survey_history add column if not exists period text not null;
@@ -3324,6 +3342,7 @@ create index if not exists quality_issues_store_id_idx on quality_issues (store_
 create index if not exists quality_issues_order_id_idx on quality_issues (order_id);
 create index if not exists quality_issues_load_order_idx on quality_issues (occurred_on, id);
 create index if not exists google_reviews_store_id_idx on google_reviews (store_id);
+create index if not exists google_reviews_google_id_idx on google_reviews (google_id);
 create index if not exists google_reviews_load_order_idx on google_reviews (posted_on, id);
 create index if not exists survey_history_start_year_idx on survey_history (start_year);
 create index if not exists survey_history_load_order_idx on survey_history (start_year, question, id);

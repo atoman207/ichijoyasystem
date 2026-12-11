@@ -6,6 +6,7 @@
 #   survey-workbook: お客様アンケート集計表 (Google スプレッドシート) の同期。KPI → スプレッドシートの取込 で「定期の同期」がオンのときだけ取り込む
 #   inquiry-followup: 期限を過ぎた問い合わせの依頼の再通知 (日本時間 8〜20 時だけ送る)
 #   inbound-mail: 会社のメールボックスの新しいメールを通知にする (設定 → 外部連携・AI でオンのときだけ)
+#   google-reviews: Google 口コミの取り込みと、返信のない口コミの店舗への知らせ (管理者が Google に接続したときだけ。src/lib/google/business-reviews.ts)
 #   attendance-trial: 勤怠の確認の期間の記録を消す (期間の翌日 0:00 から 1 回だけ。期間が過ぎていなければ何もしない。src/lib/hr/trial-reset.ts)
 #   health:         /api/health を確かめ、2 回続けて応答がなければアプリを再起動する
 set -uo pipefail
@@ -77,6 +78,15 @@ case "${1:-}" in
     [[ -n "${CRON_SECRET:-}" ]] || { echo "[$(date '+%F %T')] CRON_SECRET が未設定"; exit 1; }
     out=$(curl -sS -m 70 -X POST -H "Authorization: Bearer $CRON_SECRET" "$DATA_BASE/api/cron/inbound-mail")
     echo "[$(date '+%F %T')] inbound-mail: $out"
+    ;;
+  google-reviews)
+    # Google 口コミの取り込み (src/lib/google/business-reviews.ts。接続していなければ何もしない。画面の読み込みからも 30 分に 1 回動く)
+    # shellcheck source=deploy/lib.sh
+    . "$(dirname "$(readlink -f "$0")")/lib.sh"
+    load_env "$ENV_FILE" || exit 1
+    [[ -n "${CRON_SECRET:-}" ]] || { echo "[$(date '+%F %T')] CRON_SECRET が未設定"; exit 1; }
+    out=$(curl -sS -m 70 -X POST -H "Authorization: Bearer $CRON_SECRET" "$DATA_BASE/api/cron/google-reviews")
+    echo "[$(date '+%F %T')] google-reviews: $out"
     ;;
   health)
     if curl -fsS -m 20 "$BASE/api/health" >/dev/null 2>&1; then exit 0; fi

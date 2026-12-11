@@ -383,9 +383,15 @@ section("メールの受信 (mail.ts。偽物の IMAP サーバー)");
   let uidValidity = 777;
   /** Xserver のように、読み取り専用で開いたときに UIDNEXT を返さないサーバー */
   let omitUidNext = false;
+  /** 迷惑メールのフォルダ (\Junk)。junkOn のときだけ LIST に出す */
+  const junkMessages = [{ uid: 3, date: now, raw: msg("Old <old.spam@example.test>", "old", "", Buffer.from("以前の迷惑メール")) }];
+  let junkOn = false;
+  const junkUidValidity = 555;
+  const boxIsJunk = (args) => /^"?Junk"?(\s|$)/i.test(args.trim());
   const server = net.createServer((sock) => {
     let buf = "";
     let selected = false;
+    let junkSelected = false;
     const send = (s) => sock.write(s);
     send("* OK [CAPABILITY IMAP4rev1] fake imap ready\r\n");
     sock.on("data", (chunk) => {
@@ -401,22 +407,28 @@ section("メールの受信 (mail.ts。偽物の IMAP サーバー)");
         commands.push(`${cmd} ${args}`);
         if (cmd === "CAPABILITY") send(`* CAPABILITY IMAP4rev1\r\n${tag} OK done\r\n`);
         else if (cmd === "LOGIN") send(/"?imapuser"? "?imappass"?/.test(args) ? `${tag} OK [CAPABILITY IMAP4rev1] logged in\r\n` : `${tag} NO [AUTHENTICATIONFAILED] bad\r\n`);
-        else if (cmd === "LIST") send(`* LIST (\\HasNoChildren) "/" INBOX\r\n${tag} OK done\r\n`);
+        else if (cmd === "LIST" && /"" ""\s*$/.test(args)) send(`* LIST (\\Noselect) "/" ""\r\n${tag} OK done\r\n`);
+        else if (cmd === "LIST") send(`* LIST (\\HasNoChildren) "/" INBOX\r\n${junkOn ? `* LIST (\\HasNoChildren \\Junk) "/" Junk\r\n` : ""}${tag} OK done\r\n`);
         else if (cmd === "EXAMINE" || cmd === "SELECT") {
           selected = true;
-          const max = Math.max(0, ...messages.map((x) => x.uid));
-          send(`* FLAGS (\\Seen \\Answered)\r\n* ${messages.length} EXISTS\r\n* 0 RECENT\r\n* OK [UIDVALIDITY ${uidValidity}] ok\r\n${omitUidNext ? "" : `* OK [UIDNEXT ${max + 1}] ok\r\n`}${tag} OK [${cmd === "EXAMINE" ? "READ-ONLY" : "READ-WRITE"}] done\r\n`);
+          junkSelected = boxIsJunk(args);
+          const list = junkSelected ? junkMessages : messages;
+          const max = Math.max(0, ...list.map((x) => x.uid));
+          send(`* FLAGS (\\Seen \\Answered)\r\n* ${list.length} EXISTS\r\n* 0 RECENT\r\n* OK [UIDVALIDITY ${junkSelected ? junkUidValidity : uidValidity}] ok\r\n${omitUidNext ? "" : `* OK [UIDNEXT ${max + 1}] ok\r\n`}${tag} OK [${cmd === "EXAMINE" ? "READ-ONLY" : "READ-WRITE"}] done\r\n`);
         } else if (cmd === "STATUS") {
-          const max = Math.max(0, ...messages.map((x) => x.uid));
-          send(`* STATUS INBOX (MESSAGES ${messages.length} UIDNEXT ${max + 1} UIDVALIDITY ${uidValidity})\r\n${tag} OK done\r\n`);
+          const junk = boxIsJunk(args);
+          const list = junk ? junkMessages : messages;
+          const max = Math.max(0, ...list.map((x) => x.uid));
+          send(`* STATUS ${junk ? "Junk" : "INBOX"} (MESSAGES ${list.length} UIDNEXT ${max + 1} UIDVALIDITY ${junk ? junkUidValidity : uidValidity})\r\n${tag} OK done\r\n`);
         } else if (cmd === "UID" && /^SEARCH/i.test(args)) {
+          const list = junkSelected ? junkMessages : messages;
           const um = args.match(/UID (\d+):\*/i);
-          const found = um ? messages.filter((x) => x.uid >= Number(um[1])) : messages;
+          const found = um ? list.filter((x) => x.uid >= Number(um[1])) : list;
           send(`* SEARCH ${found.map((x) => x.uid).join(" ")}\r\n${tag} OK done\r\n`);
         } else if (cmd === "UID" && /^FETCH/i.test(args)) {
           const set = args.split(" ")[1];
           const want = new Set(set.split(",").map(Number));
-          for (const [idx, x] of messages.entries()) {
+          for (const [idx, x] of (junkSelected ? junkMessages : messages).entries()) {
             if (!want.has(x.uid)) continue;
             sock.write(`* ${idx + 1} FETCH (UID ${x.uid} INTERNALDATE "${imapDate(x.date)}" BODY[]<0> {${x.raw.length}}\r\n`);
             sock.write(x.raw);
@@ -519,6 +531,32 @@ section("メールの受信 (mail.ts。偽物の IMAP サーバー)");
     eq(F.inboundItems(db()).find((i) => i.id === "mail_777_20")?.party, "other", "一覧の差出人 (送信元を確かめたメール) は関係先として表示する");
     r = await M.pollInboundMail({ force: true });
     ok(r.ok && !r.forms && db().documents.filter((d) => d.id === "doc_mail_777_18").length === 1, "同じフォームのメールは 1 件だけ");
+  }
+  // 迷惑メールのフォルダ (お客様のご要望 2026-12-11「■15」): 登録した差出人のメールだけを拾い、「迷惑メールフォルダに届きました」の印
+  {
+    junkOn = true;
+    commands.length = 0;
+    r = await M.pollInboundMail({ force: true });
+    const js = F.inboundMailState(db()).junk;
+    ok(r.ok && js?.mailbox === "Junk" && js.lastUid === 3 && !F.inboundItems(db()).some((i) => i.id.startsWith("mailj_")), `迷惑メールのフォルダは最初の 1 回は読んだところを決めるだけ (以前のメールは拾わない) (${JSON.stringify(js)})`);
+    const u8 = (t) => `=?UTF-8?B?${b64(Buffer.from(t))}?=`;
+    junkMessages.push({ uid: 4, date: new Date(), raw: msg(`${u8("山田")} <yamada.customer@example.test>`, u8("[SPAM] 工事の日程について"), "", Buffer.from("来週の木曜日でお願いします。")) });
+    junkMessages.push({ uid: 5, date: new Date(), raw: msg("Spammer <promo@spam.example.test>", u8("[SPAM] 今だけの特別なご案内"), "", Buffer.from("ご案内")) });
+    // メールソフトで受信箱から迷惑メールに移した同じメール (同じ差出人・同じ受け取った日時) は重ねない
+    junkMessages.push({ uid: 6, date: now, raw: messages.find((x) => x.uid === 11).raw });
+    commands.length = 0;
+    r = await M.pollInboundMail({ force: true });
+    const jm = F.inboundItems(db()).find((i) => i.id === "mailj_555_4");
+    ok(r.ok && jm?.junk === true && jm.subject === "工事の日程について" && jm.storeId === customer.storeId, `迷惑メールのフォルダのお客様のメールを拾う ([SPAM] は件名から外し、印を付ける) (${JSON.stringify(r)} ${JSON.stringify(jm)})`);
+    ok(!F.inboundItems(db()).some((i) => i.id === "mailj_555_5") && !S.seenSenders(db()).some((x) => x.address === "promo@spam.example.test"), "迷惑メールのフォルダの登録のない差出人は、表示も「登録のない差出人」の一覧への記録もしない");
+    ok(!F.inboundItems(db()).some((i) => i.id === "mailj_555_6"), "受信箱で記録済みの同じメールは重ねない");
+    eq(F.inboundMailState(db()).junk?.lastUid, 6, "迷惑メールのフォルダも読んだところまで進める");
+    ok(commands.some((c) => /^EXAMINE "?Junk/i.test(c)) && !commands.some((c) => /^SELECT/i.test(c) || /^(UID )?(STORE|EXPUNGE|COPY|MOVE)\b/i.test(c)), "迷惑メールのフォルダも読み取り専用 (移動・削除・フラグの変更をしない)");
+    // 受信箱の [SPAM] の件名 (Xserver の「件名に [SPAM] を付ける」) も印を付ける
+    const MR = await imp("lib/inbound/mail-record.ts");
+    await store.mutate((d) => MR.recordMail(d, { fromAddress: "yamada.customer@example.test", subject: "[SPAM] 見積書の件", text: "x" }, { id: "mail_1_spam", at: new Date().toISOString() }));
+    const sp = F.inboundItems(db()).find((i) => i.id === "mail_1_spam");
+    ok(sp?.junk === true && sp.subject === "見積書の件", "件名の [SPAM] は外して、迷惑メールの印を付ける");
   }
   r = await M.pollInboundMail({ force: true });
   ok(r.ok && r.recorded === 0, "新しいメールがなければ 0 通");

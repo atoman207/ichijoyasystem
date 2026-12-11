@@ -251,7 +251,8 @@ export function nextMonth(month: string): string {
 export function reviewMonths(reviews: GoogleReview[], yenPerPoint: number, p: Period | null): ReviewMonthRow[] {
   const map = new Map<string, ReviewMonthRow>();
   for (const r of reviews) {
-    if (!inPeriod(r.postedOn, p)) continue;
+    // 担当者未確定 (返信の名前で決まらない Google 口コミ) は支給に入れない (2026-12-11「■12」)
+    if (!r.userId || !inPeriod(r.postedOn, p)) continue;
     const month = r.postedOn.slice(0, 7);
     const key = `${month}|${r.userId}`;
     const row = map.get(key) ?? { month, userId: r.userId, storeId: r.storeId, count: 0, points: 0, yen: 0, payOn: monthEnd(nextMonth(month)) };

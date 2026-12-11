@@ -57,6 +57,11 @@ export interface InboundItem {
   /** メールの送信元を確かめられなかった (転送・送信元の設定のない会社など。なりすましの可能性もあるため一覧に印を出す) */
   unverified?: boolean;
   /**
+   * メールサーバーの迷惑メールフィルタで「迷惑メール」フォルダに振り分けられたメール (登録した差出人のメールだけを拾う。
+   * お客様のご要望 2026-12-11「■15」: 業務に必要なメールが迷惑メールとして除外されないように)
+   */
+  junk?: boolean;
+  /**
    * 知らせる社員 (空でなければこの社員だけ。仕入先様からの発注の返信 = 発注した社員だけ。お客様のご要望 2026-12-09
    * 「仕入先からの返信については、発注した社員のみに通知」。src/lib/supplier-talk.ts の talkOrderers)
    */
@@ -77,6 +82,8 @@ export interface InboundMailState {
   lastError?: string;
   /** これまでに受け取った件数 */
   received?: number;
+  /** 迷惑メールのフォルダ (Xserver の INBOX.Junk など) の読んだところ。登録した差出人のメールだけを拾う (mail.ts) */
+  junk?: { mailbox: string; uidValidity: string; lastUid: number };
 }
 
 export interface SlackSeenChannel {

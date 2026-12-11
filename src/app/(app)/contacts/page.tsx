@@ -6,6 +6,7 @@ import { CHANNEL_LABEL } from "@/lib/constants";
 import type { Channel, CommLog } from "@/lib/db/types";
 import { Button, Card, CardHeader, Flash, Input, LinkTabs, Note, PageHeader, Pager, Select, Stat, paginate } from "@/components/ui";
 import { ContactList, ContactLogForm } from "@/components/features/Contacts";
+import { matchesSearch } from "@/lib/search-text";
 
 /** やりとりの記録の閲覧範囲: 記録の店舗 (なければお客様の店舗、どちらもなければ本部) にアクセスできる人 */
 function storeOf(db: ReturnType<typeof getDb>, c: CommLog) {
@@ -31,7 +32,8 @@ export default async function ContactsPage({ searchParams }: { searchParams: Pro
   const q = (sp.q ?? "").trim().toLowerCase();
   if (q) {
     const names = new Map([...db.customers.map((c) => [c.id, c.name] as [string, string]), ...db.suppliers.map((s) => [s.id, s.name] as [string, string])]);
-    rows = rows.filter((c) => [c.subject, c.body, c.contactName ?? "", names.get(c.customerId ?? "") ?? "", names.get(c.supplierId ?? "") ?? ""].join(" ").toLowerCase().includes(q));
+    // お名前のスペース (全角・半角・なし) は区別しない (お客様のご要望 2026-12-11「■16」)
+    rows = rows.filter((c) => matchesSearch([c.subject, c.body, c.contactName, names.get(c.customerId ?? ""), names.get(c.supplierId ?? "")], q));
   }
   rows = [...rows].sort((a, b) => b.at.localeCompare(a.at));
   const paged = paginate(rows, sp.page, 50);

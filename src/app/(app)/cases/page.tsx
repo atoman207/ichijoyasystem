@@ -12,6 +12,7 @@ import { buildCaseMap } from "@/lib/case-group";
 import { mapIndex } from "@/lib/maps/resolve";
 import { recordPlaceMark, type RecordPlaceMark } from "@/lib/maps/list-marks";
 import { MapMarkIcon } from "@/components/maps/MapMarkIcon";
+import { matchesSearch } from "@/lib/search-text";
 
 const KIND_LABEL = { inquiry: "問い合わせ", quote: "見積", order: "受注" } as const;
 
@@ -42,8 +43,8 @@ export default async function CasesPage({ searchParams }: { searchParams: Promis
   if (sp.billing) rows = rows.filter((r) => r.billing === sp.billing);
   if (sp.payment) rows = rows.filter((r) => r.payment === sp.payment);
   if (q) {
-    const terms = q.normalize("NFKC").split(/\s+/).filter(Boolean);
-    rows = rows.filter((r) => terms.every((t) => r.text.normalize("NFKC").includes(t)));
+    // お名前のスペース (全角・半角・なし) は区別しない (お客様のご要望 2026-12-11「■16」。src/lib/search-text.ts)
+    rows = rows.filter((r) => matchesSearch([r.text], q));
   }
   rows.sort((a, b) => b.date.localeCompare(a.date) || b.number.localeCompare(a.number));
   const paged = paginate(rows, sp.page, 50);

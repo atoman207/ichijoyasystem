@@ -5,6 +5,7 @@ import { triggerInquiryFollowups } from "@/lib/inquiry-followup";
 import { triggerInboundMail } from "@/lib/inbound/mail";
 import { triggerAttendanceAuto } from "@/lib/hr/attendance-auto";
 import { triggerTrialReset } from "@/lib/hr/trial-reset-run";
+import { triggerGoogleReviews } from "@/lib/google/business-reviews";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -21,5 +22,7 @@ export async function GET() {
   triggerAttendanceAuto();
   // 勤怠の確認の期間の記録の消去 (期間の翌日 0:00 から 1 回だけ。定期処理の予備。src/lib/hr/trial-reset-run.ts)
   triggerTrialReset();
+  // Google 口コミの取り込みと返信のない口コミの知らせ (管理者が Google に接続したときだけ。30 分に 1 回まで。src/lib/google/business-reviews.ts)
+  triggerGoogleReviews();
   return NextResponse.json(liveSignature(user), { headers: { "Cache-Control": "private, no-store" } });
 }

@@ -316,6 +316,8 @@ export const TABLES: TableDef[] = [
       ["posting", "jsonb"],
       // 2026-12-06: 売上確定のときに決めた畳の材料 (明細ごとの縁の品番・畳床。src/lib/mgmt/tatami-choice.ts)
       ["tatamiMaterials", "jsonb"],
+      // 2026-12-11: 販売管理ソフトの伝票の売上媒体名 (案件ごとの媒体。src/lib/media.ts)
+      ["slipMedia", "text"],
     ],
     orderBy: ["created_at"],
     indexes: [["store_id"], ["status"], ["customer_id"], ["sales_date"]],
@@ -833,9 +835,18 @@ export const TABLES: TableDef[] = [
       ["createdBy", "text not null"],
       ["createdAt", `${ts} not null`],
       ["updatedAt", `${ts} not null`],
+      // 2026-12-11: Google から取り込んだ口コミ (お客様のご要望「■12」。src/lib/google-reviews.ts)
+      ["googleId", "text"],
+      ["hasComment", "boolean"],
+      ["reply", "text"],
+      ["repliedAt", ts],
+      ["staffName", "text"],
+      ["staffBy", "text"],
+      ["googleUpdatedAt", ts],
+      ["unrepliedNotice", "jsonb"],
     ],
     orderBy: ["posted_on"],
-    indexes: [["store_id"]],
+    indexes: [["store_id"], ["google_id"]],
   },
   {
     collection: "surveyHistory",

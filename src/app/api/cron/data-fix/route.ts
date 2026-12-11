@@ -6,6 +6,7 @@ import { mandayAllowanceFix, postingTargetsFix } from "@/lib/data-fix/kpi-1210";
 import { cashlessRematchFix, duesRateFix } from "@/lib/data-fix/client-1207";
 import { mailSendersFix } from "@/lib/data-fix/mail-senders";
 import { attendanceTrialFix } from "@/lib/data-fix/client-1210";
+import { compassStopsFix, ctiHistoryFix, slipMediaFix } from "@/lib/data-fix/compass-1211";
 import { timingSafeEqual } from "node:crypto";
 import { addAudit, mutate, newId, nowIso, syncDb } from "@/lib/db/store";
 import { importCompassAr } from "@/lib/ar-opening-import";
@@ -198,6 +199,8 @@ export const maxDuration = 60;
  *   task = avatars: 社員の顔写真を登録する (お客様のご要望 2026-11-26「顔写真は弊社ホームページのスタッフ紹介から」)。写真と社員はコードに書かず、
  *     本文 (JSON) = { photos: [{ userId, name (確かめ用。社員の名前と同じ), image (JPEG・PNG・WebP の base64。512 KB まで), note? }] } で受け取る。
  *     今の写真と同じ中身なら何もしない。前の写真は以前の写真に残し、ファイルは消さない (src/lib/avatar-photos.ts)。既定は確認だけ、apply=1 で書き込み、社員ごとに変更履歴
+ *   task = compass-stops / slip-media / cti-history: 販売管理ソフト (コンパス) の取引停止・案件ごとの売上媒体名・CTI の着信履歴を移す
+ *     (お客様のご要望 2026-12-11「■17」。本文の形は src/lib/data-fix/compass-1211.ts)。既定は確認だけ、apply=1 で書き込み。何度実行しても同じ
  *   task = attendance-trial: 勤怠の確認の期間の最後の日 (?until=YYYY-MM-DD。お客様のご連絡 2026-12-10「■7」。src/lib/data-fix/client-1210.ts・src/lib/hr/trial-reset.ts)。
  *     翌日 0:00 に確認の期間の打刻・申請を消す (移行した有給・振休の残日数と設定は残す)。既定は確認だけ、apply=1 で決める
  */
@@ -260,6 +263,9 @@ export async function POST(req: Request) {
   if (task === "cashless-rematch") return cashlessRematchFix(url);
   if (task === "mail-senders") return mailSendersFix(url, req);
   if (task === "attendance-trial") return attendanceTrialFix(url);
+  if (task === "compass-stops") return compassStopsFix(url, req);
+  if (task === "slip-media") return slipMediaFix(url, req);
+  if (task === "cti-history") return ctiHistoryFix(url, req);
   if (task === "payee-master") return payeeMasterFix(url, req);
   if (task === "payables-setup") return payablesSetupFix(url, req);
   if (task === "payables-takeover" || task === "purchase-import" || task === "transfer-statement") return payablesDataFix(task, url, req);
