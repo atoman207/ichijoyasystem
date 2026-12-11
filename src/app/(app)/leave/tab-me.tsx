@@ -1,5 +1,5 @@
 import Link from "@/components/ui/Link";
-import { canApproveLeave, canCancelLeave, canExceptLeave, canManageLeaveGrants, canRegisterHolidayWork, canRequestLeaveFor, canViewLeaveBalanceOf } from "@/lib/auth/permissions";
+import { canApproveLeave, canCancelLeave, canChangeLeaveDate, canExceptLeave, canManageLeaveGrants, canRegisterHolidayWork, canRequestLeaveFor, canViewLeaveBalanceOf } from "@/lib/auth/permissions";
 import { userName } from "@/lib/db/queries";
 import { fmtDate, fmtDateTime } from "@/lib/format";
 import {
@@ -7,6 +7,7 @@ import {
   LEAVE_TYPE,
   annualObligation,
   compBalance,
+  compGateOf,
   compLedger,
   fiscalLabel,
   fiscalRange,
@@ -22,7 +23,7 @@ import {
 import { cancelLeaveRequest, createLeaveGrant, deleteHolidayWork, deleteLeaveGrant, registerHolidayWork, requestLeave, saveLeaveProfile, updateLeaveGrant } from "@/lib/actions/leave";
 import { Button, Card, CardHeader, EmptyRow, Field, Input, Note, Select, Stat, StoreTag, Table, Td, Th, Tr, Textarea } from "@/components/ui";
 import { CalendarCheck, CalendarClock, Hourglass, Repeat } from "lucide-react";
-import { CompDateFields, Days, EmployeeOptions, LeaveStatusBadge, LeaveTypeBadge, leaveWhen, type Ctx } from "./parts";
+import { ChangeNote, CompDateFields, Days, EmployeeOptions, LeaveChangeForm, LeaveStatusBadge, LeaveTypeBadge, leaveWhen, type Ctx } from "./parts";
 import { eventWeekHref } from "@/lib/msg-link";
 
 /** 自分 (または選んだ社員) の残日数・申請・付与・休日出勤 */
@@ -130,6 +131,7 @@ export function MeTab({ ctx }: { ctx: Ctx }) {
                     <Td className="text-xs tnum">
                       <div className="font-medium text-ink">{leaveWhen(r)}</div>
                       <div className="font-mono text-[10px] text-ink-3">{r.number}</div>
+                      <ChangeNote r={r} requests={ctx.db.leaveRequests} />
                     </Td>
                     <Td>
                       <LeaveTypeBadge type={r.leaveType} />
@@ -150,7 +152,10 @@ export function MeTab({ ctx }: { ctx: Ctx }) {
                         return <Link href={ev ? eventWeekHref(ev) : `/schedule/${r.eventId}`} className="text-[11px] text-accent hover:underline">予定表で見る</Link>;
                       })()}
                     </Td>
-                    <Td className="text-xs">
+                    <Td className="space-y-1.5 text-xs">
+                      {ctx.ready && canChangeLeaveDate(user, r, today) && !ctx.db.leaveRequests.some((x) => x.replacesId === r.id && x.status === "pending") && (
+                        <LeaveChangeForm r={r} returnTo={ctx.returnTo} settles={canApproveLeave(user, r)} except={except} />
+                      )}
                       {ctx.ready && canCancelLeave(user, r, today) && (
                         <form action={cancelLeaveRequest.bind(null, r.id)} className="flex flex-wrap items-center gap-1">
                           {hidden}
@@ -323,7 +328,7 @@ export function MeTab({ ctx }: { ctx: Ctx }) {
                     </Select>
                   </Field>
                 </div>
-                <CompDateFields limit={ctx.settings.compLimit} require={ctx.settings.compOver === "require"} except={except} />
+                <CompDateFields gate={compGateOf(db, target.id, showBalance)} except={except} />
                 <Field label="メモ (任意)"><Input name="note" placeholder="例: 〇〇様 施工" /></Field>
                 <Button type="submit" size="sm" variant="secondary">休日出勤を登録</Button>
               </form>

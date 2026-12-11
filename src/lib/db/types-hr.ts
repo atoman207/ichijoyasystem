@@ -51,6 +51,8 @@ export interface LeaveRequest {
   exception?: string;
   /** import = ほかの勤怠システム (キャスタイム) で承認済みの休暇の取込 */
   source?: string;
+  /** 日付の変更の申請: 変更する前の休暇の申請 (承認されると元の休暇を取り消して入れ替わる。お客様のご要望 2026-12-11「■5」) */
+  replacesId?: string;
   updatedAt: string;
 }
 
@@ -284,5 +286,7 @@ export interface AttendanceRequest {
   previous?: { clockIn?: string; clockOut?: string; skipBreaks?: number[] };
   cancelledBy?: string;
   cancelledAt?: string;
+  /** 休日出勤の日付の変更の申請: 変更する前の申請 (承認されると元の休日出勤の日付を移す。お客様のご要望 2026-12-11「■5」) */
+  replacesId?: string;
   updatedAt: string;
 }

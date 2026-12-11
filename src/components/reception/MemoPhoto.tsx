@@ -1,17 +1,38 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import clsx from "clsx";
-import { Maximize2, RotateCw, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Maximize2, RotateCw, Save, X, ZoomIn, ZoomOut } from "lucide-react";
+import { rotateAttachment } from "@/lib/actions/attachments";
+import { toast } from "@/components/ui/toast";
 
 /**
  * 受付メモの写真を見ながら読み取った文字を直す (お客様のご要望 2026-11-25「⑧ 読み取った画像と変換後の文字を確認しながら修正」)。
- * 拡大・縮小・回転・全画面。スクロールで写真の中を動かす (拡大しても欄のそばで見比べられる)
+ * 拡大・縮小・回転・全画面。スクロールで写真の中を動かす (拡大しても欄のそばで見比べられる)。
+ * attachment を渡すと、回した向きで写真を保存できる (お客様のご要望 2026-12-11「■9」。src/lib/actions/attachments.ts の rotateAttachment)
  */
-export function MemoPhoto({ src, fullSrc, alt = "受付メモの写真", compact = false }: { src: string; fullSrc: string; alt?: string; compact?: boolean }) {
+export function MemoPhoto({ src, fullSrc, alt = "受付メモの写真", compact = false, attachment }: { src: string; fullSrc: string; alt?: string; compact?: boolean; attachment?: { id: string; rev: number; canRotate: boolean } }) {
+  const router = useRouter();
   const [zoom, setZoom] = useState(1);
   const [rot, setRot] = useState(0);
   const [full, setFull] = useState(false);
+  const [rev, setRev] = useState(attachment?.rev ?? 0);
+  const [saving, startSave] = useTransition();
+  const url = (base: string) => (attachment ? `/api/attachments/${attachment.id}?v=${rev}` : base);
+  const save = () =>
+    attachment &&
+    startSave(async () => {
+      const res = await rotateAttachment(attachment.id, rot / 90);
+      if (!res.ok) {
+        toast.error(res.error ?? "写真の向きを保存できませんでした。");
+        return;
+      }
+      toast.success("写真をこの向きで保存しました。");
+      setRot(0);
+      setRev(res.rev ?? rev + 1);
+      router.refresh();
+    });
   const tools = (dark = false) => (
     <div className={clsx("flex items-center gap-1", dark ? "text-white" : "text-ink-2")}>
       <button type="button" onClick={() => setZoom((z) => Math.max(1, z - 0.5))} disabled={zoom <= 1} className="grid h-8 w-8 place-items-center rounded-lg hover:bg-black/10 disabled:opacity-40" aria-label="縮小">
@@ -24,6 +45,12 @@ export function MemoPhoto({ src, fullSrc, alt = "受付メモの写真", compact
       <button type="button" onClick={() => setRot((r) => (r + 90) % 360)} className="grid h-8 w-8 place-items-center rounded-lg hover:bg-black/10" aria-label="回転">
         <RotateCw className="h-4 w-4" />
       </button>
+      {attachment?.canRotate && rot !== 0 && (
+        <button type="button" onClick={save} disabled={saving} className="inline-flex h-8 items-center gap-1 rounded-lg bg-accent px-2.5 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-60" data-testid="rotate-save">
+          <Save className="h-4 w-4" />
+          {saving ? "保存しています…" : "この向きで保存"}
+        </button>
+      )}
       {!dark && (
         <button type="button" onClick={() => setFull(true)} className="ml-auto inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs hover:bg-black/5" aria-label="全画面で見る">
           <Maximize2 className="h-4 w-4" />
@@ -40,7 +67,7 @@ export function MemoPhoto({ src, fullSrc, alt = "受付メモの写真", compact
     <div data-testid="memo-photo">
       {tools()}
       <div className={clsx("mt-1 overflow-auto rounded-lg border border-line bg-subtle", compact ? "max-h-56" : "max-h-[70vh]")} onDoubleClick={() => setZoom((z) => (z >= 2 ? 1 : 2))}>
-        {img("block h-auto", src)}
+        {img("block h-auto", url(src))}
       </div>
       <p className="mt-1 text-[11px] text-ink-3">ダブルクリック (2 回タップ) で拡大。黄色の欄は AI が読みにくかった項目です。写真と見比べて直してください。</p>
       {full && (
@@ -52,7 +79,7 @@ export function MemoPhoto({ src, fullSrc, alt = "受付メモの写真", compact
             </button>
           </div>
           <div className="min-h-0 flex-1 overflow-auto" onDoubleClick={() => setZoom((z) => (z >= 2 ? 1 : 2))}>
-            {img("mx-auto block h-auto", fullSrc)}
+            {img("mx-auto block h-auto", url(fullSrc))}
           </div>
         </div>
       )}

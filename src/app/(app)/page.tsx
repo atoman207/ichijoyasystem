@@ -19,6 +19,7 @@ import {
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { monthlySales, notificationsFor, storeKpis, userName, customerName } from "@/lib/db/queries";
+import { orderNetIndex } from "@/lib/order-net";
 import { canApprove, canSeeAllStores, canViewReports, scopeByStore } from "@/lib/auth/permissions";
 import { fmtShortMonth, fmtMonth, toDateKey, yen, pct, fmtDate } from "@/lib/format";
 import { APPROVAL_TYPE_LABEL, INQUIRY_STATUS, ORDER_STATUS } from "@/lib/constants";
@@ -61,14 +62,17 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   const now = new Date();
   const today = toDateKey(now);
   const allStores = canSeeAllStores(user);
-  const kpis = storeKpis(db, now);
+  // 売上の金額は税抜 (受注の消費税を引く。経営ダッシュボードの税抜と同じ計算)。売掛残高 (未入金) など入金・回収の金額は税込のまま
+  // (お客様のご要望 2026-12-11「■8」。src/lib/order-net.ts)
+  const kpis = storeKpis(db, now, { tax: "ex" });
+  const netOf = orderNetIndex(db);
   const myKpis = allStores ? kpis : kpis.filter((k) => k.storeId === user.storeId);
   const sum = (f: (k: (typeof kpis)[number]) => number) => myKpis.reduce((a, k) => a + f(k), 0);
   const salesThisMonth = sum((k) => k.salesThisMonth);
   const salesLastMonth = sum((k) => k.salesLastMonth);
   const delta = salesLastMonth ? (salesThisMonth - salesLastMonth) / salesLastMonth : 0;
 
-  const sales = monthlySales(db, 12, now);
+  const sales = monthlySales(db, 12, now, { tax: "ex" });
   const series = (allStores ? db.stores : db.stores.filter((s) => s.id === user.storeId)).map((s) => ({ key: s.id, label: s.name, color: s.color }));
   const chartData = sales.map((m) => ({ label: fmtShortMonth(m.month), fullLabel: fmtMonth(m.month), values: m.byStore as unknown as Record<string, number> }));
 
@@ -130,7 +134,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
       {/* KPI */}
       <div className="mb-5 grid grid-cols-1 gap-4 @md:grid-cols-2 @3xl:grid-cols-3 @6xl:grid-cols-5">
         <Stat
-          label={`今月の売上 (${fmtMonth(sales[sales.length - 1].month)})`}
+          label={`今月の売上 (${fmtMonth(sales[sales.length - 1].month)}・税抜)`}
           value={yen(salesThisMonth)}
           sub={
             <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
@@ -144,7 +148,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
         />
         <Stat label="今月の受注件数" value={`${sum((k) => k.orderCount)} 件`} sub={<span className="text-ink-3">進行中の施工 {sum((k) => k.activeJobs)} 件</span>} icon={<Hammer />} accent="info" href="/orders" />
         <Stat
-          label="売掛残高 (未入金)"
+          label="売掛残高 (未入金・税込)"
           value={yen(sum((k) => k.receivables))}
           sub={overdue > 0 ? <Badge tone="critical" dot={false}>期日超過 {yen(overdue)}</Badge> : <span className="text-ink-3">期日超過なし</span>}
           tone={overdue > 0 ? "critical" : undefined}
@@ -181,7 +185,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
       {/* 売上推移 + 本日の予定 */}
       <div className="mb-5 grid grid-cols-1 gap-4 @4xl:grid-cols-3">
         <Card className="@4xl:col-span-2">
-          <CardHeader title="月次売上推移" description="施工完了ベース・税込" icon={<ChartColumn />} action={canViewReports(user) ? <MoreLink href="/reports">レポート</MoreLink> : undefined} />
+          <CardHeader title="月次売上推移" description="施工完了ベース・税抜" icon={<ChartColumn />} action={canViewReports(user) ? <MoreLink href="/reports">レポート</MoreLink> : undefined} />
           <div className="mb-3 flex flex-wrap items-end gap-x-3 gap-y-1">
             <span className="text-[26px] leading-none font-bold tracking-tight text-ink tnum">{yen(salesThisMonth)}</span>
             <span className="pb-0.5 text-xs text-ink-3">今月</span>
@@ -338,13 +342,13 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
             <thead>
               <tr>
                 <Th className="pl-5">店舗</Th>
-                <Th align="right">今月売上</Th>
-                <Th align="right">先月売上</Th>
-                <Th align="right">年初来</Th>
+                <Th align="right">今月売上 (税抜)</Th>
+                <Th align="right">先月売上 (税抜)</Th>
+                <Th align="right">年初来 (税抜)</Th>
                 <Th align="right">受注件数</Th>
                 <Th align="right">成約率</Th>
                 <Th align="right">問い合わせ</Th>
-                <Th align="right">売掛残</Th>
+                <Th align="right">売掛残 (税込)</Th>
                 <Th align="right" className="pr-5">
                   承認待ち
                 </Th>
@@ -399,7 +403,10 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
                     </span>
                   </span>
                   <span className="shrink-0 text-right">
-                    <span className="block text-sm font-semibold tnum">{yen(o.total)}</span>
+                    <span className="block text-sm font-semibold tnum">
+                      {yen(netOf(o))}
+                      <span className="ml-0.5 text-[10px] font-normal text-ink-3">税抜</span>
+                    </span>
                     <StatusBadge value={o.status} map={ORDER_STATUS} />
                   </span>
                 </Link>

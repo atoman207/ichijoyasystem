@@ -17,7 +17,8 @@ import { canViewMgmt } from "@/lib/mgmt/access";
 import { canViewPromoAnalysis } from "@/lib/auth/permissions";
 import { toDateKey, yen } from "@/lib/format";
 import { policyReader } from "@/lib/access-policy";
-import { canApproveAttendance, canApproveLeave } from "@/lib/auth/permissions";
+import { isLeaveApprover } from "@/lib/auth/permissions";
+import { managerDecidedHr } from "@/lib/hr/approval-notice";
 import { attentionDays } from "@/lib/hr/timecard";
 import { kpiSettings } from "@/lib/kpi-settings";
 import { canManageHeriStock } from "@/lib/auth/permissions";
@@ -70,10 +71,11 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const receptionKeys = pendingReceptionIds(getDb(), user).map((id) => seenKey("rcp", id));
   const invoiceKeys = n.overdueInvoiceIds.map((id) => seenKey("inv", id));
   const conflictKeys = [...new Set(n.conflictPairs)].map((pair) => seenKey("cf", pair));
-  // 休暇の申請 (承認できる人: 店長は自店舗の社員、管理者は全員。src/lib/hr)
-  const leavePending = (getDb().leaveRequests ?? []).filter((r) => r.status === "pending" && canApproveLeave(user, r));
+  // 休暇・打刻修正・休日出勤の申請 (承認する人だけ: 店舗スタッフの申請は所属店舗の店長、店長本人・本部・店長のいない店舗の申請は管理者。
+  // お客様のご要望 2026-12-11「■2」: 本部・管理者の承認はいらない。permissions.ts の isLeaveApprover)
+  const leavePending = (getDb().leaveRequests ?? []).filter((r) => r.status === "pending" && isLeaveApprover(user, r, getDb().users));
   const leaveKeys = leavePending.map((r) => seenKey("lv", r.id));
-  const attPending = (getDb().attendanceRequests ?? []).filter((r) => r.status === "pending" && canApproveAttendance(user, r));
+  const attPending = (getDb().attendanceRequests ?? []).filter((r) => r.status === "pending" && isLeaveApprover(user, r, getDb().users));
   const attMissing = (() => {
     try {
       return attentionDays(getDb(), user, toDateKey(new Date()), kpiSettings(getDb()).clerkUserIds);
@@ -298,6 +300,20 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
       notifications.push({ kind: "task", title: todo.failed ? `${label}を労務士へ送れませんでした` : `${label}ができました`, detail: todo.failed ? "送信の設定を確かめて、もう一度送ってください" : todo.warnings ? `確かめること ${todo.warnings} 件を直してから、確定して労務士へ送ってください` : "内容を確かめて、確定して労務士へ送ってください", href: `/attendance?tab=monthly&id=${todo.month.id}`, keys: [seenKey("atb", todo.month.yearMonth, `${todo.warnings}${todo.failed ? "f" : ""}`)] });
     }
   }
+  // 店長が承認した休暇・打刻修正・休日出勤の申請のお知らせ (本部・管理者。確認のためで、承認の操作はいらない。お客様のご要望 2026-12-11「■2」)
+  {
+    const decided = managerDecidedHr(getDb(), user, new Date());
+    if (decided.length > 0) {
+      const nameOf = (id: string) => getDb().users.find((u) => u.id === id)?.name ?? "";
+      notifications.push({
+        kind: "change",
+        title: `店長が承認した申請 ${decided.length} 件 (お知らせ)`,
+        detail: `${decided.slice(0, 3).map((d) => `${nameOf(d.userId)} ${d.label} ${d.date.slice(5).replace("-", "/")}`).join("・")}${decided.length > 3 ? " ほか" : ""}。店長の承認で完了しています (本部・管理者の承認はいりません)`,
+        href: "/attendance?tab=requests#decided",
+        keys: decided.map((d) => seenKey("atd", d.key)),
+      });
+    }
+  }
   if (leavePending.length > 0) {
     const nameOf = (id: string) => getDb().users.find((u) => u.id === id)?.name ?? "";
     notifications.push({ kind: "approval", title: `休暇の申請 ${leavePending.length} 件`, detail: `${leavePending.slice(0, 3).map((r) => `${nameOf(r.userId)} ${r.date.slice(5).replace("-", "/")}`).join("・")}${leavePending.length > 3 ? " ほか" : ""}。承認または却下してください`, href: "/leave?tab=approve", keys: leaveKeys });
@@ -363,7 +379,16 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
       }}
       nav={nav}
       notifications={notifications}
-      counts={{ approvals: n.pendingApprovals.length, mentions: n.mentions.length, signups: signups.length, approvalKeys, signupKeys }}
+      counts={{
+        // 承認のアイコン (ベルの左) の数字: 業務の承認 + 休暇・打刻修正・休日出勤の申請 (お客様のご要望 2026-12-11「■2」)。
+        // 業務の承認がなく勤怠の申請だけのときは、アイコンから勤怠の申請・承認の画面を開く
+        approvals: n.pendingApprovals.length + leavePending.length + attPending.length,
+        approvalsHref: n.pendingApprovals.length === 0 && leavePending.length + attPending.length > 0 ? "/attendance?tab=requests" : undefined,
+        mentions: n.mentions.length,
+        signups: signups.length,
+        approvalKeys: [...approvalKeys, ...leaveKeys, ...attPending.map((r) => seenKey("atr", r.id))],
+        signupKeys,
+      }}
       live={{ sig: liveSignature(user, n).sig }}
       chat={chat}
       logoutAction={logout}

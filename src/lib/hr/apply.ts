@@ -4,7 +4,7 @@ import type { AppSetting, Database, HolidayWork, LeaveGrant, LeaveRequest, Leave
 import { isClosedDay } from "@/lib/schedule-capacity";
 import { toDateKey } from "@/lib/format";
 import { baseDateOf, type LeaveImportPlan } from "./leave-import";
-import { canApproveLeave, canCancelLeave, canExceptLeave, canManageLeaveGrants, canManageLeaveSettings, canRegisterHolidayWork, canRequestLeaveFor } from "@/lib/auth/permissions";
+import { canApproveLeave, canCancelLeave, canChangeLeaveDate, canExceptLeave, canManageLeaveGrants, canManageLeaveSettings, canRegisterHolidayWork, canRequestLeaveFor } from "@/lib/auth/permissions";
 import {
   HR_SETTINGS_ID,
   LEAVE_SLOT,
@@ -81,8 +81,8 @@ export interface LeaveResult {
   conflicts: string[];
 }
 
-/** 休暇の申請 (本人・代理)。承認できる人が登録したときはそのまま承認する */
-export function createLeave(db: Database, actor: User, input: LeaveInput, today: string = todayKey()): LeaveResult {
+/** 休暇の申請 (本人・代理)。承認できる人が登録したときはそのまま承認する。replaces = 日付の変更の申請の元の休暇 (changeLeaveDate) */
+export function createLeave(db: Database, actor: User, input: LeaveInput, today: string = todayKey(), opts: { replaces?: LeaveRequest } = {}): LeaveResult {
   const target = userOf(db, input.userId);
   if (!target || !target.active) err("社員が見つかりません。");
   if (!canRequestLeaveFor(actor, target!)) err("この社員の休暇を申請する権限がありません (店長は自店舗の社員、本部・管理者は全員の分を登録できます)。");
@@ -104,7 +104,10 @@ export function createLeave(db: Database, actor: User, input: LeaveInput, today:
   if (input.leaveType === "special" && !reason) err("特別休暇は理由 (慶弔など) を入力してください。");
   const dates = leaveDates(db, input.date, endDate, input.slot);
   if (!dates.length) err("期間がすべて休業日のため、休暇の日数が 0 日です。");
-  const dup = overlappingLeave(db, target!.id, dates, input.slot);
+  // 日付の変更: 元の休暇は、重なり・残日数の確かめに数えない (承認されると入れ替わる)
+  const replaces = opts.replaces;
+  const checkDb: Database = replaces ? { ...db, leaveRequests: db.leaveRequests.filter((r) => r.id !== replaces.id) } : db;
+  const dup = overlappingLeave(checkDb, target!.id, dates, input.slot);
   if (dup) err(`同じ日に休暇があります (${dup.number} ${LEAVE_TYPE[dup.leaveType].label} ${when(dup)}・${dup.status === "pending" ? "申請中" : "承認済み"})。`);
   let holidayWorkId: string | undefined;
   if (input.leaveType === "comp" && input.holidayWorkId) {
@@ -132,13 +135,14 @@ export function createLeave(db: Database, actor: User, input: LeaveInput, today:
     requestedAt: now,
     updatedAt: now,
     ...(late && exception ? { exception } : {}),
+    ...(replaces ? { replacesId: replaces.id } : {}),
   };
   // 残日数の確認 (申請中の分も差し引く)
   if (request.leaveType === "paid") {
-    const m = paidShortageMessage(db, request, true);
+    const m = paidShortageMessage(checkDb, request, true);
     if (m) err(m);
   } else if (request.leaveType === "comp") {
-    const m = compShortageMessage(db, request, true, today);
+    const m = compShortageMessage(checkDb, request, true, today);
     if (m) err(m);
   }
   db.leaveRequests.push(request);
@@ -149,9 +153,14 @@ export function createLeave(db: Database, actor: User, input: LeaveInput, today:
     entity: "leave",
     entityId: request.id,
     entityLabel: leaveLabel(db, request),
-    summary: `${LEAVE_TYPE[request.leaveType].label}を申請 (${fmtDays(request.days)}${proxy ? `・${actor.name} が代理で登録` : ""}${request.exception ? `・当日/事後の有給の例外: ${request.exception}` : ""})`,
+    summary: replaces
+      ? `${LEAVE_TYPE[request.leaveType].label}の日付の変更を申請 (${replaces.number} ${when(replaces)} → ${when(request)}・${fmtDays(request.days)}${proxy ? `・${actor.name} が代理で` : ""}${request.exception ? `・当日/事後の有給の例外: ${request.exception}` : ""})`
+      : `${LEAVE_TYPE[request.leaveType].label}を申請 (${fmtDays(request.days)}${proxy ? `・${actor.name} が代理で登録` : ""}${request.exception ? `・当日/事後の有給の例外: ${request.exception}` : ""})`,
     storeId: request.storeId,
+    ...(replaces ? { changes: [{ field: "date", before: when(replaces), after: when(request) }] } : {}),
   });
+  // 申請中の休暇の日付の変更: 元の申請はすぐに取り下げる (承認済みの休暇は、変更が承認されるまで元の日付のまま)
+  if (replaces?.status === "pending") retireLeave(db, actor, replaces, `日付の変更 (${request.number}) のため取下げ`);
   if (canApproveLeave(actor, request)) {
     const conflicts = approveIn(db, actor, request, request.exception ? `例外として承認 (${request.exception})` : proxy ? "承認できる人の登録のため、そのまま承認" : "管理者の申請のため承認を省略", today);
     return { request, approved: true, conflicts };
@@ -159,8 +168,16 @@ export function createLeave(db: Database, actor: User, input: LeaveInput, today:
   return { request, approved: false, conflicts: [] };
 }
 
-/** 承認の反映: 残日数を確かめ、予定表に「休暇」を登録する */
+/** 承認の反映: 残日数を確かめ、予定表に「休暇」を登録する。日付の変更の申請は、先に元の休暇を取り消す (予定表の「休暇」も消え、残日数が戻る) */
 function approveIn(db: Database, actor: User, req: LeaveRequest, comment?: string, today: string = todayKey()): string[] {
+  const replaced = req.replacesId ? db.leaveRequests.find((r) => r.id === req.replacesId && r.status === "approved") : undefined;
+  if (replaced) {
+    retireLeave(db, actor, replaced, `日付を変更 (${req.number} ${when(req)})`);
+    // 休日出勤の申請と一緒に決めた振休だったときは、つながりを新しい休暇に付け替える (休日出勤の取消しで一緒に消えるように)
+    for (const ar of db.attendanceRequests) {
+      if (ar.comp?.leaveId === replaced.id) ar.comp = { ...ar.comp, leaveId: req.id, date: req.date, slot: req.slot };
+    }
+  }
   if (req.leaveType === "paid") {
     const m = paidShortageMessage(db, req, false);
     if (m) err(m);
@@ -179,7 +196,7 @@ function approveIn(db: Database, actor: User, req: LeaveRequest, comment?: strin
   req.eventId = event.id;
   req.updatedAt = now;
   const label = leaveLabel(db, req);
-  addAudit(db, { userId: actor.id, action: "approve", entity: "leave", entityId: req.id, entityLabel: label, summary: `${LEAVE_TYPE[req.leaveType].label}を承認 (予定表に登録)${comment ? ` (${comment})` : ""}`, storeId: req.storeId, changes: [{ field: "status", before, after: "approved" }] });
+  addAudit(db, { userId: actor.id, action: "approve", entity: "leave", entityId: req.id, entityLabel: label, summary: `${LEAVE_TYPE[req.leaveType].label}${replaced ? `の日付の変更を承認 (${replaced.number} ${when(replaced)} → ${when(req)}。元の休暇は取り消し、予定表を入れ替え)` : "を承認 (予定表に登録)"}${comment ? ` (${comment})` : ""}`, storeId: req.storeId, changes: [{ field: "status", before, after: "approved" }] });
   addAudit(db, { userId: actor.id, action: "create", entity: "schedule", entityId: event.id, entityLabel: event.title, summary: `休暇の承認で予定を登録 (${req.number})`, storeId: event.storeId });
   return leaveConflicts(db, req).map((c) => c.label);
 }
@@ -298,6 +315,11 @@ export function cancelLeave(db: Database, actor: User, id: string, reason: strin
   if (!req) err("休暇の申請が見つかりません。");
   if (req!.status !== "pending" && req!.status !== "approved") err("この申請はすでに却下・取消しされています。");
   if (!canCancelLeave(actor, req!, today)) err(req!.status === "approved" ? "承認済みの休暇の取消しは、承認できる人 (店長・管理者) と、まだ始まっていない休暇の本人ができます。" : "申請者・本人・承認できる人が取り下げられます。");
+  return retireLeave(db, actor, req!, reason);
+}
+
+/** 休暇を取り消す (権限は呼ぶ側で確かめる。承認済みは予定表の「休暇」も消す = 残日数が戻る) */
+function retireLeave(db: Database, actor: User, req: LeaveRequest, reason: string): LeaveRequest {
   const before = req!.status;
   const now = nowIso();
   if (req!.eventId) {
@@ -314,6 +336,41 @@ export function cancelLeave(db: Database, actor: User, id: string, reason: strin
   req!.updatedAt = now;
   addAudit(db, { userId: actor.id, action: "status", entity: "leave", entityId: req!.id, entityLabel: leaveLabel(db, req!), summary: `${LEAVE_TYPE[req!.leaveType].label}を取消し${before === "approved" ? " (予定表の休暇も削除)" : " (申請の取下げ)"}${reason.trim() ? ` (${reason.trim()})` : ""}`, storeId: req!.storeId, changes: [{ field: "status", before, after: "cancelled" }] });
   return req!;
+}
+
+/** 休暇の日付の変更 (お客様のご要望 2026-12-11「■5」) */
+export interface LeaveChangeInput {
+  id: string;
+  date: string;
+  endDate?: string;
+  slot: LeaveSlot;
+  reason?: string;
+  exception?: string;
+}
+
+/**
+ * 申請中・承認済みの休暇の日付を変える。新しい日付の休暇の申請 (replacesId = 元の申請) を作る。
+ * - 申請中の休暇: 元の申請は取り下げ、新しい日付で申請し直したことになる
+ * - 承認済みの休暇: 変更が承認されたときに元の休暇を取り消し、新しい日付の「休暇」を予定表に入れる (残日数も入れ替わる)。
+ *   承認されるまで・却下されたときは元の日付のまま。店長・管理者が変えたときはそのまま入れ替わる
+ */
+export function changeLeaveDate(db: Database, actor: User, input: LeaveChangeInput, today: string = todayKey()): LeaveResult & { replaced: LeaveRequest } {
+  const old = db.leaveRequests.find((r) => r.id === input.id);
+  if (!old) err("休暇の申請が見つかりません。");
+  if (old!.status !== "pending" && old!.status !== "approved") err("取り消し・却下された休暇の日付は変えられません。新しく申請してください。");
+  if (!canChangeLeaveDate(actor, old!, today)) err(old!.status === "approved" && old!.date <= today ? "始まっている (過ぎた) 休暇の日付の変更は、店長・管理者が行います。" : "この休暇の日付を変える権限がありません。");
+  const waiting = db.leaveRequests.find((r) => r.replacesId === old!.id && r.status === "pending");
+  if (waiting) err(`この休暇の日付の変更はすでに申請中です (${waiting.number} ${when(waiting)})。取り下げてから申請し直してください。`);
+  const endDate = input.endDate && input.endDate > input.date ? input.endDate : undefined;
+  if (input.date === old!.date && (endDate ?? "") === (old!.endDate ?? "") && input.slot === old!.slot) err("日付・区分が変わっていません。");
+  const r = createLeave(
+    db,
+    actor,
+    { userId: old!.userId, leaveType: old!.leaveType, date: input.date, endDate, slot: input.slot, reason: input.reason?.trim() || old!.reason, holidayWorkId: old!.holidayWorkId, exception: input.exception },
+    today,
+    { replaces: old! },
+  );
+  return { ...r, replaced: old! };
 }
 
 /* ---------------- 休日出勤 ---------------- */
@@ -353,7 +410,7 @@ export function assertCompLimit(db: Database, actor: User, userId: string, slot:
   return over;
 }
 
-export function addHolidayWork(db: Database, actor: User, input: HolidayWorkInput, opts: { approved?: boolean; today?: string } = {}): { work: HolidayWork; warning?: string; comp?: LeaveRequest } {
+export function addHolidayWork(db: Database, actor: User, input: HolidayWorkInput, opts: { approved?: boolean; today?: string; /** 申請のときに上限を確かめ済み (休日出勤の申請の承認)。承認のときは断らずに知らせるだけ */ limitChecked?: boolean } = {}): { work: HolidayWork; warning?: string; comp?: LeaveRequest } {
   const target = userOf(db, input.userId);
   if (!target || !target.active) err("社員が見つかりません。");
   if (!canRegisterHolidayWork(actor, target!)) err("この社員の休日出勤を登録する権限がありません (店長は自店舗の社員、本部・管理者は全員)。");
@@ -362,7 +419,8 @@ export function addHolidayWork(db: Database, actor: User, input: HolidayWorkInpu
   const dup = db.holidayWorks.find((w) => w.userId === target!.id && w.kind === "work" && w.date === input.date && (w.slot === "day" || input.slot === "day" || w.slot === input.slot));
   if (dup) err(`${md(input.date)} の休日出勤はすでに登録されています。`);
   if (input.comp) checkCompDate(db, target!.id, { date: input.date, slot: input.slot }, input.comp);
-  const over = assertCompLimit(db, actor, target!.id, input.slot, input.comp, input.exception);
+  // 振休の上限の確かめは申請のとき (お客様のご要望 2026-12-11「■7」)。申請のあとに残りが増えていても、承認では断らない (店長が承認のときに振休の日を入れられないため)
+  const over = opts.limitChecked ? undefined : assertCompLimit(db, actor, target!.id, input.slot, input.comp, input.exception);
   const now = nowIso();
   const work: HolidayWork = { id: newId("hw"), userId: target!.id, storeId: target!.storeId, kind: "work", date: input.date, slot: input.slot, days: input.slot === "day" ? 1 : 0.5, note: input.note?.trim() || undefined, createdBy: actor.id, createdAt: now };
   db.holidayWorks.push(work);
@@ -377,7 +435,8 @@ export function addHolidayWork(db: Database, actor: User, input: HolidayWorkInpu
       : createLeave(db, actor, req, opts.today).request;
   }
   const bal = compBalance(db, target!.id, opts.today ?? todayKey());
-  return { work, comp, warning: over && !input.comp ? `${target!.name} さんの振休の未取得が ${fmtDays(bal.remaining + bal.planned)} になりました (社内規定の上限 ${fmtDays(bal.limit)})。早めに振休の日を決めてください。` : undefined };
+  const overNow = over || (opts.limitChecked && bal.remaining + bal.planned > bal.limit);
+  return { work, comp, warning: overNow && !input.comp ? `${target!.name} さんの振休の未取得が ${fmtDays(bal.remaining + bal.planned)} になりました (社内規定の上限 ${fmtDays(bal.limit)})。早めに振休の日を決めてください。` : undefined };
 }
 
 export function removeHolidayWork(db: Database, actor: User, id: string): HolidayWork {

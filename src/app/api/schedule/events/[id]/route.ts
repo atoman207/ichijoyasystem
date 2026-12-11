@@ -35,7 +35,7 @@ import type { QuickWork } from "@/components/schedule/quick-types";
 import { ATTACHMENT_ACCEPT, canAddToParent, canViewAttachment, resolveParent, toView } from "@/lib/attachments";
 import { canConfirmSales, canIssueReceipt, canOutputDocument, canRecordCardSlip, canVoidReceipt } from "@/lib/auth/permissions";
 import { caseCashlessIndex, HOLDABLE_ORDER, plannedMethod } from "@/lib/cashless/match";
-import { invoiceAccessInfo, orderAccessInfo, quoteAccessInfo } from "@/lib/case-access";
+import { canEditQuoteNow, invoiceAccessInfo, orderAccessInfo, quoteAccessInfo } from "@/lib/case-access";
 import { addresseeLooksPartial, partLabel, receiptChecks, receiptDraft, receiptHeading, receiptWanted } from "@/lib/receipts";
 import { outputsOf } from "@/lib/doc-outputs";
 import { isSheetMigratedEvent } from "@/lib/schedule-sheet/plan";
@@ -345,7 +345,7 @@ function quickWork(db: Database, user: User, e: ScheduleEvent): QuickWork | unde
   }
   // ⑥⑦⑧ 帳票
   const docs: NonNullable<QuickWork["docs"]> = { batchHref: `/schedule/print?date=${e.date}&store=${e.storeId}` };
-  if (q) docs.quote = { id: q.id, number: q.number, version: q.version, draft: q.status === "draft" || q.status === "pending_approval", outputs: outputsOf(db, "quote", q.id, q.version).length, canPrint: canOutputDocument(user, quoteAccessInfo(db, user, q).access) };
+  if (q) docs.quote = { id: q.id, number: q.number, version: q.version, draft: q.status === "draft" || q.status === "pending_approval", outputs: outputsOf(db, "quote", q.id, q.version).length, canPrint: canOutputDocument(user, quoteAccessInfo(db, user, q).access), canEdit: canEditQuoteNow(db, user, q) };
   if (o) {
     docs.delivery = { orderId: o.id, number: o.number, outputs: outputsOf(db, "invoice", o.id, undefined, "delivery").length, canPrint: canOutputDocument(user, orderAccessInfo(db, user, o).access) };
     const inv = liveInvoicesOfOrder(db.invoices, o)[0];

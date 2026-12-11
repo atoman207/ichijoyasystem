@@ -383,12 +383,8 @@ export function Composer({
       onEditLast();
       return;
     }
-    if (e.key !== "Enter" || e.nativeEvent.isComposing || e.keyCode === 229) return;
-    // パソコン: Enter で送信・Shift + Enter で改行。スマートフォン: Enter は改行 (送信はボタン)。Ctrl / ⌘ + Enter はいつも送信
-    if (e.ctrlKey || e.metaKey || (fine && !e.shiftKey)) {
-      e.preventDefault();
-      void send();
-    }
+    // Enter キーはいつも改行 (送信しない)。送信は「送信」ボタンを押したときだけ
+    // (お客様のご要望 2026-12-11「■1」: 入力の途中で Enter を押して誤って送信してしまうため。以前はパソコンの Enter・Ctrl + Enter で送信していた)
   };
 
   const onPaste = (e: React.ClipboardEvent) => {
@@ -526,7 +522,7 @@ export function Composer({
             </button>
           )}
           <span className="flex-1" />
-          <span className="mr-1 hidden text-[10px] text-ink-3 @3xl:inline">{fine ? "Enter で送信・Shift + Enter で改行" : ""}</span>
+          <span className="mr-1 hidden text-[10px] text-ink-3 @3xl:inline">{fine ? "Enter で改行・送るときは「送信」を押す" : ""}</span>
           <button type="button" onClick={() => void send()} disabled={!canSend} className={clsx("inline-flex h-8 items-center gap-1.5 rounded-xl px-3 text-sm font-medium transition", canSend ? (important ? "bg-warn text-white hover:brightness-95" : "bg-accent text-white hover:bg-accent-hover") : "bg-subtle text-ink-3")} aria-label="送信" data-testid={parentId ? "chat-reply-send" : "chat-send"}>
             {sending || uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <SendHorizontal className="h-4 w-4" />}
             <span className="max-[380px]:hidden">{uploading ? "準備中" : "送信"}</span>

@@ -11,7 +11,7 @@ import { LEAVE_SLOT } from "@/lib/hr/leave";
 import { attendanceTablesMissing } from "@/lib/hr/tables";
 import { currentPunchDevice } from "@/lib/hr/punch-cookie";
 import { ATTENDANCE_SETTINGS_ID, ATTENDANCE_DEFAULTS, HM_RE, STAFF_CATEGORY, attendanceSettings, fixedOvertimeOf, shiftOn, staffNameKey, toMin, type AttendanceSettings, type FixedOvertimeRule, type ExtraStaff, type IncentivePay, type IncentivePeriod, type ShiftDef, type StaffCategory, type StaffProfile } from "@/lib/hr/timecard";
-import { cancelAttendanceRequest, createAttendanceRequest, decideAttendanceRequest, requestSummary, stamp, type RequestResult } from "@/lib/hr/timecard-apply";
+import { cancelAttendanceRequest, changeHolidayWorkDate, createAttendanceRequest, decideAttendanceRequest, requestSummary, stamp, type RequestResult } from "@/lib/hr/timecard-apply";
 import { applyBuiltMonth, buildAttendanceMonth } from "@/lib/hr/attendance-build";
 import { attendanceFileName, attendanceXlsx } from "@/lib/hr/attendance-xlsx";
 import { incentiveAdjustId, readIncentiveAdjust, type IncentiveAdjust } from "@/lib/hr/incentive-month";
@@ -120,6 +120,37 @@ export async function requestAttendance(formData: FormData) {
   await sendAndRecord(r.approved ? attendanceResultNotices(db, r.request) : attendanceRequestNotices(db, r.request, requestSummary(r.request, names)), user.id);
   revalidate();
   redirect(withMsg(back, resultText(db, r)));
+}
+
+/**
+ * 休日出勤の日付の変更 (お客様のご要望 2026-12-11「■5」)。申請中の休日出勤は申請し直し、承認済み (まだ来ていない日) は変更の承認で日付が移る
+ * (予定表の「休日出勤」・振休も)。店長・管理者の変更はそのまま反映
+ */
+export async function changeHolidayWork(formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), `${BACK}?tab=requests`);
+  await ready(back);
+  const slotRaw = str(formData, "slot");
+  const slot = (slotRaw in LEAVE_SLOT ? slotRaw : "day") as LeaveSlot;
+  const compRaw = str(formData, "compSlot");
+  const input = {
+    id: str(formData, "id"),
+    date: str(formData, "date"),
+    slot,
+    reason: str(formData, "reason") || undefined,
+    clockIn: parseHm(str(formData, "clockIn"), back, "出勤"),
+    clockOut: parseHm(str(formData, "clockOut"), back, "退勤"),
+    comp: str(formData, "compDate") ? { date: str(formData, "compDate"), slot: (compRaw in LEAVE_SLOT ? compRaw : slot) as LeaveSlot } : undefined,
+    exception: str(formData, "exception") || undefined,
+  };
+  const today = toDateKey(new Date());
+  const r = await mutate((db) => run(back, () => changeHolidayWorkDate(db, user, input, today)));
+  const db = getDb();
+  await sendAndRecord(r.approved ? attendanceResultNotices(db, r.request) : attendanceRequestNotices(db, r.request, requestSummary(r.request)), user.id);
+  revalidate();
+  const md = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
+  const what = `休日出勤の日付 (${md(r.replaced.date)} → ${md(r.request.date)})`;
+  redirect(withMsg(back, r.approved ? `${what}を変更し、予定表の「休日出勤」と振休を移しました。${r.warning ? ` ※${r.warning}` : ""}` : r.replaced.status === "approved" ? `${what}の変更を申請しました (${r.request.number})。承認されるまでは元の日付のままです。` : `${what}を変更して申請し直しました (${r.request.number})。`));
 }
 
 export async function decideAttendance(formData: FormData) {

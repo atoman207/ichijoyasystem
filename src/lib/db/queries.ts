@@ -17,6 +17,7 @@ import { analyzeConflicts, compareEvents, lastDay, occursOn, periodLabel } from 
 import { caseEvents } from "./schedule";
 import { customerPhoneIncludes } from "@/lib/customer-contacts";
 import { invoiceOfOrder } from "@/lib/billing";
+import { orderNetIndex } from "@/lib/order-net";
 import { matchesSearch } from "@/lib/search-text";
 
 /* ---------------- lookups ---------------- */
@@ -192,7 +193,19 @@ export interface MonthlySales {
 }
 
 /** 施工完了 (売上計上日) ベースの月次売上 */
-export function monthlySales(db: Database, months = 12, now = new Date()): MonthlySales[] {
+/** 売上の金額の表し方 (in = 税込 (既定) / ex = 税抜 = 受注の消費税を引く。src/lib/order-net.ts) */
+export interface SalesAmountOptions {
+  tax?: "in" | "ex";
+}
+
+const salesAmountOf = (db: Database, opts?: SalesAmountOptions): ((o: Order) => number) => {
+  if (opts?.tax !== "ex") return (o) => o.total;
+  const net = orderNetIndex(db);
+  return (o) => net(o);
+};
+
+export function monthlySales(db: Database, months = 12, now = new Date(), opts?: SalesAmountOptions): MonthlySales[] {
+  const amt = salesAmountOf(db, opts);
   const keys: string[] = [];
   const d = new Date(now.getFullYear(), now.getMonth(), 1);
   for (let i = months - 1; i >= 0; i--) {
@@ -205,8 +218,9 @@ export function monthlySales(db: Database, months = 12, now = new Date()): Month
     if (!o.salesDate) continue;
     const row = map.get(toMonthKey(o.salesDate));
     if (!row) continue;
-    row.byStore[o.storeId] = (row.byStore[o.storeId] ?? 0) + o.total;
-    row.total += o.total;
+    const v = amt(o);
+    row.byStore[o.storeId] = (row.byStore[o.storeId] ?? 0) + v;
+    row.total += v;
   }
   return keys.map((k) => map.get(k)!);
 }
@@ -225,7 +239,9 @@ export interface StoreKpi {
   quoteWinRate: number;
 }
 
-export function storeKpis(db: Database, now = new Date()): StoreKpi[] {
+/** 売上 (今月・先月・年初来) は opts.tax = ex で税抜。売掛残高 (未入金) はいつも税込 */
+export function storeKpis(db: Database, now = new Date(), opts?: SalesAmountOptions): StoreKpi[] {
+  const amt = salesAmountOf(db, opts);
   const thisMonth = toMonthKey(now);
   const lastMonth = toMonthKey(new Date(now.getFullYear(), now.getMonth() - 1, 1));
   const year = String(now.getFullYear());
@@ -240,9 +256,9 @@ export function storeKpis(db: Database, now = new Date()): StoreKpi[] {
     const won = quotes.filter((q) => q.status === "accepted").length;
     return {
       storeId: s.id,
-      salesThisMonth: orders.filter((o) => o.salesDate && toMonthKey(o.salesDate) === thisMonth).reduce((a, o) => a + o.total, 0),
-      salesLastMonth: orders.filter((o) => o.salesDate && toMonthKey(o.salesDate) === lastMonth).reduce((a, o) => a + o.total, 0),
-      salesYtd: orders.filter((o) => o.salesDate && o.salesDate.startsWith(year)).reduce((a, o) => a + o.total, 0),
+      salesThisMonth: orders.filter((o) => o.salesDate && toMonthKey(o.salesDate) === thisMonth).reduce((a, o) => a + amt(o), 0),
+      salesLastMonth: orders.filter((o) => o.salesDate && toMonthKey(o.salesDate) === lastMonth).reduce((a, o) => a + amt(o), 0),
+      salesYtd: orders.filter((o) => o.salesDate && o.salesDate.startsWith(year)).reduce((a, o) => a + amt(o), 0),
       orderCount: orders.filter((o) => o.contractDate && toMonthKey(o.contractDate) === thisMonth && o.status !== "cancelled").length,
       openInquiries: openInquiries.filter((i) => i.storeId === s.id).length,
       pendingApprovals: db.approvals.filter((a) => a.storeId === s.id && a.status === "pending").length,

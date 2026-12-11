@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { getDb } from "@/lib/db/store";
 import { notificationsFor, type NotificationSummary } from "@/lib/db/queries";
 import { pendingReceptionCount } from "@/lib/reception";
-import { canApproveLeave, canApproveSignup } from "@/lib/auth/permissions";
+import { canApproveSignup, isLeaveApprover } from "@/lib/auth/permissions";
+import { managerDecidedHr } from "@/lib/hr/approval-notice";
 import { faxAttention } from "@/lib/fax/attention";
 import type { Database, User } from "@/lib/db/types";
 import { unreadNotices } from "@/lib/change-notices";
@@ -19,13 +20,16 @@ import { INBOUND_BELL_DAYS, inboundForUser } from "@/lib/inbound/feed";
 export function liveSignature(user: User, summary?: NotificationSummary): { sig: string; approvals: number } {
   const db = getDb();
   const n = summary ?? notificationsFor(user);
-  const leave = (db.leaveRequests ?? []).filter((r) => r.status === "pending" && canApproveLeave(user, r)).map((r) => r.id);
+  // 休暇・打刻修正・休日出勤の申請 (承認する人だけ。permissions.ts の isLeaveApprover) と、店長が承認したお知らせ (本部・管理者)
+  const leave = [...(db.leaveRequests ?? []), ...(db.attendanceRequests ?? [])].filter((r) => r.status === "pending" && isLeaveApprover(user, r, db.users)).map((r) => r.id);
+  const decided = managerDecidedHr(db, user, new Date()).map((d) => d.key);
   const parts = [
     n.pendingApprovals.map((a) => a.id).sort().join(","),
     String(n.newInquiries + pendingReceptionCount(db, user)),
     n.mentions.map((m) => `${m.threadId}@${m.at}`).join(","),
     String(n.taskCount),
     leave.sort().join(","),
+    decided.join(","),
     String(n.overdueInvoices),
     // 案件の変更のお知らせ (未読)
     unreadNotices(db, user).slice(0, 20).map((c) => `${c.id}@${c.at}`).join(","),

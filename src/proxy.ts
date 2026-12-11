@@ -32,6 +32,8 @@ export function proxy(request: NextRequest) {
   if (pathname === "/review") return NextResponse.next();
   // 店舗の打刻端末の画面 (ログインなし。登録した端末の Cookie を画面・操作のたびに確かめる = src/lib/hr/punch-cookie.ts)
   if (pathname === "/punch") return NextResponse.next();
+  // 打刻端末の画面の読み込み・打刻 (同じく端末の Cookie で確かめる。src/app/api/punch/route.ts)
+  if (pathname === "/api/punch") return NextResponse.next();
   // 公開の権限案内ページで顔写真を表示するため、有効な社員のアバターはログインなしでも返す (ルート側で制限)
   if (pathname.startsWith("/api/avatars/")) return NextResponse.next();
 

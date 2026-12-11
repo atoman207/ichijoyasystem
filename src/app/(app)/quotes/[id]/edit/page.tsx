@@ -18,10 +18,15 @@ import { toDateKey } from "@/lib/format";
 import { approvalSettings, manYen } from "@/lib/approval-rules";
 import { Button, Card, Field, Flash, FormActions, Input, LinkButton, Note, PageHeader, Select, Textarea } from "@/components/ui";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
+import { isSitePath } from "@/lib/site-path";
 
-export default async function EditQuotePage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ err?: string }> }) {
+export default async function EditQuotePage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ err?: string; returnTo?: string }> }) {
   const { id } = await params;
-  const { err } = await searchParams;
+  const { err, returnTo: rawReturn } = await searchParams;
+  // 案件の画面・予定表の小さな画面の「見積書を修正」から開いたときは、保存のあとその画面に戻る (お客様のご要望 2026-12-11「■10」)。
+  // 入力の誤りで断られたときはこの編集の画面に戻る (errorTo。入れた内容を見直せるように)
+  const returnTo = isSitePath(rawReturn) ? rawReturn : undefined;
+  const errorTo = returnTo ? `/quotes/${id}/edit?returnTo=${encodeURIComponent(returnTo)}` : undefined;
   const user = await requireUser();
   /** 見積の登録 (確定) は誰でも承認不要 (permissions.ts の skipsApproval・NO_APPROVAL_TYPES)。確定のあとの変更は ownAmend */
   const own = skipsApproval(user, "quote");
@@ -47,7 +52,7 @@ export default async function EditQuotePage({ params, searchParams }: { params: 
   return (
     <div className="max-w-5xl">
       <Flash err={err} />
-      <PageHeader title={`${q.number} を編集`} description={`${customerName(q.customerId)} 様 · ${q.title} · 第${q.version}版`} back={{ href: `/quotes/${id}`, label: "見積詳細" }} />
+      <PageHeader title={`${q.number} を編集`} description={`${customerName(q.customerId)} 様 · ${q.title} · 第${q.version}版`} back={returnTo ? { href: returnTo, label: "元の画面" } : { href: `/quotes/${id}`, label: "見積詳細" }} />
       {amend ? (
         <Note tone="warn">この見積は確定済み (承認済・送付済・受注) です。変更は第{q.version + 1}版として記録され、変更前の版は「版の履歴」に残ります (PDF も出力できます)。仕様だけの変更と、変更前後の差額が{manYen(small)}以下の変更は承認なしですぐに反映し、それを超える変更は承認者 (店長または管理者) の承認後に反映されます{confirmed ? "。売上確定のあとの変更は、差額にかかわらず店長の承認 (店長・管理者は承認不要) で、受注・請求書 (入金前) にも反映します" : ""}。変更は担当店舗・本部・管理者にお知らせします。</Note>
       ) : (
@@ -57,6 +62,8 @@ export default async function EditQuotePage({ params, searchParams }: { params: 
         <form action={updateQuote.bind(null, id)} className="space-y-5">
           {/* Enter キーでは保存・確定しない (ボタンを押したときだけ。お客様のご要望 2026-11-30) */}
           <NoEnterSubmit />
+          {returnTo && <input type="hidden" name="returnTo" value={returnTo} />}
+          {errorTo && <input type="hidden" name="errorTo" value={errorTo} />}
           <div className="grid grid-cols-1 gap-4 @xl:grid-cols-2 @4xl:grid-cols-4">
             {/* 件名は自由に直せる。問い合わせの言葉のまま (以前の初期値)・明細から作った件名のままなら、明細に合わせて作り直す (お客様のご要望 2026-11-30) */}
             <Field label="件名" className="@4xl:col-span-2">
@@ -96,7 +103,7 @@ export default async function EditQuotePage({ params, searchParams }: { params: 
             </Field>
           )}
           <FormActions>
-            <LinkButton href={`/quotes/${id}`} variant="secondary">キャンセル</LinkButton>
+            <LinkButton href={returnTo ?? `/quotes/${id}`} variant="secondary">キャンセル</LinkButton>
             {amend ? (
               <Button type="submit" name="intent" value="amend">{ownAmend ? "変更を反映する (承認不要)" : confirmed ? "変更を保存する (店長の承認を申請)" : `変更を保存する (${manYen(small)}を超える変更は承認申請)`}</Button>
             ) : (

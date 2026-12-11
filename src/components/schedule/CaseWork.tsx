@@ -3,7 +3,7 @@
 import { useRef, useState, useTransition, type ReactNode } from "react";
 import clsx from "clsx";
 import Link from "@/components/ui/Link";
-import { Camera, CircleAlert, CircleCheck, ClipboardCheck, CreditCard, FileImage, FileText, ImagePlus, Keyboard, LoaderCircle, Newspaper, Printer, Receipt as ReceiptIcon } from "lucide-react";
+import { Camera, CircleAlert, CircleCheck, ClipboardCheck, CreditCard, FileImage, FileText, ImagePlus, Keyboard, LoaderCircle, Newspaper, PenLine, Printer, Receipt as ReceiptIcon } from "lucide-react";
 import { buttonClass } from "@/components/ui";
 import { captureCaseQuote } from "@/lib/actions/capture";
 import { setReceiptWanted } from "@/lib/actions/receipts";
@@ -225,7 +225,7 @@ export function CaseWorkSection({ work, order, eventId, returnTo: listReturn, on
       )}
 
       {/* 帳票 (見積書・納品書・売上確定・請求書発行) はいつも開いて上に (お客様のご要望 2026-11-28「■8」) */}
-      {docs && (docs.quote?.canPrint || docs.delivery?.canPrint || docs.invoice?.canPrint || docs.sales || docs.receipt) && (
+      {docs && (docs.quote?.canPrint || docs.quote?.canEdit || docs.delivery?.canPrint || docs.invoice?.canPrint || docs.sales || docs.receipt) && (
         <div className="border-b border-line bg-accent-soft/20 px-3 py-2.5" data-testid="case-docs-main">
           <p className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-ink">
             <Printer className="h-4 w-4 text-accent" aria-hidden />
@@ -252,6 +252,13 @@ export function CaseWorkSection({ work, order, eventId, returnTo: listReturn, on
                 見積書 {docs.quote.number}
                 {docs.quote.draft ? " (承認前)" : ""}
               </PdfLink>
+            )}
+            {/* 見積書の修正 (編集の画面へ。保存するとこの予定表の画面に戻る。お客様のご要望 2026-12-11「■10」) */}
+            {docs.quote && docs.quote.canEdit && (
+              <Link href={`/quotes/${docs.quote.id}/edit?returnTo=${encodeURIComponent(returnTo)}`} className={clsx(buttonClass("secondary", "md"), "justify-center")} data-testid="case-quote-edit">
+                <PenLine />
+                見積書を修正
+              </Link>
             )}
             {docs.delivery && docs.delivery.canPrint && (
               <PdfLink href={`/api/pdf/delivery/${docs.delivery.orderId}`} returnTo={returnTo} className={clsx(buttonClass("secondary", "md"), "justify-center")} testId="case-delivery-note">

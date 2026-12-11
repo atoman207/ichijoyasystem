@@ -22,6 +22,8 @@ const VIEW_PATHS: Record<string, (id: string) => string[]> = {
   lv: () => ["/leave?tab=approve", "/leave?tab="],
   // 勤怠: 打刻修正・休日出勤の申請 (承認する人) / 自分の打刻漏れ (勤務表・打刻の画面)
   atr: () => ["/attendance?tab=requests"],
+  // 店長が承認した休暇・勤怠の申請のお知らせ (本部・管理者。勤怠の申請・承認の画面の「最近の判断」を開くと確認したことになる)
+  atd: () => ["/attendance?tab=requests"],
   atb: () => ["/attendance?tab=monthly"],
   atm: () => ["/attendance?tab=sheet", "/attendance?tab=stamp", "/attendance?tab="],
   heri: () => ["/heri"],

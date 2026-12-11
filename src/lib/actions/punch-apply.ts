@@ -4,13 +4,13 @@ import { headers } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { getDb, mutate, syncDb } from "@/lib/db/store";
 import type { Database, LeaveSlot, LeaveType, User } from "@/lib/db/types";
-import { canStampAttendance } from "@/lib/auth/permissions";
+import { canChangeHolidayWorkDate, canChangeLeaveDate, canStampAttendance } from "@/lib/auth/permissions";
 import { verifyPassword } from "@/lib/auth/password";
 import { toDateKey } from "@/lib/format";
-import { LeaveError, createLeave } from "@/lib/hr/apply";
-import { LEAVE_SLOT, LEAVE_STATUS, LEAVE_TYPE, compBalance, fmtDays, fromHalves, hrSettings, md, paidBalance, shiftDays } from "@/lib/hr/leave";
+import { LeaveError, changeLeaveDate, createLeave } from "@/lib/hr/apply";
+import { LEAVE_SLOT, LEAVE_STATUS, LEAVE_TYPE, compBalance, compGateForChange, compGateOf, fmtDays, fromHalves, hrSettings, md, paidBalance, shiftDays } from "@/lib/hr/leave";
 import { HM_RE, KIND_LABEL, attendanceSettings, clock, dayRecordId, dayTypeOf, minutesOnDay, punchEmployees, shiftOn } from "@/lib/hr/timecard";
-import { createAttendanceRequest, requestSummary } from "@/lib/hr/timecard-apply";
+import { changeHolidayWorkDate, createAttendanceRequest, requestSummary } from "@/lib/hr/timecard-apply";
 import { attendanceTablesMissing, hrTablesMissing } from "@/lib/hr/tables";
 import { currentPunchDevice, extendPunchCookie } from "@/lib/hr/punch-cookie";
 import { touchPunchDevice } from "@/lib/hr/devices";
@@ -36,6 +36,10 @@ export interface ApplyRequestRow {
   when: string;
   status: string;
   statusLabel: string;
+  /** 日付を変えられる申請 (お客様のご要望 2026-12-11「■5」): 申請の欄に入れる今の値 */
+  change?: { kind: "paid" | "comp" | "special" | "holiday_work"; date: string; endDate?: string; slot: LeaveSlot; reason?: string; compDate?: string; compSlot?: LeaveSlot; clockIn?: string; clockOut?: string; approved: boolean; untaken?: number };
+  /** 日付の変更の申請中・この申請が変えた元の申請 */
+  note?: string;
 }
 
 export interface PunchApplyInfo {
@@ -44,8 +48,8 @@ export interface PunchApplyInfo {
   today: string;
   /** 有給の残 (日)・申請中 */
   paid: { remaining: number; pending: number };
-  /** 振休の残 (日)・申請中・充てられる休日出勤 */
-  comp: { remaining: number; pending: number; open: { id: string; date: string; remaining: number }[] };
+  /** 振休の残 (日)・申請中・充てられる休日出勤。untaken = 取る日の決まっていない振休 (申請中の休日出勤を含む)・limit = 上限・require = 超えるときは取る日が必須 (お客様のご要望 2026-12-11「■7」) */
+  comp: { remaining: number; pending: number; open: { id: string; date: string; remaining: number }[]; untaken: number; limit: number; require: boolean };
   /** 有給は前日まで (当日・事後は不可) */
   paidNeedsAdvance: boolean;
   requests: ApplyRequestRow[];
@@ -107,16 +111,48 @@ function infoOf(db: Database, u: User, today: string): PunchApplyInfo {
   const recent = shiftDays(today, -45);
   const leaves: (ApplyRequestRow & { at: string })[] = db.leaveRequests
     .filter((r) => r.userId === u.id && (r.status === "pending" || r.requestedAt.slice(0, 10) >= recent || r.date >= today))
-    .map((r) => ({ id: r.id, number: r.number, label: `${LEAVE_TYPE[r.leaveType].label} (${fmtDays(r.days)})`, when: fmtWhen(r.date, r.endDate, r.slot), status: r.status, statusLabel: LEAVE_STATUS[r.status].label, at: r.requestedAt }));
+    .map((r) => {
+      const from = r.replacesId ? db.leaveRequests.find((x) => x.id === r.replacesId) : undefined;
+      const waiting = db.leaveRequests.find((x) => x.replacesId === r.id && x.status === "pending");
+      const can = !waiting && canChangeLeaveDate(u, r, today);
+      return {
+        id: r.id,
+        number: r.number,
+        label: `${LEAVE_TYPE[r.leaveType].label} (${fmtDays(r.days)})`,
+        when: fmtWhen(r.date, r.endDate, r.slot),
+        status: r.status,
+        statusLabel: LEAVE_STATUS[r.status].label,
+        at: r.requestedAt,
+        ...(can ? { change: { kind: r.leaveType, date: r.date, endDate: r.endDate, slot: r.slot, reason: r.reason, approved: r.status === "approved" } } : {}),
+        ...(waiting ? { note: `日付の変更を申請中 → ${fmtWhen(waiting.date, waiting.endDate, waiting.slot)} (${waiting.number})` } : from ? { note: `${fmtWhen(from.date, from.endDate, from.slot)} からの日付の変更` } : {}),
+      };
+    });
   const fixes: (ApplyRequestRow & { at: string })[] = db.attendanceRequests
     .filter((r) => r.userId === u.id && (r.status === "pending" || r.requestedAt.slice(0, 10) >= recent || r.date >= today))
-    .map((r) => ({ id: r.id, number: r.number, label: KIND_LABEL[r.kind], when: fmtWhen(r.date, undefined, r.slot), status: r.status, statusLabel: LEAVE_STATUS[r.status].label, at: r.requestedAt }));
+    .map((r) => {
+      const from = r.replacesId ? db.attendanceRequests.find((x) => x.id === r.replacesId) : undefined;
+      const waiting = db.attendanceRequests.find((x) => x.replacesId === r.id && x.status === "pending");
+      const can = !waiting && canChangeHolidayWorkDate(u, r, today);
+      return {
+        id: r.id,
+        number: r.number,
+        label: KIND_LABEL[r.kind],
+        when: fmtWhen(r.date, undefined, r.slot),
+        status: r.status,
+        statusLabel: LEAVE_STATUS[r.status].label,
+        at: r.requestedAt,
+        ...(can
+          ? { change: { kind: "holiday_work" as const, date: r.date, slot: r.slot ?? "day", reason: r.reason, compDate: r.comp?.date, compSlot: r.comp?.slot, clockIn: r.clockIn, clockOut: r.clockOut, approved: r.status === "approved", untaken: compGateForChange(db, r, true).untaken } }
+          : {}),
+        ...(waiting ? { note: `日付の変更を申請中 → ${md(waiting.date)} (${waiting.number})` } : from ? { note: `${md(from.date)} からの日付の変更` } : {}),
+      };
+    });
   return {
     userId: u.id,
     name: u.name,
     today,
     paid: { remaining: paid.remaining, pending: paid.pending },
-    comp: { remaining: comp.remaining, pending: comp.pending, open: comp.open.map((w) => ({ id: w.work.id, date: w.work.date, remaining: fromHalves(w.remainingHalves) })) },
+    comp: { remaining: comp.remaining, pending: comp.pending, open: comp.open.map((w) => ({ id: w.work.id, date: w.work.date, remaining: fromHalves(w.remainingHalves) })), ...compGateOf(db, u.id, true) },
     paidNeedsAdvance: hrSettings(db).sameDayPaid === "deny",
     requests: [...leaves, ...fixes].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 12).map((r) => ({ ...r, at: undefined })),
   };
@@ -188,7 +224,8 @@ export async function punchApplyDay(token: string, date: string): Promise<PunchA
 }
 
 export interface PunchApplyInput {
-  kind: "paid" | "comp" | "correction" | "holiday_work";
+  /** special = 特別休暇 (画面の「その他」から。お客様のご要望 2026-12-11「■6」) */
+  kind: "paid" | "comp" | "special" | "correction" | "holiday_work";
   date: string;
   endDate?: string;
   slot?: LeaveSlot;
@@ -201,6 +238,8 @@ export interface PunchApplyInput {
   skipBreaks?: number[];
   compDate?: string;
   compSlot?: LeaveSlot;
+  /** 日付の変更: 変える申請の ID (お客様のご要望 2026-12-11「■5」) */
+  replacesId?: string;
 }
 
 function hmOf(raw: string | undefined, label: string): string | undefined {
@@ -221,16 +260,22 @@ export async function submitPunchApply(token: string, input: PunchApplyInput): P
   if ("error" in w) return w.error;
   const { user, device } = w;
   const kind = input?.kind;
-  const leave = kind === "paid" || kind === "comp";
+  const leave = kind === "paid" || kind === "comp" || kind === "special";
   const missing = leave ? await hrTablesMissing() : await attendanceTablesMissing();
   if (missing) return { ok: false, message: missing };
   const today = toDateKey(new Date());
   const via = `・打刻端末「${device.name}」から本人が申請`;
   try {
     if (leave) {
+      const replacesId = input.replacesId ? String(input.replacesId) : undefined;
       const r = await mutate((db) => {
         const u = db.users.find((x) => x.id === user.id)!;
-        const out = createLeave(db, u, { userId: u.id, leaveType: kind as LeaveType, date: String(input.date ?? ""), endDate: input.endDate || undefined, slot: slotOf(input.slot), reason: input.reason?.trim() || undefined, holidayWorkId: kind === "comp" ? input.holidayWorkId || undefined : undefined }, today);
+        // 日付の変更 (お客様のご要望 2026-12-11「■5」): 本人の休暇だけ (changeLeaveDate が権限を確かめる)
+        const old = replacesId ? db.leaveRequests.find((x) => x.id === replacesId && x.userId === u.id) : undefined;
+        if (replacesId && !old) throw new LeaveError("日付を変える休暇が見つかりません。");
+        const out = old
+          ? changeLeaveDate(db, u, { id: old.id, date: String(input.date ?? ""), endDate: input.endDate || undefined, slot: slotOf(input.slot), reason: input.reason?.trim() || undefined }, today)
+          : { ...createLeave(db, u, { userId: u.id, leaveType: kind as LeaveType, date: String(input.date ?? ""), endDate: input.endDate || undefined, slot: slotOf(input.slot), reason: input.reason?.trim() || undefined, holidayWorkId: kind === "comp" ? input.holidayWorkId || undefined : undefined }, today), replaced: undefined };
         const log = db.auditLogs.findLast((a) => a.entityId === out.request.id && a.action === "create");
         if (log) log.summary += via;
         touchPunchDevice(db, device.id);
@@ -241,7 +286,16 @@ export async function submitPunchApply(token: string, input: PunchApplyInput): P
       revalidate();
       await extendPunchCookie();
       const what = `${LEAVE_TYPE[r.request.leaveType].label} (${fmtWhen(r.request.date, r.request.endDate, r.request.slot)}・${fmtDays(r.request.days)})`;
-      const message = r.approved ? `${what}を登録し、予定表に「休暇」を入れました。` : `${what}を申請しました (${r.request.number})。承認されると予定表に「休暇」として入ります。`;
+      const old = r.replaced;
+      const message = old
+        ? r.approved
+          ? `${LEAVE_TYPE[r.request.leaveType].label}の日付を ${fmtWhen(old.date, old.endDate, old.slot)} から ${fmtWhen(r.request.date, r.request.endDate, r.request.slot)} に変更し、予定表の「休暇」を入れ替えました。`
+          : old.status === "approved"
+            ? `${what}への日付の変更を申請しました (${r.request.number})。承認されるまでは元の日付 (${fmtWhen(old.date, old.endDate, old.slot)}) のままです。`
+            : `${what}に日付を変えて申請し直しました (${r.request.number})。`
+        : r.approved
+          ? `${what}を登録し、予定表に「休暇」を入れました。`
+          : `${what}を申請しました (${r.request.number})。承認されると予定表に「休暇」として入ります。`;
       return { ok: true, message, info: infoOf(db, db.users.find((x) => x.id === user.id)!, today) };
     }
     if (kind !== "correction" && kind !== "holiday_work") return { ok: false, message: "申請の種類を選んでください。" };
@@ -261,9 +315,15 @@ export async function submitPunchApply(token: string, input: PunchApplyInput): P
       reason: String(input.reason ?? ""),
       comp: kind === "holiday_work" && input.compDate ? { date: String(input.compDate), slot: slotOf(input.compSlot, slot) } : undefined,
     };
+    const replacesId = kind === "holiday_work" && input.replacesId ? String(input.replacesId) : undefined;
     const r = await mutate((db) => {
       const u = db.users.find((x) => x.id === user.id)!;
-      const out = createAttendanceRequest(db, u, req, today);
+      // 休日出勤の日付の変更 (お客様のご要望 2026-12-11「■5」): 本人の申請だけ
+      const old = replacesId ? db.attendanceRequests.find((x) => x.id === replacesId && x.userId === u.id) : undefined;
+      if (replacesId && !old) throw new LeaveError("日付を変える休日出勤が見つかりません。");
+      const out = old
+        ? changeHolidayWorkDate(db, u, { id: old.id, date: req.date, slot: req.slot, reason: req.reason || undefined, clockIn: req.clockIn, clockOut: req.clockOut, comp: req.comp }, today)
+        : { ...createAttendanceRequest(db, u, req, today), replaced: undefined };
       const log = db.auditLogs.findLast((a) => a.entityId === out.request.id && a.action === "create");
       if (log) log.summary += via;
       touchPunchDevice(db, device.id);
@@ -276,7 +336,14 @@ export async function submitPunchApply(token: string, input: PunchApplyInput): P
     await extendPunchCookie();
     const what = `${KIND_LABEL[r.request.kind]} (${md(r.request.date)})`;
     const comp = r.request.comp ? `・振休 ${md(r.request.comp.date)}${r.request.comp.date < r.request.date ? " (前取り)" : ""}` : "";
-    const message = r.approved
+    const moved = r.replaced;
+    const message = moved
+      ? r.approved
+        ? `休日出勤の日付を ${md(moved.date)} から ${md(r.request.date)} に変更し、予定表の「休日出勤」と振休を移しました。`
+        : moved.status === "approved"
+          ? `休日出勤の日付の変更 (${md(moved.date)} → ${md(r.request.date)}) を申請しました (${r.request.number})。承認されるまでは元の日付のままです。`
+          : `休日出勤の日付を ${md(r.request.date)} に変えて申請し直しました (${r.request.number})。`
+      : r.approved
       ? `${what}${comp}を登録し、${r.request.kind === "holiday_work" ? "予定表に「休日出勤」を入れ、振休を付けました" : "勤務表に反映しました"}。${r.warning ? ` ※${r.warning}` : ""}`
       : `${what}${comp}を申請しました (${r.request.number})。承認されると${r.request.kind === "holiday_work" ? "予定表に「休日出勤」が入り、振休が付きます" : "勤務表に反映されます"}。`;
     return { ok: true, message, info: infoOf(db, db.users.find((x) => x.id === user.id)!, today) };

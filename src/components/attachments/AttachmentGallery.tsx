@@ -11,6 +11,7 @@ import { ATTACHMENT_CAPTION_MAX, ATTACHMENT_NAME_MAX, extOf, stemOf } from "@/li
 import { updateAttachmentInfo } from "@/lib/actions/attachments";
 import { toast } from "@/components/ui/toast";
 import { AnnotateDialog } from "./AnnotateDialog";
+import { RotateTools, rotateStyle } from "./RotateTools";
 
 type DeleteAction = (id: string, formData: FormData) => Promise<void>;
 
@@ -173,9 +174,26 @@ export function AttachmentGallery({ items, deleteAction, returnTo, showParent = 
   const [open, setOpen] = useState<number | null>(null);
   const [annotate, setAnnotate] = useState<AttachmentView | null>(null);
   const [editing, setEditing] = useState<AttachmentView | null>(null);
+  // 拡大表示で回した向き (保存の前。写真を移ると元に戻す) と、保存した写真の新しい版 (?v= で読み直す。お客様のご要望 2026-12-11「■9」)
+  const [turn, setTurn] = useState(0);
+  const [revs, setRevs] = useState<Record<string, number>>({});
+  const revOf = (p: AttachmentView) => Math.max(p.rev ?? 0, revs[p.id] ?? 0);
+  const ver = (p: AttachmentView, size = "") => {
+    const qs = new URLSearchParams();
+    if (size) qs.set("size", size);
+    qs.set("v", String(revOf(p)));
+    const s = qs.toString();
+    return `/api/attachments/${p.id}${s ? `?${s}` : ""}`;
+  };
   const count = photos.length;
-  const close = () => setOpen(null);
-  const move = (d: number) => setOpen((i) => (i === null ? i : (i + d + count) % count));
+  const close = () => {
+    setOpen(null);
+    setTurn(0);
+  };
+  const move = (d: number) => {
+    setTurn(0);
+    setOpen((i) => (i === null ? i : (i + d + count) % count));
+  };
 
   const editingRef = useRef(false);
   useEffect(() => {
@@ -187,9 +205,18 @@ export function AttachmentGallery({ items, deleteAction, returnTo, showParent = 
     const step = (d: number) => setOpen((i) => (i === null ? i : (i + d + count) % count));
     const onKey = (e: KeyboardEvent) => {
       if (editingRef.current) return;
-      if (e.key === "Escape") setOpen(null);
-      if (e.key === "ArrowRight") step(1);
-      if (e.key === "ArrowLeft") step(-1);
+      if (e.key === "Escape") {
+        setOpen(null);
+        setTurn(0);
+      }
+      if (e.key === "ArrowRight") {
+        setTurn(0);
+        step(1);
+      }
+      if (e.key === "ArrowLeft") {
+        setTurn(0);
+        step(-1);
+      }
     };
     window.addEventListener("keydown", onKey);
     const prev = document.body.style.overflow;
@@ -220,7 +247,7 @@ export function AttachmentGallery({ items, deleteAction, returnTo, showParent = 
             <li key={p.id} className="group relative overflow-hidden rounded-xl border border-line bg-subtle">
               <button type="button" onClick={() => setOpen(i)} className="block w-full text-left focus:outline-none focus-visible:ring-4 focus-visible:ring-accent/25" aria-label={`${p.fileName} を拡大表示`}>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={`/api/attachments/${p.id}?size=thumb`} alt={p.caption || p.fileName} loading="lazy" className="aspect-[4/3] w-full object-cover transition group-hover:scale-[1.02]" />
+                <img src={ver(p, "thumb")} alt={p.caption || p.fileName} loading="lazy" className="aspect-[4/3] w-full object-cover transition group-hover:scale-[1.02]" />
                 {p.categoryLabel && <span className="absolute top-1.5 left-1.5 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{p.categoryLabel}{p.derived ? "・書き込み" : ""}</span>}
                 <span className="block px-2 py-1.5 text-[11px] leading-snug">
                   <span className="block truncate font-medium text-ink" data-testid="attachment-name">{p.fileName}</span>
@@ -279,6 +306,19 @@ export function AttachmentGallery({ items, deleteAction, returnTo, showParent = 
                 書き込む (番号・線)
               </button>
             )}
+            {current.canRotate && (
+              <RotateTools
+                id={current.id}
+                turn={turn}
+                setTurn={setTurn}
+                dark
+                onSaved={(rev) => {
+                  setRevs((r) => ({ ...r, [current.id]: rev }));
+                  if (onChanged) onChanged();
+                  else router.refresh();
+                }}
+              />
+            )}
             <RenameButton item={current} onOpen={setEditing} look="dark" />
             <a href={`/api/attachments/${current.id}?download=1`} className="inline-flex h-9 items-center gap-1 rounded-lg bg-white/10 px-3 hover:bg-white/20"><Download className="h-4 w-4" aria-hidden />保存</a>
             {deleteAction && <DeleteButton item={current} action={deleteAction} returnTo={returnTo} />}
@@ -286,7 +326,7 @@ export function AttachmentGallery({ items, deleteAction, returnTo, showParent = 
           </div>
           <div className="relative flex min-h-0 flex-1 items-center justify-center px-2 pb-4">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img key={current.id} src={`/api/attachments/${current.id}`} alt={current.caption || current.fileName} className="max-h-full max-w-full object-contain" onClick={(e) => e.stopPropagation()} />
+            <img key={`${current.id}:${revOf(current)}`} src={ver(current)} alt={current.caption || current.fileName} className="max-h-full max-w-full object-contain" style={rotateStyle(turn, { maxWidth: "calc(100vw - 1rem)", maxHeight: "calc(100vh - 8rem)" })} onClick={(e) => e.stopPropagation()} />
             {photos.length > 1 && (
               <>
                 <button type="button" onClick={(e) => { e.stopPropagation(); move(-1); }} className="absolute top-1/2 left-2 -translate-y-1/2 rounded-full bg-black/50 p-2 hover:bg-black/70" aria-label="前の写真"><ChevronLeft className="h-6 w-6" aria-hidden /></button>
@@ -311,6 +351,7 @@ export function AttachmentGallery({ items, deleteAction, returnTo, showParent = 
       {annotate && (
         <AnnotateDialog
           attachmentId={annotate.id}
+          rev={revOf(annotate)}
           fileName={annotate.fileName}
           parentType={annotate.parentType}
           parentId={annotate.parentId}

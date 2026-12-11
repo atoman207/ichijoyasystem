@@ -218,6 +218,14 @@ export function quoteCompletedLock(db: Database, user: User, q: Quote): { locked
   return o ? completedCaseLock(db, user, o) : { locked: false, reason: "" };
 }
 
+/** 見積の編集画面 (/quotes/<ID>/edit) を今開けるか (編集画面と同じ条件。案件の画面・予定表の小さな画面の「見積書を修正」。お客様のご要望 2026-12-11「■10」) */
+export function canEditQuoteNow(db: Database, user: User, q: Quote): boolean {
+  if (q.deleted || q.pendingChange) return false;
+  if (!["draft", "approved", "sent", "accepted"].includes(q.status)) return false;
+  if (!canEditCaseStore(user, q.storeId)) return false;
+  return !quoteCompletedLock(db, user, q).locked;
+}
+
 export function completedLockMessage(reason: string): string {
   return `${reason}のため、内容は変更できません。変更が必要なときは管理者に依頼してください (変更は変更履歴に残ります)。`;
 }

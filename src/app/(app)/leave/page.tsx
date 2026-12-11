@@ -3,7 +3,7 @@ import Link from "next/link";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { toDateKey } from "@/lib/format";
-import { canApproveLeave, canManageLeaveGrants, canManageLeaveSettings, canViewLeaveOf, canViewLeaveReport, isManagerOrAbove } from "@/lib/auth/permissions";
+import { canManageLeaveGrants, isLeaveApprover, canManageLeaveSettings, canViewLeaveOf, canViewLeaveReport, isManagerOrAbove } from "@/lib/auth/permissions";
 import { hrSettings, leaveEmployees } from "@/lib/hr/leave";
 import { hrTablesReady } from "@/lib/hr/tables";
 import { Flash, LinkTabs, Note, PageHeader } from "@/components/ui";
@@ -32,7 +32,7 @@ export default async function LeavePage({ searchParams }: { searchParams: Promis
   if (!employees.some((u) => u.id === user.id)) employees.unshift(user);
   const report = canViewLeaveReport(user);
   const approver = isManagerOrAbove(user);
-  const pendingCount = db.leaveRequests.filter((r) => r.status === "pending" && canApproveLeave(user, r)).length;
+  const pendingCount = db.leaveRequests.filter((r) => r.status === "pending" && isLeaveApprover(user, r, db.users)).length;
   const tabs = [
     { id: "me", label: "自分の休暇・申請", show: true },
     { id: "approve", label: "承認待ち", show: approver, count: pendingCount },

@@ -276,7 +276,7 @@ export function AppShell({
   nav: NavItem[];
   notifications: NotificationItem[];
   /** signups: 自分が承認できる新規登録の申請 (社員管理のメニューに件数を出す) */
-  counts: { approvals: number; mentions: number; signups?: number; approvalKeys?: string[]; signupKeys?: string[] };
+  counts: { approvals: number; mentions: number; signups?: number; approvalKeys?: string[]; signupKeys?: string[]; /** 承認のアイコンの行き先 (業務の承認がなく勤怠の申請だけのときは勤怠の申請・承認の画面) */ approvalsHref?: string };
   /** ヘッダーの件数の印 (src/lib/notify-live.ts)。1 分ごとに確かめ、変わったら画面を読み直す */
   live?: { sig: string };
   /** チャットのアイコン (要対応・未読の数と通知音の設定。src/lib/chat/inbox.ts) */
@@ -666,7 +666,7 @@ export function AppShell({
             {/* 承認 (管理者・店長、または承認を待っている申請があるとき): 問い合わせのアイコンと同じく件数を出す */}
             {(user.canApprove || counts.approvals > 0) && (
               <Link
-                href="/approvals?tab=mine"
+                href={counts.approvalsHref ?? "/approvals?tab=mine"}
                 prefetch={false}
                 onClick={closeAll}
                 aria-label={counts.approvals > 0 ? `承認 (承認を待っている申請 ${counts.approvals} 件${approvalsUnseen > 0 ? `・未確認 ${approvalsUnseen} 件` : ""})` : "承認 (承認を待っている申請はありません)"}
@@ -801,7 +801,7 @@ export function AppShell({
                     {[
                       { href: "/profile", label: "プロフィール", icon: CircleUser, count: 0 },
                       ...(user.canManageStaff ? [{ href: "/staff", label: "社員管理", icon: UserCog, count: signupsUnseen }] : []),
-                      { href: "/approvals?tab=mine", label: "あなたの承認待ち", icon: ClipboardCheck, count: approvalsUnseen },
+                      { href: counts.approvalsHref ?? "/approvals?tab=mine", label: "あなたの承認待ち", icon: ClipboardCheck, count: approvalsUnseen },
                       { href: "/chat", label: "チャット・業務依頼", icon: MessagesSquare, count: chat?.action ?? counts.mentions },
                       { href: "/schedule?view=list&user=me&store=all", label: "自分の予定", icon: CalendarDays, count: 0 },
                       { href: "/settings", label: "設定", icon: Settings, count: 0 },
@@ -867,7 +867,7 @@ export function AppShell({
               </div>
               {(user.canApprove || counts.approvals > 0) && (
                 <Link
-                  href="/approvals?tab=mine"
+                  href={counts.approvalsHref ?? "/approvals?tab=mine"}
                   prefetch={false}
                   onClick={closeAll}
                   className="flex items-center gap-2 rounded-xl bg-subtle px-3 py-2.5 text-sm font-medium text-ink transition hover:bg-line/60"
