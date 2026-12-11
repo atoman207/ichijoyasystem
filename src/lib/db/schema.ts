@@ -844,6 +844,10 @@ export const TABLES: TableDef[] = [
       ["staffBy", "text"],
       ["googleUpdatedAt", ts],
       ["unrepliedNotice", "jsonb"],
+      // 2026-12-11 夜: Google から作った口コミ・集計を始める日より前・Google で消えた口コミ (二重に数えない。src/lib/google-reviews.ts の isCountedReview)
+      ["source", "text"],
+      ["uncounted", "text"],
+      ["removedAt", ts],
     ],
     orderBy: ["posted_on"],
     indexes: [["store_id"], ["google_id"]],

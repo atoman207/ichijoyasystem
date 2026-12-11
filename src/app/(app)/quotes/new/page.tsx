@@ -137,7 +137,9 @@ export default async function NewQuotePage({ searchParams }: { searchParams: Pro
   const estimatorDefault = (copyEstimator && db.users.some((u) => u.id === copyEstimator && u.active) ? copyEstimator : undefined) ?? matchStaff(db.users, exText("staffName"), customer?.storeId ?? user.storeId)[0] ?? user.id;
   // 見積は内税 (税込) が標準 (お客様のご要望 2026-11-24「①」)。読み取った見積書が「税抜」のときだけ外税
   const taxModeDefault: TaxMode = copySrc ? taxModeOf(copySrc) : ex.taxMode === "税抜" || (ex.taxMode !== "税込" && ex.taxIncluded === false) ? "excluded" : "included";
-  const siteDefaults = copySrc ? copySrc.siteInfo : doc ? toSiteInfo({ ...ex, remarks: ex.note }) : undefined;
+  // 複製するときは、複製元の引取・納品の日時 (手書きの日時) は写さない (受注にするときの日程の案に、前の工事の日が出ないように)
+  const copySite = copySrc?.siteInfo ? { ...copySrc.siteInfo, pickupAt: undefined, deliveryAt: undefined, updatedBy: undefined, updatedAt: undefined } : undefined;
+  const siteDefaults = copySrc ? copySite : doc ? toSiteInfo({ ...ex, remarks: ex.note }) : undefined;
   const canRegisterCustomer = userCanCreateCustomer(db, user);
   // 見積担当の選択肢: 施工店舗 (案件の店舗) の社員 → 本部 → ほかの店舗 + なし (お客様のご要望 2026-11-27「■2」)
   const quoteStore = contextStore ?? copySrc?.storeId ?? customer?.storeId ?? user.storeId;

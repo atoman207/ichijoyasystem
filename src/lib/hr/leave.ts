@@ -1,4 +1,4 @@
-import type { Database, HolidayWork, LeaveGrant, LeaveRequest, LeaveSlot, LeaveStatus, LeaveType, ScheduleEvent, StoreId, User } from "@/lib/db/types";
+import type { AttendanceRequest, Database, HolidayWork, LeaveGrant, LeaveRequest, LeaveSlot, LeaveStatus, LeaveType, ScheduleEvent, StoreId, User } from "@/lib/db/types";
 import type { Tone } from "@/lib/constants";
 import { isClosedDay } from "@/lib/schedule-capacity";
 import { findConflicts, shortDate, timeLabel } from "@/lib/calendar";
@@ -392,7 +392,10 @@ export function paidLedger(db: LedgerDb, userId: string, asOf: string, opts: Led
     .map((g) => ({ grant: g, halves: toHalves(g.days), usedHalves: 0, remainingHalves: toHalves(g.days), state: asOf < g.grantDate ? "future" : asOf > g.expiresOn ? "expired" : "active", uses: [] }));
   const cmp = (a: GrantState, b: GrantState) => a.grant.expiresOn.localeCompare(b.grant.expiresOn) || a.grant.grantDate.localeCompare(b.grant.grantDate) || a.grant.id.localeCompare(b.grant.id);
   const units = [
-    ...db.leaveRequests.filter((r) => r.userId === userId && r.leaveType === "paid" && (r.status === "approved" || (opts.includePending && r.status === "pending" && !replacesApproved(db, r)))).flatMap(requestUnits),
+    ...(() => {
+      const skip = opts.includePending ? swapExcludedIds(db, userId) : new Set<string>();
+      return db.leaveRequests.filter((r) => r.userId === userId && r.leaveType === "paid" && !skip.has(r.id) && (r.status === "approved" || (opts.includePending && r.status === "pending")));
+    })().flatMap(requestUnits),
     ...(opts.extra ?? []),
   ].sort(byDate);
   const shortages = new Map<string, number>();
@@ -437,6 +440,19 @@ export interface PaidBalance {
   grants: GrantState[];
 }
 
+/**
+ * 申請中の日数 (画面の「申請中」・「残 (残 − 申請中)」)。承認済みの休暇の日付の変更の申請は、増える日数だけ
+ * (元の休暇は承認されるまで残に入っているので、同じ日数の変更を二重に数えない)
+ */
+function pendingDays(db: Pick<Database, "leaveRequests">, userId: string, leaveType: LeaveRequest["leaveType"]): number {
+  return db.leaveRequests
+    .filter((r) => r.userId === userId && r.leaveType === leaveType && r.status === "pending")
+    .reduce((s, r) => {
+      const o = r.replacesId ? db.leaveRequests.find((x) => x.id === r.replacesId && x.status === "approved") : undefined;
+      return s + (o ? Math.max(0, r.days - o.days) : r.days);
+    }, 0);
+}
+
 export function paidBalance(db: LedgerDb, userId: string, asOf: string): PaidBalance {
   const l = paidLedger(db, userId, asOf);
   const sum = (xs: GrantState[], f: (g: GrantState) => number) => fromHalves(xs.reduce((s, g) => s + f(g), 0));
@@ -446,7 +462,7 @@ export function paidBalance(db: LedgerDb, userId: string, asOf: string): PaidBal
     remaining: sum(active, (g) => g.remainingHalves),
     granted: sum(active, (g) => g.halves),
     used: sum(active, (g) => g.usedHalves),
-    pending: db.leaveRequests.filter((r) => r.userId === userId && r.leaveType === "paid" && r.status === "pending").reduce((s, r) => s + r.days, 0),
+    pending: pendingDays(db, userId, "paid"),
     future: sum(l.grants.filter((g) => g.state === "future"), (g) => g.halves),
     lapsed: sum(l.grants.filter((g) => g.state === "expired"), (g) => g.remainingHalves),
     shortage: fromHalves(l.shortHalves),
@@ -470,7 +486,13 @@ export function paidShortageMessage(db: LedgerDb, r: Pick<LeaveRequest, "id" | "
   const after = paidLedger(db, r.userId, r.dates[0], { includePending, extra: requestUnits({ ...r, holidayWorkId: undefined }) });
   if (after.shortHalves <= before.shortHalves) return null;
   const left = paidRemainingOn(db, r.userId, r.dates[0]);
-  const pending = includePending ? db.leaveRequests.filter((x) => x.userId === r.userId && x.leaveType === "paid" && x.status === "pending" && x.id !== r.id).reduce((s, x) => s + x.days, 0) : 0;
+  // 申請中の日付の変更は、元の休暇より増える日数だけ (swapExcludedIds と同じ数え方)
+  const skip = includePending ? swapExcludedIds(db, r.userId) : new Set<string>();
+  const extraOf = (x: LeaveRequest) => {
+    const o = x.replacesId && skip.has(x.replacesId) ? db.leaveRequests.find((y) => y.id === x.replacesId) : undefined;
+    return o ? x.days - o.days : x.days;
+  };
+  const pending = includePending ? db.leaveRequests.filter((x) => x.userId === r.userId && x.leaveType === "paid" && x.status === "pending" && x.id !== r.id && !skip.has(x.id)).reduce((s, x) => s + extraOf(x), 0) : 0;
   return `有給の残日数が足りません (${md(r.dates[0])} の時点の残 ${fmtDays(Math.max(0, left - pending))}${pending ? ` ※申請中の ${fmtDays(pending)} を差し引き` : ""}、不足 ${fmtDays(fromHalves(after.shortHalves - before.shortHalves))})。有給は付与されてから取得できます (前取りはできません)。付与の登録が済んでいるか、事務・管理者に確認してください。`;
 }
 
@@ -523,10 +545,18 @@ type CompDb = Pick<Database, "holidayWorks" | "leaveRequests">;
 
 /** 振休の計算: 振休を日付の順に、指定の休日出勤 → 古い休日出勤から順に充てる */
 /**
- * 承認済みの休暇の日付の変更を申請中 (お客様のご要望 2026-12-11「■5」): 承認されるまで元の休暇が残るので、申請中の分は数えない (二重に数えない)
+ * 承認済みの休暇の日付の変更を申請中 (お客様のご要望 2026-12-11「■5」): 元の休暇と変更の申請の両方を数えると二重になるため、
+ * 日数の多いほうだけを数える (変更が承認されても却下されても足りなくならないように)。数えない申請の ID
  */
-function replacesApproved(db: { leaveRequests: Pick<LeaveRequest, "id" | "status">[] }, r: Pick<LeaveRequest, "replacesId">): boolean {
-  return Boolean(r.replacesId && db.leaveRequests.some((o) => o.id === r.replacesId && o.status === "approved"));
+export function swapExcludedIds(db: { leaveRequests: Pick<LeaveRequest, "id" | "status" | "replacesId" | "days" | "userId">[] }, userId: string): Set<string> {
+  const out = new Set<string>();
+  for (const r of db.leaveRequests) {
+    if (r.userId !== userId || r.status !== "pending" || !r.replacesId) continue;
+    const o = db.leaveRequests.find((x) => x.id === r.replacesId && x.status === "approved");
+    if (!o) continue;
+    out.add(r.days > o.days ? o.id : r.id);
+  }
+  return out;
 }
 
 export function compLedger(db: CompDb, userId: string, opts: LedgerOptions = {}): CompLedger {
@@ -535,7 +565,10 @@ export function compLedger(db: CompDb, userId: string, opts: LedgerOptions = {})
     .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
     .map((w) => ({ work: w, planned: Boolean(opts.today) && w.kind === "work" && w.date > opts.today!, halves: toHalves(w.days), usedHalves: 0, remainingHalves: toHalves(w.days), uses: [] }));
   const units = [
-    ...db.leaveRequests.filter((r) => r.userId === userId && r.leaveType === "comp" && (r.status === "approved" || (opts.includePending && r.status === "pending" && !replacesApproved(db, r)))).flatMap(requestUnits),
+    ...(() => {
+      const skip = opts.includePending ? swapExcludedIds(db, userId) : new Set<string>();
+      return db.leaveRequests.filter((r) => r.userId === userId && r.leaveType === "comp" && !skip.has(r.id) && (r.status === "approved" || (opts.includePending && r.status === "pending")));
+    })().flatMap(requestUnits),
     ...(opts.extra ?? []),
   ].sort(byDate);
   const shortages = new Map<string, number>();
@@ -600,7 +633,7 @@ export function compBalance(db: CompDb & Pick<Database, "settings">, userId: str
     planned: fromHalves(l.works.filter((w) => w.planned).reduce((s, w) => s + w.remainingHalves, 0)),
     earned: fromHalves(l.works.filter((w) => !w.planned).reduce((s, w) => s + w.halves, 0)),
     taken: fromHalves(l.takenHalves),
-    pending: db.leaveRequests.filter((r) => r.userId === userId && r.leaveType === "comp" && r.status === "pending").reduce((s, r) => s + r.days, 0),
+    pending: pendingDays(db, userId, "comp"),
     shortage: fromHalves(l.shortHalves),
     open: l.works.filter((w) => w.remainingHalves > 0),
     limit,
@@ -624,11 +657,24 @@ export function compShortageMessage(db: CompDb, r: Pick<LeaveRequest, "id" | "us
 export function compAfterWork(db: CompDb & Partial<Pick<Database, "attendanceRequests">>, userId: string, add: number, comp: number): number {
   const l = compLedger(db, userId, { includePending: true });
   // 承認待ちの休日出勤の申請の分も数える (申請を続けて出したときに、どれも上限の確かめを通らないように。お客様のご要望 2026-12-11「■7」)
-  const pendingHalves = (db.attendanceRequests ?? [])
-    // 承認済みの休日出勤の日付の変更の申請は数えない (承認で日付が移るだけで、振休は増えない)
-    .filter((r) => r.userId === userId && r.kind === "holiday_work" && r.status === "pending" && !r.holidayWorkId && !(r.replacesId && (db.attendanceRequests ?? []).some((o) => o.id === r.replacesId && o.status === "approved")))
-    .reduce((s, r) => s + toHalves((r.slot ?? "day") === "day" ? 1 : 0.5) - (r.comp ? toHalves(r.comp.slot === "day" ? 1 : 0.5) : 0), 0);
+  const reqs = db.attendanceRequests ?? [];
+  const net = (r: Pick<AttendanceRequest, "slot" | "comp">) => toHalves((r.slot ?? "day") === "day" ? 1 : 0.5) - (r.comp ? toHalves(r.comp.slot === "day" ? 1 : 0.5) : 0);
+  const pendingHalves = reqs
+    .filter((r) => r.userId === userId && r.kind === "holiday_work" && r.status === "pending" && !r.holidayWorkId)
+    // 承認済みの休日出勤の日付の変更の申請は、元の休日出勤より増える分だけ (半日 → 終日・振休を取る日をやめる。承認されても上限を超えないように)
+    .reduce((s, r) => {
+      const o = r.replacesId ? reqs.find((x) => x.id === r.replacesId && x.status === "approved") : undefined;
+      return s + (o ? Math.max(0, net(r) - net(o)) : net(r));
+    }, 0);
   return fromHalves(l.works.reduce((s, w) => s + w.remainingHalves, 0) + Math.max(0, pendingHalves)) + add - comp;
+}
+
+/** 休日出勤の申請の「一緒に決めた振休」のうち、まだ生きている (取り消されていない) もの。日付の変更の画面の初期値に使う
+ * (取り消した振休の日を初期値にすると、変更の承認で同じ日の振休がまた作られていた) */
+export function liveHolidayComp(db: Pick<Database, "leaveRequests">, r: Pick<AttendanceRequest, "comp">): AttendanceRequest["comp"] {
+  if (!r.comp) return undefined;
+  if (!r.comp.leaveId) return r.comp;
+  return db.leaveRequests.some((l) => l.id === r.comp!.leaveId && (l.status === "approved" || l.status === "pending")) ? r.comp : undefined;
 }
 
 /** 休日出勤の申請の画面の「振休を取る日」の判定の材料 (src/components/attendance/CompDateGate.tsx) */
@@ -648,12 +694,17 @@ export function compGateOf(db: CompDb & Pick<Database, "settings"> & Partial<Pic
 }
 
 /** 休日出勤の日付の変更のときの判定の材料: 変える前の申請・休日出勤・一緒に決めた振休を数えない (お客様のご要望 2026-12-11「■5」) */
-export function compGateForChange(db: CompDb & Pick<Database, "settings"> & Partial<Pick<Database, "attendanceRequests">>, r: { id: string; userId: string; holidayWorkId?: string; comp?: { leaveId?: string } }, showDays: boolean): CompGate {
+export function compGateForChange(db: CompDb & Pick<Database, "settings"> & Partial<Pick<Database, "attendanceRequests">>, r: { id: string; userId: string; status?: string; replacesId?: string; holidayWorkId?: string; comp?: { leaveId?: string } }, showDays: boolean): CompGate {
+  // 申請中の日付の変更をもう一度変えるときは、元の承認済みの休日出勤も数えない (新しい申請が元の休日出勤を置き換える)
+  const original = r.status === "pending" && r.replacesId ? (db.attendanceRequests ?? []).find((x) => x.id === r.replacesId && x.status === "approved") : undefined;
+  const reqIds = new Set([r.id, original?.id].filter(Boolean));
+  const workIds = new Set([r.holidayWorkId, original?.holidayWorkId].filter(Boolean));
+  const leaveIds = new Set([r.comp?.leaveId, original?.comp?.leaveId].filter(Boolean));
   const view = {
     ...db,
-    attendanceRequests: (db.attendanceRequests ?? []).filter((x) => x.id !== r.id),
-    holidayWorks: db.holidayWorks.filter((w) => w.id !== r.holidayWorkId),
-    leaveRequests: r.comp?.leaveId ? db.leaveRequests.filter((l) => l.id !== r.comp!.leaveId) : db.leaveRequests,
+    attendanceRequests: (db.attendanceRequests ?? []).filter((x) => !reqIds.has(x.id)),
+    holidayWorks: db.holidayWorks.filter((w) => !workIds.has(w.id)),
+    leaveRequests: db.leaveRequests.filter((l) => !leaveIds.has(l.id)),
   };
   return compGateOf(view, r.userId, showDays);
 }

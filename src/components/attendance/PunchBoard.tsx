@@ -72,6 +72,18 @@ export function PunchBoard({ device, stores, initial, notice, trial, build }: Pr
   const [applying, setApplying] = useState(false);
   const [busy, setBusy] = useState<"in" | "out" | "undo" | null>(null);
   const [done, setDone] = useState<{ ok: boolean; message: string; userId?: string; kind?: "in" | "out" } | null>(notice ? { ok: notice.tone === "ok", message: notice.text } : null);
+  // 結果の知らせ (?msg= / ?err=) は 1 回だけ: URL から外す (画面の読み込み直し・システムの更新のたびに同じ知らせが出ないように)
+  useEffect(() => {
+    if (!notice) return;
+    const t = window.setTimeout(() => {
+      const u = new URL(window.location.href);
+      if (!u.searchParams.has("msg") && !u.searchParams.has("err")) return;
+      u.searchParams.delete("msg");
+      u.searchParams.delete("err");
+      window.history.replaceState(null, "", `${u.pathname}${u.search}${u.hash}`);
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, [notice]);
   const [offline, setOffline] = useState(false);
   const [storeId, setStoreId] = useState("all");
   const [reloadWanted, setReloadWanted] = useState(false);

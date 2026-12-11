@@ -31,7 +31,9 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
   if (sp.type) rows = rows.filter((c) => c.type === sp.type);
   if (q) {
     // 電話番号はハイフンなしでも探せるように、数字だけでも照合する (本人以外の連絡先の番号も対象)
-    const qDigits = /^[\d\s()‐－-]+$/.test(q) ? q.replace(/\D/g, "") : "";
+    // 全角の数字・ハイフン (「０９０－１２３４」) も NFKC でそろえてから見る
+    const qn = q.normalize("NFKC");
+    const qDigits = /^[\d\s()‐－-]+$/.test(qn) ? qn.replace(/\D/g, "") : "";
     // 会社は (株)・株式会社・字体のゆれをそろえた名前でも (事業名はタグ「事業名:…」で当たる)
     const corpKey = companyKey(q);
     // お名前の全角・半角のスペース・スペースのあるなしは区別しない (お客様のご要望 2026-12-11「■16」。src/lib/search-text.ts)

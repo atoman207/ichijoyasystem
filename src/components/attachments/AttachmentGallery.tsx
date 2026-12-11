@@ -309,6 +309,7 @@ export function AttachmentGallery({ items, deleteAction, returnTo, showParent = 
             {current.canRotate && (
               <RotateTools
                 id={current.id}
+                rev={revOf(current)}
                 turn={turn}
                 setTurn={setTurn}
                 dark

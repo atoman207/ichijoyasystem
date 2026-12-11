@@ -4,7 +4,7 @@ import { canApproveAttendance, canApproveLeave, canCancelAttendanceRequest, canC
 import { HolidayWorkChangeForm, HolidayWorkForm } from "./tab-sheet";
 import { attendanceEmployees } from "@/lib/hr/timecard";
 import { bulkApproveAttendance, cancelAttendance, decideAttendance } from "@/lib/actions/timecard";
-import { compGateForChange, compGateOf, fmtDays, LEAVE_SLOT, LEAVE_STATUS, LEAVE_TYPE } from "@/lib/hr/leave";
+import { compGateForChange, compGateOf, fmtDays, LEAVE_SLOT, LEAVE_STATUS, LEAVE_TYPE, liveHolidayComp } from "@/lib/hr/leave";
 import { KIND_LABEL, shiftOn } from "@/lib/hr/timecard";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { Badge, Card, CardHeader, EmptyState, Input, Select, buttonClass } from "@/components/ui";
@@ -249,7 +249,7 @@ function RequestList({ rows, ctx, back }: { rows: AttendanceRequest[]; ctx: Ctx;
           </div>
           <div className="flex flex-col items-end gap-1.5">
           {canChangeHolidayWorkDate(user, r, ctx.today) && !db.attendanceRequests.some((x) => x.replacesId === r.id && x.status === "pending") && (
-            <HolidayWorkChangeForm r={r} back={back} settles={canApproveAttendance(user, r)} except={canExceptLeave(user)} comp={compGateForChange(db, r, canViewLeaveBalanceOf(user, { id: r.userId }))} />
+            <HolidayWorkChangeForm r={{ ...r, comp: liveHolidayComp(db, r) }} back={back} settles={canApproveAttendance(user, r)} except={canExceptLeave(user)} comp={compGateForChange(db, r, canViewLeaveBalanceOf(user, { id: r.userId }))} />
           )}
           {canCancelAttendanceRequest(user, r) && (
             <form action={cancelAttendance} className="flex items-center gap-1.5">

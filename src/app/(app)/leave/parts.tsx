@@ -1,6 +1,7 @@
 import type { Database, LeaveRequest, LeaveSlot, User } from "@/lib/db/types";
 import { LEAVE_SLOT, LEAVE_STATUS, LEAVE_TYPE, fmtDays, md, type CompGate, type HrSettings } from "@/lib/hr/leave";
 import { CompDateGate } from "@/components/attendance/CompDateGate";
+import { LeaveDateRange } from "@/components/attendance/LeaveDateRange";
 import { Badge, Field, Input, Select, StatusBadge, buttonClass } from "@/components/ui";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { changeLeaveRequest } from "@/lib/actions/leave";
@@ -77,14 +78,7 @@ export function LeaveChangeForm({ r, returnTo, settles, except }: { r: LeaveRequ
       <form action={changeLeaveRequest.bind(null, r.id)} className="mt-2 w-[18rem] max-w-[80vw] space-y-2 rounded-xl border border-line bg-panel p-3 shadow-card">
         <input type="hidden" name="returnTo" value={returnTo} />
         <div className="text-[11px] text-ink-3">今の日付: {leaveWhen(r)} ({r.number})</div>
-        <div className="grid grid-cols-2 gap-2">
-          <Field label="新しい日付" required>
-            <Input type="date" name="date" defaultValue={r.date} required />
-          </Field>
-          <Field label="終了日 (複数日)">
-            <Input type="date" name="endDate" defaultValue={r.endDate} />
-          </Field>
-        </div>
+        <LeaveDateRange defaultStart={r.date} defaultEnd={r.endDate} />
         <Field label="区分">
           <Select name="slot" defaultValue={r.slot}>
             {(Object.keys(LEAVE_SLOT) as LeaveSlot[]).map((s) => <option key={s} value={s}>{LEAVE_SLOT[s]}</option>)}

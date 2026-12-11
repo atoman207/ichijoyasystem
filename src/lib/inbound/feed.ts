@@ -82,8 +82,27 @@ export interface InboundMailState {
   lastError?: string;
   /** これまでに受け取った件数 */
   received?: number;
-  /** 迷惑メールのフォルダ (Xserver の INBOX.Junk など) の読んだところ。登録した差出人のメールだけを拾う (mail.ts) */
-  junk?: { mailbox: string; uidValidity: string; lastUid: number };
+  /** 迷惑メールのフォルダ (Xserver の INBOX.Junk など) の読んだところ。登録した差出人のメールだけを拾う (mail.ts)。
+   * retry = 添付ファイルを読めなかったメール (次の回に読み直す。3 回まで) */
+  junk?: { mailbox: string; uidValidity: string; lastUid: number; retry?: { uid: number; n: number } };
+  /**
+   * 取り込んだメールの印 (Message-ID などの短いハッシュ。新しい SEEN_MAILS_MAX 件)。迷惑メールのフォルダから受信箱へ移したメール
+   * (メールソフトの「迷惑メールではない」= 番号が変わる) を、もう一度記録・取り込みしないため (mail.ts の mailIdentity)
+   */
+  seen?: string[];
+}
+
+/** 取り込んだメールの印を残す数 (1 日に取り込むメールの数より十分に多く) */
+export const SEEN_MAILS_MAX = 1500;
+
+/** 取り込んだメールの印を足す (mutate の中で呼ぶ。古いものから消す) */
+export function rememberSeenMails(db: Database, keys: readonly string[]): void {
+  if (!keys.length) return;
+  const v = feedRow(db);
+  const cur = v.mail?.seen ?? [];
+  const add = keys.filter((k, i) => k && !cur.includes(k) && keys.indexOf(k) === i);
+  if (!add.length) return;
+  v.mail = { ...(v.mail ?? {}), seen: [...cur, ...add].slice(-SEEN_MAILS_MAX) };
 }
 
 export interface SlackSeenChannel {
@@ -146,6 +165,17 @@ export function feedRow(db: Database, by = "system"): FeedValue {
 export function inboundItems(db: Pick<Database, "settings">): InboundItem[] {
   const items = feedValue(db).items;
   return Array.isArray(items) ? items : [];
+}
+
+/**
+ * 同じメールの記録が一覧にあるか (差出人のアドレス・受け取った日時・件名 (迷惑メールの印を外したもの) が同じ。メールソフトで受信箱と迷惑メールの
+ * フォルダのあいだを移したメールは番号が変わるため)。prefix = 記録の ID の始まり (mail_ = 受信箱 / mailj_ = 迷惑メールのフォルダ)
+ */
+export function hasMailItem(db: Pick<Database, "settings">, fromAddress: string | undefined, at: string, subject: string | undefined, prefix?: string): boolean {
+  const addr = (fromAddress ?? "").trim().toLowerCase();
+  if (!addr) return false;
+  const subj = (subject ?? "").trim() || "(件名なし)";
+  return inboundItems(db).some((i) => i.channel === "email" && i.fromDetail === addr && i.at === at && (i.subject ?? "") === subj && (!prefix || i.id.startsWith(prefix)));
 }
 
 export function inboundMailState(db: Pick<Database, "settings">): InboundMailState {

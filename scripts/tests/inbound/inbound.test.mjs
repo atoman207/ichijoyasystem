@@ -387,6 +387,8 @@ section("メールの受信 (mail.ts。偽物の IMAP サーバー)");
   const junkMessages = [{ uid: 3, date: now, raw: msg("Old <old.spam@example.test>", "old", "", Buffer.from("以前の迷惑メール")) }];
   let junkOn = false;
   const junkUidValidity = 555;
+  /** 1 通まるごとの読み直し (添付ファイルの取り出し) に失敗させるメール ("j<UID>" = 迷惑メールのフォルダ / "i<UID>" = 受信箱) */
+  const failFull = new Set();
   const boxIsJunk = (args) => /^"?Junk"?(\s|$)/i.test(args.trim());
   const server = net.createServer((sock) => {
     let buf = "";
@@ -428,6 +430,10 @@ section("メールの受信 (mail.ts。偽物の IMAP サーバー)");
         } else if (cmd === "UID" && /^FETCH/i.test(args)) {
           const set = args.split(" ")[1];
           const want = new Set(set.split(",").map(Number));
+          if (!/INTERNALDATE/i.test(args) && (junkSelected ? junkMessages : messages).some((x) => want.has(x.uid) && failFull.has(`${junkSelected ? "j" : "i"}${x.uid}`))) {
+            send(`${tag} NO read failed\r\n`);
+            continue;
+          }
           for (const [idx, x] of (junkSelected ? junkMessages : messages).entries()) {
             if (!want.has(x.uid)) continue;
             sock.write(`* ${idx + 1} FETCH (UID ${x.uid} INTERNALDATE "${imapDate(x.date)}" BODY[]<0> {${x.raw.length}}\r\n`);
@@ -557,6 +563,88 @@ section("メールの受信 (mail.ts。偽物の IMAP サーバー)");
     await store.mutate((d) => MR.recordMail(d, { fromAddress: "yamada.customer@example.test", subject: "[SPAM] 見積書の件", text: "x" }, { id: "mail_1_spam", at: new Date().toISOString() }));
     const sp = F.inboundItems(db()).find((i) => i.id === "mail_1_spam");
     ok(sp?.junk === true && sp.subject === "見積書の件", "件名の [SPAM] は外して、迷惑メールの印を付ける");
+  }
+  // 迷惑メールのフォルダの仕上げ (2026-12-11 の点検): 受信箱 ⇄ 迷惑メールの移動・なりすまし・1 回の上限・読めない添付ファイル
+  {
+    const MR = await imp("lib/inbound/mail-record.ts");
+    const ar = (v) => `Authentication-Results: ${v}\r\n`;
+    const u8 = (t) => `=?UTF-8?B?${b64(Buffer.from(t))}?=`;
+    // 迷惑メールの印の外し方 (1 回だけ)・同じメールの印
+    eq(["[meiwaku] 日程", "【迷惑メール】 日程", "***SPAM*** 日程", "[SPAM][SPAM] 日程", "日程 [SPAM]"].map((t) => MR.stripSpamTag(t).subject), ["日程", "日程", "日程", "[SPAM] 日程", "日程 [SPAM]"], "迷惑メールの印は件名の先頭から 1 回だけ外す");
+    const at0 = "2026-12-11T01:00:00.000Z";
+    eq(M.mailIdentity("<ABC@x.example>", { fromAddress: "a@x.example", subject: "s" }, at0), M.mailIdentity("abc@x.example", { fromAddress: "b@y.example", subject: "t" }, "2026-12-12T00:00:00.000Z"), "Message-ID が同じなら同じメール (< > と大文字小文字は区別しない)");
+    eq(M.mailIdentity(undefined, { fromAddress: "A@x.example", subject: "[SPAM] 見積" }, at0), M.mailIdentity("", { fromAddress: "a@x.example", subject: "見積" }, at0), "Message-ID がなければ差出人・受け取った日時・件名 (迷惑メールの印を除く)");
+    ok(M.mailIdentity(undefined, { fromAddress: "a@x.example", subject: "見積" }, at0) !== M.mailIdentity(undefined, { fromAddress: "a@x.example", subject: "見積" }, "2026-12-11T01:00:01.000Z"), "受け取った日時が違えば別のメール");
+    await store.mutate((d) => F.rememberSeenMails(d, Array.from({ length: F.SEEN_MAILS_MAX + 50 }, (_, i) => `k${i}`)));
+    const seenNow = F.inboundMailState(db()).seen ?? [];
+    ok(seenNow.length === F.SEEN_MAILS_MAX && seenNow.at(-1) === `k${F.SEEN_MAILS_MAX + 49}` && !seenNow.includes("k0"), "覚えておく印は新しいものから決まった数だけ");
+    await store.mutate((d) => {
+      F.feedRow(d).mail.seen = [];
+    });
+
+    // 1) 迷惑メールのフォルダで拾ったメール → メールソフトで受信箱に戻した (迷惑メールではない) → 通知・問合せ登録を重ねない
+    const back = msg(`${u8("山田")} <yamada.customer@example.test>`, u8("【迷惑メール】 畳の色について"), "", Buffer.from("色見本を見せてください。"));
+    const formRaw = msg("form@example.test", u8("[SPAM] 【一畳屋】ホームページからお問い合わせ"), "", Buffer.from("■氏名\n見本 次郎\n\n■お問い合わせ内容\n襖 4 枚の張替えをお願いします。\n\n■電話番号\n090-0000-5678\n"));
+    junkMessages.push({ uid: 7, date: new Date(Date.now() - 60_000), raw: back });
+    junkMessages.push({ uid: 8, date: new Date(Date.now() - 50_000), raw: formRaw });
+    r = await M.pollInboundMail({ force: true });
+    const j7 = F.inboundItems(db()).find((i) => i.id === "mailj_555_7");
+    ok(j7?.junk === true && j7.subject === "畳の色について", `迷惑メールのフォルダのメールの「【迷惑メール】」も件名から外す (${JSON.stringify(j7)})`);
+    const fItem = F.inboundItems(db()).find((i) => i.id === "mailj_555_8");
+    ok(db().documents.some((d) => d.id === "doc_mailj_555_8") && fItem?.junk === true && fItem.href === "/inquiries/reception/doc_mailj_555_8", `迷惑メールのフォルダのホームページのお問い合わせ → 問合せ登録の確認待ち・一覧に迷惑メールの印 (${JSON.stringify(fItem)})`);
+    messages.push({ uid: 21, date: new Date(), raw: back });
+    messages.push({ uid: 22, date: new Date(), raw: formRaw });
+    r = await M.pollInboundMail({ force: true });
+    ok(r.ok && !r.forms && !F.inboundItems(db()).some((i) => i.id === "mail_777_21" || i.id === "mail_777_22") && !db().documents.some((d) => d.id === "doc_mail_777_22") && db().documents.filter((d) => d.kind === "reception" && d.extracted?._mailKey === db().documents.find((x) => x.id === "doc_mailj_555_8")?.extracted?._mailKey).length === 1, `迷惑メールのフォルダから受信箱に戻したメールは重ねない (通知・問合せ登録) (${JSON.stringify(r)})`);
+    eq(F.inboundMailState(db()).lastUid, 22, "受信箱は重ねなかったメールも読んだところまで進める");
+
+    // 2) なりすまし: DMARC に失敗した迷惑メールは拾わない / 送信元を確かめられない迷惑メールは一覧にだけ (やりとり履歴・プッシュ通知なし)
+    junkMessages.push({ uid: 9, date: new Date(), raw: msg(`${u8("みどり市")} <keiyaku@city.midori.example>`, u8("[SPAM] 振込先変更のお知らせ"), ar("mx1.xserver.jp; dkim=none; spf=fail smtp.mailfrom=keiyaku@city.midori.example; dmarc=fail header.from=city.midori.example"), Buffer.from("新しい口座に振り込んでください")) });
+    junkMessages.push({ uid: 10, date: new Date(), raw: msg(`${u8("みどり市")} <keiyaku@city.midori.example>`, u8("[SPAM] 入札の日程"), ar("mx1.xserver.jp; dkim=none; spf=none smtp.mailfrom=keiyaku@city.midori.example"), Buffer.from("来月の入札の日程です")) });
+    if (supplier) junkMessages.push({ uid: 11, date: new Date(), raw: msg("Sales <sales@supplier.example.test>", u8("[SPAM] 納期のご連絡"), ar("mx1.xserver.jp; dkim=none; spf=none smtp.mailfrom=sales@supplier.example.test"), Buffer.from("来週の納品です")) });
+    r = await M.pollInboundMail({ force: true });
+    ok(r.ok && !F.inboundItems(db()).some((i) => i.id === "mailj_555_9"), `DMARC に失敗した迷惑メール (登録した差出人を名乗るなりすまし) は拾わない (${JSON.stringify(r)})`);
+    const j10 = F.inboundItems(db()).find((i) => i.id === "mailj_555_10");
+    ok(j10?.junk === true && j10.unverified === true, `送信元を確かめられない迷惑メールは「送信元を確認できません」の印つきで一覧にだけ出す (${JSON.stringify(j10)})`);
+    if (supplier) {
+      const j11 = F.inboundItems(db()).find((i) => i.id === "mailj_555_11");
+      ok(j11?.unverified === true && !j11.toUserIds && !db().commLogs.some((c) => c.id === "cl_mailj_555_11"), "送信元を確かめられない仕入先の迷惑メールは、やりとり履歴に残さない");
+    }
+
+    // 3) 1 回の上限 (経理のメール 10 通) を超えたら、残りから先は次の回 (あとのメールも飛ばさない)
+    const payAuth = ar("mx1.xserver.jp; dkim=pass header.d=paypay-corp.co.jp header.s=s1 header.b=x; spf=pass smtp.mailfrom=b@from-ap.paypay-corp.co.jp");
+    const pay = (amount, no) => Buffer.from(`みどり畳 玉名店\n\n端末ID 05-TestTamana001\n\n決済が完了しました\n\n${amount}円\n\n取引番号\n\n${no}\n\n決済日時\n\n2026年12月03日11時00分\n`);
+    for (let k = 0; k < 11; k++) {
+      const no = `0900000000000000${String(1200 + k)}`;
+      junkMessages.push({ uid: 12 + k, date: new Date(), raw: msg("info@paypay-corp.co.jp", u8(`【PayPay】取引が完了しました (取引番号：${no})`), payAuth, pay(1100 + k, no)) });
+    }
+    junkMessages.push({ uid: 23, date: new Date(), raw: msg(`${u8("みどり市")} <keiyaku@city.midori.example>`, u8("[SPAM] 現場説明会"), ar("sv708.xserver.jp; dkim=pass header.d=city.midori.example; spf=pass smtp.mailfrom=keiyaku@city.midori.example; dmarc=pass header.from=city.midori.example"), Buffer.from("現場説明会のご案内")) });
+    r = await M.pollInboundMail({ force: true });
+    const CM = await imp("lib/cashless/model.ts");
+    const payTxns = () => CM.cashlessTxns(db()).filter((t) => /^090000000000000012\d\d$/.test(t.txnNo ?? ""));
+    ok(r.ok && payTxns().length === 10 && F.inboundMailState(db()).junk?.lastUid === 21 && !F.inboundItems(db()).some((i) => i.id === "mailj_555_23"), `経理のメールが 1 回の上限を超えたら、そこから先は次の回 (${payTxns().length} 件・読んだところ ${F.inboundMailState(db()).junk?.lastUid})`);
+    r = await M.pollInboundMail({ force: true });
+    ok(r.ok && payTxns().length === 11 && F.inboundMailState(db()).junk?.lastUid === 23 && F.inboundItems(db()).some((i) => i.id === "mailj_555_23"), `次の回に残りを読む (${payTxns().length} 件)`);
+
+    // 4) 添付ファイルを読めなかったメールは次の回に読み直す (3 回読めなければ先へ進む)
+    const tpAuth = ar("mx1.xserver.jp; dkim=pass header.d=timespay.jp header.s=s1 header.b=y; spf=pass smtp.mailfrom=noreply@timespay.jp");
+    junkMessages.push({ uid: 24, date: new Date(), raw: msg(`${u8("タイムズペイ")} <noreply@timespay.jp>`, u8("[SPAM] 【タイムズペイ】お振込みのお知らせ (12月分)"), tpAuth, Buffer.from("12 月のお振込みのお知らせです。")) });
+    junkMessages.push({ uid: 25, date: new Date(), raw: msg(`${u8("みどり市")} <keiyaku@city.midori.example>`, u8("落札のお知らせ"), ar("sv708.xserver.jp; dkim=pass header.d=city.midori.example; spf=pass smtp.mailfrom=keiyaku@city.midori.example; dmarc=pass header.from=city.midori.example"), Buffer.from("落札のお知らせです")) });
+    failFull.add("j24");
+    r = await M.pollInboundMail({ force: true });
+    ok(r.ok && F.inboundMailState(db()).junk?.lastUid === 23 && F.inboundMailState(db()).junk?.retry?.uid === 24 && !F.inboundItems(db()).some((i) => i.id === "mailj_555_25"), `添付ファイルを読めなかったメールから先は次の回 (${JSON.stringify(F.inboundMailState(db()).junk)})`);
+    failFull.delete("j24");
+    const EV = await imp("lib/evidence/evidence.ts");
+    r = await M.pollInboundMail({ force: true });
+    ok(r.ok && F.inboundMailState(db()).junk?.lastUid === 25 && !F.inboundMailState(db()).junk?.retry && EV.evidenceDocs(db()).some((d) => d.kind === "settlement_statement" && /12月分/.test(d.title ?? "")) && F.inboundItems(db()).some((i) => i.id === "mailj_555_25"), `次の回に読み直して取り込む (${JSON.stringify(F.inboundMailState(db()).junk)})`);
+    junkMessages.push({ uid: 26, date: new Date(), raw: msg(`${u8("タイムズペイ")} <noreply@timespay.jp>`, u8("【タイムズペイ】お振込みのお知らせ (1月分)"), tpAuth, Buffer.from("1 月のお振込みのお知らせです。")) });
+    junkMessages.push({ uid: 27, date: new Date(), raw: msg(`${u8("みどり市")} <keiyaku@city.midori.example>`, u8("契約のお知らせ"), ar("sv708.xserver.jp; dkim=pass header.d=city.midori.example; spf=pass smtp.mailfrom=keiyaku@city.midori.example; dmarc=pass header.from=city.midori.example"), Buffer.from("契約のお知らせです")) });
+    failFull.add("j26");
+    for (let k = 0; k < 2; k++) await M.pollInboundMail({ force: true });
+    eq([F.inboundMailState(db()).junk?.lastUid, F.inboundMailState(db()).junk?.retry?.n], [25, 2], "読めないあいだは同じメールから読み直す");
+    r = await M.pollInboundMail({ force: true });
+    ok(r.ok && F.inboundMailState(db()).junk?.lastUid === 27 && F.inboundItems(db()).some((i) => i.id === "mailj_555_27"), `3 回読めなければ先へ進む (あとのメールは止めない) (${JSON.stringify(F.inboundMailState(db()).junk)})`);
+    failFull.delete("j26");
   }
   r = await M.pollInboundMail({ force: true });
   ok(r.ok && r.recorded === 0, "新しいメールがなければ 0 通");

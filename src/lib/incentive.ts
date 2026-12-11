@@ -3,6 +3,7 @@ import { countedIssue, inPeriod, issueCounts, issuePoints, type IssueCounts, typ
 import { kpiBasis, kpiCards, kpiDenominators, personScores, scoreAverage, type Denominators, type KpiBasis } from "@/lib/kpi-basis";
 import { isPayable, tierAtLeast, tierAtMost, type KpiSettings } from "@/lib/kpi-settings";
 import type { AssignSegment, IncentiveUnit, IncentiveYear } from "@/lib/incentive-year";
+import { isCountedReview } from "@/lib/google-reviews";
 
 /**
  * 年間インセンティブの計算 (年度 12/1〜11/30、12 月末に現金で支給)
@@ -191,7 +192,7 @@ export function computeIncentives(db: Pick<Database, "orders" | "customers" | "s
   const craftOf = (id: string) => scores.get(id)?.craft;
   const reviewCounts = new Map<string, { n: number; points: number }>();
   for (const r of db.reviews) {
-    if (!r.userId || !inPeriod(r.postedOn, p)) continue;
+    if (!r.userId || !isCountedReview(r) || !inPeriod(r.postedOn, p)) continue;
     const cur = reviewCounts.get(r.userId) ?? { n: 0, points: 0 };
     reviewCounts.set(r.userId, { n: cur.n + 1, points: cur.points + r.points });
   }

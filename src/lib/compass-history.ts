@@ -19,6 +19,8 @@ type Db = Pick<Database, "customers" | "auditLogs">;
 /* ---------------- ① 取引停止 ---------------- */
 
 export const COMPASS_STOP_NOTE = "販売管理ソフト (コンパス) で取引停止";
+/** 取込で取引停止にしたときの変更履歴の要約の書き出し (data-fix/compass-1211.ts)。人が外した取引停止を取込で戻さないために見る */
+export const COMPASS_STOP_AUDIT_PREFIX = "取引停止 (販売管理ソフトの得意先";
 
 export interface CompassStopInput {
   /** 取引停止の得意先コード */
@@ -35,14 +37,15 @@ export interface CompassStopRow {
   stopCodes: string[];
   /** このお客様の取引中の得意先コード (mixed のとき) */
   activeCodes: string[];
-  status: "set" | "same" | "mixed";
+  /** set = 取引停止にする / same = 登録済み / mixed = 取引中のコードもある / released = 以前の取込で取引停止にしたあと、人が外した (戻さない) */
+  status: "set" | "same" | "mixed" | "released";
 }
 
 export interface CompassStopPlan {
   rows: CompassStopRow[];
   /** お客様の決まらない得意先コード */
   unresolved: string[];
-  summary: { stopCodes: number; set: number; same: number; mixed: number; unresolved: number };
+  summary: { stopCodes: number; set: number; same: number; mixed: number; released: number; unresolved: number };
 }
 
 const cleanCode = (v: unknown) => String(v ?? "").replace(/\D/g, "").replace(/^0+(?=\d)/, "");
@@ -68,15 +71,17 @@ export function planCompassStops(db: Db, input: CompassStopInput): CompassStopPl
     const e = id ? per.get(id) : undefined;
     if (e) e.active.push(code);
   }
+  // 以前の取込で取引停止にしたお客様 (変更履歴)。いま取引停止でなければ、人が外した = 取込で戻さない
+  const importedStop = new Set((db.auditLogs ?? []).filter((a) => a.entity === "customer" && a.action === "update" && typeof a.summary === "string" && a.summary.startsWith(COMPASS_STOP_AUDIT_PREFIX)).map((a) => a.entityId));
   const rows: CompassStopRow[] = [];
   for (const [id, e] of per) {
     const c = byId.get(id)!;
-    const status: CompassStopRow["status"] = e.active.length ? "mixed" : c.tradeStopped ? "same" : "set";
+    const status: CompassStopRow["status"] = e.active.length ? "mixed" : c.tradeStopped ? "same" : importedStop.has(id) ? "released" : "set";
     rows.push({ customerId: id, code: c.code, name: c.name, stopCodes: e.stop, activeCodes: e.active, status });
   }
   rows.sort((a, b) => (a.status === b.status ? a.code.localeCompare(b.code) : a.status === "mixed" ? -1 : b.status === "mixed" ? 1 : a.status.localeCompare(b.status)));
   const count = (s: CompassStopRow["status"]) => rows.filter((r) => r.status === s).length;
-  return { rows, unresolved, summary: { stopCodes: stopCodes.length, set: count("set"), same: count("same"), mixed: count("mixed"), unresolved: unresolved.length } };
+  return { rows, unresolved, summary: { stopCodes: stopCodes.length, set: count("set"), same: count("same"), mixed: count("mixed"), released: count("released"), unresolved: unresolved.length } };
 }
 
 /** 取引停止にする (理由が空なら「販売管理ソフト (コンパス) で取引停止」)。戻り値 = 変えたお客様 */

@@ -126,6 +126,14 @@ section("返信の件名と引用・署名・添付");
   eq(C.mailFilesProblem([{ name: "a.pdf", size: 1000 }]), undefined, "小さなファイルは送れる");
 }
 
+section("差出人に登録する宛先 (replyRegisterPlan)");
+{
+  const known = (a) => a === "known@example.test";
+  const p = C.replyRegisterPlan(["staff@ichijoya.example.test", "known@example.test", "A@x.test", "a@x.test", "b@x.test", "c@x.test"], { ownDomains: ["Ichijoya.example.test"], known, room: 2 });
+  eq(p, { add: ["a@x.test", "b@x.test"], own: ["staff@ichijoya.example.test"], full: ["c@x.test"] }, "自社のドメインと登録済みは登録しない・同じアドレスは 1 回・上限を超えた分は登録できない分として返す");
+  eq(C.replyRegisterPlan(["a@x.test"], { ownDomains: [], known: () => false, room: -3 }), { add: [], own: [], full: ["a@x.test"] }, "空きがなければ登録しない");
+}
+
 const staffA = db().users.find((u) => u.active && u.role === "store_staff");
 const S = staffA.storeId;
 const staffB = db().users.find((u) => u.active && u.role === "store_staff" && u.storeId !== S);
@@ -142,7 +150,7 @@ section("送信の設定がないとき");
   eq(sent.length, 0, "何も送らない");
 }
 
-Object.assign(process.env, { RESEND_API_KEY: "test-key", RESEND_API_BASE: mailBase, MAIL_FROM: "一畳屋 <info@example.test>" });
+Object.assign(process.env, { RESEND_API_KEY: "test-key", RESEND_API_BASE: mailBase, MAIL_FROM: "一畳屋 <info@ichijoya-mail.example.test>" });
 
 section("入力の確かめ");
 {
@@ -166,7 +174,7 @@ section("送信 (お客様と登録のない相手・添付つき)");
   eq(sent.length, 2, "宛先ごとに 1 通ずつ");
   eq(sent.map((s) => s.body.to), [["hanako@example.test"], ["new-partner@example.test"]], "ほかの宛先は相手に見えない");
   eq(sent[0].body.subject, "畳の色の件 (ご確認)", "件名の改行は空白にする");
-  eq(sent[0].body.from, "一畳屋 <info@example.test>", "送信元は会社のメール");
+  eq(sent[0].body.from, "一畳屋 <info@ichijoya-mail.example.test>", "送信元は会社のメール");
   eq(sent[0].body.attachments?.map((a) => [a.filename, Buffer.from(a.content, "base64").toString()]), [["色.pdf", "%PDF-1.4 test"]], "添付を送る");
   const ds = db().deliveries.filter((d) => d.purpose === "message" && d.channel === "email");
   eq(ds.map((d) => [d.recipient, d.status, d.userId === staffA.id]), [["hanako@example.test", "sent", true], ["new-partner@example.test", "sent", true]], "送信履歴に残す");
@@ -184,9 +192,26 @@ section("差出人に登録しない・送れなかった宛先");
   sent.length = 0;
   const r = await as(staffA, () => A.sendOrdinaryMail(form({ to: "other@example.test, fail@example.test", subject: "件名", body: "本文" })));
   ok(r.ok && r.message.includes("fail@example.test には送れませんでした"), "一部の宛先に送れなかったことを知らせる");
+  eq(r.ok ? r.failed : undefined, ["fail@example.test"], "送れなかった宛先を返す (画面は宛先の欄をその宛先だけにする)");
   ok(!SND.mailSenders(db()).some((x) => x.address === "other@example.test"), "チェックを外せば差出人に登録しない");
   const all = await as(staffA, () => A.sendOrdinaryMail(form({ to: "fail@example.test", subject: "件名", body: "本文" })));
   ok(!all.ok && all.error.startsWith("送信できませんでした"), "どこにも送れなければエラー (入力は画面に残る)");
+}
+
+section("自社のアドレス・一覧の上限");
+{
+  sent.length = 0;
+  const own = await as(staffA, () => A.sendOrdinaryMail(form({ to: "someone@ichijoya-mail.example.test", subject: "社内の連絡", body: "本文", registerReply: "on" })));
+  ok(own.ok && sent.length === 1, "自社のドメイン (送信元と同じ) にも送れる");
+  ok(!SND.mailSenders(db()).some((x) => x.address === "someone@ichijoya-mail.example.test"), "自社のドメインのアドレスは差出人に登録しない");
+  const before = SND.mailSenders(db()).length;
+  const filler = Array.from({ length: SND.MAIL_SENDERS_MAX - before }, (_, i) => ({ address: `filler${i}@filler.example.test`, name: `filler${i}`, kind: "other", addedBy: "system", addedAt: now }));
+  await store.mutate((x) => SND.writeMailSenders(x, [...SND.mailSenders(x), ...filler], "system"));
+  eq(SND.mailSenders(db()).length, SND.MAIL_SENDERS_MAX, "一覧を上限まで埋める");
+  const full = await as(staffA, () => A.sendOrdinaryMail(form({ to: "brand-new@partner.example.test", subject: "件名", body: "本文", registerReply: "on" })));
+  ok(full.ok && full.message.includes("上限") && full.message.includes("brand-new@partner.example.test"), `上限で登録できなかったことを知らせる (${full.ok ? full.message : full.error})`);
+  ok(!SND.mailSenders(db()).some((x) => x.address === "brand-new@partner.example.test"), "上限を超えて登録しない");
+  await store.mutate((x) => SND.writeMailSenders(x, SND.mailSenders(x).filter((s) => !s.address.endsWith("@filler.example.test")), "system"));
 }
 
 section("届いたメールへの返信");

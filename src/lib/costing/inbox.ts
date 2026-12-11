@@ -105,6 +105,20 @@ export function hasInboxSource(db: Pick<Database, "settings">, sourceKey: string
   return db.settings.some((s) => s.id.startsWith(INBOX_PREFIX) && (s.value as { sourceKey?: string } | undefined)?.sourceKey === sourceKey);
 }
 
+/**
+ * 同じメールから取り込んだ見積書があるか (受信箱と迷惑メールのフォルダのあいだで移したメールは番号 (sourceKey) が変わる。
+ * 差出人のアドレスと受け取った日時 (フォルダを移しても変わらない) で見分ける)
+ */
+export function hasInboxMail(db: Pick<Database, "settings">, m: { fromDetail?: string; receivedAt: string }): boolean {
+  const from = (m.fromDetail ?? "").trim().toLowerCase();
+  if (!from || !m.receivedAt) return false;
+  return db.settings.some((s) => {
+    if (!s.id.startsWith(INBOX_PREFIX)) return false;
+    const v = s.value as { via?: string; fromDetail?: string; receivedAt?: string } | undefined;
+    return v?.via === "mail" && (v.fromDetail ?? "").trim().toLowerCase() === from && v.receivedAt === m.receivedAt;
+  });
+}
+
 /** 古い記録を外す (対応済み・対象外で 180 日を過ぎたもの)。消した記録のファイルの場所を返す */
 export function pruneInbox(db: Database, now: string): string[] {
   const limit = new Date(Date.parse(now) - INBOX_KEEP_DAYS * 86400000).toISOString();

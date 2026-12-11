@@ -8,7 +8,7 @@ import { canChangeHolidayWorkDate, canChangeLeaveDate, canStampAttendance } from
 import { verifyPassword } from "@/lib/auth/password";
 import { toDateKey } from "@/lib/format";
 import { LeaveError, changeLeaveDate, createLeave } from "@/lib/hr/apply";
-import { LEAVE_SLOT, LEAVE_STATUS, LEAVE_TYPE, compBalance, compGateForChange, compGateOf, fmtDays, fromHalves, hrSettings, md, paidBalance, shiftDays } from "@/lib/hr/leave";
+import { LEAVE_SLOT, LEAVE_STATUS, LEAVE_TYPE, compBalance, compGateForChange, compGateOf, fmtDays, fromHalves, hrSettings, liveHolidayComp, md, paidBalance, shiftDays } from "@/lib/hr/leave";
 import { HM_RE, KIND_LABEL, attendanceSettings, clock, dayRecordId, dayTypeOf, minutesOnDay, punchEmployees, shiftOn } from "@/lib/hr/timecard";
 import { changeHolidayWorkDate, createAttendanceRequest, requestSummary } from "@/lib/hr/timecard-apply";
 import { attendanceTablesMissing, hrTablesMissing } from "@/lib/hr/tables";
@@ -142,7 +142,7 @@ function infoOf(db: Database, u: User, today: string): PunchApplyInfo {
         statusLabel: LEAVE_STATUS[r.status].label,
         at: r.requestedAt,
         ...(can
-          ? { change: { kind: "holiday_work" as const, date: r.date, slot: r.slot ?? "day", reason: r.reason, compDate: r.comp?.date, compSlot: r.comp?.slot, clockIn: r.clockIn, clockOut: r.clockOut, approved: r.status === "approved", untaken: compGateForChange(db, r, true).untaken } }
+          ? { change: { kind: "holiday_work" as const, date: r.date, slot: r.slot ?? "day", reason: r.reason, compDate: liveHolidayComp(db, r)?.date, compSlot: liveHolidayComp(db, r)?.slot, clockIn: r.clockIn, clockOut: r.clockOut, approved: r.status === "approved", untaken: compGateForChange(db, r, true).untaken } }
           : {}),
         ...(waiting ? { note: `日付の変更を申請中 → ${md(waiting.date)} (${waiting.number})` } : from ? { note: `${md(from.date)} からの日付の変更` } : {}),
       };

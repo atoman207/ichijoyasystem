@@ -57,7 +57,8 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
   const customerMap = new Map(db.customers.map((c) => [c.id, c]));
   const contactOf = (i: (typeof rows)[number]) => inquiryContact(i, i.customerId ? customerMap.get(i.customerId) : undefined);
   const q = (sp.q ?? "").trim().toLowerCase();
-  const qDigits = q.replace(/[^0-9]/g, "");
+  // 全角の数字 (「０９０」) も数字として電話番号を探す
+  const qDigits = q.normalize("NFKC").replace(/[^0-9]/g, "");
   // 検索のときは削除済みも探す (状態・入口などの絞り込みは同じ)
   if (q) rows = [...rows, ...withDeleted.filter((i) => isDeletedInquiry(i) && !undatedOnly && (!flowParam || flowParam === "closed") && (!status || status === "closed") && (!sp.channel || i.channel === sp.channel) && (!allStores || !sp.store || i.storeId === sp.store))];
   if (q)

@@ -27,6 +27,7 @@ const EVENT_LABEL: Record<MessageEvent, { label: string; tone: "info" | "accent"
   report: { label: "報告", tone: "accent" },
   confirm: { label: "完了 (報告を確認)", tone: "good" },
   reopen: { label: "差し戻し", tone: "serious" },
+  keep: { label: "対応を続けます", tone: "info" },
 };
 
 function relatedHref(type?: string, id?: string) {

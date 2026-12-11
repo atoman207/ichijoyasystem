@@ -14,6 +14,7 @@ import { fillSurveyStaff, findOrderByNumber, findOrderByPostcard, findSurveyByPo
 import { analyzeVoices } from "@/lib/ai/voice";
 import { findLineGroup, markLineMessageHandled, parseLineMessageRef } from "@/lib/line-groups";
 import { assertStore, choice, fail, numField, requireActionUser, safeReturn, str, withMsg } from "./guards";
+import { googleCountsReview, googleDuplicateOf, googleReviewSettings } from "@/lib/google-reviews";
 
 const isDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
 const isMonth = (v: string) => /^\d{4}-(0[1-9]|1[0-2])$/.test(v);
@@ -290,6 +291,12 @@ export async function createReview(formData: FormData) {
     const storeId = (str(formData, "storeId") || order?.storeId || staff.storeId) as StoreId;
     if (!db.stores.some((s) => s.id === storeId)) fail(back, "店舗が正しくありません。");
     assertStore(user, storeId, back);
+    // Google から自動で取り込む口コミを手入力で二重に数えない (お客様のご要望 2026-12-11「■12」)
+    const reviewerName = str(formData, "reviewerName") || undefined;
+    const dup = googleDuplicateOf(db, { storeId, postedOn, reviewerName });
+    if (dup) fail(back, `同じ口コミ (${dup.postedOn.replace(/-/g, "/")} ${dup.reviewerName ?? ""} 様) を Google から取り込んでいます。下の一覧で担当者・写真を確かめてください (手入力すると二重に数えます)。`);
+    if (googleCountsReview(googleReviewSettings(db), storeId, postedOn) && !reviewerName)
+      fail(back, "この店舗の口コミは Google から自動で取り込んでいます。手入力するときは、取り込んだ口コミと二重にならないように投稿者のニックネームを入れてください。");
     const rating = numField(formData, "rating");
     const now = nowIso();
     const id = newId("rv");
@@ -303,7 +310,7 @@ export async function createReview(formData: FormData) {
       postedOn,
       storeId,
       userId,
-      reviewerName: str(formData, "reviewerName") || undefined,
+      reviewerName,
       rating: rating >= 1 && rating <= 5 ? Math.round(rating) : undefined,
       comment: comment || undefined,
       hasPhoto,

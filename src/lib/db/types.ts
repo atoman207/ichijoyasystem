@@ -1315,7 +1315,8 @@ export interface ChangeNoticeLine {
 }
 
 /** 業務依頼の操作を記録した投稿 (ack = 確認・受付 / report = 報告 / confirm = 依頼者の確認 / reopen = 差し戻し) */
-export type MessageEvent = "ack" | "report" | "confirm" | "reopen";
+/** keep = 予定の登録で依頼を完了にしなかった (依頼は対応中のまま。自動の完了 src/lib/request-autoclose.ts はこの時刻より後の記録だけを見る) */
+export type MessageEvent = "ack" | "report" | "confirm" | "reopen" | "keep";
 
 export interface Message {
   id: string;
@@ -1700,7 +1701,7 @@ export interface GoogleReview {
   /** 星の数 (1〜5) */
   rating?: number;
   comment?: string;
-  /** 写真つきの口コミ */
+  /** 写真つきの口コミ (Google の API には写真の有無がないため、Google から取り込んだ口コミも人が一覧で決める) */
   hasPhoto?: boolean;
   /** 登録時のポイント (星の評価・コメント・写真 で 1 点ずつ) */
   points: number;
@@ -1727,6 +1728,12 @@ export interface GoogleReview {
   googleUpdatedAt?: string;
   /** 返信がないことを店舗に知らせた (業務依頼の ID) */
   unrepliedNotice?: { at: string; threadId: string };
+  /** google = Google から取り込んで作った口コミ (手入力・スプレッドシートの口コミに結び付けたものは空) */
+  source?: "google";
+  /** 集計に入れない理由 (before_count = 集計を始める日より前に投稿された、Google から取り込んだ口コミ。src/lib/google-reviews.ts の isCountedReview) */
+  uncounted?: "before_count";
+  /** Google で消えた口コミ (1 日 1 回の読み直しで見つからなかった日時。集計に入れない。記録は残す) */
+  removedAt?: string;
 }
 
 /**

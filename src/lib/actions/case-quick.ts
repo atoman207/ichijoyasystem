@@ -430,10 +430,21 @@ export async function scheduleFromRequest(threadId: string, formData: FormData) 
   }
   const close = str(formData, "close") === "1";
   let closed = false;
+  const db1 = getDb();
+  const ev = mode === "move" ? db1.schedule.find((x) => x.id === t0.eventId) : db1.schedule.filter((x) => x.createdBy === user.id && ((chain.order && x.orderId === chain.order.id) || (chain.quote && x.quoteId === chain.quote.id) || (chain.inquiry && x.inquiryId === chain.inquiry.id))).sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""))[0];
+  const text = ev ? `日程を${mode === "move" ? "変更" : "登録"}しました: ${periodLabel(ev)} ${SCHEDULE_KIND[ev.kind].label} (担当: ${ev.assigneeIds.map((a) => db1.users.find((u) => u.id === a)?.name ?? "-").join("・")})` : "日程を登録しました。";
+  if (!close) {
+    // 完了にしないと選んだ: 依頼は対応中のまま。この予定で自動の完了 (request-autoclose.ts) が依頼を閉じないよう、印 (event keep) を残す
+    await mutate((db) => {
+      const t = db.threads.find((x) => x.id === threadId);
+      if (!t || !t.taskStatus || t.taskStatus === "confirmed") return;
+      const now = nowIso();
+      t.updatedAt = now;
+      t.participants = [...new Set([...t.participants, user.id])];
+      db.messages.push({ id: newId("msg"), threadId, userId: user.id, body: `${text}\n(依頼は対応中のままにしました)`, at: now, mentions: [], event: "keep" });
+    });
+  }
   if (close) {
-    const db1 = getDb();
-    const ev = mode === "move" ? db1.schedule.find((x) => x.id === t0.eventId) : db1.schedule.filter((x) => x.createdBy === user.id && ((chain.order && x.orderId === chain.order.id) || (chain.quote && x.quoteId === chain.quote.id) || (chain.inquiry && x.inquiryId === chain.inquiry.id))).sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""))[0];
-    const text = ev ? `日程を${mode === "move" ? "変更" : "登録"}しました: ${periodLabel(ev)} ${SCHEDULE_KIND[ev.kind].label} (担当: ${ev.assigneeIds.map((a) => db1.users.find((u) => u.id === a)?.name ?? "-").join("・")})` : "日程を登録しました。";
     await mutate((db) => {
       const t = db.threads.find((x) => x.id === threadId);
       if (!t || !t.taskStatus || t.taskStatus === "confirmed") return;

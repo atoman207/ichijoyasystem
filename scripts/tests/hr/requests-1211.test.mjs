@@ -67,7 +67,7 @@ section("3. ■3 対応が済んだ依頼の要対応を自動で消す");
   const later = "2026-12-01T03:00:00.000Z";
   const before = "2026-11-30T01:00:00.000Z";
   const cust = db.customers.find((c) => c.type !== "corporate");
-  const inq = (id) => ({ id, number: id.toUpperCase(), customerId: cust.id, storeId: "koshi", channel: "phone", status: "in_progress", createdAt: t0, updatedAt: t0, subject: "畳の表替え" });
+  const inq = (id) => ({ id, number: id.toUpperCase(), customerId: cust.id, storeId: "koshi", channel: "phone", status: "in_progress", receivedAt: t0, createdAt: t0, updatedAt: t0, subject: "畳の表替え" });
   const thread = (id, relatedId) => ({ id, kind: "request", title: "依頼", relatedType: "inquiry", relatedId, status: "open", taskStatus: "requested", createdAt: t0, updatedAt: t0, createdBy: mgr.id, participantIds: [mgr.id, staff.id] });
   const mini = {
     threads: [thread("th_q", "inq_q"), thread("th_d", "inq_d"), thread("th_old", "inq_old"), thread("th_none", "inq_none")],
@@ -85,9 +85,8 @@ section("3. ■3 対応が済んだ依頼の要対応を自動で消す");
   ok(ids.includes("th_q"), "依頼のあとに同じ案件の見積を登録 → 自動で完了");
   ok(ids.includes("th_d"), "問い合わせを削除 → 自動で完了");
   ok(!ids.includes("th_none"), "対応の記録がない依頼は残す");
-  // th_old: 同じお客様の見積 q_after (依頼のあと) が別の案件にある → 同じお客様の記録として数える
-  const old = h.find((x) => x.thread.id === "th_old");
-  ok(!old || old.reason.includes("同じお客様"), "依頼より前の見積だけでは消さない (消えるのは依頼のあとの記録があるとき)");
+  // th_old: 依頼より前の見積 q_before だけ。q_after はほかの問い合わせ (inq_q) の見積なので数えない
+  ok(!ids.includes("th_old"), "依頼より前の見積と、ほかの問い合わせの見積では消さない");
   const qh = h.find((x) => x.thread.id === "th_q");
   ok(qh.reason.includes("Q-T1"), `理由に見積の番号 (${qh.reason})`);
   // 完了にする: スレッドに理由・要対応から消える
@@ -97,6 +96,43 @@ section("3. ■3 対応が済んだ依頼の要対応を自動で消す");
   eq([th.status, th.taskStatus], ["done", "confirmed"], "依頼は完了 (要対応から消える)");
   ok(db.messages.some((m) => m.threadId === "th_q" && m.body.includes("自動で完了") && m.body.includes("Q-T1")), "スレッドに自動で完了にした理由を残す");
   db.threads = db.threads.filter((x) => x.id !== "th_q");
+
+  // 追加の問い合わせ・予定表から移行した仮の問い合わせ・「完了にしない」の印・完了の問い合わせへの依頼
+  const sheetInq = { ...inq("inq_sheet"), source: "import", sourceRef: "sheet:case:合志|山田" };
+  const cust2 = db.customers.find((c) => c.type !== "corporate" && c.id !== cust.id);
+  const mini2 = {
+    threads: [thread("th_root", "inq_root"), thread("th_add", "inq_add"), thread("th_dup", "inq_dup"), thread("th_keep", "inq_keep"), thread("th_closed", "inq_closed"), thread("th_add2", "inq_add2")],
+    inquiries: [
+      { ...inq("inq_root"), customerId: cust2.id },
+      { ...inq("inq_add"), customerId: cust2.id, caseId: "inq_root", addKind: "extra" },
+      sheetInq,
+      { ...sheetInq, id: "inq_sheet2", number: "INQ_SHEET2", sourceRef: "sheet:case:合志|田中" },
+      inq("inq_dup"),
+      inq("inq_keep"),
+      { ...inq("inq_closed"), customerId: cust2.id, status: "closed", updatedAt: before },
+      { ...inq("inq_add2"), caseId: "inq_sheet2" },
+    ],
+    quotes: [
+      { id: "q_root", number: "Q-R1", customerId: cust2.id, inquiryId: "inq_root", storeId: "koshi", status: "draft", items: [], createdAt: later, updatedAt: later },
+      { id: "q_sheet", number: "Q-S1", customerId: cust.id, inquiryId: "inq_sheet", storeId: "koshi", status: "draft", items: [], createdAt: later, updatedAt: later },
+      { id: "q_sheet2", number: "Q-S2", customerId: cust.id, inquiryId: "inq_sheet2", storeId: "koshi", status: "draft", items: [], createdAt: later, updatedAt: later },
+    ],
+    orders: [],
+    schedule: [{ id: "ev_keep", kind: "survey", date: "2026-12-05", title: "見積", customerId: cust.id, inquiryId: "inq_keep", storeId: "koshi", assigneeIds: [], createdAt: later, updatedAt: later }],
+    customers: db.customers,
+    messages: [{ id: "m_keep", threadId: "th_keep", userId: staff.id, body: "日程を登録しました", at: "2026-12-01T03:00:30.000Z", mentions: [], event: "keep" }],
+  };
+  // inq_root・inq_add・inq_closed は別のお客様 (cust2)。inq_dup・inq_keep・仮の問い合わせは同じお客様 (cust)。q_sheet は仮の問い合わせ (問い合わせとみなさない) なので同じお客様の記録として数える
+  const h2 = RA.handledRequests(mini2, new Date("2026-12-02T00:00:00.000Z"));
+  const ids2 = new Set(h2.map((x) => x.thread.id));
+  ok(ids2.has("th_root"), "案件の最初の問い合わせ: 自分の見積で消える");
+  ok(!ids2.has("th_add"), "追加の問い合わせ: 最初の問い合わせの見積では消さない");
+  ok(ids2.has("th_dup") && h2.find((x) => x.thread.id === "th_dup").reason.includes("Q-S1"), "予定表から移行した仮の問い合わせの見積は、同じお客様の問い合わせの対応として数える");
+  ok(ids2.has("th_add2") && h2.find((x) => x.thread.id === "th_add2").reason.includes("Q-S2"), "仮の問い合わせの案件に追加した問い合わせも、仮の問い合わせの見積で消える");
+  ok(!ids2.has("th_keep"), "予定の登録で「完了にしない」を選んだ依頼は、その予定では消さない");
+  ok(!ids2.has("th_closed"), "完了の問い合わせにあとから依頼したときは消さない");
+  const later2 = { ...mini2, schedule: [...mini2.schedule, { ...mini2.schedule[0], id: "ev_keep2", createdAt: "2026-12-01T05:00:00.000Z" }] };
+  ok(RA.handledRequests(later2, new Date("2026-12-02T00:00:00.000Z")).some((x) => x.thread.id === "th_keep"), "「完了にしない」の印より後の予定では消える");
 }
 
 section("4. ■7 振休の上限 3 日 (取る日の決まっていない振休)");
@@ -147,7 +183,7 @@ section("6. ■5 休暇の日付の変更");
   eq(ac.request.status, "approved", "承認されるまで元の休暇 (1/15) は承認済みのまま");
   ok(db.schedule.some((e) => e.id === ac.request.eventId && e.date === "2027-01-15"), "予定表も元の日付のまま");
   eq(paidLeft(), start - 1, "残日数は二重に減らない");
-  eq(L.paidBalance(db, staff.id, today).remaining - L.paidBalance(db, staff.id, today).pending, start - 2, "申請中の表示 (残 − 申請中) は変更の分も出る");
+  eq(L.paidBalance(db, staff.id, today).remaining - L.paidBalance(db, staff.id, today).pending, start - 1, "申請中の表示 (残 − 申請中) も、同じ日数の日付の変更を二重に数えない");
   throws(() => LA.changeLeaveDate(db, staff, { id: ac.request.id, date: "2027-01-19", slot: "day" }, today), "申請中", "変更の申請中に、もう一度は変えられない");
   // 却下 → 元のまま
   LA.decideLeave(db, mgr, b.request.id, "rejected", "その日は人が足りないため");
@@ -200,6 +236,60 @@ section("7. ■5 休日出勤の日付の変更");
   const done = { ...ch2.request, date: "2026-12-06", status: "approved" };
   ok(!P.canChangeHolidayWorkDate(staff, done, today), "過ぎた休日出勤の日付は変えられない (取り消して申請し直す)");
   ok(!P.canChangeHolidayWorkDate(mgr, done, today), "店長も日付の変更ではなく取消し → 申請し直し");
+}
+
+section("8. 日付の変更のくり返し・取消し・終了日 (点検で直したこと)");
+{
+  const paidLeft = () => L.paidBalance(db, staff.id, today).remaining;
+  const start = paidLeft();
+  const e = LA.createLeave(db, mgr, { userId: staff.id, leaveType: "paid", date: "2027-02-01", slot: "day" }, today);
+  ok(e.approved, "店長が代わりに登録した休暇は承認済み");
+  const f = LA.changeLeaveDate(db, staff, { id: e.request.id, date: "2027-02-02", slot: "day" }, today);
+  // 変更の申請 (申請中) をもう一度変える: 前の変更の申請は取り下げ、新しい申請も元の休暇を置き換える
+  const g = LA.changeLeaveDate(db, staff, { id: f.request.id, date: "2027-02-03", slot: "day" }, today);
+  eq([f.request.status, g.request.status, g.request.replacesId, e.request.status], ["cancelled", "pending", e.request.id, "approved"], "変更の申請を変える: 前の変更は取り下げ・元の休暇を置き換える申請になる");
+  LA.decideLeave(db, mgr, g.request.id, "approved", "");
+  const live = db.leaveRequests.filter((l) => l.userId === staff.id && ["2027-02-01", "2027-02-02", "2027-02-03"].includes(l.date) && l.status === "approved");
+  eq(live.map((l) => l.date), ["2027-02-03"], "承認すると休暇は 1 つだけ (元の 2/1 は取消し)");
+  eq(paidLeft(), start - 1, "残日数は 1 日分だけ減る");
+  // 元の休暇を取り消すと、日付の変更の申請も取り下げる
+  const h = LA.changeLeaveDate(db, staff, { id: g.request.id, date: "2027-02-04", slot: "day" }, today);
+  LA.cancelLeave(db, mgr, g.request.id, "休暇をやめた", today);
+  eq([g.request.status, h.request.status], ["cancelled", "cancelled"], "元の休暇の取消しで、変更の申請も取り下げ (あとから承認して休暇が戻らない)");
+  eq(paidLeft(), start, "残日数は元に戻る");
+  // 終了日が新しい開始日より前
+  const k = LA.createLeave(db, mgr, { userId: staff.id, leaveType: "paid", date: "2027-02-08", endDate: "2027-02-09", slot: "day" }, today);
+  throws(() => LA.changeLeaveDate(db, staff, { id: k.request.id, date: "2027-02-15", endDate: "2027-02-09", slot: "day" }, today), "終了日", "終了日が新しい開始日より前なら断る (終了日も直してもらう)");
+  // 日数の多い日付への変更は、申請中のあいだ多いほうで数える (二重にも少なくも数えない)
+  const k2 = LA.changeLeaveDate(db, staff, { id: k.request.id, date: "2027-02-15", endDate: "2027-02-17", slot: "day" }, today);
+  const bal = L.paidBalance(db, staff.id, today);
+  eq(bal.remaining, start - 2, "承認されるまで残日数は元の 2 日分");
+  eq(bal.remaining - bal.pending, start - 3, "申請中を含めると新しい 3 日分 (元の 2 日と二重に数えない)");
+  LA.decideLeave(db, mgr, k2.request.id, "approved", "");
+  eq(paidLeft(), start - 3, "承認で新しい 3 日分");
+  LA.cancelLeave(db, mgr, k2.request.id, "後片付け", today);
+  eq(paidLeft(), start, "後片付けで元に戻る");
+  // 振休を取り消した休日出勤は、変更の画面に古い振休の日を出さない
+  ok(L.liveHolidayComp(db, { comp: { date: "2027-01-19", slot: "day", leaveId: "no_such_leave" } }) === undefined, "取り消した振休は「振休を取る日」の初期値にしない");
+  ok(L.liveHolidayComp(db, { comp: { date: "2027-01-19", slot: "day" } })?.date === "2027-01-19", "まだ振休を作っていない日はそのまま");
+}
+
+section("9. 休日出勤の日付の変更のくり返し・取消し");
+{
+  const r = TA.createAttendanceRequest(db, mgr, { userId: staff.id, kind: "holiday_work", date: "2027-03-07", slot: "day", reason: "納品", comp: { date: "2027-03-08", slot: "day" } }, today);
+  ok(r.approved, "店長が代わりに申請した休日出勤は承認済み");
+  const hw0 = r.request.holidayWorkId;
+  const c1 = TA.changeHolidayWorkDate(db, staff, { id: r.request.id, date: "2027-03-14", slot: "day", comp: { date: "2027-03-08", slot: "day" } }, today);
+  const c2 = TA.changeHolidayWorkDate(db, staff, { id: c1.request.id, date: "2027-03-21", slot: "day", comp: { date: "2027-03-08", slot: "day" } }, today);
+  eq([c1.request.status, c2.request.status, c2.request.replacesId, r.request.status], ["cancelled", "pending", r.request.id, "approved"], "変更の申請を変える: 前の変更は取り下げ・元の休日出勤を置き換える申請になる");
+  TA.decideAttendanceRequest(db, mgr, c2.request.id, "approved", "");
+  const works = db.holidayWorks.filter((w) => w.userId === staff.id && w.kind === "work" && w.date.startsWith("2027-03"));
+  eq([works.map((w) => w.date), c2.request.holidayWorkId === hw0], [["2027-03-21"], true], "承認で休日出勤は 3/21 に移る (同じ記録・1 つだけ)");
+  eq(r.request.status, "cancelled", "元の申請は取消し");
+  // 元の休日出勤を取り消すと、日付の変更の申請も取り下げる
+  const c3 = TA.changeHolidayWorkDate(db, staff, { id: c2.request.id, date: "2027-03-28", slot: "day", comp: { date: "2027-03-08", slot: "day" } }, today);
+  TA.cancelAttendanceRequest(db, mgr, c2.request.id, "休日出勤をやめた");
+  eq([c2.request.status, c3.request.status], ["cancelled", "cancelled"], "元の休日出勤の取消しで、変更の申請も取り下げ");
 }
 
 summary();

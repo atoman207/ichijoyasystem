@@ -687,7 +687,10 @@ create table if not exists google_reviews (
   staff_name text,
   staff_by text,
   google_updated_at timestamptz,
-  unreplied_notice jsonb
+  unreplied_notice jsonb,
+  source text,
+  uncounted text,
+  removed_at timestamptz
 );
 comment on table google_reviews is 'Google 口コミ';
 
@@ -2513,6 +2516,9 @@ alter table google_reviews add column if not exists staff_name text;
 alter table google_reviews add column if not exists staff_by text;
 alter table google_reviews add column if not exists google_updated_at timestamptz;
 alter table google_reviews add column if not exists unreplied_notice jsonb;
+alter table google_reviews add column if not exists source text;
+alter table google_reviews add column if not exists uncounted text;
+alter table google_reviews add column if not exists removed_at timestamptz;
 alter table survey_history add column if not exists fiscal_label text not null;
 alter table survey_history add column if not exists start_year integer not null;
 alter table survey_history add column if not exists period text not null;

@@ -4,6 +4,7 @@ import { denomSummary, kpiBasis, personScores, unnamedCard, type KpiBasis } from
 import { surveyKpiDate } from "@/lib/kpi-core";
 import { computeIncentives } from "@/lib/incentive";
 import { kpiSettings } from "@/lib/kpi-settings";
+import { isCountedReview } from "@/lib/google-reviews";
 import type { StaffMatch } from "./staff";
 import { nk, nkTight, parseNum, storeOfLabel, type WorkbookTab } from "./tabs";
 
@@ -217,7 +218,7 @@ export function reconcileKpi(db: ReconDb, years: KpiYear[], match: (name: string
         } else {
           const s = match(m.target);
           if (!s.key) return;
-          const mine = db.reviews.filter((r) => r.userId === s.key && inPeriod(r.postedOn, p));
+          const mine = db.reviews.filter((r) => r.userId === s.key && isCountedReview(r) && inPeriod(r.postedOn, p));
           push(m.metric, m.target, sheet, m.metric === "reviews" ? mine.length : mine.reduce((a, r) => a + r.points, 0), month);
         }
       });

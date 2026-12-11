@@ -206,6 +206,11 @@ export function leaveRequestNotices(db: Database, r: LeaveNotice): Outgoing[] {
 export function leaveResultNotices(db: Database, r: LeaveNotice): Outgoing[] {
   const to = db.users.filter((u) => (u.id === r.userId || u.id === r.requestedBy) && u.id !== r.decidedBy);
   const label = r.status === "approved" ? "承認" : r.status === "rejected" ? "却下" : r.status;
+  // 日付の変更の申請 (お客様のご要望 2026-12-11「■5」): 変更前の日付と、却下のときは元の日付のままであることを伝える
+  const old = r.replacesId ? db.leaveRequests.find((x) => x.id === r.replacesId) : undefined;
+  if (old) {
+    return build(db, "leave", to, `休暇の日付の変更の${label}: ${LEAVE_KIND[r.leaveType] ?? ""} ${old.date} → ${r.date}`, `休暇の日付の変更の申請が「${label}」になりました (${nameOf(db, r.decidedBy)} さん)。\n種類: ${LEAVE_KIND[r.leaveType] ?? r.leaveType}\n変更前: ${leaveWhen(old)} (${old.number})\n変更後: ${leaveWhen(r)}${r.status === "approved" ? "\n予定表の「休暇」は新しい日付になりました。" : r.status === "rejected" ? "\n休暇は元の日付のままです。" : ""}${r.decisionComment ? `\nコメント: ${r.decisionComment}` : ""}`, "/leave", {});
+  }
   return build(db, "leave", to, `休暇の${label}: ${LEAVE_KIND[r.leaveType] ?? ""} ${r.date}`, `休暇の申請が「${label}」になりました (${nameOf(db, r.decidedBy)} さん)。\n種類: ${LEAVE_KIND[r.leaveType] ?? r.leaveType}\n日付: ${leaveWhen(r)}${r.decisionComment ? `\nコメント: ${r.decisionComment}` : ""}`, "/leave", {});
 }
 
@@ -226,6 +231,10 @@ export function attendanceRequestNotices(db: Database, r: AttendanceNotice, summ
 export function attendanceResultNotices(db: Database, r: AttendanceNotice): Outgoing[] {
   const to = db.users.filter((u) => (u.id === r.userId || u.id === r.requestedBy) && u.id !== r.decidedBy);
   const label = r.status === "approved" ? "承認" : r.status === "rejected" ? "却下" : r.status;
+  const old = r.replacesId ? db.attendanceRequests.find((x) => x.id === r.replacesId) : undefined;
+  if (old) {
+    return build(db, "leave", to, `${ATT_KIND[r.kind] ?? "勤怠"}の日付の変更の${label}: ${old.date} → ${r.date}`, `${ATT_KIND[r.kind] ?? "勤怠"}の日付の変更の申請が「${label}」になりました (${nameOf(db, r.decidedBy)} さん)。\n変更前: ${old.date} (${old.number})\n変更後: ${r.date}${r.status === "approved" ? "\n予定表の「休日出勤」と振休は新しい日付になりました。" : r.status === "rejected" ? "\n休日出勤は元の日付のままです。" : ""}${r.decisionComment ? `\nコメント: ${r.decisionComment}` : ""}`, "/attendance?tab=sheet", {});
+  }
   return build(db, "leave", to, `${ATT_KIND[r.kind] ?? "勤怠"}の${label}: ${r.date}`, `${ATT_KIND[r.kind] ?? "勤怠"}の申請が「${label}」になりました (${nameOf(db, r.decidedBy)} さん)。\n日付: ${r.date}${r.decisionComment ? `\nコメント: ${r.decisionComment}` : ""}`, "/attendance?tab=sheet", {});
 }
 

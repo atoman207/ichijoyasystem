@@ -28,7 +28,7 @@ export function MappingTab({ db, canEdit }: { db: Database; canEdit: boolean }) 
         <Card>
           <CardHeader
             title="対応表 (過去の値 → 分類)"
-            description="見積書の媒体欄・アンケートの ⑥・販売管理ソフトの媒体の値を、上から順に見て最初に当てはまった分類に読み替えます。「含む」は値の一部に含めば当てはまります (R・HP のような短い略号は「同じ値」に)"
+            description="見積書の媒体欄・アンケートの ⑥・販売管理ソフトの媒体の値を、「同じ値」の行を先に見て、次に「含む」の行を上から順に見て、最初に当てはまった分類に読み替えます。「含む」は値の一部に含めば当てはまります (R・HP のような短い略号は「同じ値」に)"
           />
           {mapping.configured ? (
             mapping.updatedAt && <p className="-mt-2 mb-3 text-[11px] text-ink-3">最終更新 {fmtDateTime(mapping.updatedAt)} · {userName(mapping.updatedBy)}</p>

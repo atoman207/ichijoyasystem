@@ -8,7 +8,7 @@ import { appBaseUrl, linkSecret } from "@/lib/notify/config";
 import { taskNotices } from "@/lib/notify/events";
 import { sendAndRecord, type Outgoing } from "@/lib/notify/send";
 import { requestTargets } from "@/lib/inquiry-requests";
-import { closeRepliedThreads, dueUnreplied, googleReviewSettings, guessStore, unrepliedThread, upsertGoogleReviews, writeGoogleReviewSettings, type GoogleReviewLocation, type GoogleReviewRaw } from "@/lib/google-reviews";
+import { closeRepliedThreads, defaultCountFrom, dueUnreplied, googleReviewSettings, guessStore, jstToday, markRemovedReviews, stableReviewId, unrepliedThread, upsertGoogleReviews, writeGoogleReviewSettings, type GoogleReviewLocation, type GoogleReviewRaw } from "@/lib/google-reviews";
 import type { StoreId } from "@/lib/db/types";
 
 /**
@@ -20,6 +20,9 @@ import type { StoreId } from "@/lib/db/types";
  * - 権限は business.manage。読むのは アカウント・店舗 (ビジネス プロフィール)・口コミだけで、口コミへの返信の書き込みなど Google 側を変える呼び出しはしない
  * - 更新用のトークンはデータベースに置かず、サーバーのファイル (GBP_TOKEN_FILE → /srv/ichijoya/data/google-business.json。権限 600)
  * - きっかけ: 画面の 1 分ごとの読み込み (/api/notifications/summary。30 分に 1 回まで) と定期の /api/cron/google-reviews。接続していなければ何もしない
+ * - 接続のあと、管理者が Google の店舗とシステムの店舗の対応を確かめて保存するまでは取り込まない (mappingConfirmedAt)
+ * - 1 日 1 回 (日本時間) はすべての口コミを読み直し、Google で消えた口コミに印を付け、あとから付いた返信も拾う
+ * - 3000 番と 3001 番が同じトークンのファイルを使うため、取り込みはファイルの鍵 (<トークンのファイル>.lock。15 分で古いとみなす) で 1 つずつ
  * - 接続先の URL は環境変数で変えられる (テストは偽物のサーバー)
  */
 
@@ -79,6 +82,38 @@ function writeToken(t: TokenFile): void {
 
 export function gbpConnected(): boolean {
   return Boolean(readToken());
+}
+
+/* ---------------- 取り込みの鍵 (ほかのサーバーと同時に取り込まない) ---------------- */
+
+const LOCK_STALE_MS = 15 * 60_000;
+
+/** 鍵を取る (取れなければ undefined)。返した関数で外す */
+function acquireSyncLock(): (() => void) | undefined {
+  const p = `${tokenPath()}.lock`;
+  const mine = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+  for (let i = 0; i < 2; i++) {
+    try {
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, mine, { flag: "wx", mode: 0o600 });
+      return () => {
+        try {
+          if (fs.readFileSync(p, "utf8") === mine) fs.rmSync(p, { force: true });
+        } catch {
+          /* もうない */
+        }
+      };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") return undefined;
+      try {
+        if (Date.now() - fs.statSync(p).mtimeMs <= LOCK_STALE_MS) return undefined;
+        fs.rmSync(p, { force: true });
+      } catch {
+        return undefined;
+      }
+    }
+  }
+  return undefined;
 }
 
 export function disconnectGbp(): void {
@@ -141,8 +176,25 @@ export async function finishGbpConnect(code: string, userId: string): Promise<{ 
     await mutate((db) => {
       const cur = googleReviewSettings(db);
       const at = nowIso();
-      const locations: GoogleReviewLocation[] = found.locations.map((l) => ({ ...l, storeId: cur.locations.find((x) => x.name === l.name)?.storeId ?? guessStore(db, l.title, l.address) }));
-      writeGoogleReviewSettings(db, { accounts: found.accounts, locations, connectedBy: userId, connectedAt: at, noticeFrom: cur.noticeFrom ?? at.slice(0, 10), lastError: undefined }, at);
+      const today = jstToday();
+      // 店舗の対応: 前に決めた対応 → Google の店舗の名前から推測 (推測は管理者が確かめて保存するまで使わない)
+      const locations: GoogleReviewLocation[] = found.locations.map((l) => ({ ...l, storeId: cur.locations.find((x) => x.name === l.name)?.storeId ?? guessStore(db, l.title) }));
+      // 店舗の一覧が前と違えば、もう一度確かめてもらう
+      const sameList = cur.mappingConfirmedAt && locations.length === cur.locations.length && locations.every((l) => cur.locations.some((x) => x.name === l.name));
+      writeGoogleReviewSettings(
+        db,
+        {
+          accounts: found.accounts,
+          locations,
+          connectedBy: userId,
+          connectedAt: at,
+          noticeFrom: cur.noticeFrom ?? today,
+          countFrom: cur.countFrom ?? defaultCountFrom(today),
+          ...(sameList ? {} : { mappingConfirmedAt: undefined, mappingConfirmedBy: undefined }),
+          lastError: undefined,
+        },
+        at,
+      );
       addAudit(db, { userId, action: "update", entity: "setting", entityId: "google_reviews", entityLabel: "Google 口コミの取り込み", summary: `Google のビジネス プロフィールに接続 (店舗 ${locations.length} か所: ${locations.map((l) => l.title).join("・")})` });
     });
     return { ok: true, locations: found.locations.length };
@@ -174,7 +226,7 @@ async function getJson(u: string): Promise<Record<string, unknown>> {
   return j;
 }
 
-/** アカウント → 店舗 (ビジネス プロフィール)。name = accounts/<アカウント>/locations/<店舗> */
+/** アカウント → 店舗 (ビジネス プロフィール)。name = locations/<店舗> (2 つのアカウントに同じ店舗があれば 1 つ)・account = 口コミを読むアカウント */
 async function listAllLocations(): Promise<{ accounts: { name: string; title?: string }[]; locations: GoogleReviewLocation[] }> {
   const accounts: { name: string; title?: string }[] = [];
   let pageToken = "";
@@ -193,8 +245,8 @@ async function listAllLocations(): Promise<{ accounts: { name: string; title?: s
         if (!l.name) continue;
         const id = l.name.replace(/^.*locations\//, "");
         const addr = l.storefrontAddress;
-        const full = `${a.name}/locations/${id}`;
-        if (!locations.some((x) => x.name === full)) locations.push({ name: full, title: l.title ?? id, address: addr ? [addr.administrativeArea, addr.locality, ...(addr.addressLines ?? [])].filter(Boolean).join("") : undefined });
+        const name = `locations/${id}`;
+        if (!locations.some((x) => x.name === name)) locations.push({ name, account: a.name, title: l.title ?? id, address: addr ? [addr.administrativeArea, addr.locality, ...(addr.addressLines ?? [])].filter(Boolean).join("") : undefined });
       }
       pageToken = String(j.nextPageToken ?? "");
       if (!pageToken) break;
@@ -203,32 +255,45 @@ async function listAllLocations(): Promise<{ accounts: { name: string; title?: s
   return { accounts, locations };
 }
 
-/** 店舗の口コミ (新しく更新された順。新しい 200 件と、前回の取り込みの 2 日前より後に更新された口コミ・はじめては全部 (最大 1,000 件)) */
-async function listReviews(location: string, since?: string): Promise<GoogleReviewRaw[]> {
+/**
+ * 店舗の口コミ (新しく更新された順)。since があれば新しい 200 件と、前回の取り込みの 2 日前より後に更新された口コミ。
+ * since がなければ全部 (1 日 1 回の読み直し・はじめて。最大 1,000 件)。complete = 最後のページまで読んだ (Google で消えた口コミを判定してよい)
+ */
+async function listReviews(loc: GoogleReviewLocation, since?: string): Promise<{ raws: GoogleReviewRaw[]; complete: boolean }> {
   const out: GoogleReviewRaw[] = [];
   const stop = since ? new Date(Date.parse(since) - 2 * 86400_000).toISOString() : undefined;
+  const parent = loc.account ? `${loc.account}/${loc.name}` : loc.name;
   let pageToken = "";
+  let complete = false;
   for (let i = 0; i < 20; i++) {
-    const j = await getJson(`${url.reviews()}/${location}/reviews?pageSize=50&orderBy=${encodeURIComponent("updateTime desc")}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`);
+    const j = await getJson(`${url.reviews()}/${parent}/reviews?pageSize=50&orderBy=${encodeURIComponent("updateTime desc")}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`);
     const rows = (j.reviews as GoogleReviewRaw[] | undefined) ?? [];
     out.push(...rows);
     pageToken = String(j.nextPageToken ?? "");
-    if (!pageToken || !rows.length) break;
+    if (!pageToken || !rows.length) {
+      complete = true;
+      break;
+    }
     // 返信の追加で口コミの更新日時が変わらないことがあるため、新しい 200 件 (4 ページ) はいつも読む (あとからの返信で担当者を決め直す)
     if (stop && i >= 3 && rows.every((r) => (r.updateTime ?? r.createTime ?? "") < stop)) break;
   }
-  return out;
+  return { raws: out, complete: complete && !since };
 }
 
 /* ---------------- 取り込み ---------------- */
 
 export interface GbpSyncResult {
   ok: boolean;
-  skipped?: "not_connected" | "running" | "throttled" | "no_locations";
+  /** unconfirmed = 管理者が店舗の対応を確かめて保存する前 */
+  skipped?: "not_connected" | "running" | "throttled" | "no_locations" | "unconfirmed";
   created?: number;
   updated?: number;
   notified?: number;
   closed?: number;
+  /** Google で消えた口コミ (1 日 1 回の読み直し) */
+  removed?: number;
+  /** すべての口コミを読み直した */
+  fullSweep?: boolean;
   error?: string;
 }
 
@@ -239,32 +304,48 @@ export async function syncGoogleReviews(opts: { force?: boolean; today?: string 
   if (!gbpConnected() || !gbpClient()) return { ok: true, skipped: "not_connected" };
   if (state.running) return { ok: true, skipped: "running" };
   if (!opts.force && Date.now() - state.last < THROTTLE_MS) return { ok: true, skipped: "throttled" };
+  // ほかのサーバー (3000 番・3001 番) と同時に取り込まない
+  const release = acquireSyncLock();
+  if (!release) return { ok: true, skipped: "running" };
   state.running = true;
   state.last = Date.now();
   const runAt = nowIso();
   try {
     const db0 = await syncDb();
     const s = googleReviewSettings(db0);
+    if (!s.mappingConfirmedAt) {
+      await mutate((db) => writeGoogleReviewSettings(db, { lastSyncAt: runAt, lastError: "Google の店舗とシステムの店舗の対応を確かめて「保存する」を押してください (保存するまで口コミは取り込みません)" }, runAt));
+      return { ok: true, skipped: "unconfirmed" };
+    }
     const locs = s.locations.filter((l): l is GoogleReviewLocation & { storeId: StoreId } => Boolean(l.storeId));
     if (!locs.length) {
       await mutate((db) => writeGoogleReviewSettings(db, { lastSyncAt: runAt, lastError: "Google の店舗とシステムの店舗の対応を決めてください" }, runAt));
       return { ok: true, skipped: "no_locations" };
     }
-    const fetched: { loc: GoogleReviewLocation & { storeId: StoreId }; raws: GoogleReviewRaw[] }[] = [];
-    for (const loc of locs) fetched.push({ loc, raws: await listReviews(loc.name, s.lastOkAt) });
-    const today = opts.today ?? new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
+    const today = opts.today ?? jstToday();
+    // 1 日 1 回はすべてを読み直す (Google で消えた口コミ・前の 200 件より古い口コミへのあとからの返信)
+    const full = !s.lastFullSweepOn || s.lastFullSweepOn < today;
+    const fetched: { loc: GoogleReviewLocation & { storeId: StoreId }; raws: GoogleReviewRaw[]; complete: boolean }[] = [];
+    for (const loc of locs) fetched.push({ loc, ...(await listReviews(loc, full ? undefined : s.lastOkAt)) });
     const outgoing: Outgoing[] = [];
     const result = await mutate((db) => {
       const at = nowIso();
+      const cur = googleReviewSettings(db);
       let created = 0;
       let updated = 0;
       let closed = 0;
+      let removed = 0;
       for (const f of fetched) {
-        const r = upsertGoogleReviews(db, f.loc, f.raws, at, () => newId("rv"));
+        // 取り込みのあいだに店舗の対応が変わっていたら今の対応で
+        const loc = { ...f.loc, storeId: cur.locations.find((l) => l.name === f.loc.name)?.storeId ?? f.loc.storeId };
+        const r = upsertGoogleReviews(db, loc, f.raws, at, () => newId("rv"), { countFrom: cur.countFrom });
         created += r.created.length;
         updated += r.updated.length;
-        closed += closeRepliedThreads(db, r.replied, at, newId).length;
-        for (const x of r.created) addAudit(db, { userId: "system", action: "import", entity: "review", entityId: x.id, entityLabel: `Google 口コミ ${x.postedOn}`, summary: `Google の口コミを取り込み (${f.loc.title} / ${x.rating ? `星 ${x.rating}` : "星なし"} / ${x.points} 点 / ${x.userId ? `担当 ${x.staffName ?? ""}` : "担当者未確定"})`, storeId: x.storeId });
+        const gone = f.complete ? markRemovedReviews(db, loc, new Set(f.raws.map((x) => stableReviewId(loc, x))), at) : [];
+        removed += gone.length;
+        closed += closeRepliedThreads(db, [...r.replied, ...gone], at, newId).length;
+        for (const x of r.created) addAudit(db, { userId: "system", action: "import", entity: "review", entityId: x.id, entityLabel: `Google 口コミ ${x.postedOn}`, summary: `Google の口コミを取り込み (${loc.title} / ${x.rating ? `星 ${x.rating}` : "星なし"} / ${x.points} 点 / ${x.userId ? `担当 ${x.staffName ?? ""}` : "担当者未確定"}${x.uncounted ? " / 集計を始める日より前のため集計の対象外" : ""})`, storeId: x.storeId });
+        for (const x of gone) addAudit(db, { userId: "system", action: "update", entity: "review", entityId: x.id, entityLabel: `Google 口コミ ${x.postedOn}`, summary: `Google で口コミが見つからなくなったため、集計の対象から外しました (${loc.title} / ${x.points} 点)`, storeId: x.storeId, changes: [{ field: "removedAt", before: null, after: at }] });
       }
       // 返信のない口コミの知らせ (店舗ごとに 1 件の業務依頼)
       let notified = 0;
@@ -275,8 +356,8 @@ export async function syncGoogleReviews(opts: { force?: boolean; today?: string 
         outgoing.push(...taskNotices(db, t, "system", "request", `Google の口コミ ${rows.length} 件に返信していません。`));
         notified += rows.length;
       }
-      writeGoogleReviewSettings(db, { lastSyncAt: at, lastOkAt: runAt, lastError: undefined, lastResult: { created, updated, notified } }, at);
-      return { created, updated, notified, closed };
+      writeGoogleReviewSettings(db, { lastSyncAt: at, lastOkAt: runAt, lastError: undefined, lastResult: { created, updated, notified, removed }, ...(full ? { lastFullSweepOn: today } : {}) }, at);
+      return { created, updated, notified, closed, removed, fullSweep: full };
     });
     if (outgoing.length) await sendAndRecord(outgoing, "system").catch((err) => console.warn("[google-reviews] notice failed:", (err as Error).message));
     return { ok: true, ...result };
@@ -287,6 +368,7 @@ export async function syncGoogleReviews(opts: { force?: boolean; today?: string 
     return { ok: false, error: msg };
   } finally {
     state.running = false;
+    release();
   }
 }
 

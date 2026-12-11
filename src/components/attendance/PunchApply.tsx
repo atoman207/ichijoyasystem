@@ -5,6 +5,18 @@ import { CalendarClock, CalendarDays, Check, ClipboardEdit, Ellipsis, KeyRound, 
 import { openPunchApply, punchApplyDay, submitPunchApply, type ApplyRequestRow, type PunchApplyDay, type PunchApplyInfo, type PunchApplyInput, type PunchApplyResult } from "@/lib/actions/punch-apply";
 import { Avatar, buttonClass } from "@/components/ui";
 import { PasswordInput } from "@/components/ui/PasswordInput";
+import { shiftEndDate } from "@/lib/hr/date-range";
+
+/**
+ * システムの更新 (デプロイ) のあとに、開いたままの画面から送った操作は「見つからない」と断られる (Next.js の UnrecognizedActionError)。
+ * 何度押しても同じなので、知らせて画面を読み込み直す (お客様のご要望 2026-12-11「■4」。打刻は /api/punch で更新の影響を受けない)
+ */
+function reloadIfStale(e: unknown, setError: (m: string) => void): boolean {
+  if (!(e instanceof Error) || e.name !== "UnrecognizedActionError") return false;
+  setError("システムが新しくなったため、画面を読み込み直します。お手数ですが、もう一度操作してください。");
+  window.setTimeout(() => window.location.reload(), 1500);
+  return true;
+}
 
 /**
  * 打刻端末の画面からの申請 (お客様のご要望 2026-12-10「■7」)。名前を押す →「申請する」→ パスワード → 有給休暇・振替休日・打刻修正・休日出勤・その他 (特別休暇)。
@@ -57,6 +69,7 @@ export function PunchApply({ person, onClose }: Props) {
   // 入力の値
   const [date, setDate] = useState("");
   const [endDate, setEndDate] = useState("");
+  const [endTouched, setEndTouched] = useState(false);
   const [slot, setSlot] = useState<Slot>("day");
   const [reason, setReason] = useState("");
   const [workId, setWorkId] = useState("");
@@ -136,7 +149,8 @@ export function PunchApply({ person, onClose }: Props) {
       setDay(r.day ?? null);
       setKind("paid");
       resetFields("paid", r.info.today, r.info.paidNeedsAdvance, r.day);
-    } catch {
+    } catch (e) {
+      if (reloadIfStale(e, setError)) return;
       setError("通信できませんでした。電波・Wi-Fi を確かめて、もう一度押してください。");
     } finally {
       setBusy(false);
@@ -161,6 +175,7 @@ export function PunchApply({ person, onClose }: Props) {
     setChanging(r);
     setDate(c.date);
     setEndDate(c.endDate ?? "");
+    setEndTouched(false);
     setSlot(c.slot);
     setReason(c.reason ?? "");
     if (c.kind === "holiday_work") {
@@ -187,7 +202,8 @@ export function PunchApply({ person, onClose }: Props) {
         setSkip(r.day.skipped);
         setChangeBreaks(false);
       }
-    } catch {
+    } catch (e) {
+      if (reloadIfStale(e, setError)) return;
       setError("通信できませんでした。");
     }
   };
@@ -209,7 +225,8 @@ export function PunchApply({ person, onClose }: Props) {
       if (r.info) setInfo(r.info);
       resetFields(kind, info.today, info.paidNeedsAdvance, null);
       if (kind === "correction") void loadDay(date);
-    } catch {
+    } catch (e) {
+      if (reloadIfStale(e, setError)) return;
       setError("通信できませんでした。申請は送られていません。電波・Wi-Fi を確かめて、もう一度押してください。");
     } finally {
       setBusy(false);
@@ -340,6 +357,8 @@ export function PunchApply({ person, onClose }: Props) {
               min={minDate}
               max={kind === "correction" ? info.today : undefined}
               onChange={(e) => {
+                // 複数日の休暇の日付の変更: 終わりの日も同じ日数だけ動かす (手で直すまで。日数が変わらないように)
+                if (changing?.change?.endDate && !endTouched) setEndDate(shiftEndDate(changing.change.date, changing.change.endDate, e.target.value) ?? "");
                 setDate(e.target.value);
                 if (kind === "correction") void loadDay(e.target.value);
               }}
@@ -351,7 +370,7 @@ export function PunchApply({ person, onClose }: Props) {
           {leave && slot === "day" && (
             <label className="block">
               <span className="label">終わりの日 (2 日以上のとき)</span>
-              <input type="date" value={endDate} min={date || undefined} onChange={(e) => setEndDate(e.target.value)} className="field h-14 text-lg" data-testid="punch-apply-end" />
+              <input type="date" value={endDate} min={date || undefined} onChange={(e) => { setEndTouched(true); setEndDate(e.target.value); }} className="field h-14 text-lg" data-testid="punch-apply-end" />
             </label>
           )}
         </div>

@@ -42,6 +42,17 @@ export function isBulkMail(m: Pick<MailLike, "autoSubmitted" | "precedence" | "l
   return Boolean(m.listId || m.listUnsubscribe);
 }
 
+/**
+ * 迷惑メールフィルタが件名の先頭に付ける印 (Xserver の「[SPAM]」、ほかのサーバーの「[meiwaku]」「【迷惑メール】」「***SPAM***」など)。
+ * 印があれば外した件名と spam = true を返す (1 回だけ外す)
+ */
+const SPAM_TAG = /^\s*(?:\[(?:SPAM|meiwaku|迷惑メール|迷惑)\]|【(?:SPAM|迷惑メール|迷惑)】|\*{2,3}\s*SPAM\s*\*{2,3})\s*/i;
+export function stripSpamTag(subject: string | undefined): { subject: string | undefined; spam: boolean } {
+  if (subject === undefined) return { subject, spam: false };
+  const m = SPAM_TAG.exec(subject);
+  return m ? { subject: subject.slice(m[0].length), spam: true } : { subject, spam: false };
+}
+
 /** 本文から引用 (> の行)・前のメールの全文 (「-----Original Message-----」「〜 wrote:」「〜 のメッセージ:」以下) を外す */
 export function mailBodyText(text: string): string {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
@@ -94,7 +105,11 @@ export function matchMailSender(db: Pick<Database, "customers" | "suppliers" | "
  * 発注のやりとり = お客様のご要望 2026-12-09「仕入先からの返信は発注した社員のみに通知」)。pushes = 発注した社員へのプッシュ通知を足す。
  * auth = 会社のメールサーバーの送信元の確認 (mail-auth.ts)。ownDomains = 自社のドメイン (info@ のドメインなど)
  */
-export function recordMail(db: Database, m: MailLike, meta: { id: string; at: string; selfAddresses?: string[]; suppliersOnly?: boolean; pushes?: MailPush[]; auth?: SenderAuthResult; ownDomains?: string[]; junk?: boolean }): MailRecordResult {
+/**
+ * feedOnly = 届いたメッセージの一覧にだけ出す (やりとり履歴に残さない・プッシュ通知しない)。迷惑メールのフォルダに届き、送信元を確かめられないメール
+ * (なりすましの可能性。仕入先を名乗る「振込先の変更」など) に使う (mail.ts)
+ */
+export function recordMail(db: Database, m: MailLike, meta: { id: string; at: string; selfAddresses?: string[]; suppliersOnly?: boolean; pushes?: MailPush[]; auth?: SenderAuthResult; ownDomains?: string[]; junk?: boolean; feedOnly?: boolean }): MailRecordResult {
   const addr = (m.fromAddress ?? "").trim().toLowerCase();
   if (addr && (meta.selfAddresses ?? []).some((a) => a.trim().toLowerCase() === addr)) return "self";
   const logId = `cl_${meta.id}`;
@@ -104,9 +119,9 @@ export function recordMail(db: Database, m: MailLike, meta: { id: string; at: st
   if (own && meta.auth?.result === "fail") return "forged";
   const { customer, supplier, entry, staff } = matchMailSender(db, addr);
   // Xserver の迷惑メールフィルタは迷惑メールの件名の先頭に「[SPAM]」を付ける (受信箱に残す設定のときも)。表示では外し、迷惑メールの印にする
-  const spamTagged = /^\s*\[SPAM\]/i.test(m.subject ?? "");
-  const junk = Boolean(meta.junk) || spamTagged;
-  const subject = (m.subject ?? "").replace(/^\s*\[SPAM\]\s*/i, "").trim() || "(件名なし)";
+  const tag = stripSpamTag(m.subject);
+  const junk = Boolean(meta.junk) || tag.spam;
+  const subject = (tag.subject ?? "").trim() || "(件名なし)";
   const body = mailBodyText(m.text ?? "") || "(本文なし)";
   const bulk = isBulkMail(m);
   if (meta.suppliersOnly && (!supplier || bulk)) return "skipped";
@@ -119,8 +134,8 @@ export function recordMail(db: Database, m: MailLike, meta: { id: string; at: st
   const storeId = customer?.storeId ?? entry?.storeId ?? "hq";
   // 仕入先様のメール: 発注した社員だけに知らせる (件名・本文の発注番号 → 最近送った発注書。なければ本部・管理者)
   const talk = supplier && !bulk ? talkOrderers(db, supplier.id, `${subject}\n${body}`, meta.at) : undefined;
-  if (supplier && talk?.userIds.length && meta.pushes) meta.pushes.push({ userIds: talk.userIds, payload: { title: `${supplier.name} から返信 (メール)`, body: `${talk.po ? `${talk.po.number}: ` : ""}${subject}`.slice(0, 160), url: `/purchase-orders/talk/${supplier.id}`, tag: `talk-${supplier.id}`, priority: true } });
-  if ((customer || supplier) && !bulk) {
+  if (supplier && talk?.userIds.length && meta.pushes && !meta.feedOnly) meta.pushes.push({ userIds: talk.userIds, payload: { title: `${supplier.name} から返信 (メール)`, body: `${talk.po ? `${talk.po.number}: ` : ""}${subject}`.slice(0, 160), url: `/purchase-orders/talk/${supplier.id}`, tag: `talk-${supplier.id}`, priority: true } });
+  if ((customer || supplier) && !bulk && !meta.feedOnly) {
     db.commLogs.push({
       id: logId,
       customerId: customer?.id,
@@ -153,7 +168,7 @@ export function recordMail(db: Database, m: MailLike, meta: { id: string; at: st
     ...(meta.auth?.result === "fail" && !own ? { unverified: true } : {}),
     ...(junk ? { junk: true } : {}),
     ...(customer ? { party: "customer" as const } : supplierLike ? { party: "supplier" as const } : entry ? { party: "other" as const } : {}),
-    ...(talk?.userIds.length ? { toUserIds: talk.userIds } : {}),
+    ...(talk?.userIds.length && !meta.feedOnly ? { toUserIds: talk.userIds } : {}),
   });
   return "recorded";
 }

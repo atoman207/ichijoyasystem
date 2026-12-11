@@ -9,8 +9,8 @@ import { sendAndRecord, type Outgoing } from "@/lib/notify/send";
 import type { MailAttachment } from "@/lib/notify/channels";
 import { inboundItems } from "@/lib/inbound/feed";
 import { matchMailSender, type MailSenderMatch } from "@/lib/inbound/mail-record";
-import { dropSeenSenders, mailSenderOf, mailSenders, writeMailSenders, MAIL_SENDERS_ID, MAIL_SENDERS_MAX } from "@/lib/inbound/senders";
-import { MAIL_BODY_MAX, MAIL_SUBJECT_MAX, MAIL_TO_MAX, cleanMailFileName, mailFilesProblem, parseMailRecipients } from "@/lib/mail-compose";
+import { dropSeenSenders, mailSenderOf, mailSenders, ownDomainsOf, writeMailSenders, MAIL_SENDERS_ID, MAIL_SENDERS_MAX } from "@/lib/inbound/senders";
+import { MAIL_BODY_MAX, MAIL_SUBJECT_MAX, MAIL_TO_MAX, cleanMailFileName, mailFilesProblem, parseMailRecipients, replyRegisterPlan } from "@/lib/mail-compose";
 import { requireActionUser, str } from "./guards";
 
 /**
@@ -18,10 +18,11 @@ import { requireActionUser, str } from "./guards";
  * - 送信元は会社のメール (SMTP の送信元)。宛先は 5 件まで・1 通ずつ別々に送る (ほかの宛先は相手に見えない)
  * - 送ったメールは送信履歴 (deliveries)。お客様・先方の担当者・仕入先のアドレスなら、その相手のやりとり履歴にも残す
  * - 登録のない相手に送ったときは、返信が「届いたメッセージ」に表示されるように、そのアドレスを「メールを表示する差出人」に登録する
- *   (チェックを外せば登録しない。2026-12-10「■15」の、登録した差出人のメールだけを表示する決まりのため)
- * - 画面の入力を消さないように redirect せず結果を返す
+ *   (チェックを外せば登録しない。2026-12-10「■15」の、登録した差出人のメールだけを表示する決まりのため)。
+ *   自社のドメイン (社員・会社のアドレス) と登録済みのアドレスは登録しない。一覧の上限 (MAIL_SENDERS_MAX) を超える分は登録せず、そう知らせる
+ * - 画面の入力を消さないように redirect せず結果を返す。一部の宛先に送れなかったときは failed に送れなかった宛先 (画面は宛先の欄をその宛先だけにする)
  */
-export type MailSendResult = { ok: true; message: string } | { ok: false; error: string };
+export type MailSendResult = { ok: true; message: string; failed?: string[] } | { ok: false; error: string };
 
 const storeOf = (user: User, m: MailSenderMatch): StoreId => (m.customer?.storeId ?? (canSeeAllStores(user) ? "hq" : user.storeId)) as StoreId;
 
@@ -60,24 +61,34 @@ export async function sendOrdinaryMail(formData: FormData): Promise<MailSendResu
     return { channel: "email", to: a, toLabel: who?.name ?? m.entry?.name ?? m.staff?.name, subject, body, attachments: attachments.length ? attachments : undefined, purpose: "message", relatedType: m.customer ? "customer" : m.supplier ? "supplier" : undefined, relatedId: who?.id };
   });
   const register = str(formData, "registerReply") === "on";
+  // 自社のドメイン (送信元・会社のメールボックス・SMTP のアカウント)。社員のアドレスに送っても差出人に登録しない
+  const ownDomains = ownDomainsOf([cfg.provider === "smtp" ? cfg.user : undefined, cfg.from, process.env.MAIL_FROM, process.env.INBOUND_MAIL_USER, process.env.SMTP_USER]);
   const fileNote = attachments.length ? `\n\n(添付: ${attachments.map((a) => a.filename).join("、")})` : "";
   const registered: string[] = [];
+  const notRegistered: string[] = []; // 一覧の上限で登録できなかった宛先
 
   const deliveries = await sendAndRecord(outs, user.id, (db: Database, ds) => {
     const now = new Date().toISOString();
     registered.length = 0; // 送信履歴の記録に失敗して書き直すときに重ねない
+    notRegistered.length = 0;
     const senders = mailSenders(db);
+    const unknown: string[] = [];
     for (const d of ds) {
       if (d.status !== "sent") continue;
       const m = matches.get(d.recipient) ?? {};
       if (m.customer || m.supplier) {
         const log: CommLog = { id: newId("cl"), customerId: m.customer?.id, supplierId: m.customer ? undefined : m.supplier?.id, storeId: storeOf(user, m), channel: "email", direction: "outbound", subject, body: `${body}${fileNote}`.slice(0, 8000), at: now, userId: user.id, deliveryId: d.id };
         db.commLogs.push(log);
-      } else if (register && !m.entry && !m.staff && !mailSenderOf(senders, d.recipient) && senders.length < MAIL_SENDERS_MAX) {
-        const store = db.stores.find((s) => s.id === user.storeId);
-        senders.push({ address: d.recipient, name: d.recipient, kind: "other", storeId: store && store.kind !== "hq" ? store.id : undefined, note: `${user.name} さんがメールを送った相手 (返信を表示するため、送信のときに登録)`, addedBy: user.id, addedAt: now });
-        registered.push(d.recipient);
+      } else if (!m.entry && !m.staff) unknown.push(d.recipient);
+    }
+    if (register && unknown.length) {
+      const plan = replyRegisterPlan(unknown, { ownDomains, known: (a) => Boolean(mailSenderOf(senders, a)), room: MAIL_SENDERS_MAX - senders.length });
+      const store = db.stores.find((s) => s.id === user.storeId);
+      for (const a of plan.add) {
+        senders.push({ address: a, name: a, kind: "other", storeId: store && store.kind !== "hq" ? store.id : undefined, note: `${user.name} さんがメールを送った相手 (返信を表示するため、送信のときに登録)`, addedBy: user.id, addedAt: now });
+        registered.push(a);
       }
+      notRegistered.push(...plan.full);
     }
     if (registered.length) {
       writeMailSenders(db, senders, user.id);
@@ -98,5 +109,6 @@ export async function sendOrdinaryMail(formData: FormData): Promise<MailSendResu
   const parts = [`${sent.map((d) => d.recipientLabel && d.recipientLabel !== d.recipient ? `${d.recipientLabel} (${d.recipient})` : d.recipient).join("、")} にメールを送りました。`];
   if (failed.length) parts.push(`${failed.map((d) => d.recipient).join("、")} には送れませんでした (${failed[0].error ?? "原因不明"})。`);
   if (registered.length) parts.push("返信は「届いたメッセージ」に表示します。");
-  return { ok: true, message: parts.join("") };
+  if (notRegistered.length) parts.push(`「メールを表示する差出人」が上限 (${MAIL_SENDERS_MAX} 件) のため、${notRegistered.join("、")} は登録できませんでした。返信を表示するには、届いたメッセージ →「メールを表示する差出人」で使わない差出人を外してから登録してください。`);
+  return { ok: true, message: parts.join(""), ...(failed.length ? { failed: failed.map((d) => d.recipient) } : {}) };
 }

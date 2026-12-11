@@ -67,3 +67,32 @@ export function mailFilesProblem(files: readonly { name: string; size: number }[
   if (total > MAIL_FILES_BYTES) return `添付は合計 ${Math.round(MAIL_FILES_BYTES / 1024 / 1024)} MB までです (いま ${(total / 1024 / 1024).toFixed(1)} MB)。大きなファイルは分けて送ってください。`;
   return undefined;
 }
+
+/**
+ * 返信を表示するために「メールを表示する差出人」に登録する宛先を決める。
+ * - 自社のドメイン (社員・会社のアドレス) は登録しない (own)
+ * - 登録済み (known) は重ねない
+ * - 一覧の上限までの空き (room) を超えた分は登録しない (full = 画面で知らせる)
+ */
+export function replyRegisterPlan(addresses: readonly string[], opts: { ownDomains: readonly string[]; known: (address: string) => boolean; room: number }): { add: string[]; own: string[]; full: string[] } {
+  const own = opts.ownDomains.map((d) => d.trim().toLowerCase()).filter(Boolean);
+  const out = { add: [] as string[], own: [] as string[], full: [] as string[] };
+  let room = Math.max(0, opts.room);
+  for (const raw of addresses) {
+    const a = raw.trim().toLowerCase();
+    if (!a || out.add.includes(a) || out.own.includes(a) || out.full.includes(a)) continue;
+    const domain = a.slice(a.lastIndexOf("@") + 1);
+    if (own.includes(domain)) {
+      out.own.push(a);
+      continue;
+    }
+    if (opts.known(a)) continue;
+    if (room <= 0) {
+      out.full.push(a);
+      continue;
+    }
+    out.add.push(a);
+    room--;
+  }
+  return out;
+}

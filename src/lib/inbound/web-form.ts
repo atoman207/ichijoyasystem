@@ -21,8 +21,15 @@ import { SYSTEM_USER } from "@/lib/notify/inbound";
  */
 
 export interface WebFormMailJob {
-  /** mail_<UIDVALIDITY>_<UID> */
+  /** mail_<UIDVALIDITY>_<UID> (迷惑メールのフォルダは mailj_<UIDVALIDITY>_<UID>) */
   sourceKey: string;
+  /**
+   * 同じメールの印 (Message-ID などの短いハッシュ。mail.ts の mailIdentity)。受信箱と迷惑メールのフォルダのあいだで移したメールは
+   * sourceKey が変わるので、これで 2 件目の受付を作らない
+   */
+  mailKey?: string;
+  /** 迷惑メールのフォルダに届いた (件名に迷惑メールの印があった) メール。届いたメッセージの一覧に印を出す */
+  junk?: boolean;
   receivedAt: string;
   fromAddress?: string;
   /** フォームに入力されたお客様のメール (返信先) */
@@ -41,15 +48,17 @@ export async function intakeWebFormMail(job: WebFormMailJob): Promise<"created" 
   if (job.text.replace(/\s/g, "").length < 10) return "skipped";
   const id = `doc_${job.sourceKey}`.slice(0, 80);
   const db = await syncDb();
-  if (db.documents.some((d) => d.id === id)) return "duplicate";
+  const same = (d: { id: string; kind?: string; extracted?: Record<string, unknown> }) => d.id === id || (Boolean(job.mailKey) && d.kind === "reception" && d.extracted?._mailKey === job.mailKey);
+  if (db.documents.some(same)) return "duplicate";
   const text = webFormText(job);
   const read = await withAiContext({ kind: "reception" }, () => readReception(db, { text, today: toDateKey(new Date(job.receivedAt)) }));
   if (!read.fields.email && job.replyTo) read.fields = normalizeReception({ ...read.fields, email: job.replyTo });
   const storeId = aiIntakeSettings(db).defaultStore;
   const stamp = new Date(job.receivedAt).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
   const created = await mutate((d) => {
-    if (d.documents.some((x) => x.id === id)) return false;
+    if (d.documents.some(same)) return false;
     const doc = newReceptionDoc({ id, uploadedBy: SYSTEM_USER, storeId, source: "mail", channel: "web", fileName: `ホームページのお問い合わせ ${stamp}`, text, read });
+    if (job.mailKey) doc.extracted = { ...(doc.extracted ?? {}), _mailKey: job.mailKey };
     pushReceptionDoc(d, doc, SYSTEM_USER);
     const f = read.fields;
     const sales = f.callType === "sales";
@@ -65,6 +74,7 @@ export async function intakeWebFormMail(job: WebFormMailJob): Promise<"created" 
       href: receptionHref(id),
       ref: sales ? "ホームページのフォーム (営業の可能性)" : "ホームページのお問い合わせ → 問合せ登録の確認待ち",
       ...(sales ? { bulk: true } : { party: "customer" as const }),
+      ...(job.junk ? { junk: true } : {}),
     });
     return true;
   });

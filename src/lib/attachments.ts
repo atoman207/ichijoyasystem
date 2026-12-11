@@ -6,7 +6,7 @@ import { customerAccess, inquiryAccess, orderAccess, quoteAccess } from "@/lib/c
 import { newId, nowIso } from "@/lib/db/store";
 import { putObject, removeObjects } from "@/lib/storage";
 import { fmtDateTime } from "@/lib/format";
-import { ROTATABLE_TYPES, rotationCount } from "@/lib/attachment-rotate";
+import { ROTATABLE_TYPES, originalKeys, rotationCount } from "@/lib/attachment-rotate";
 
 /**
  * 添付ファイル (資料・写真)
@@ -169,6 +169,18 @@ export function canEditAttachmentInfo(user: User, db: Database, a: Attachment, p
   return canRemoveAttachment(user, db, a, p) || Boolean(p && canAddToParent(user, db, p));
 }
 
+/**
+ * 写真の向きを回して保存できるか (お客様のご要望 2026-12-11「■9」): JPEG・PNG・WebP の写真で、ファイル名を変更できる人。
+ * 書類取込 (取込書類) の写真は、その書類を見られる人 (確認の画面で読み取りを直す人) も。
+ * 経費・仕入請求書の写真 (領収書・請求書 = 証憑) は受け取ったままにするため回さない
+ */
+export function canRotateAttachment(user: User, db: Database, a: Attachment, p = resolveParent(db, a.parentType, a.parentId)): boolean {
+  if (a.kind !== "photo" || !ROTATABLE_TYPES.has(a.contentType)) return false;
+  if (a.parentType === "expense" || a.parentType === "purchase") return false;
+  if (canEditAttachmentInfo(user, db, a, p)) return true;
+  return a.parentType === "document" && canViewAttachment(user, db, a);
+}
+
 /** 添付ファイルを表示できるか。登録先が消えている場合は店舗で判定する */
 export function canViewAttachment(user: User, db: Database, a: Attachment): boolean {
   const p = resolveParent(db, a.parentType, a.parentId);
@@ -233,7 +245,7 @@ export function toView(db: Database, user: User, a: Attachment): AttachmentView 
     parentType: a.parentType,
     parentId: a.parentId,
     canAnnotate: a.kind === "photo" && Boolean(p && canAddToParent(user, db, p)),
-    canRotate: a.kind === "photo" && ROTATABLE_TYPES.has(a.contentType) && canEditAttachmentInfo(user, db, a, p),
+    canRotate: canRotateAttachment(user, db, a, p),
     rev: rotationCount(a.storageKey),
   };
 }
@@ -305,8 +317,10 @@ export async function storeFile(opts: {
   };
 }
 
-export async function discardStored(a: Pick<Attachment, "storageKey" | "thumbKey">): Promise<void> {
-  await removeObjects([a.storageKey, a.thumbKey ?? ""]).catch((err) => console.warn("[attachments] cleanup failed:", (err as Error).message));
+export async function discardStored(a: Pick<Attachment, "storageKey" | "thumbKey"> & { id?: string }): Promise<void> {
+  // 向きを回した写真は、登録したときのファイルも残してあるので一緒に消す (src/lib/attachment-rotate.ts の originalKeys)
+  const originals = a.id ? originalKeys({ id: a.id, storageKey: a.storageKey }) : [];
+  await removeObjects([a.storageKey, a.thumbKey ?? "", ...originals]).catch((err) => console.warn("[attachments] cleanup failed:", (err as Error).message));
 }
 
 /** 書類取込の元画像を、登録した見積・経費・仕入請求書の添付に付け替える (mutate の中で呼ぶ) */

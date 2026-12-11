@@ -3,6 +3,7 @@ import { Mail } from "lucide-react";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canSeeAllStores } from "@/lib/auth/permissions";
+import { customerAccess } from "@/lib/case-access";
 import { mailConfig } from "@/lib/notify/config";
 import { isEmail } from "@/lib/notify/channels";
 import { inboundForUser } from "@/lib/inbound/feed";
@@ -50,7 +51,9 @@ export default async function MailNewPage({ searchParams }: { searchParams: Prom
       body = `\n\n${signature}\n\n${replyQuote(item)}\n`;
     }
   } else if (sp.customer) {
-    const c = db.customers.find((x) => x.id === sp.customer);
+    // お客様の情報は顧客の閲覧の範囲の中だけ (見られないお客様のアドレスは入れない)
+    const found = db.customers.find((x) => x.id === sp.customer);
+    const c = found && customerAccess(db, user, found) !== "none" ? found : undefined;
     to = (c ? (isEmail(c.email) ? c.email : personsOf(c).find((p) => isEmail(p.email))?.email) : undefined) ?? "";
   } else if (sp.supplier) {
     const s = db.suppliers.find((x) => x.id === sp.supplier);

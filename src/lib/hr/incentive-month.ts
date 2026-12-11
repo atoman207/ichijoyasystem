@@ -1,5 +1,5 @@
 import type { Database, StoreId, User } from "@/lib/db/types";
-import { reviewMonthCheck } from "@/lib/google-reviews";
+import { isCountedReview, reviewMonthCheck } from "@/lib/google-reviews";
 import { monthlyAllowances, readMonthlyEntries } from "@/lib/kpi-monthly";
 import { kpiSettings } from "@/lib/kpi-settings";
 import { visitedInspectionCounts } from "@/lib/inspections/visit";
@@ -100,7 +100,7 @@ export function inspectionCounts(db: Pick<Database, "schedule"> & Partial<Pick<D
 export function reviewPoints(db: Pick<Database, "reviews">, from: string, to: string): Map<string, { points: number; count: number }> {
   const out = new Map<string, { points: number; count: number }>();
   for (const r of db.reviews ?? []) {
-    if (!r.userId || r.postedOn < from || r.postedOn > to) continue;
+    if (!r.userId || !isCountedReview(r) || r.postedOn < from || r.postedOn > to) continue;
     const cur = out.get(r.userId) ?? { points: 0, count: 0 };
     out.set(r.userId, { points: cur.points + (r.points || 0), count: cur.count + 1 });
   }

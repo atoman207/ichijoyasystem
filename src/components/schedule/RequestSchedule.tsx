@@ -119,7 +119,7 @@ export function RequestScheduleForm({
       {mode === "new" && <CaseDuplicateChoice items={report?.caseDuplicates} />}
       <label className="flex items-start gap-2 text-sm text-ink">
         <input type="checkbox" name="close" value="1" checked={close} onChange={(e) => setClose(e.target.checked)} className="mt-0.5 h-4 w-4" />
-        <span>登録したら、この依頼を報告・対応完了にする (依頼した人に知らせます)</span>
+        <span>登録したら、この依頼を報告・対応完了にする (依頼した人に知らせます。チェックを外すと、依頼は対応中のまま残ります)</span>
       </label>
       <Button type="submit" disabled={!date} data-testid="request-schedule-submit">
         <CalendarPlus />

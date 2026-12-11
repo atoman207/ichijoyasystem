@@ -2,8 +2,8 @@ import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canAccessStore, canManageIntegrations, canManageKpi, canViewStaffKpi, scopeByStore } from "@/lib/auth/permissions";
 import { createReview, deleteReview } from "@/lib/actions/kpi";
-import { disconnectGoogleReviews, saveGoogleReviewSetup, setReviewStaff, syncGoogleReviewsNow } from "@/lib/actions/google-reviews";
-import { isReviewUnassigned, isReviewUnreplied, reviewMonthCheck } from "@/lib/google-reviews";
+import { disconnectGoogleReviews, saveGoogleReviewSetup, setReviewPhoto, setReviewStaff, syncGoogleReviewsNow } from "@/lib/actions/google-reviews";
+import { defaultCountFrom, isGoogleCreated, isReviewUnassigned, isReviewUnreplied, jstToday, reviewMonthCheck, uncountedLabel } from "@/lib/google-reviews";
 import { gbpStatus } from "@/lib/google/business-reviews";
 import { fmtDateTime } from "@/lib/format";
 import { inPeriod, reviewMonths } from "@/lib/kpi";
@@ -41,6 +41,8 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
   const manage = canManageKpi(user);
   const admin = canManageIntegrations(user);
   const gbp = gbpStatus();
+  const countFrom = gbp.settings.countFrom ?? defaultCountFrom(jstToday());
+  const confirmed = Boolean(gbp.settings.mappingConfirmedAt);
   // 集計の確認: 選んだ月 (既定は前の月 = 今月末に支給する月) の 1 日〜末日の投稿
   const prevMonth = (() => {
     const d = new Date(`${today.slice(0, 7)}-01T00:00:00Z`);
@@ -66,7 +68,7 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
           <Card id="google">
             <CardHeader
               title="Google からの自動の取り込み"
-              description="投稿日・店舗・星の数・写真とコメントの有無・返信の文を Google から取り込みます (30 分ごと)。担当者は返信の文の名前 (「一畳屋の◯◯です」) だけで決め、決まらない口コミは担当者未確定です"
+              description="投稿日・店舗・星の数・コメント・返信の文を Google から取り込みます (30 分ごと。1 日に 1 回はすべての口コミを読み直し、Google で削除された口コミは集計から外します)。写真の有無は Google から読めないため、下の一覧で「写真あり」にしてください。担当者は返信の文の名前 (「一畳屋の◯◯です」) だけで決め、決まらない口コミは担当者未確定です"
               action={gbp.connected ? <Badge tone="good">接続しています</Badge> : <Badge tone="neutral">未接続</Badge>}
             />
             {!gbp.clientReady && (
@@ -83,8 +85,14 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
               <div className="space-y-3 text-sm">
                 <p className="text-xs text-ink-2">
                   最後の取り込み: {gbp.settings.lastSyncAt ? fmtDateTime(gbp.settings.lastSyncAt) : "まだありません"}
-                  {gbp.settings.lastResult ? ` (新しい口コミ ${gbp.settings.lastResult.created} 件・更新 ${gbp.settings.lastResult.updated} 件)` : ""}
+                  {gbp.settings.lastResult ? ` (新しい口コミ ${gbp.settings.lastResult.created} 件・更新 ${gbp.settings.lastResult.updated} 件${gbp.settings.lastResult.removed ? `・Google で削除 ${gbp.settings.lastResult.removed} 件` : ""})` : ""}
                 </p>
+                {!confirmed && (
+                  <p className="rounded-lg bg-warn-soft px-3 py-2 text-xs text-warn-ink">
+                    Google の店舗とシステムの店舗の対応・集計を始める日を確かめて「保存する」を押すまで、口コミは取り込みません{admin ? "" : " (管理者が行います)"}。
+                  </p>
+                )}
+                {confirmed && <p className="text-xs text-ink-2">集計を始める日: {fmtDate(countFrom)} (この日より前に投稿された口コミは取り込みますが、ポイント・支給には数えません)</p>}
                 {gbp.settings.lastError && <p className="rounded-lg bg-critical-soft px-3 py-2 text-xs text-critical-ink">{gbp.settings.lastError}</p>}
                 {admin ? (
                   <form action={saveGoogleReviewSetup} className="space-y-2">
@@ -97,10 +105,13 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
                         </Select>
                       </Field>
                     ))}
+                    <Field label="集計を始める日" required hint="この日より前に投稿された口コミは取り込みますが、ポイント・支給には数えません (それまでの口コミは手入力・スプレッドシートの分で数えます)。月の途中から数えると同じ口コミを二重に数えるおそれがあるため、月の 1 日をおすすめします">
+                      <Input type="date" name="countFrom" defaultValue={countFrom} required className="w-44" />
+                    </Field>
                     <Field label="返信がないことを店舗に知らせる (投稿から何日)" hint="投稿された店舗の社員への業務依頼で知らせます (1 件につき 1 回)。返信を取り込むと依頼は自動で完了します">
                       <Input type="number" name="unrepliedDays" min={1} max={30} defaultValue={gbp.settings.unrepliedDays} className="w-24" />
                     </Field>
-                    <Button type="submit" size="sm">保存する</Button>
+                    <Button type="submit" size="sm">{confirmed ? "保存する" : "保存して取り込みを始める"}</Button>
                   </form>
                 ) : (
                   <ul className="text-xs text-ink-2">{gbp.settings.locations.map((l) => <li key={l.name}>{l.title} → {db.stores.find((st) => st.id === l.storeId)?.name ?? "取り込まない"}</li>)}</ul>
@@ -138,6 +149,11 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
       <div className="grid grid-cols-1 gap-4 @4xl:grid-cols-3">
         <Card>
           <CardHeader title="口コミを登録" description={`1 ポイント = ${yen(settings.reviewYenPerPoint)}`} />
+          {gbp.connected && confirmed && (
+            <p className="mb-3 rounded-lg bg-subtle px-3 py-2 text-xs text-ink-2">
+              Google と接続しています。{fmtDate(countFrom)} 以降に投稿された口コミは自動で取り込むため、ここで登録するのはそれより前の口コミだけにしてください (取り込んだ口コミと同じ店舗・同じ投稿者で、投稿日が 7 日以内の口コミは登録できません)。
+            </p>
+          )}
           <form action={createReview} className="space-y-3">
             <input type="hidden" name="returnTo" value="/kpi/reviews" />
             <div className="grid grid-cols-2 gap-2">
@@ -210,7 +226,10 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
               {paged.items.length === 0 && <tr><td colSpan={8} className="px-4 py-8 text-center text-ink-3">登録はありません</td></tr>}
               {paged.items.map((r) => (
                 <tr key={r.id} className="border-t border-line align-top">
-                  <td className="px-4 py-2 text-xs tnum">{fmtDate(r.postedOn)}</td>
+                  <td className="px-4 py-2 text-xs tnum">
+                    {fmtDate(r.postedOn)}
+                    {uncountedLabel(r) && <span className="mt-1 block"><Badge tone="neutral" dot={false}>{uncountedLabel(r)}</Badge></span>}
+                  </td>
                   <td className="px-2 py-2">
                     {r.userId ? userName(r.userId) : r.staffBy === "manual" ? <span className="text-ink-3">担当者なし (支給しない)</span> : <Badge tone="warn" dot={false}>担当者未確定</Badge>}
                     {users.get(r.userId) && !isPayable(users.get(r.userId)!, settings) && <span className="ml-1 text-[10px] text-ink-3">(支給対象外)</span>}
@@ -230,7 +249,15 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
                   </td>
                   <td className="px-2 py-2"><StoreTag store={db.stores.find((s) => s.id === r.storeId)} short /></td>
                   <td className="px-2 py-2 text-xs text-warn-ink">{r.rating ? "★".repeat(r.rating) : "-"}</td>
-                  <td className="max-w-[20rem] px-2 py-2 text-xs text-ink-2">{r.reviewerName ?? ""}{r.comment ? ` 「${r.comment}」` : ""}{r.hasPhoto ? " (写真あり)" : ""}{r.note && <span className="block text-[11px] text-ink-3">{r.note}{r.sourceRef ? " · スプレッドシートから取込" : ""}</span>}{r.googleId && <span className="block text-[10px] text-ink-3">Google から取り込み</span>}</td>
+                  <td className="max-w-[20rem] px-2 py-2 text-xs text-ink-2">{r.reviewerName ?? ""}{r.comment ? ` 「${r.comment}」` : ""}{r.hasPhoto ? " (写真あり)" : ""}{r.note && <span className="block text-[11px] text-ink-3">{r.note}{r.sourceRef ? " · スプレッドシートから取込" : ""}</span>}{r.googleId && <span className="block text-[10px] text-ink-3">{isGoogleCreated(r) ? "Google から取り込み" : "Google の口コミとつなぎました (内容は登録のとき・スプレッドシートのまま)"}</span>}
+                    {manage && isGoogleCreated(r) && canAccessStore(user, r.storeId) && (
+                      <form action={setReviewPhoto.bind(null, r.id)} className="mt-1">
+                        <input type="hidden" name="returnTo" value={here} />
+                        <input type="hidden" name="photo" value={r.hasPhoto ? "0" : "1"} />
+                        <button type="submit" className="text-[11px] text-accent hover:underline">{r.hasPhoto ? "写真なしにする" : "写真ありにする"}</button>
+                      </form>
+                    )}
+                  </td>
                   <td className="max-w-[16rem] px-2 py-2 text-xs text-ink-2">{r.reply ? <span>「{r.reply.length > 60 ? `${r.reply.slice(0, 60)}…` : r.reply}」{r.repliedAt && <span className="block text-[10px] text-ink-3">{fmtDateTime(r.repliedAt)}</span>}</span> : r.googleId ? <Badge tone="warn" dot={false}>返信なし</Badge> : <span className="text-ink-3">-</span>}</td>
                   <td className="px-2 py-2 text-right tnum">{r.points}</td>
                   <td className="px-4 py-2 text-right">

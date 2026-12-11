@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
 import { canManageIntegrations } from "@/lib/auth/permissions";
-import { checkGbpState, finishGbpConnect, syncGoogleReviews } from "@/lib/google/business-reviews";
+import { checkGbpState, finishGbpConnect } from "@/lib/google/business-reviews";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -9,7 +9,10 @@ export const maxDuration = 60;
 
 const back = (msg: string, kind: "msg" | "err") => new NextResponse(null, { status: 303, headers: { Location: `/kpi/reviews?${kind}=${encodeURIComponent(msg)}#google`, "Cache-Control": "no-store" } });
 
-/** Google の許可の画面からの戻り先 (認可コード → 更新用のトークンを保存 → 店舗の一覧 → 最初の取り込み)。検索パラメーターだけを読む */
+/**
+ * Google の許可の画面からの戻り先 (認可コード → 更新用のトークンを保存 → 店舗の一覧)。検索パラメーターだけを読む。
+ * 口コミはここでは取り込まない: 管理者が Google の店舗とシステムの店舗の対応を確かめて保存してから (推測の対応で全部を取り込まない)
+ */
 export async function GET(req: Request) {
   const user = await getSessionUser();
   if (!user) return new NextResponse(null, { status: 303, headers: { Location: "/login", "Cache-Control": "no-store" } });
@@ -20,7 +23,5 @@ export async function GET(req: Request) {
   if (!code || !checkGbpState(sp.get("state") ?? "", user.id)) return back("接続の確認ができませんでした。もう一度「Google のアカウントで接続する」から始めてください。", "err");
   const r = await finishGbpConnect(code, user.id);
   if (!r.ok) return back(r.error, "err");
-  const s = await syncGoogleReviews({ force: true });
-  const got = s.ok && !s.skipped ? ` 口コミを ${s.created ?? 0} 件取り込みました。` : s.skipped === "no_locations" ? " Google の店舗とシステムの店舗の対応を決めてください。" : s.error ? ` 口コミの取り込みでエラー: ${s.error}` : "";
-  return back(`Google に接続しました (店舗 ${r.locations} か所)。${got}`, "msg");
+  return back(`Google に接続しました (店舗 ${r.locations} か所)。Google の店舗とシステムの店舗の対応・集計を始める日を確かめて「保存する」を押すと、口コミの取り込みを始めます。`, "msg");
 }

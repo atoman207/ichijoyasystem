@@ -3,7 +3,7 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import clsx from "clsx";
-import { Maximize2, RotateCw, Save, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Maximize2, RotateCcw, RotateCw, Save, X, ZoomIn, ZoomOut } from "lucide-react";
 import { rotateAttachment } from "@/lib/actions/attachments";
 import { toast } from "@/components/ui/toast";
 
@@ -23,9 +23,13 @@ export function MemoPhoto({ src, fullSrc, alt = "受付メモの写真", compact
   const save = () =>
     attachment &&
     startSave(async () => {
-      const res = await rotateAttachment(attachment.id, rot / 90);
+      const res = await rotateAttachment(attachment.id, rot / 90, rev);
       if (!res.ok) {
         toast.error(res.error ?? "写真の向きを保存できませんでした。");
+        if (res.error?.includes("読み込み直して")) {
+          setRot(0);
+          router.refresh();
+        }
         return;
       }
       toast.success("写真をこの向きで保存しました。");
@@ -42,7 +46,10 @@ export function MemoPhoto({ src, fullSrc, alt = "受付メモの写真", compact
       <button type="button" onClick={() => setZoom((z) => Math.min(4, z + 0.5))} disabled={zoom >= 4} className="grid h-8 w-8 place-items-center rounded-lg hover:bg-black/10 disabled:opacity-40" aria-label="拡大">
         <ZoomIn className="h-4 w-4" />
       </button>
-      <button type="button" onClick={() => setRot((r) => (r + 90) % 360)} className="grid h-8 w-8 place-items-center rounded-lg hover:bg-black/10" aria-label="回転">
+      <button type="button" onClick={() => setRot((r) => (r + 270) % 360)} className="grid h-8 w-8 place-items-center rounded-lg hover:bg-black/10" aria-label="左に 90 度回転" title="左に 90 度回転" data-testid="rotate-left">
+        <RotateCcw className="h-4 w-4" />
+      </button>
+      <button type="button" onClick={() => setRot((r) => (r + 90) % 360)} className="grid h-8 w-8 place-items-center rounded-lg hover:bg-black/10" aria-label="右に 90 度回転" title="右に 90 度回転" data-testid="rotate-right">
         <RotateCw className="h-4 w-4" />
       </button>
       {attachment?.canRotate && rot !== 0 && (

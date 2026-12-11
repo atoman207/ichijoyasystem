@@ -3,6 +3,7 @@ import { MEDIA_OPTIONS, PRIORITY_OPTIONS, SCORE_QUESTIONS, tallyAnswers, type Sc
 import { countedIssue, deliveryOf, inPeriod, issueCounts, issuePoints, periodOrders, surveyKpiDate, type IssueCounts, type Period } from "./kpi-core";
 import { kpiBasis, kpiCards, kpiDenominators, personScores, scoreAverage, unnamedCard, type Denominators, type KpiBasis } from "./kpi-basis";
 import { qualityCaseMax } from "./kpi-settings";
+import { isCountedReview } from "./google-reviews";
 
 /**
  * KPI の集計 (アンケート・クレーム・手直し・Google 口コミ)
@@ -68,7 +69,7 @@ export function storeKpi(db: KpiDb, p: Period | null, storeId?: StoreId, custome
   const unnamed = db.surveys.filter((s) => (!storeId || s.storeId === storeId) && inPeriod(surveyKpiDate(s), p) && unnamedCard(s, basis)).length;
   // 店舗の行は店舗に付いたポイント (原因が事務のものは事務の単位)。全社は全部
   const issues = db.qualityIssues.filter((q) => countedIssue(q) && (!storeId || (q.storeId === storeId && q.attribution !== "office")) && inPeriod(q.occurredOn, p));
-  const reviews = db.reviews.filter((r) => (!storeId || r.storeId === storeId) && inPeriod(r.postedOn, p));
+  const reviews = db.reviews.filter((r) => isCountedReview(r) && (!storeId || r.storeId === storeId) && inPeriod(r.postedOn, p));
   const avgs = Object.fromEntries(SCORE_QUESTIONS.map((q) => [q.key, scoreAverage(surveys.map((s) => s[q.key]), basis.average)])) as Record<ScoreKey, ReturnType<typeof scoreAverage>>;
   const scores = Object.fromEntries(SCORE_QUESTIONS.map((q) => [q.key, avgs[q.key].avg])) as Record<ScoreKey, number | null>;
   const scoreCounts = Object.fromEntries(SCORE_QUESTIONS.map((q) => [q.key, avgs[q.key].n])) as Record<ScoreKey, number>;
@@ -143,7 +144,7 @@ export function staffKpis(db: Pick<Database, "orders" | "surveys" | "qualityIssu
   const cards = kpiCards(db.surveys, p, basis);
   const people = personScores(db.surveys, p, basis);
   const issues = db.qualityIssues.filter((q) => countedIssue(q) && inPeriod(q.occurredOn, p));
-  const reviews = db.reviews.filter((r) => inPeriod(r.postedOn, p));
+  const reviews = db.reviews.filter((r) => isCountedReview(r) && inPeriod(r.postedOn, p));
   const caseMax = qualityCaseMax(db);
   const rows: StaffKpi[] = [];
   for (const u of db.users) {
@@ -251,8 +252,8 @@ export function nextMonth(month: string): string {
 export function reviewMonths(reviews: GoogleReview[], yenPerPoint: number, p: Period | null): ReviewMonthRow[] {
   const map = new Map<string, ReviewMonthRow>();
   for (const r of reviews) {
-    // 担当者未確定 (返信の名前で決まらない Google 口コミ) は支給に入れない (2026-12-11「■12」)
-    if (!r.userId || !inPeriod(r.postedOn, p)) continue;
+    // 担当者未確定 (返信の名前で決まらない Google 口コミ)・集計に入れない口コミ (集計を始める日より前・Google で消えた) は支給に入れない (2026-12-11「■12」)
+    if (!r.userId || !isCountedReview(r) || !inPeriod(r.postedOn, p)) continue;
     const month = r.postedOn.slice(0, 7);
     const key = `${month}|${r.userId}`;
     const row = map.get(key) ?? { month, userId: r.userId, storeId: r.storeId, count: 0, points: 0, yen: 0, payOn: monthEnd(nextMonth(month)) };

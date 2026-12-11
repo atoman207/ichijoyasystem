@@ -251,7 +251,13 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
                     </span>
                   </span>
                   <span className="shrink-0 text-right">
-                    <span className="block text-sm font-semibold tnum">{yen(a.amount)}</span>
+                    {/* 申請の金額は見積・受注・経費などの金額のまま (税込)。売上の欄 (税抜) と区別する */}
+                    {a.amount ? (
+                      <span className="block text-sm font-semibold tnum">
+                        {yen(a.amount)}
+                        <span className="ml-0.5 text-[10px] font-normal text-ink-3">税込</span>
+                      </span>
+                    ) : null}
                     <Badge tone={a.requiredRole === "admin" ? "serious" : "warn"} dot={false}>
                       {a.requiredRole === "admin" ? "管理者承認" : "店長承認"}
                     </Badge>

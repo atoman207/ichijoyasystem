@@ -81,8 +81,11 @@ export interface LeaveResult {
   conflicts: string[];
 }
 
-/** 休暇の申請 (本人・代理)。承認できる人が登録したときはそのまま承認する。replaces = 日付の変更の申請の元の休暇 (changeLeaveDate) */
-export function createLeave(db: Database, actor: User, input: LeaveInput, today: string = todayKey(), opts: { replaces?: LeaveRequest } = {}): LeaveResult {
+/**
+ * 休暇の申請 (本人・代理)。承認できる人が登録したときはそのまま承認する。replaces = 日付の変更の申請の元の休暇 (changeLeaveDate)。
+ * withdraw = 申請中の日付の変更をもう一度変えるときの、取り下げる申請中の変更 (元の承認済みの休暇は replaces)
+ */
+export function createLeave(db: Database, actor: User, input: LeaveInput, today: string = todayKey(), opts: { replaces?: LeaveRequest; withdraw?: LeaveRequest } = {}): LeaveResult {
   const target = userOf(db, input.userId);
   if (!target || !target.active) err("社員が見つかりません。");
   if (!canRequestLeaveFor(actor, target!)) err("この社員の休暇を申請する権限がありません (店長は自店舗の社員、本部・管理者は全員の分を登録できます)。");
@@ -97,7 +100,9 @@ export function createLeave(db: Database, actor: User, input: LeaveInput, today:
   const reason = input.reason?.trim() || undefined;
   // 有給は前日まで。当日・事後の有給は、管理者が理由を残して例外として登録したときだけ (お客様のご要望 2026-12-01「■8」)
   const exception = input.exception?.trim().slice(0, 200) || undefined;
-  if (isLatePaid(input.leaveType, input.date, today) && hrSettings(db).sameDayPaid === "deny") {
+  // 日付の変更を承認できる人 (店長・管理者) が変えるときは、前日までの決まりを通さない (過ぎた日・始まった休暇の区分・終わりの日を直せるように)
+  const approverChange = Boolean(opts.replaces && canApproveLeave(actor, opts.replaces));
+  if (!approverChange && isLatePaid(input.leaveType, input.date, today) && hrSettings(db).sameDayPaid === "deny") {
     if (!canExceptLeave(actor)) err(`有給は前日までに申請してください (休む当日・過ぎた日の有給の申請は認めていません)。振休の残りがあれば、当日・事後でも振休を申請できます。やむを得ない事情があるときは、管理者に例外の登録を依頼してください。`);
     if (!exception) err("当日・過ぎた日の有給です。例外として認めるときは「例外として認める理由」を入力してください (前日までの申請が原則です)。");
   }
@@ -106,7 +111,8 @@ export function createLeave(db: Database, actor: User, input: LeaveInput, today:
   if (!dates.length) err("期間がすべて休業日のため、休暇の日数が 0 日です。");
   // 日付の変更: 元の休暇は、重なり・残日数の確かめに数えない (承認されると入れ替わる)
   const replaces = opts.replaces;
-  const checkDb: Database = replaces ? { ...db, leaveRequests: db.leaveRequests.filter((r) => r.id !== replaces.id) } : db;
+  const withdraw = opts.withdraw;
+  const checkDb: Database = replaces || withdraw ? { ...db, leaveRequests: db.leaveRequests.filter((r) => r.id !== replaces?.id && r.id !== withdraw?.id) } : db;
   const dup = overlappingLeave(checkDb, target!.id, dates, input.slot);
   if (dup) err(`同じ日に休暇があります (${dup.number} ${LEAVE_TYPE[dup.leaveType].label} ${when(dup)}・${dup.status === "pending" ? "申請中" : "承認済み"})。`);
   let holidayWorkId: string | undefined;
@@ -115,7 +121,7 @@ export function createLeave(db: Database, actor: User, input: LeaveInput, today:
     if (!w) err("充てる休日出勤が見つかりません。");
     holidayWorkId = w!.id;
   }
-  const late = isLatePaid(input.leaveType, input.date, today) && hrSettings(db).sameDayPaid === "deny";
+  const late = !approverChange && isLatePaid(input.leaveType, input.date, today) && hrSettings(db).sameDayPaid === "deny";
   const now = nowIso();
   const request: LeaveRequest = {
     id: newId("lv"),
@@ -161,6 +167,8 @@ export function createLeave(db: Database, actor: User, input: LeaveInput, today:
   });
   // 申請中の休暇の日付の変更: 元の申請はすぐに取り下げる (承認済みの休暇は、変更が承認されるまで元の日付のまま)
   if (replaces?.status === "pending") retireLeave(db, actor, replaces, `日付の変更 (${request.number}) のため取下げ`);
+  // 申請中の日付の変更をもう一度変えた: 前の変更の申請を取り下げる (元の休暇は承認されるまでそのまま)
+  if (withdraw && withdraw.status === "pending") retireLeave(db, actor, withdraw, `日付の変更 (${request.number}) のため取下げ`);
   if (canApproveLeave(actor, request)) {
     const conflicts = approveIn(db, actor, request, request.exception ? `例外として承認 (${request.exception})` : proxy ? "承認できる人の登録のため、そのまま承認" : "管理者の申請のため承認を省略", today);
     return { request, approved: true, conflicts };
@@ -171,19 +179,23 @@ export function createLeave(db: Database, actor: User, input: LeaveInput, today:
 /** 承認の反映: 残日数を確かめ、予定表に「休暇」を登録する。日付の変更の申請は、先に元の休暇を取り消す (予定表の「休暇」も消え、残日数が戻る) */
 function approveIn(db: Database, actor: User, req: LeaveRequest, comment?: string, today: string = todayKey()): string[] {
   const replaced = req.replacesId ? db.leaveRequests.find((r) => r.id === req.replacesId && r.status === "approved") : undefined;
+  // 先に残日数を確かめる (元の休暇を除いた形で)。足りないときは何も変えずに断る (まとめての承認でも途中まで反映しない)
+  const view: Database = replaced ? { ...db, leaveRequests: db.leaveRequests.filter((r) => r.id !== replaced.id) } : db;
+  if (req.leaveType === "paid") {
+    const m = paidShortageMessage(view, req, false);
+    if (m) err(m);
+  } else if (req.leaveType === "comp") {
+    const m = compShortageMessage(view, req, false, today);
+    if (m) err(m);
+  }
   if (replaced) {
-    retireLeave(db, actor, replaced, `日付を変更 (${req.number} ${when(req)})`);
     // 休日出勤の申請と一緒に決めた振休だったときは、つながりを新しい休暇に付け替える (休日出勤の取消しで一緒に消えるように)
     for (const ar of db.attendanceRequests) {
       if (ar.comp?.leaveId === replaced.id) ar.comp = { ...ar.comp, leaveId: req.id, date: req.date, slot: req.slot };
     }
-  }
-  if (req.leaveType === "paid") {
-    const m = paidShortageMessage(db, req, false);
-    if (m) err(m);
-  } else if (req.leaveType === "comp") {
-    const m = compShortageMessage(db, req, false, today);
-    if (m) err(m);
+    retireLeave(db, actor, replaced, `日付を変更 (${req.number} ${when(req)})`);
+    // 同じ休暇のほかの日付の変更の申請 (残っていれば) も取り下げる
+    withdrawPendingChanges(db, actor, replaced.id, `${req.number} の日付の変更を承認したため取下げ`, req.id);
   }
   const now = nowIso();
   const event: ScheduleEvent = { id: newId("ev"), ...leaveEventShape(db, req), createdBy: actor.id, createdAt: now };
@@ -315,7 +327,17 @@ export function cancelLeave(db: Database, actor: User, id: string, reason: strin
   if (!req) err("休暇の申請が見つかりません。");
   if (req!.status !== "pending" && req!.status !== "approved") err("この申請はすでに却下・取消しされています。");
   if (!canCancelLeave(actor, req!, today)) err(req!.status === "approved" ? "承認済みの休暇の取消しは、承認できる人 (店長・管理者) と、まだ始まっていない休暇の本人ができます。" : "申請者・本人・承認できる人が取り下げられます。");
-  return retireLeave(db, actor, req!, reason);
+  const out = retireLeave(db, actor, req!, reason);
+  // この休暇の日付の変更の申請 (申請中) も取り下げる (元の休暇がないのに、変更の承認で新しい日の休暇ができないように)
+  withdrawPendingChanges(db, actor, req!.id, `元の休暇 ${req!.number} の取消しのため取下げ`);
+  return out;
+}
+
+/** 休暇の日付の変更の申請 (申請中) を取り下げる。except = 残す申請 */
+function withdrawPendingChanges(db: Database, actor: User, originalId: string, reason: string, except?: string): void {
+  for (const r of db.leaveRequests) {
+    if (r.replacesId === originalId && r.status === "pending" && r.id !== except) retireLeave(db, actor, r, reason);
+  }
 }
 
 /** 休暇を取り消す (権限は呼ぶ側で確かめる。承認済みは予定表の「休暇」も消す = 残日数が戻る) */
@@ -359,8 +381,13 @@ export function changeLeaveDate(db: Database, actor: User, input: LeaveChangeInp
   if (!old) err("休暇の申請が見つかりません。");
   if (old!.status !== "pending" && old!.status !== "approved") err("取り消し・却下された休暇の日付は変えられません。新しく申請してください。");
   if (!canChangeLeaveDate(actor, old!, today)) err(old!.status === "approved" && old!.date <= today ? "始まっている (過ぎた) 休暇の日付の変更は、店長・管理者が行います。" : "この休暇の日付を変える権限がありません。");
-  const waiting = db.leaveRequests.find((r) => r.replacesId === old!.id && r.status === "pending");
+  // 申請中の日付の変更をもう一度変える: 新しい申請も元の承認済みの休暇を置き換える (前の変更の申請は取り下げる)。
+  // 以前は前の変更の申請を置き換えていたため、承認で元の休暇が残り、休暇が 2 つになっていた
+  const original = old!.status === "pending" && old!.replacesId ? db.leaveRequests.find((r) => r.id === old!.replacesId && r.status === "approved") : undefined;
+  const base = original ?? old!;
+  const waiting = db.leaveRequests.find((r) => r.replacesId === base.id && r.status === "pending" && r.id !== old!.id);
   if (waiting) err(`この休暇の日付の変更はすでに申請中です (${waiting.number} ${when(waiting)})。取り下げてから申請し直してください。`);
+  if (input.endDate && input.endDate < input.date) err(`終了日 (${md(input.endDate)}) が新しい開始日 (${md(input.date)}) より前です。終了日も直してください。`);
   const endDate = input.endDate && input.endDate > input.date ? input.endDate : undefined;
   if (input.date === old!.date && (endDate ?? "") === (old!.endDate ?? "") && input.slot === old!.slot) err("日付・区分が変わっていません。");
   const r = createLeave(
@@ -368,9 +395,9 @@ export function changeLeaveDate(db: Database, actor: User, input: LeaveChangeInp
     actor,
     { userId: old!.userId, leaveType: old!.leaveType, date: input.date, endDate, slot: input.slot, reason: input.reason?.trim() || old!.reason, holidayWorkId: old!.holidayWorkId, exception: input.exception },
     today,
-    { replaces: old! },
+    original ? { replaces: original, withdraw: old! } : { replaces: old! },
   );
-  return { ...r, replaced: old! };
+  return { ...r, replaced: base };
 }
 
 /* ---------------- 休日出勤 ---------------- */

@@ -168,7 +168,7 @@ export function AnalysisTab({ db, user, report: r, periodValue, periodLabel, sta
             </Tr>
           </tbody>
         </Table>
-        <p className="mt-2 text-[11px] text-ink-3">推定 = 問い合わせに媒体の入力がなく、見積・受注の媒体欄 → 案件の媒体 (販売管理ソフトの伝票の売上媒体名) → アンケート → 顧客の媒体 (販売管理ソフト) → 入口 (紹介・イベント) の順に「媒体の分類と対応表」で読み替えたもの。明細は「問い合わせの明細」の CSV で確かめられます <Csv href={csv("inquiries")} /></p>
+        <p className="mt-2 text-[11px] text-ink-3">推定 = 問い合わせに媒体の入力がなく、見積・受注の媒体欄 → 案件の媒体 (販売管理ソフトの伝票の売上媒体名) → アンケート → 顧客の媒体 (販売管理ソフト) → 入口 (紹介・イベント) の順に「媒体の分類と対応表」で読み替えたもの。案件の媒体 (販売管理ソフト) が読み替えられないときは未分類 (対応表に行を足すと分類されます)。明細は「問い合わせの明細」の CSV で確かめられます <Csv href={csv("inquiries")} /></p>
       </Card>
 
       <div className="grid grid-cols-1 gap-4 @5xl:grid-cols-2">

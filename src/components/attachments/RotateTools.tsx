@@ -25,16 +25,22 @@ export function rotateStyle(turn: number, box?: { maxWidth: string; maxHeight: s
   };
 }
 
-export function RotateTools({ id, turn, setTurn, onSaved, dark = false, compact = false }: { id: string; turn: number; setTurn: (t: number) => void; onSaved: (rev: number) => void; dark?: boolean; compact?: boolean }) {
+export function RotateTools({ id, rev, turn, setTurn, onSaved, dark = false, compact = false }: { id: string; rev: number; turn: number; setTurn: (t: number) => void; onSaved: (rev: number) => void; dark?: boolean; compact?: boolean }) {
+  const router = useRouter();
   const [pending, start] = useTransition();
   const t = ((turn % 4) + 4) % 4;
   const btn = dark ? "bg-white/10 hover:bg-white/20" : "border border-line bg-panel hover:bg-subtle";
   const h = compact ? "h-8" : "h-9";
   const save = () =>
     start(async () => {
-      const res = await rotateAttachment(id, t);
+      const res = await rotateAttachment(id, t, rev);
       if (!res.ok) {
         toast.error(res.error ?? "写真の向きを保存できませんでした。");
+        // ほかの人が先に回していた: 新しい向きを読み込み直す (画面の上の回し方は元に戻す)
+        if (res.error?.includes("読み込み直して")) {
+          setTurn(0);
+          router.refresh();
+        }
         return;
       }
       toast.success("写真をこの向きで保存しました。");
@@ -91,6 +97,7 @@ export function RotatableImage({ id, rev, thumb = true, alt, imgClassName, linkC
         <div className="mt-1">
           <RotateTools
             id={id}
+            rev={v}
             turn={turn}
             setTurn={setTurn}
             compact

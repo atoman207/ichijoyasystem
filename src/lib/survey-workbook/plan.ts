@@ -8,6 +8,7 @@ import { parseHistoryTab } from "./history";
 import { parseKpiTab, reconcileKpi, type ReconYear } from "./kpi-sheet";
 import { staffMatcher, type StaffAliases } from "./staff";
 import { TAB_KIND_LABEL, detectTab, type TabKind, type WorkbookTab } from "./tabs";
+import { googleCountsReview, googleReviewSettings } from "@/lib/google-reviews";
 
 /**
  * スプレッドシート「お客様アンケート集計表」の取込 (確認 → 取り込む)
@@ -99,7 +100,8 @@ export interface WorkbookPlan {
   hash: string;
   tabs: { title: string; source: string; kind: TabKind; label: string; rows: number }[];
   claims: { items: ClaimPlanItem[]; create: number; update: number; unchanged: number; linked: number; notCounted: number; review: number; overlapSkipped: number; emptyRows: number };
-  reviews: { items: ReviewPlanItem[]; create: number; update: number; unchanged: number; startYear?: number; unmatched: { name: string; count: number }[]; ignored: number };
+  /** skipped = Google から自動で取り込む期間の新しい行 (二重に数えないため取り込まない) */
+  reviews: { items: ReviewPlanItem[]; create: number; update: number; unchanged: number; startYear?: number; unmatched: { name: string; count: number }[]; ignored: number; skipped: number };
   history: { rows: SurveyHistoryRow[]; create: number; update: number; unchanged: number; blocks: { fiscalLabel: string; storeId?: string; questions: number }[] };
   kpi: ReconYear[];
   problems: string[];
@@ -123,7 +125,7 @@ export function planWorkbook(db: PlanDb, tabs: WorkbookTab[], opts: { today: str
     hash: tabsHash(tabs),
     tabs: kinds.map(({ t, kind }) => ({ title: t.title, source: t.source, kind, label: TAB_KIND_LABEL[kind], rows: t.rows.length })),
     claims: { items: [], create: 0, update: 0, unchanged: 0, linked: 0, notCounted: 0, review: 0, overlapSkipped: 0, emptyRows: 0 },
-    reviews: { items: [], create: 0, update: 0, unchanged: 0, unmatched: [], ignored: 0 },
+    reviews: { items: [], create: 0, update: 0, unchanged: 0, unmatched: [], ignored: 0, skipped: 0 },
     history: { rows: [], create: 0, update: 0, unchanged: 0, blocks: [] },
     kpi: [],
     problems,
@@ -179,9 +181,15 @@ export function planWorkbook(db: PlanDb, tabs: WorkbookTab[], opts: { today: str
     plan.reviews.ignored = built.ignored;
     const bySource = new Map(db.reviews.filter((r) => r.sourceRef).map((r) => [r.sourceRef!, r]));
     const unmatched = new Map<string, number>();
+    const gbp = googleReviewSettings(db);
     for (const rec of built.records) {
-      if (!rec.staff.userId) unmatched.set(rec.staff.raw, (unmatched.get(rec.staff.raw) ?? 0) + 1);
       const existing = bySource.get(rec.sourceRef);
+      // Google から自動で取り込む期間 (集計を始める日以降) の新しい行は取り込まない (二重に数えない。取り込み済みの行はそのまま)
+      if (!existing && googleCountsReview(gbp, rec.storeId, rec.postedOn)) {
+        plan.reviews.skipped++;
+        continue;
+      }
+      if (!rec.staff.userId) unmatched.set(rec.staff.raw, (unmatched.get(rec.staff.raw) ?? 0) + 1);
       let action: PlanAction = "create";
       if (existing) {
         const prev = settings.state.reviews[rec.key];
@@ -190,6 +198,7 @@ export function planWorkbook(db: PlanDb, tabs: WorkbookTab[], opts: { today: str
       plan.reviews.items.push({ rec, action, existingId: existing?.id });
       plan.reviews[action]++;
     }
+    if (plan.reviews.skipped) warnings.push(`Google 口コミの ${plan.reviews.skipped} 行は、Google から自動で取り込んでいる期間 (集計を始める日 ${gbp.countFrom!.replace(/-/g, "/")} 以降) の口コミのため取り込みません (二重に数えないため。担当者・写真は KPI → Google 口コミ の一覧で確かめてください)`);
     plan.reviews.unmatched = [...unmatched.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count);
     if (plan.reviews.unmatched.length) warnings.push(`口コミの担当者のうち、社員のアカウントが見つからない名前があります: ${plan.reviews.unmatched.map((u) => `${u.name} (${u.count} 件)`).join("・")}。「担当者の名前の対応」で社員を選ぶか「アカウントなし」「数えない」にしてください`);
   }

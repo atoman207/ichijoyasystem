@@ -66,6 +66,7 @@ export default async function IncentivesPage({ searchParams }: { searchParams: P
     ...year.extra.map((e) => ({ key: e.key, name: `${e.name} (アカウントなし)`, storeId: (e.unit === "office" ? "hq" : e.unit) as string, clerk: e.unit === "office" })),
   ];
   const personOf = new Map(result.people.map((r) => [r.userId, r]));
+  // 集計に入れない口コミ (集計を始める日より前・Google で消えた) は reviewMonths が外す
   const reviewRows = reviewMonths(db.reviews.filter((r) => inPeriod(r.postedOn, period) && users.get(r.userId) && isPayable(users.get(r.userId)!, settings)), settings.reviewYenPerPoint, null);
   const reviewYen = new Map<string, number>();
   for (const m of reviewRows) reviewYen.set(m.userId, (reviewYen.get(m.userId) ?? 0) + m.yen);

@@ -173,30 +173,33 @@ export async function bulkApproveAttendance(formData: FormData) {
   await ready(back);
   const ids = formData.getAll("pick").map(String).filter(Boolean).slice(0, 200);
   if (!ids.length) fail(back, "承認する申請を選んでください。");
-  const out = await mutate((db) => {
-    const done: { kind: "at" | "lv"; id: string }[] = [];
-    const errors: string[] = [];
-    for (const raw of ids) {
-      const [kind, id] = raw.split(":");
-      try {
+  // 1 件ずつ別に書き込む: 承認できなかった申請は、その申請の分だけ元に戻る (途中まで反映した変更を残さない。
+  // 以前は 1 回の書き込みの中でエラーを受け止めていたため、日付の変更の承認が途中まで反映されることがあった)
+  const out: { done: { kind: "at" | "lv"; id: string }[]; errors: string[] } = { done: [], errors: [] };
+  for (const raw of ids) {
+    const [kind, id] = raw.split(":");
+    try {
+      const ok = await mutate((db) => {
         if (kind === "at") {
           const req = db.attendanceRequests.find((r) => r.id === id);
-          if (!req || req.status !== "pending" || !canApproveAttendance(user, req)) continue;
+          if (!req || req.status !== "pending" || !canApproveAttendance(user, req)) return false;
           decideAttendanceRequest(db, user, id, "approved", "まとめて承認");
-          done.push({ kind: "at", id });
-        } else if (kind === "lv") {
-          const req = db.leaveRequests.find((r) => r.id === id);
-          if (!req || req.status !== "pending") continue;
-          decideLeave(db, user, id, "approved", "まとめて承認");
-          done.push({ kind: "lv", id });
+          return true;
         }
-      } catch (e) {
-        if (e instanceof LeaveError) errors.push(e.message);
-        else throw e;
-      }
+        if (kind === "lv") {
+          const req = db.leaveRequests.find((r) => r.id === id);
+          if (!req || req.status !== "pending") return false;
+          decideLeave(db, user, id, "approved", "まとめて承認");
+          return true;
+        }
+        return false;
+      });
+      if (ok) out.done.push({ kind: kind as "at" | "lv", id });
+    } catch (e) {
+      if (e instanceof LeaveError) out.errors.push(e.message);
+      else throw e;
     }
-    return { done, errors };
-  });
+  }
   const db = getDb();
   const notices = out.done.flatMap((d) => {
     if (d.kind === "at") {

@@ -64,6 +64,15 @@ export interface MediaRule {
 const ex = (from: string, media: MediaKey): MediaRule => ({ from, match: "exact", media });
 const has = (from: string, media: MediaKey): MediaRule => ({ from, match: "contains", media });
 
+/** 販売管理ソフトの伝票の売上媒体名の読み替え (2026-12-11「■17」で既定に足した行) */
+const SLIP_MEDIA_RULES: MediaRule[] = [ex("業者紹介", "business"), ex("Google", "web"), ex("リビング", "paper"), has("年DM", "dm"), has("タウンページ", "paper"), has("電話帳", "paper")];
+
+/**
+ * あとから既定に足した行と、足した日。この日より前に保存した対応表には、同じ値の行がなければ先頭に足して使う
+ * (保存した行は変えない。この日より後に保存した対応表は、保存したとおり = 消した行は戻さない)
+ */
+const ADDED_DEFAULT_RULES: { since: string; rules: MediaRule[] }[] = [{ since: "2026-12-11T00:00:00+09:00", rules: SLIP_MEDIA_RULES }];
+
 /**
  * 既定の対応表 (上から順に見て、最初に当てはまった分類にする)。
  * 手書き見積書の媒体欄 (SITE_MEDIA_OPTIONS)・アンケートの ⑥ (MEDIA_OPTIONS)・販売管理ソフトの媒体の書き方に合わせている
@@ -80,12 +89,7 @@ export const DEFAULT_MEDIA_RULES: MediaRule[] = [
   ex("不明", "unknown"),
   ex("その他", "other"),
   // 販売管理ソフトの売上媒体名 (2026-12-11「■17」): 「紹介」「店舗」の言葉より先に見る
-  ex("業者紹介", "business"),
-  ex("Google", "web"),
-  ex("リビング", "paper"),
-  has("年DM", "dm"),
-  has("タウンページ", "paper"),
-  has("電話帳", "paper"),
+  ...SLIP_MEDIA_RULES,
   has("以前", "repeat"),
   has("リピート", "repeat"),
   has("リピーター", "repeat"),
@@ -141,7 +145,7 @@ export function normMediaText(s: string | undefined | null): string {
   return (s ?? "").normalize("NFKC").toLowerCase().replace(/[\s　・]/g, "");
 }
 
-/** 設定の対応表 (なければ既定)。壊れた行は使わない */
+/** 設定の対応表 (なければ既定)。壊れた行は使わない。保存のあとに既定に足した行は、保存した表に同じ値の行がなければ足す */
 export function readMediaRules(db: Pick<Database, "settings">): { rules: MediaRule[]; configured: boolean; updatedAt?: string; updatedBy?: string } {
   const s = (db.settings ?? []).find((x) => x.id === MEDIA_MAPPING_ID);
   const raw = s?.value?.rules;
@@ -152,19 +156,35 @@ export function readMediaRules(db: Pick<Database, "settings">): { rules: MediaRu
     if (!from || !isMediaKey(r.media)) continue;
     rules.push({ from: from.slice(0, 60), match: r.match === "exact" ? "exact" : "contains", media: r.media });
   }
-  return { rules, configured: true, updatedAt: s?.updatedAt, updatedBy: s?.updatedBy };
+  const savedAt = s?.updatedAt ? Date.parse(s.updatedAt) : NaN;
+  const saved = new Set(rules.map((r) => normMediaText(r.from)));
+  const added: MediaRule[] = [];
+  for (const a of ADDED_DEFAULT_RULES) {
+    if (Number.isFinite(savedAt) && savedAt >= Date.parse(a.since)) continue;
+    for (const r of a.rules) {
+      const k = normMediaText(r.from);
+      if (saved.has(k)) continue;
+      saved.add(k);
+      added.push(r);
+    }
+  }
+  return { rules: [...added, ...rules], configured: true, updatedAt: s?.updatedAt, updatedBy: s?.updatedBy };
 }
 
-/** 文字 (過去の媒体の値) を分類にする。当てはまらなければ null */
+/**
+ * 文字 (過去の媒体の値) を分類にする。当てはまらなければ null。
+ * 「同じ値」の行を先に見て (値がそのまま書かれた行がいちばん確か)、次に「含む」の行を上から順に見る
+ */
 export function mapMediaText(rules: MediaRule[], text: string | undefined | null): MediaKey | null {
   const t = normMediaText(text);
   if (!t) return null;
   // 分類のラベルそのもの (「チラシ」「紹介・口コミ」) と分類のコードはそのまま
   for (const k of MEDIA_KEYS) if (t === normMediaText(MEDIA[k].label) || t === k) return k;
+  for (const r of rules) if (r.match === "exact" && normMediaText(r.from) === t) return r.media;
   for (const r of rules) {
+    if (r.match === "exact") continue;
     const f = normMediaText(r.from);
-    if (!f) continue;
-    if (r.match === "exact" ? t === f : t.includes(f)) return r.media;
+    if (f && t.includes(f)) return r.media;
   }
   return null;
 }
@@ -274,6 +294,12 @@ export function customerTagMedia(ix: Pick<MediaIndex, "map">, c: Pick<Customer, 
   return null;
 }
 
+/** 販売管理ソフトの案件の媒体 (読み替えられなければ未分類。元の値は raw に残す) */
+function slipResult(ix: MediaIndex, slip: string): MediaResult {
+  const m = ix.map(slip);
+  return m ? { media: m, source: "slip", raw: slip } : { media: null, source: "none", raw: slip };
+}
+
 /** 問い合わせの媒体 (入力 > 見積・受注の媒体欄 > 販売管理ソフトの案件の媒体 > 受注のアンケート > 顧客のタグ > 入口) */
 export function inquiryMedia(ix: MediaIndex, inq: Pick<Inquiry, "media" | "quoteId" | "customerId" | "channel">): MediaResult {
   if (inq.media && isMediaKey(inq.media)) return { media: inq.media, source: "input" };
@@ -283,15 +309,19 @@ export function inquiryMedia(ix: MediaIndex, inq: Pick<Inquiry, "media" | "quote
   const o = ix.orderOfQuote(q);
   const fo = fromSiteInfo(ix, o?.siteInfo);
   if (fo) return { media: fo.media, source: "order", raw: fo.raw };
-  const so = o?.slipMedia ? ix.map(o.slipMedia) : null;
-  if (so) return { media: so, source: "slip", raw: o?.slipMedia };
-  const fs = fromSurveys(ix, o?.id);
-  if (fs) return { media: fs.media, source: "survey", raw: fs.raw };
-  const fc = customerTagMedia(ix, inq.customerId ? ix.customers.get(inq.customerId) : undefined);
-  if (fc) return { media: fc.media, source: "customer", raw: fc.raw };
+  // 販売管理ソフトの案件の媒体があれば、その案件の媒体はそれで決まる。読み替えられない値は未分類
+  // (アンケート・顧客の媒体で埋めない。元の値は対応表の画面の「読み替えられない値」に出る。この問い合わせの入口 (紹介・イベント) だけは使う)
+  const slip = o?.slipMedia?.trim() ? slipResult(ix, o.slipMedia) : undefined;
+  if (slip?.media) return slip;
+  if (!slip) {
+    const fs = fromSurveys(ix, o?.id);
+    if (fs) return { media: fs.media, source: "survey", raw: fs.raw };
+    const fc = customerTagMedia(ix, inq.customerId ? ix.customers.get(inq.customerId) : undefined);
+    if (fc) return { media: fc.media, source: "customer", raw: fc.raw };
+  }
   const ch = CHANNEL_MEDIA[inq.channel];
   if (ch) return { media: ch, source: "channel", raw: inq.channel };
-  return { media: null, source: "none" };
+  return slip ?? { media: null, source: "none" };
 }
 
 /** 受注の媒体 (問い合わせの媒体 > 受注・見積の媒体欄 > 販売管理ソフトの案件の媒体 > アンケート > 顧客のタグ)。問い合わせのない移行した受注の年度比較に使う */
@@ -306,9 +336,9 @@ export function orderMedia(ix: MediaIndex, o: Order, inquiryOfQuote: (quoteId: s
   const q = o.quoteId ? ix.quotes.get(o.quoteId) : undefined;
   const fq = fromSiteInfo(ix, q?.siteInfo);
   if (fq) return { media: fq.media, source: "quote", raw: fq.raw };
-  // 販売管理ソフトの伝票の売上媒体名 (案件ごと。顧客の媒体より先。お客様のご要望 2026-12-11「■17」)
-  const sm = o.slipMedia ? ix.map(o.slipMedia) : null;
-  if (sm) return { media: sm, source: "slip", raw: o.slipMedia };
+  // 販売管理ソフトの伝票の売上媒体名 (案件ごと。顧客の媒体より先。お客様のご要望 2026-12-11「■17」)。
+  // 読み替えられない値は未分類 (ほかの案件の媒体 = 顧客の媒体で埋めない)
+  if (o.slipMedia?.trim()) return slipResult(ix, o.slipMedia);
   const fs = fromSurveys(ix, o.id);
   if (fs) return { media: fs.media, source: "survey", raw: fs.raw };
   const fc = customerTagMedia(ix, ix.customers.get(o.customerId));

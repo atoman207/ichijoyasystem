@@ -76,7 +76,7 @@ export function customerOptions(scoped: Customer[], q: string | undefined, selec
   const total = scoped.length;
   if (total <= CUSTOMER_OPTION_LIMIT) return { options: [...scoped].sort(byKana), searchable: false, total };
   const term = (q ?? "").trim();
-  const digits = term.replace(/[^0-9]/g, "");
+  const digits = term.normalize("NFKC").replace(/[^0-9]/g, "");
   const hits = term
     ? scoped
         // お名前の全角・半角のスペース・スペースのあるなしは区別しない (お客様のご要望 2026-12-11「■16」。src/lib/search-text.ts)
@@ -215,7 +215,8 @@ export function monthlySales(db: Database, months = 12, now = new Date(), opts?:
   const empty = (): Record<StoreId, number> => Object.fromEntries(db.stores.map((s) => [s.id, 0])) as Record<StoreId, number>;
   const map = new Map(keys.map((k) => [k, { month: k, byStore: empty(), total: 0 }]));
   for (const o of db.orders) {
-    if (!o.salesDate) continue;
+    // 取消し・削除した受注は売上に数えない (経営ダッシュボード management.ts と同じ)
+    if (!o.salesDate || o.status === "cancelled" || o.deleted) continue;
     const row = map.get(toMonthKey(o.salesDate));
     if (!row) continue;
     const v = amt(o);
@@ -251,14 +252,16 @@ export function storeKpis(db: Database, now = new Date(), opts?: SalesAmountOpti
   const openInquiries = db.inquiries.filter((i) => !i.deleted && (i.status === "new" || i.status === "in_progress") && !progress.of(i));
   return db.stores.map((s) => {
     const orders = db.orders.filter((o) => o.storeId === s.id);
+    // 売上 (今月・先月・年初来) は取消し・削除した受注を数えない
+    const sold = orders.filter((o) => o.salesDate && o.status !== "cancelled" && !o.deleted);
     const invoices = db.invoices.filter((i) => i.storeId === s.id);
     const quotes = db.quotes.filter((q) => q.storeId === s.id && ["accepted", "rejected", "expired"].includes(q.status));
     const won = quotes.filter((q) => q.status === "accepted").length;
     return {
       storeId: s.id,
-      salesThisMonth: orders.filter((o) => o.salesDate && toMonthKey(o.salesDate) === thisMonth).reduce((a, o) => a + amt(o), 0),
-      salesLastMonth: orders.filter((o) => o.salesDate && toMonthKey(o.salesDate) === lastMonth).reduce((a, o) => a + amt(o), 0),
-      salesYtd: orders.filter((o) => o.salesDate && o.salesDate.startsWith(year)).reduce((a, o) => a + amt(o), 0),
+      salesThisMonth: sold.filter((o) => toMonthKey(o.salesDate!) === thisMonth).reduce((a, o) => a + amt(o), 0),
+      salesLastMonth: sold.filter((o) => toMonthKey(o.salesDate!) === lastMonth).reduce((a, o) => a + amt(o), 0),
+      salesYtd: sold.filter((o) => o.salesDate!.startsWith(year)).reduce((a, o) => a + amt(o), 0),
       orderCount: orders.filter((o) => o.contractDate && toMonthKey(o.contractDate) === thisMonth && o.status !== "cancelled").length,
       openInquiries: openInquiries.filter((i) => i.storeId === s.id).length,
       pendingApprovals: db.approvals.filter((a) => a.storeId === s.id && a.status === "pending").length,

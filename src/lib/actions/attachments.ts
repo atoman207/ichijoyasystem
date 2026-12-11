@@ -3,9 +3,10 @@
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { addAudit, getDb, mutate } from "@/lib/db/store";
-import { canEditAttachmentInfo, canRemoveAttachment, discardStored, resolveParent, PARENT_LABEL } from "@/lib/attachments";
+import { canEditAttachmentInfo, canRemoveAttachment, canRotateAttachment, discardStored, resolveParent, PARENT_LABEL } from "@/lib/attachments";
 import { cleanAttachmentCaption, cleanAttachmentName } from "@/lib/attachment-name";
-import { ROTATABLE_TYPES, rotateImage, rotatedKeys } from "@/lib/attachment-rotate";
+import { randomBytes } from "node:crypto";
+import { ROTATABLE_TYPES, isRotatedKey, rotateImage, rotatedKeys, rotationCount } from "@/lib/attachment-rotate";
 import { putObject, readObject, removeObjects } from "@/lib/storage";
 import type { Attachment } from "@/lib/db/types";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
@@ -100,18 +101,22 @@ const TURN_LABEL: Record<number, string> = { 1: "右に 90 度", 2: "180 度", 3
 
 /**
  * 写真の向きを 90 度単位で回して保存する (お客様のご要望 2026-12-11「■9」)。
- * turns = 右回りに 90 度を何回 (1 = 右に 90 度・2 = 180 度・3 = 左に 90 度)。名前を変更できる人 (canEditAttachmentInfo) だけ。
- * 回した画像と縮小画像を新しいキーで保存してから台帳を書き換え、前の向きのファイルを消す。変更履歴に残す
+ * turns = 右回りに 90 度を何回 (1 = 右に 90 度・2 = 180 度・3 = 左に 90 度)。rev = 画面に出していた写真の版 (ほかの人が先に回していたら断る =
+ * 回した向きを重ねない)。回せる人は src/lib/attachments.ts の canRotateAttachment。
+ * 回した画像と縮小画像を保存ごとに違うキーで保存してから台帳を書き換える。登録したときの写真は消さずに残し、途中の向きのファイルだけ消す。変更履歴に残す
  */
-export async function rotateAttachment(id: string, turns: number): Promise<{ ok: boolean; error?: string; rev?: number }> {
+export async function rotateAttachment(id: string, turns: number, rev?: number): Promise<{ ok: boolean; error?: string; rev?: number }> {
   const user = await requireActionUser();
   const t = (((Math.round(Number(turns) || 0) % 4) + 4) % 4);
   if (!t) return { ok: false, error: "向きが変わっていません。" };
+  const stale = "ほかの人がこの写真の向きを変更しました。画面を読み込み直してから、もう一度回してください。";
   const db0 = getDb();
   const a0 = db0.attachments.find((x) => x.id === id);
   if (!a0) return { ok: false, error: "写真が見つかりません (削除された可能性があります)。画面を読み込み直してください。" };
   if (a0.kind !== "photo" || !ROTATABLE_TYPES.has(a0.contentType)) return { ok: false, error: "この形式の写真は回転できません (JPEG・PNG・WebP の写真だけ)。" };
-  if (!canEditAttachmentInfo(user, db0, a0, resolveParent(db0, a0.parentType, a0.parentId))) return { ok: false, error: "この写真の向きを変更できるのは、登録した本人と、この記録を変更できる社員です。" };
+  if (a0.parentType === "expense" || a0.parentType === "purchase") return { ok: false, error: "経費・仕入請求書の写真 (領収書・請求書) は、受け取ったままにするため回転できません。" };
+  if (!canRotateAttachment(user, db0, a0)) return { ok: false, error: "この写真の向きを変更できるのは、登録した本人と、この記録を変更できる社員です。" };
+  if (rev !== undefined && Number.isFinite(Number(rev)) && rotationCount(a0.storageKey) !== Number(rev)) return { ok: false, error: stale };
   const fromKey = a0.storageKey;
   const fromThumb = a0.thumbKey;
   const body = await readObject(fromKey);
@@ -123,12 +128,16 @@ export async function rotateAttachment(id: string, turns: number): Promise<{ ok:
     console.error("[attachments] rotate failed:", id, (err as Error).message);
     return { ok: false, error: "写真を回転できませんでした (画像を読み取れません)。" };
   }
-  const keys = rotatedKeys(fromKey, id);
+  // 保存ごとに違うキー (同時に回しても、ほかの人のファイルを上書き・削除しない)
+  const keys = rotatedKeys(fromKey, id, randomBytes(6).toString("hex"));
+  const written: string[] = [];
   try {
     await putObject(keys.key, img.body);
+    written.push(keys.key);
     await putObject(keys.thumbKey, img.thumb);
+    written.push(keys.thumbKey);
   } catch (err) {
-    await removeObjects([keys.key, keys.thumbKey]).catch(() => undefined);
+    await removeObjects(written).catch(() => undefined);
     console.error("[attachments] rotate save failed:", id, (err as Error).message);
     return { ok: false, error: "回転した写真を保存できませんでした。もう一度お試しください。" };
   }
@@ -138,9 +147,9 @@ export async function rotateAttachment(id: string, turns: number): Promise<{ ok:
     await mutate((db) => {
       const a = db.attachments.find((x) => x.id === id);
       if (!a) throw new InfoError("写真が見つかりません (削除された可能性があります)。画面を読み込み直してください。");
-      if (a.storageKey !== fromKey) throw new InfoError("ほかの人がこの写真の向きを変更しました。画面を読み込み直してください。");
+      if (a.storageKey !== fromKey) throw new InfoError(stale);
       const p = resolveParent(db, a.parentType, a.parentId);
-      if (!canEditAttachmentInfo(user, db, a, p)) throw new InfoError("この写真の向きを変更できるのは、登録した本人と、この記録を変更できる社員です。");
+      if (!canRotateAttachment(user, db, a, p)) throw new InfoError("この写真の向きを変更できるのは、登録した本人と、この記録を変更できる社員です。");
       const before = a.width && a.height ? `${a.width}×${a.height}` : null;
       a.storageKey = keys.key;
       a.thumbKey = keys.thumbKey;
@@ -161,13 +170,14 @@ export async function rotateAttachment(id: string, turns: number): Promise<{ ok:
       });
     });
   } catch (err) {
-    await removeObjects([keys.key, keys.thumbKey]).catch(() => undefined);
+    await removeObjects(written).catch(() => undefined);
     if (err instanceof InfoError) return { ok: false, error: err.message };
     throw err;
   }
-  await removeObjects([fromKey, fromThumb ?? ""]).catch((err) => console.warn("[attachments] old file cleanup failed:", (err as Error).message));
+  // 途中の向きのファイルだけ消す (登録したときの写真は残す。写真を削除するときに一緒に消す = discardStored)
+  const old = [fromKey, fromThumb ?? ""].filter((k) => isRotatedKey(k) || (k === fromThumb && isRotatedKey(fromKey)));
+  if (old.length) await removeObjects(old).catch((err) => console.warn("[attachments] old file cleanup failed:", (err as Error).message));
   if (href) revalidatePath(href.split("?")[0]);
   if (customerId) revalidatePath(`/customers/${customerId}`);
-  const m = /_r(\d+)\./.exec(keys.key);
-  return { ok: true, rev: m ? Number(m[1]) : 1 };
+  return { ok: true, rev: keys.rev };
 }

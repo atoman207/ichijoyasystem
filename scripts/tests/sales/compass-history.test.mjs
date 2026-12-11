@@ -75,7 +75,7 @@ section("1. 取引停止");
     auditLogs: [mergeLog("c_s50", "c_m"), mergeLog("c_s51", "c_m")],
   };
   const plan = H.planCompassStops(db, { stopped: ["10", "020", "40", "50", "70", "99"], active: ["51", "60"] });
-  eq(plan.summary, { stopCodes: 6, set: 3, same: 1, mixed: 1, unresolved: 1 }, "得意先コード → お客様 (c_s<コード>・旧コードのタグ・統合先)");
+  eq(plan.summary, { stopCodes: 6, set: 3, same: 1, mixed: 1, released: 0, unresolved: 1 }, "得意先コード → お客様 (c_s<コード>・旧コードのタグ・統合先)");
   eq(plan.rows.find((r) => r.status === "mixed")?.customerId, "c_m", "統合したお客様に取引中の得意先コードもあれば決めない");
   eq(plan.unresolved, ["99"], "お客様の見つからない得意先コード");
   const changed = H.applyCompassStops(db, plan, "2030-02-01T00:00:00.000Z");
@@ -83,6 +83,13 @@ section("1. 取引停止");
   eq([db.customers[0].tradeStopNote, db.customers[1].tradeStopNote, db.customers[4].tradeStopNote], [H.COMPASS_STOP_NOTE, "支払いの遅れ", "店長の判断"], "理由は空のときだけ入れる (人が書いた理由は変えない)");
   ok(!db.customers.find((c) => c.id === "c_m").tradeStopped, "決めなかったお客様は変えない");
   eq(H.planCompassStops(db, { stopped: ["10", "020", "40"] }).summary.set, 0, "2 回目は何もしない");
+  // 取込で取引停止にしたあと、人が外したお客様は、もう一度取り込んでも戻さない
+  for (const c of changed) db.auditLogs.push({ id: `a_stop_${c.id}`, at: T, userId: "system", action: "update", entity: "customer", entityId: c.id, entityLabel: c.name, summary: `${H.COMPASS_STOP_AUDIT_PREFIX} 10 が取引停止)`, changes: [] });
+  db.customers[0].tradeStopped = false;
+  const again = H.planCompassStops(db, { stopped: ["10", "020", "40"] });
+  eq([again.summary.set, again.summary.released, again.rows.find((r) => r.customerId === "c_s10")?.status], [0, 1, "released"], "人が外した取引停止は戻さない (released)");
+  eq(H.applyCompassStops(db, again, "2030-03-01T00:00:00.000Z").length, 0, "書き込まない");
+  ok(!db.customers[0].tradeStopped, "取引停止を外したまま");
 }
 
 /* ================================================================== */
@@ -103,6 +110,28 @@ section("2. 案件ごとの媒体");
   eq(MD.orderMedia(ix, db.orders[1], () => undefined).media, "business", "業者紹介 = 取引先");
   for (const [v, k] of [["５年DM", "dm"], ["10年DM", "dm"], ["Google", "web"], ["リビング", "paper"], ["タウンページ（電話帳）", "paper"], ["来店(工場）", "store"], ["イベント・催事", "event"], ["点検のみ", "dm"], ["LINE", "sns"]]) eq(MD.mapMediaText(MD.DEFAULT_MEDIA_RULES, v), k, `売上媒体名「${v}」の分類`);
   eq(MD.mapMediaText(MD.DEFAULT_MEDIA_RULES, "手直し"), null, "媒体でない値 (手直し) は未分類のまま");
+  // 読み替えられない案件の媒体は未分類 (顧客の媒体・アンケートで埋めない)
+  const unm = { ...order("o_u", "c1", []), slipMedia: "手直し" };
+  const ix2 = MD.mediaIndex({ settings: [], quotes: [], orders: [unm], surveys: [{ id: "sv1", orderId: "o_u", media: "チラシ" }], customers: [cust("c1", "C-1", "架空", { tags: ["媒体:ホームページ"] })] });
+  const mu = MD.orderMedia(ix2, unm, () => undefined);
+  eq([mu.media, mu.source, mu.raw], [null, "none", "手直し"], "読み替えられない案件の媒体は未分類 (元の値を残す)");
+  const inqU = MD.inquiryMedia({ ...ix2, quotes: new Map([["q_u", { id: "q_u", orderId: "o_u" }]]), orderOfQuote: () => unm }, { quoteId: "q_u", customerId: "c1", channel: "phone" });
+  eq([inqU.media, inqU.raw], [null, "手直し"], "問い合わせの媒体も同じ (顧客の媒体で埋めない)");
+  const inqR = MD.inquiryMedia({ ...ix2, quotes: new Map([["q_u", { id: "q_u", orderId: "o_u" }]]), orderOfQuote: () => unm }, { quoteId: "q_u", customerId: "c1", channel: "referral" });
+  eq([inqR.media, inqR.source], ["referral", "channel"], "問い合わせの入口 (紹介) は使う");
+  const noSlip = { ...order("o_v", "c1", []) };
+  eq(MD.orderMedia(MD.mediaIndex({ settings: [], quotes: [], orders: [noSlip], surveys: [], customers: [cust("c1", "C-1", "架空", { tags: ["媒体:ホームページ"] })] }), noSlip, () => undefined).source, "customer", "案件の媒体がなければ今までどおり顧客の媒体");
+  // 「同じ値」の行は「含む」の行より先 (保存した表で「紹介」の行が上にあっても「業者紹介」は取引先)
+  eq(MD.mapMediaText([{ from: "紹介", match: "contains", media: "referral" }, { from: "業者紹介", match: "exact", media: "business" }], "業者紹介"), "business", "「同じ値」の行を先に見る");
+  eq(MD.mapMediaText([{ from: "紹介", match: "contains", media: "referral" }, { from: "業者紹介", match: "exact", media: "business" }], "知人の紹介"), "referral", "「含む」は今までどおり");
+  // 2026-12-11 より前に保存した対応表には、あとから既定に足した行 (販売管理ソフトの売上媒体名) を足して使う
+  const old = MD.readMediaRules({ settings: [{ id: MD.MEDIA_MAPPING_ID, value: { rules: [{ from: "紹介", match: "contains", media: "referral" }, { from: "Google", match: "exact", media: "map" }] }, updatedBy: "u", updatedAt: "2026-12-05T00:00:00.000Z" }] });
+  eq(MD.mapMediaText(old.rules, "業者紹介"), "business", "以前に保存した表にも「業者紹介」を足す");
+  eq(MD.mapMediaText(old.rules, "Google"), "map", "保存した行 (同じ値) は変えない");
+  eq(MD.mapMediaText(old.rules, "タウンページ"), "paper", "「タウンページ」も足す");
+  const fresh = MD.readMediaRules({ settings: [{ id: MD.MEDIA_MAPPING_ID, value: { rules: [{ from: "紹介", match: "contains", media: "referral" }] }, updatedBy: "u", updatedAt: "2026-12-11T03:00:00.000Z" }] });
+  eq(fresh.rules.length, 1, "あとで保存した表は保存したとおり (消した行を戻さない)");
+  ok(MD.legacyMediaValues({ settings: [], quotes: [], orders: [unm], surveys: [], customers: [] }, MD.DEFAULT_MEDIA_RULES).some((x) => x.value === "手直し" && x.media === null), "読み替えられない値は対応表の画面の「読み替えられない値」に出る");
   ok(MD.legacyMediaValues({ settings: [], quotes: [], orders: db.orders, surveys: [], customers: [] }, MD.DEFAULT_MEDIA_RULES).some((x) => x.where === "販売管理ソフトの案件の媒体" && x.value === "折込チラシ"), "対応表の画面の「過去の値」に出す");
 }
 
@@ -151,6 +180,11 @@ section("4. 開発担当用の手直し (/api/cron/data-fix)");
   ok(r.ok && !r.applied && r.summary.set === 1 && !store.getDb().customers.find((c) => c.id === "c_s10").tradeStopped, "取引停止: 確認だけでは書かない");
   r = await (await call("compass-stops", "&apply=1", { stopped: ["10"] })).json();
   ok(r.applied && r.written === 1 && store.getDb().customers.find((c) => c.id === "c_s10").tradeStopped && store.getDb().auditLogs.some((a) => a.entity === "customer" && a.entityId === "c_s10" && /取引停止/.test(a.summary)), "取引停止: 書き込みと変更履歴");
+  await store.mutate((d) => {
+    d.customers.find((c) => c.id === "c_s10").tradeStopped = false; // 人が取引停止を外した
+  });
+  r = await (await call("compass-stops", "&apply=1", { stopped: ["10"] })).json();
+  ok(!r.applied && r.summary.released === 1 && !store.getDb().customers.find((c) => c.id === "c_s10").tradeStopped, "取引停止: 人が外したお客様は、もう一度実行しても戻さない");
   const csv = await call("compass-stops", "&csv=1", { stopped: ["10", "77"] });
   ok(/text\/csv/.test(csv.headers.get("content-type")) && /お客様が見つからない/.test(await csv.text()), "取引停止: 一覧 (CSV)");
   r = await (await call("slip-media", "&apply=1", { slips: [{ no: "101", date: "2030/8/1", media: "折込チラシ" }] })).json();

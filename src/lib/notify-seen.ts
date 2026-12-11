@@ -19,7 +19,8 @@ const VIEW_PATHS: Record<string, (id: string) => string[]> = {
   ev: (id) => [`/schedule/${id}`, `/schedule/${id}/edit`],
   cf: (id) => [...id.split("+").map((e) => `/schedule/${e}`), "/schedule?conflicts=1"],
   apv: () => ["/approvals?tab=mine", "/approvals?tab="],
-  lv: () => ["/leave?tab=approve", "/leave?tab="],
+  // 勤怠の「申請・承認」にも休暇の承認待ちが並ぶ (承認のアイコンの行き先。お客様のご要望 2026-12-11「■2」)
+  lv: () => ["/leave?tab=approve", "/leave?tab=", "/attendance?tab=requests"],
   // 勤怠: 打刻修正・休日出勤の申請 (承認する人) / 自分の打刻漏れ (勤務表・打刻の画面)
   atr: () => ["/attendance?tab=requests"],
   // 店長が承認した休暇・勤怠の申請のお知らせ (本部・管理者。勤怠の申請・承認の画面の「最近の判断」を開くと確認したことになる)
