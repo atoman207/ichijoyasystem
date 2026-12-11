@@ -1481,3 +1481,43 @@ export function canManageOrderRules(user: User): boolean {
 export function canImportScheduleSheet(user: User): boolean {
   return Boolean(user.active) && canImportData(user);
 }
+
+/* ---- 点検電話 ---- */
+/*
+ * 点検電話 (/inspections。src/lib/inspections): 以前に施工したお客様へ点検のご案内の電話をかける。
+ * 電話の一覧・記録 (結果・メモ・対象外 (理由つき)・点検の予定・案件へのつなぎ) は店舗ごと (店舗スタッフ・店長は自店舗、本部・管理者は全店舗)。
+ * 回の作成・案内の文は本部・管理者。対象の一覧の作成・以前のリストの取込・担当の割り振り・ほかの人の記録の取り消しは店長 (自店舗)・本部・管理者
+ */
+
+/** 点検電話の画面を開く: 有効な社員全員 (店舗の社員は自店舗の一覧) */
+export function canUseInspections(user: User): boolean {
+  return Boolean(user.active);
+}
+
+/** その店舗の点検電話の一覧を見る: その店舗の社員・本部・管理者 */
+export function canCallInspectionStore(user: User, storeId: StoreId): boolean {
+  return Boolean(user.active) && canAccessStore(user, storeId);
+}
+
+/** 電話の行 1 件の記録 (結果・メモ・点検の予定・案件へのつなぎ): その店舗の社員・本部・管理者と、担当に割り振られた社員 */
+export function canRecordInspectionCall(user: User, call: { storeId: StoreId; assigneeId?: string }): boolean {
+  return Boolean(user.active) && (canAccessStore(user, call.storeId) || call.assigneeId === user.id);
+}
+
+/** 対象の一覧の作成・以前のリストの取込・担当の割り振り・ほかの人の電話の記録 (代わりの記録・取り消し): 店長 (自店舗)・本部・管理者 */
+export function canManageInspectionStore(user: User, storeId: StoreId): boolean {
+  if (!user.active) return false;
+  return canSeeAllStores(user) || (user.role === "store_manager" && user.storeId === storeId);
+}
+
+/** 回の作成・変更・終了・削除、トークマニュアル・点検ルールの変更: 本部スタッフ・管理者 */
+export function canManageInspectionCampaigns(user: User): boolean {
+  return Boolean(user.active) && (user.role === "admin" || user.role === "hq_staff");
+}
+
+/** 点検のインセンティブ (電話をした人ごとの伺った点検の件数・金額) を見る: 本人・店長は自店舗の社員・本部・管理者 */
+export function canViewInspectionIncentiveOf(user: User, target: Pick<User, "id" | "storeId">): boolean {
+  if (!user.active) return false;
+  if (user.id === target.id || canSeeAllStores(user)) return true;
+  return user.role === "store_manager" && user.storeId === target.storeId;
+}

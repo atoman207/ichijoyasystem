@@ -1,6 +1,7 @@
 import type { Database, StoreId, User } from "@/lib/db/types";
 import { monthlyAllowances, readMonthlyEntries } from "@/lib/kpi-monthly";
 import { kpiSettings } from "@/lib/kpi-settings";
+import { visitedInspectionCounts } from "@/lib/inspections/visit";
 import { attendancePeriod, attendanceSettings, shiftMonth, staffCategory, type AttendanceSettings, type IncentivePay, type IncentivePeriod } from "./timecard";
 
 /**
@@ -78,21 +79,20 @@ export function incentiveRange(db: Pick<Database, "settings">, yearMonth: string
 type IncDb = Pick<
   Database,
   "settings" | "users" | "stores" | "reviews" | "schedule" | "orders" | "quotes" | "customers" | "jobSpecs" | "products" | "holidays" | "workReportDays"
->;
+> &
+  Partial<Pick<Database, "inspectionCalls">>;
 
 const fiscalYearFor = (month: string, start: number) => {
   const [y, m] = month.split("-").map(Number);
   return start === 1 ? y : m >= start ? y + 1 : y;
 };
 
-/** 点検の件数 (予定表の点検の予定。点検の電話をした人 × 予定の日が期間の中で今日まで) */
-export function inspectionCounts(db: Pick<Database, "schedule">, from: string, to: string, today: string): Map<string, number> {
-  const out = new Map<string, number>();
-  for (const e of db.schedule) {
-    if (!e.inspectionBy || e.date < from || e.date > to || e.date > today) continue;
-    out.set(e.inspectionBy, (out.get(e.inspectionBy) ?? 0) + 1);
-  }
-  return out;
+/**
+ * 点検の件数 (予定表の点検の予定。点検の電話をした人 × 予定の日が期間の中で今日まで)。
+ * 点検電話の記録で「伺えなかった」とした予定は数えない (src/lib/inspections/visit.ts。点検電話の画面のインセンティブと同じ数え方)
+ */
+export function inspectionCounts(db: Pick<Database, "schedule"> & Partial<Pick<Database, "inspectionCalls">>, from: string, to: string, today: string): Map<string, number> {
+  return visitedInspectionCounts(db, from, to, today);
 }
 
 /** 口コミの点 (担当者ごと。投稿日が期間の中) */

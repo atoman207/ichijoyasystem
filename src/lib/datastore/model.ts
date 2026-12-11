@@ -652,6 +652,8 @@ export function scopeStatements(user: Pick<User, "id" | "role" | "storeId">): st
     // 施工事例の投稿 (canViewCasePost: 案件の店舗と自分が作った投稿)・整理整頓チェック (canViewTidyCheck: 店長は全店舗、店舗スタッフは自店舗)
     v("case_posts", `select * from main.case_posts where store_id = ${store} or created_by = ${me}`),
     ...(manager ? [] : [byStore("tidy_checks")]),
+    // 点検電話 (permissions.ts の canRecordInspectionCall と同じ: 自店舗の行と、担当に割り振られた行)
+    v("inspection_calls", `select * from main.inspection_calls where store_id = ${store} or assignee_id = ${me}`),
     // 社員: 名前・ロール・所属だけ
     v("users", "select id, name, kana, role, store_id, title, active from main.users"),
     // FAX: 自店舗の送信・仕分け済みの受信、担当・登録したもの

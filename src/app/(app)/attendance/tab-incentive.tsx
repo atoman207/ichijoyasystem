@@ -2,6 +2,7 @@ import Link from "@/components/ui/Link";
 import { saveIncentiveAdjust } from "@/lib/actions/timecard";
 import { incentiveNote, incentiveRange, inspectionCounts, monthIncentives, readIncentiveAdjust, reviewPoints } from "@/lib/hr/incentive-month";
 import { attendanceEmployees, staffCategory, STAFF_CATEGORY } from "@/lib/hr/timecard";
+import { inspectionEventsIn } from "@/lib/inspections/visit";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { Card, CardHeader, Field, Input, Note, Select, buttonClass } from "@/components/ui";
 import { monthChoices, ymLabel, type Ctx } from "./parts";
@@ -21,7 +22,7 @@ export function IncentiveTab({ ctx }: { ctx: Ctx }) {
   const ir = incentiveRange(db, ym, s.incentives.inspection.period);
   const pts = reviewPoints(db, rr.from, rr.to);
   const insp = inspectionCounts(db, ir.from, ir.to, today);
-  const inspections = db.schedule.filter((e) => e.inspectionBy && e.date >= ir.from && e.date <= ir.to).sort((a, b) => a.date.localeCompare(b.date));
+  const inspections = inspectionEventsIn(db, ir.from, ir.to, today);
   const back = `/attendance?tab=incentive&month=${ym}`;
   const yen = (n: number) => (n ? `￥${n.toLocaleString("ja-JP")}` : "");
   return (
@@ -122,19 +123,19 @@ export function IncentiveTab({ ctx }: { ctx: Ctx }) {
       </Card>
 
       <Card>
-        <CardHeader title={`点検の予定 (${ir.label})`} description="予定の「点検の電話をした人」で数えます。予定の日が過ぎた (お客様宅に行った) ものだけ。直すときは予定を開いて変えます" />
+        <CardHeader title={`点検の予定 (${ir.label})`} description="予定の「点検の電話をした人」で数えます。予定の日が過ぎた (お客様宅に行った) ものだけ。点検電話の画面で「伺えなかった」とした点検は数えません。直すときは予定を開いて変えます" />
         {inspections.length === 0 ? (
           <Note>この期間の点検の予定はありません。点検の予定を登録するときに「点検の電話をした人」を選ぶと、ここで数えます。</Note>
         ) : (
           <ul className="divide-y divide-line text-sm">
-            {inspections.map((e) => (
+            {inspections.map(({ event: e, state }) => (
               <li key={e.id} className="flex flex-wrap justify-between gap-2 py-1.5">
                 <Link href={`/schedule/${e.id}`} className="text-accent hover:underline">
                   {e.date.slice(5).replace("-", "/")} {e.title}
                 </Link>
                 <span className="text-xs text-ink-2">
                   電話: {db.users.find((u) => u.id === e.inspectionBy)?.name ?? "-"}
-                  {e.date > today ? " (まだ行っていない)" : ""}
+                  {state === "upcoming" ? " (まだ行っていない)" : state === "missed" ? " (伺えなかった・数えない)" : ""}
                 </span>
               </li>
             ))}

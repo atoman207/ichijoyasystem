@@ -202,6 +202,7 @@ export function createSeed(now = new Date()): Database {
     docOutputs: [],
     casePosts: [],
     tidyChecks: [],
+    inspectionCalls: [],
     surveyHistory: [],
   };
   const ctx: Ctx = { now, today, rand, db, counters: {}, busy: new Map() };

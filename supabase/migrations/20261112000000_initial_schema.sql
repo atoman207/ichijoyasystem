@@ -1823,6 +1823,42 @@ create table if not exists tidy_checks (
 );
 comment on table tidy_checks is '整理整頓チェック (店舗 × 日。項目ごとの 良い・要改善・対象外、写真、要改善の対応)';
 
+-- 点検電話 (以前に施工したお客様への点検のご案内の電話。お客様 × 回 に 1 行。電話の記録・結果・点検の予定・つなげた案件。回は settings の inspection_campaigns)
+create table if not exists inspection_calls (
+  id text primary key,
+  key text not null unique,
+  campaign_id text not null,
+  customer_id text,
+  store_id text not null references stores(id),
+  name text not null,
+  kana text,
+  address text,
+  postal_code text,
+  phones jsonb not null default '[]',
+  last_sale_date date,
+  first_sale_date date,
+  last_order_id text,
+  assignee_id text,
+  status text not null check (status in ('todo','retry','done','excluded')),
+  last_result text check (last_result in ('connected','no_answer','voicemail','inspection','order','none')),
+  last_called_at timestamptz,
+  last_called_by text,
+  attempts jsonb not null default '[]',
+  event_id text,
+  visit jsonb,
+  inquiry_id text,
+  order_id text,
+  excluded_reason text,
+  note text,
+  source text not null check (source in ('system','import')),
+  source_ref text,
+  created_by text not null,
+  created_at timestamptz not null,
+  updated_by text,
+  updated_at timestamptz not null
+);
+comment on table inspection_calls is '点検電話 (以前に施工したお客様への点検のご案内の電話。お客様 × 回 に 1 行。電話の記録・結果・点検の予定・つなげた案件。回は settings の inspection_campaigns)';
+
 -- クライアント資料のファイルとフォルダー (source/。画像・動画・フォルダーは場所だけ)
 create table if not exists source_items (
   id text primary key,
@@ -3217,6 +3253,36 @@ alter table tidy_checks add column if not exists created_by text not null;
 alter table tidy_checks add column if not exists created_at timestamptz not null;
 alter table tidy_checks add column if not exists updated_by text;
 alter table tidy_checks add column if not exists updated_at timestamptz not null;
+alter table inspection_calls add column if not exists key text not null unique;
+alter table inspection_calls add column if not exists campaign_id text not null;
+alter table inspection_calls add column if not exists customer_id text;
+alter table inspection_calls add column if not exists store_id text not null references stores(id);
+alter table inspection_calls add column if not exists name text not null;
+alter table inspection_calls add column if not exists kana text;
+alter table inspection_calls add column if not exists address text;
+alter table inspection_calls add column if not exists postal_code text;
+alter table inspection_calls add column if not exists phones jsonb not null default '[]';
+alter table inspection_calls add column if not exists last_sale_date date;
+alter table inspection_calls add column if not exists first_sale_date date;
+alter table inspection_calls add column if not exists last_order_id text;
+alter table inspection_calls add column if not exists assignee_id text;
+alter table inspection_calls add column if not exists status text not null check (status in ('todo','retry','done','excluded'));
+alter table inspection_calls add column if not exists last_result text check (last_result in ('connected','no_answer','voicemail','inspection','order','none'));
+alter table inspection_calls add column if not exists last_called_at timestamptz;
+alter table inspection_calls add column if not exists last_called_by text;
+alter table inspection_calls add column if not exists attempts jsonb not null default '[]';
+alter table inspection_calls add column if not exists event_id text;
+alter table inspection_calls add column if not exists visit jsonb;
+alter table inspection_calls add column if not exists inquiry_id text;
+alter table inspection_calls add column if not exists order_id text;
+alter table inspection_calls add column if not exists excluded_reason text;
+alter table inspection_calls add column if not exists note text;
+alter table inspection_calls add column if not exists source text not null check (source in ('system','import'));
+alter table inspection_calls add column if not exists source_ref text;
+alter table inspection_calls add column if not exists created_by text not null;
+alter table inspection_calls add column if not exists created_at timestamptz not null;
+alter table inspection_calls add column if not exists updated_by text;
+alter table inspection_calls add column if not exists updated_at timestamptz not null;
 alter table source_items add column if not exists entry text not null check (entry in ('file','folder','system'));
 alter table source_items add column if not exists path text not null unique deferrable initially deferred;
 alter table source_items add column if not exists parent_path text not null default '';
@@ -3439,6 +3505,10 @@ create index if not exists case_posts_store_id_status_idx on case_posts (store_i
 create index if not exists case_posts_load_order_idx on case_posts (created_at, id);
 create index if not exists tidy_checks_store_id_date_idx on tidy_checks (store_id, date);
 create index if not exists tidy_checks_load_order_idx on tidy_checks (date, created_at, id);
+create index if not exists inspection_calls_campaign_id_store_id_status_idx on inspection_calls (campaign_id, store_id, status);
+create index if not exists inspection_calls_customer_id_idx on inspection_calls (customer_id);
+create index if not exists inspection_calls_event_id_idx on inspection_calls (event_id);
+create index if not exists inspection_calls_load_order_idx on inspection_calls (campaign_id, created_at, id);
 create index if not exists source_items_folder_idx on source_items (folder);
 create index if not exists source_items_parent_path_idx on source_items (parent_path);
 create index if not exists source_items_entry_idx on source_items (entry);
@@ -3693,6 +3763,9 @@ grant select, insert, update, delete on table case_posts to service_role;
 alter table tidy_checks enable row level security;
 revoke all on table tidy_checks from anon, authenticated;
 grant select, insert, update, delete on table tidy_checks to service_role;
+alter table inspection_calls enable row level security;
+revoke all on table inspection_calls from anon, authenticated;
+grant select, insert, update, delete on table inspection_calls to service_role;
 alter table source_items enable row level security;
 revoke all on table source_items from anon, authenticated;
 grant select, insert, update, delete on table source_items to service_role;

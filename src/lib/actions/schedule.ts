@@ -54,6 +54,7 @@ import { addChangeNotice, eventTarget } from "@/lib/change-notices";
 import { fail, requireActionUser, resolveStoreId, str, withMsg } from "./guards";
 import { scheduleCheckLink, scheduleWeekHref } from "@/lib/msg-link";
 import { isSitePath } from "@/lib/site-path";
+import { inspectionBookingOf, linkInspectionBooking } from "@/lib/inspections/booking";
 
 /**
  * 予定表 (全社カレンダー) の業務ロジック
@@ -111,7 +112,7 @@ function parseEventForm(
   user: User,
   fd: FormData,
   back: string,
-  opts: { allowRepeat: boolean; current?: ScheduleEvent },
+  opts: { allowRepeat: boolean; current?: ScheduleEvent; inspection?: { customerId?: string; storeId: StoreId } },
 ): ParsedEvent {
   const current = opts.current;
   // 受注の施工予定と連動する予定は、種別・店舗・案件を変えられない
@@ -156,9 +157,11 @@ function parseEventForm(
   let storeId: StoreId;
   if (fixed) storeId = fixed.storeId;
   else if (caseRef) storeId = caseRef.storeId;
+  // 点検電話の行から入れる点検の予定は、点検電話の行の店舗 (src/lib/inspections/booking.ts で記録の権限を確かめ済み)
+  else if (opts.inspection) storeId = opts.inspection.storeId;
   else if (current && !canAccessStore(user, current.storeId)) storeId = current.storeId;
   else storeId = resolveStoreId(user, str(fd, "storeId"), current?.storeId);
-  if (storeId !== current?.storeId && !caseRef && !canAccessStore(user, storeId)) fail(back, "この店舗の予定を登録する権限がありません。");
+  if (storeId !== current?.storeId && !caseRef && !opts.inspection && !canAccessStore(user, storeId)) fail(back, "この店舗の予定を登録する権限がありません。");
 
   const companyWide = !caseRef && !fixed && str(fd, "companyWide") === "1";
   if (companyWide && !canManageCompanyEvents(user)) fail(back, "全社共通の予定は店長・本部スタッフ・管理者が登録できます。");
@@ -171,7 +174,7 @@ function parseEventForm(
   if (!caseRef && !fixed && customerId && customerId !== current?.customerId) {
     const c = db.customers.find((x) => x.id === customerId);
     if (!c) customerId = undefined;
-    else if (!canAccessStore(user, c.storeId)) fail(back, "このお客様の情報を扱う権限がありません。");
+    else if (!canAccessStore(user, c.storeId) && customerId !== opts.inspection?.customerId) fail(back, "このお客様の情報を扱う権限がありません。");
   }
 
   let title = str(fd, "title").slice(0, 120);
@@ -260,7 +263,10 @@ export async function createScheduleEvent(formData: FormData) {
   const back = safePath(str(formData, "back")) ?? "/schedule/new";
   const returnTo = safePath(str(formData, "returnTo"));
   const db = getDb();
-  const p = parseEventForm(db, user, formData, back, { allowRepeat: true });
+  // 点検電話の行から入れる点検の予定 (src/lib/inspections/booking.ts。繰り返しなし・行に結び付ける)
+  const booking = inspectionBookingOf(db, user, formData);
+  if (booking.error) fail(back, booking.error);
+  const p = parseEventForm(db, user, formData, back, { allowRepeat: !booking.call, inspection: booking.call ? { customerId: booking.call.customerId, storeId: booking.call.storeId } : undefined });
   const hits = conflictsOf(db, p.fields, p.dates);
   if (hits.length > 0 && !p.allowOverlap) {
     fail(back, `担当者の予定が重複しています: ${describeConflicts(db, hits)}。日時・担当者を見直すか、「重複を承知で登録する」にチェックしてください。`);
@@ -302,6 +308,10 @@ export async function createScheduleEvent(formData: FormData) {
       db.schedule.push({ id, ...shiftTo(p.fields, d), source: "manual", seriesId, createdBy: user.id, createdAt: now, updatedBy: user.id, updatedAt: now });
       // 場所の指定 (案件・お客様に合わせる / この予定だけの場所) を残す。地図の表がまだないときは省く (表示は場所の文字から判断)
       if (mapTablesReady() && (p.fields.customerId || p.caseRef)) saveEventLocationMode(db, user, db.schedule[db.schedule.length - 1], p.locationMode);
+    }
+    if (booking.call) {
+      const ev = db.schedule.find((x) => x.id === firstId);
+      if (ev) linkInspectionBooking(db, user, booking.call.id, ev, now);
     }
     const kindLabel = SCHEDULE_KIND[p.fields.kind].label;
     if (p.fields.orderId) {
@@ -346,6 +356,7 @@ export async function createScheduleEvent(formData: FormData) {
     if (first) addChangeNotice(db, user.id, eventTarget(db, first), "予定の追加", [{ label: `${kindLabel}の予定`, before: "(なし)", after: `${periodLabel(first)}${p.dates.length > 1 ? ` ほか ${p.dates.length - 1} 回` : ""} (担当: ${names(db, first.assigneeIds)})` }]);
   });
   revalidateSchedule(p.fields);
+  if (booking.call) revalidatePath("/inspections");
   if (closedRequests.length) {
     const db1 = getDb();
     const out = closedRequests.flatMap((tid) => {
@@ -358,6 +369,7 @@ export async function createScheduleEvent(formData: FormData) {
   const msg = [
     p.dates.length > 1 ? `予定を ${p.dates.length} 件 (${SCHEDULE_REPEAT[p.repeat]}) 登録しました。` : replaced ? `${periodLabel(replaced)} の${SCHEDULE_KIND[replaced.kind].label}の予定を、この内容に直しました (二重には登録していません)。` : "予定を登録しました。",
     closedRequests.length ? "日程の打ち合わせの依頼を完了にしました (依頼した人に知らせました)。" : "",
+    booking.call ? "点検電話の記録に結び付けました (結果: 点検につながった)。" : "",
     holdCleared ? "日程未定を外しました。" : "",
     p.caseRef ? `案件 ${p.caseRef.number} と${p.fields.companyWide ? "全店舗" : "店舗"}のカレンダーに反映されています。` : "",
     autoStarted ? "問い合わせを「対応中」にしました。" : "",
