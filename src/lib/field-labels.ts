@@ -91,6 +91,9 @@ const BY_ENTITY: Record<string, Record<string, string>> = {
   kpi_basis: { denominator: "返信率・ポイント率の分母", average: "①〜④ の平均の計算", requireStaffNames: "担当の名前が未記入のはがきを数えない", autoSites: "施工件数を売上台帳の取込から自動で出す", individualSource: "個人件数の決め方", repeatDays: "リピートを 1 件にまとめる日数", casesSource: "全案件数の数え方" },
   case_post: { title: "見出し", photoIds: "使う写真", products: "商品名", workContent: "施工内容", area: "地域 (町名まで)", channels: "投稿先", text: "投稿文", hashtags: "ハッシュタグ", consent: "お客様の掲載の了承", status: "状態", postings: "投稿の記録" },
   tidy_check: { date: "チェックした日", storeId: "店舗", checkedBy: "チェックした人", place: "場所", comment: "全体のコメント", photos: "写真", fixStatus: "要改善の対応", dueDate: "直す期限" },
+  // 点検電話 (src/lib/inspections)
+  inspection_call: { attempts: "電話の記録", status: "状態", lastResult: "最後の結果", eventId: "点検の予定", visit: "点検に伺えたか", inquiryId: "問い合わせ", orderId: "受注", assigneeId: "電話の担当", excludedReason: "対象外の理由", note: "メモ" },
+  inspection_campaign: { name: "回の名前", callFrom: "電話の期間 (始め)", callTo: "電話の期間 (終わり)", salesFrom: "対象の施工時期 (始め)", salesTo: "対象の施工時期 (終わり)", storeIds: "店舗", note: "メモ", status: "状態", targets: "対象の件数", deletedRecord: "削除の前の登録内容" },
 };
 
 const KPI_STORE_LABEL: Record<string, string> = { koshi: "合志", chuo: "中央", nishi: "西", tamana: "玉名", hq: "本部" };
@@ -140,6 +143,9 @@ const VALUE_LABEL: Record<string, Record<string, string>> = {
   channels: { instagram: "Instagram", website: "ホームページ", google: "Google ビジネスプロフィール", facebook: "Facebook", line: "LINE 公式アカウント", other: "その他" },
   consent: { unconfirmed: "未確認", obtained: "了承をいただいた", not_needed: "不要" },
   usePurpose: { internal: "社内の資料 (内部利用)", official: "官公署への届出", contractor: "工事関係者への配布", neighbors: "近隣住民への説明" },
+  // 点検電話の結果・伺えたか (src/lib/inspections/model.ts)
+  lastResult: { connected: "電話がつながった", no_answer: "電話がつながらなかった", voicemail: "留守番電話にメッセージを残した", inspection: "点検につながった", order: "受注につながった", none: "特に対応なし" },
+  visit: { done: "伺った", missed: "伺えなかった" },
 };
 
 /** 値の表示 (空・配列・金額・真偽値・選択肢のラベル) */

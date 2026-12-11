@@ -24,6 +24,8 @@ import type { CasePost, TidyCheck } from "./types-posts";
 export type * from "./types-posts";
 import type { DocOutput, Receipt } from "./types-docs";
 export type * from "./types-docs";
+import type { InspectionCall } from "./types-inspections";
+export type * from "./types-inspections";
 
 export type Role = "admin" | "store_manager" | "store_staff" | "hq_staff";
 
@@ -2269,6 +2271,8 @@ export interface Database {
   /* 施工事例の投稿・整理整頓チェック (types-posts.ts。src/lib/case-posts.ts・src/lib/tidy.ts) */
   casePosts: CasePost[];
   tidyChecks: TidyCheck[];
+  /* 点検電話 (types-inspections.ts。src/lib/inspections) */
+  inspectionCalls: InspectionCall[];
 }
 
 export type CollectionName = Exclude<keyof Database, "meta">;

@@ -109,6 +109,8 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     { href: "/work-reports", label: "作業日報 (引取・納品の件数・枚数の月次集計)", short: "作業日報", icon: "workReport", group: "営業・施工" },
     // 材料発注 (お客様のご要望 2026-11-27「■4」): 数字 = 未発注の材料 (自店舗。本部・管理者は全店舗)
     { href: "/material-orders", label: "材料発注 (襖紙・カーテン・クロス・リフォームの手配・在庫補充)", short: "材料発注", icon: "materialOrders", group: "営業・施工", badge: materialKeys.length || undefined, seenKeys: materialKeys },
+    // 点検電話 (以前に施工したお客様への点検のご案内の電話。src/lib/inspections)
+    { href: "/inspections", label: "点検電話 (施工したお客様への点検のご案内・結果・点検の予定)", short: "点検電話", icon: "inspections", group: "営業・施工" },
     { href: "/invoices", label: "請求・入金", icon: "invoices", group: "経理", badge: n.overdueInvoices || undefined, seenKeys: invoiceKeys },
     { href: "/finance", label: "入出金の予定 (未入金・支払待ち)", short: "入出金予定", icon: "finance", group: "経理" },
     { href: "/expenses", label: "経費精算", icon: "expenses", group: "経理" },
