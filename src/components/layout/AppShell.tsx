@@ -82,7 +82,7 @@ export type NavIcon =
   | "materialOrders"
   | "promotions"
   | "registry"
-  | "inspections";
+  | "inspections"
   | "minutes";
 
 const ICONS: Record<NavIcon, LucideIcon> = {
