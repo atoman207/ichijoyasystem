@@ -1,4 +1,3 @@
-import type { Database } from "@/lib/db/types";
 import type { XCell, XSheet } from "@/lib/xlsx-write";
 import {
   codePrefix,
@@ -16,7 +15,7 @@ import {
   type StocktakeLine,
   type StocktakePrice,
 } from "./model";
-import { buildPriceIndex, effectivePrice, type PriceIndex } from "./price";
+import { buildPriceIndex, effectivePrice, type PriceDb, type PriceIndex } from "./price";
 
 /**
  * 棚卸の集計と出力 (画面・印刷・Excel で同じ値)
@@ -51,7 +50,7 @@ export interface StocktakeView {
   zero: number;
 }
 
-export function stocktakeView(db: Pick<Database, "settings" | "stores" | "purchases" | "suppliers" | "materials" | "materialCosts">, st: Stocktake, idx?: PriceIndex): StocktakeView {
+export function stocktakeView(db: PriceDb, st: Stocktake, idx?: PriceIndex): StocktakeView {
   const index = idx ?? buildPriceIndex(db, st.date);
   const items = new Map(readStocktakeItems(db).map((x) => [x.id, x]));
   const lines: LineView[] = st.lines.map((l) => {
@@ -78,12 +77,6 @@ export function stocktakeView(db: Pick<Database, "settings" | "stores" | "purcha
     zero: lines.filter((l) => l.qty === 0).length,
   };
 }
-
-/** 棚卸日の一覧 (新しい順) */
-export function stocktakeDates(db: Pick<Database, "settings" | "stores">): string[] {
-  return [...new Set(listStocktakes(db).map((s) => s.date))];
-}
-
 export interface DateSummary {
   date: string;
   stores: { storeId: string; label: string; status: Stocktake["status"]; statusLabel: string; amount: number; source?: string }[];
@@ -93,7 +86,7 @@ export interface DateSummary {
 }
 
 /** 棚卸日の表紙 (分類 × 店舗の金額。店舗の並びは店舗の一覧の順) */
-export function dateSummary(db: Pick<Database, "settings" | "stores" | "purchases" | "suppliers" | "materials" | "materialCosts">, date: string, storeIds?: string[]): DateSummary {
+export function dateSummary(db: PriceDb, date: string, storeIds?: string[]): DateSummary {
   const idx = buildPriceIndex(db, date);
   const order = new Map(db.stores.map((s, i) => [s.id, i]));
   const sts = listStocktakes(db)

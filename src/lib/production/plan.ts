@@ -476,14 +476,6 @@ export function productionId(sourceKey: string): string {
   return `tp_${sourceKey.replace(/[^A-Za-z0-9_-]/g, "_")}`;
 }
 
-/** 畳数の表示 (例: 12畳 (縁無半 6)) */
-export function qtyLabel(r: Pick<ProductionRow, "qty" | "herinashi" | "herinashiSeen" | "herinashiHalf">): string {
-  const n = r.qty ? `${Number.isInteger(r.qty) ? r.qty : r.qty.toFixed(1)}畳` : "畳数不明";
-  if (!r.herinashiSeen) return n;
-  const h = r.herinashi && r.herinashi < r.qty ? ` ${r.herinashi}` : "";
-  return `${n} (縁無${r.herinashiHalf ? "半" : ""}${h})`;
-}
-
 /** 元の印 1 つの行 (操作のときに使う。予定表の予定の行は、その予定の日を含めて計算する) */
 export function findProductionRow(db: Database, key: string, today: string): ProductionRow | undefined {
   const rec = (db.tatamiProduction ?? []).find((r) => r.sourceKey === key);

@@ -20,7 +20,6 @@ export type CashlessProvider = "paypay" | "card";
 export const PROVIDER_LABEL: Record<CashlessProvider, string> = { paypay: "PayPay", card: "タイムズペイ (カード)" };
 /** 支払方法 (入金の記録の method)。タイムズペイの電子マネー・QR は電子決済 */
 export type CashlessMethod = Extract<PaymentMethod, "card" | "paypay">;
-export const METHOD_LABEL: Record<CashlessMethod, string> = { card: "カード", paypay: "電子決済 (PayPay など)" };
 
 export type TxnKind = "sale" | "refund" | "cancel";
 export const TXN_KIND_LABEL: Record<TxnKind, string> = { sale: "売上", refund: "返金", cancel: "取消" };

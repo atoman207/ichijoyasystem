@@ -69,11 +69,6 @@ export function allocatePaid(inv: Pick<Invoice, "orderId" | "orderIds" | "orderL
   return out;
 }
 
-/** 入金済みの額のうち、その受注の分 */
-export function paidForOrder(inv: Pick<Invoice, "orderId" | "orderIds" | "orderLines" | "total">, paid: number, orderId: string): number {
-  return allocatePaid(inv, paid).get(orderId) ?? 0;
-}
-
 /* ---------------- 売上計上 ---------------- */
 
 /**

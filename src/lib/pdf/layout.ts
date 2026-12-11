@@ -23,8 +23,6 @@ export const MARGIN = 40;
 export const LEFT = MARGIN;
 export const RIGHT = PAGE_W - MARGIN;
 export const CONTENT_W = RIGHT - LEFT;
-/** 本文の下端 (この下はページ番号) */
-export const CONTENT_BOTTOM = PAGE_H - MARGIN - 4;
 
 export const C = {
   ink: rgb(0.13, 0.13, 0.15),

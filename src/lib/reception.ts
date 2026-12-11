@@ -577,12 +577,6 @@ export function matchReception(db: MatchDb, user: User, f: ReceptionFields, toda
 
 const normalize = (s: string) => s.normalize("NFKC").replace(/[\s　]|株式会社|\(株\)|有限会社|\(有\)/g, "").toLowerCase();
 
-/* ================================================================== */
-/* 受付の一覧                                                            */
-/* ================================================================== */
-
-export const isReception = (d: Pick<CapturedDocument, "kind">) => d.kind === "reception";
-
 /** 確認待ちの受付 (読み取りが終わって、まだ登録・破棄していない) */
 export const isPendingReception = (d: Pick<CapturedDocument, "kind" | "status">) => d.kind === "reception" && (d.status === "extracted" || d.status === "failed" || d.status === "uploaded");
 

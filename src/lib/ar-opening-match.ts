@@ -56,15 +56,3 @@ export function compassCustomerResolver(db: Pick<Database, "customers"> & Partia
     return c ? { customer: c, by: "name" } : UNMATCHED;
   };
 }
-
-export function compassCustomerIndex(db: Pick<Database, "customers"> & Partial<Pick<Database, "auditLogs">>): (r: { code: string; name: string }) => Customer | typeof UNMATCHED {
-  const resolve = compassCustomerResolver(db);
-  return (r) => {
-    const x = resolve(r);
-    return x === UNMATCHED ? UNMATCHED : x.customer;
-  };
-}
-
-export function customerOfCompass(db: Pick<Database, "customers"> & Partial<Pick<Database, "auditLogs">>, r: { code: string; name: string }): Customer | typeof UNMATCHED {
-  return compassCustomerIndex(db)(r);
-}

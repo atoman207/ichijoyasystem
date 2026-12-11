@@ -413,8 +413,6 @@ export interface Meeting {
   fromMaterials: boolean;
 }
 
-export const isMinutesEntry = (k: Pick<KnowledgeEntry, "meeting">): boolean => Boolean(k.meeting?.key);
-
 /** 議事録の社内資料を会議ごとにまとめる (新しい順) */
 export function meetingsOf(entries: KnowledgeEntry[]): Meeting[] {
   const by = new Map<string, KnowledgeEntry[]>();

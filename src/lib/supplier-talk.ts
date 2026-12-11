@@ -274,9 +274,3 @@ export function talkSuppliers(db: Database, lineGroupSuppliers: Set<string> = ne
   }
   return out.sort((a, b) => (b.lastAt ?? "").localeCompare(a.lastAt ?? "") || a.supplier.name.localeCompare(b.supplier.name, "ja"));
 }
-
-/** 知らせの宛先の説明 (画面・記録) */
-export function ordererLabel(db: Pick<Database, "users">, t: TalkOrderers): string {
-  if (!t.userIds.length) return "本部・管理者";
-  return t.userIds.map((id) => db.users.find((u) => u.id === id)?.name ?? id).join("・");
-}

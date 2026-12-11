@@ -46,7 +46,7 @@ export default async function StocktakePrintPage({ searchParams }: { searchParam
           <div className="mb-2 flex items-end justify-between gap-3 border-b-2 border-ink pb-1">
             <div>
               <h1 className="text-[17px] font-bold tracking-wide">棚卸表 {filled ? "(記入した数量)" : "(記入用)"}</h1>
-              <p className="text-[9.5px] text-ink-2">今回数量の欄に数を書いてください (半分は「0.5」や「1/2」)。在庫がないときは「0」。表にない品目は空の行に 分類・商品名・数量 を書いてください。</p>
+              <p className="text-[9.5px] text-ink-2">今回数量の欄に数を書いてください (半分は「0.5」や「1/2」、1 本半は「1.5」や「1と1/2」)。在庫がないときは「0」。表にない品目は空の行に 分類・商品名・数量 を書いてください。</p>
             </div>
             <div className="shrink-0 text-right text-[12px] leading-tight">
               <div className="text-[15px] font-bold">{store}</div>

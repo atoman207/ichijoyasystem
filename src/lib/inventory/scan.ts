@@ -29,8 +29,17 @@ export function normalizeScanRows(st: Pick<Stocktake, "lines">, prefix: string, 
     const issues: string[] = [];
     if (r.issue?.trim()) issues.push(r.issue.trim());
     let sure = r.sure !== false;
+    // 書かれた文字 (qtyText) が読めればそれを使う (AI の qty は「3と1/2」を 3 と答えることがある)。違えば要確認
     const qtyFromText = r.qtyText ? parseQty(r.qtyText) : undefined;
-    const qty = typeof r.qty === "number" && Number.isFinite(r.qty) && r.qty >= 0 ? round2(r.qty) : qtyFromText;
+    const qtyFromAi = typeof r.qty === "number" && Number.isFinite(r.qty) && r.qty >= 0 ? round2(r.qty) : undefined;
+    const qty = qtyFromText ?? qtyFromAi;
+    if (qtyFromText !== undefined && qtyFromAi !== undefined && qtyFromText !== qtyFromAi) {
+      issues.push(`書かれた数量「${r.qtyText!.trim()}」を ${qtyFromText} と読みました (AI の読み取りは ${qtyFromAi})`);
+      sure = false;
+    } else if (qtyFromText === undefined && qtyFromAi !== undefined && r.qtyText?.trim() && !/^[\d.,\s]+$/.test(r.qtyText.normalize("NFKC"))) {
+      issues.push(`書かれた数量「${r.qtyText.trim()}」を確かめてください`);
+      sure = false;
+    }
     const note = r.note?.trim() || undefined;
     const name = r.name?.trim() || undefined;
     const rawCode = r.code?.trim() || undefined;

@@ -1,7 +1,7 @@
 import type { Customer, Database, InspectionCall, InspectionPhone, Order, StoreId } from "@/lib/db/types";
 import { notesPhones, otherPhonesOf } from "@/lib/customer-contacts";
 import { isPlaceholderCustomer } from "@/lib/placeholder-match";
-import { isMobileNumber, phoneDigitsOf, uniquePhones, type InspectionCampaign } from "./model";
+import { isMobileNumber, uniquePhones, type InspectionCampaign } from "./model";
 
 /**
  * 点検電話の対象の一覧を作る (過去の点検リストと同じ項目: 得意先名・住所・郵便番号・最新売上日・初回売上日・電話・携帯)
@@ -171,10 +171,4 @@ export function callFromCandidate(c: TargetCandidate, campaignId: string, id: st
     updatedBy: userId,
     updatedAt: at,
   };
-}
-
-/** 電話番号のどれかが同じ (数字だけで比べる) */
-export function samePhone(a: InspectionPhone[], b: InspectionPhone[]): boolean {
-  const set = new Set(a.map((p) => phoneDigitsOf(p.number)).filter((d) => d.length >= 9));
-  return b.some((p) => set.has(phoneDigitsOf(p.number)));
 }

@@ -110,17 +110,6 @@ export function canEditRecordStore(user: User, kind: RecordKind, storeId: StoreI
   return kind === "invoice" ? canAccessStore(user, storeId) : canEditCaseStore(user, storeId);
 }
 
-/**
- * 記録を見られるか・変えられるか
- * - edit: 記録の店舗で変更できる (canEditRecordStore)
- * - view: ほかの店舗の記録 (閲覧のみ)。理由は basis
- * - none: 見られない
- */
-export function recordAccess(user: User, kind: RecordKind, storeId: StoreId, isOpen: () => boolean): RecordAccess {
-  if (canEditRecordStore(user, kind, storeId)) return "edit";
-  return canViewOpenCases(user) && isOpen() ? "view" : "none";
-}
-
 /** ほかの店舗の記録を見られる理由: open = 進行中の案件 / all = 閲覧の範囲 = 全社員 (承認制の店長を含む) / grant = 閲覧の申請が承認された */
 export type ViewBasis = "open" | "all" | "grant";
 

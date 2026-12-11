@@ -24,8 +24,6 @@ export const PO_SEND_VIA_LABEL: Record<PoSendVia, string> = {
   line: "LINE",
 };
 
-export const PO_CHANNEL_LABEL: Record<PoChannel, string> = { fax: "FAX", mail: "メール", line: "LINE" };
-
 export interface SendMethodEntry {
   via: PoSendVia;
   /** 登録した社員・日時 */

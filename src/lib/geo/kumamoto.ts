@@ -374,8 +374,3 @@ export function roadKm(a: GeoPoint, b: GeoPoint): number {
   if (a.label === b.label) return a.precision === "locality" ? 1 : 3;
   return Math.max(1, straightKm(a, b) * 1.3);
 }
-
-/** 移動時間の目安 (分): 道路距離 ÷ 時速 + 5 分 */
-export function travelMinutes(a: GeoPoint, b: GeoPoint, speedKmh: number): number {
-  return Math.round((roadKm(a, b) / Math.max(10, speedKmh)) * 60 + 5);
-}

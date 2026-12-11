@@ -13,7 +13,6 @@
 /** 項目の濃淡: 厚め・標準・薄め (重みで k を分ける) / 原価のまま / 粗利率を指定 */
 export type CostWeight = "thick" | "normal" | "thin" | "cost" | "margin";
 export const WEIGHT_LABEL: Record<CostWeight, string> = { thick: "利益を厚めに", normal: "標準", thin: "利益を薄めに", cost: "原価のまま", margin: "粗利率を指定" };
-export const WEIGHT_SHORT: Record<CostWeight, string> = { thick: "厚め", normal: "標準", thin: "薄め", cost: "原価", margin: "率指定" };
 export const WEIGHTS: CostWeight[] = ["thick", "normal", "thin", "cost", "margin"];
 
 /** 協力業者様の見積の 1 行 (原価。税抜の円) */

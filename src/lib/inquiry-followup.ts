@@ -1,5 +1,5 @@
 import "server-only";
-import { getDb, mutate, newId, syncDb } from "@/lib/db/store";
+import { mutate, newId, syncDb } from "@/lib/db/store";
 import type { User } from "@/lib/db/types";
 import { SYSTEM_USER } from "@/lib/notify/inbound";
 import { taskNotices } from "@/lib/notify/events";
@@ -109,9 +109,4 @@ export function triggerInquiryFollowups(): void {
     .finally(() => {
       state.running = false;
     });
-}
-
-/** テスト・確認用 (送らずに対象だけ) */
-export function pendingFollowups(now = new Date()) {
-  return dueFollowups(getDb(), now).map((f) => ({ kind: f.kind, inquiry: f.inquiry.number, thread: f.thread?.id, round: f.round }));
 }

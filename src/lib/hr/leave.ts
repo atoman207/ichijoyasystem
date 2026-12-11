@@ -40,9 +40,6 @@ export const LEAVE_STATUS: Record<LeaveStatus, { label: string; tone: Tone }> = 
 
 export const LEAVE_SLOT: Record<LeaveSlot, string> = { day: "終日", am: "午前", pm: "午後" };
 
-export const LEAVE_TYPES = Object.keys(LEAVE_TYPE) as LeaveType[];
-export const LEAVE_SLOTS = Object.keys(LEAVE_SLOT) as LeaveSlot[];
-
 /** 日数の表示 (1 / 0.5 / 12.5) */
 export function fmtDays(days: number): string {
   return `${Number.isInteger(days) ? days : days.toFixed(1)} 日`;

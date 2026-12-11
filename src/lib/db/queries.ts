@@ -273,46 +273,6 @@ export function storeKpis(db: Database, now = new Date(), opts?: SalesAmountOpti
   });
 }
 
-export function categorySales(db: Database, months = 3, now = new Date()) {
-  const from = toDateKey(new Date(now.getFullYear(), now.getMonth() - (months - 1), 1));
-  const map = new Map<string, number>();
-  for (const o of db.orders) {
-    if (!o.salesDate || o.salesDate < from) continue;
-    map.set(o.category, (map.get(o.category) ?? 0) + o.total);
-  }
-  return [...map.entries()].sort((a, b) => b[1] - a[1]);
-}
-
-export function channelCounts(db: Database, days = 90, now = new Date()) {
-  const from = addDays(toDateKey(now), -days);
-  const map = new Map<string, number>();
-  for (const i of db.inquiries) {
-    if (i.deleted || i.receivedAt.slice(0, 10) < from) continue;
-    map.set(i.channel, (map.get(i.channel) ?? 0) + 1);
-  }
-  return [...map.entries()].sort((a, b) => b[1] - a[1]);
-}
-
-export function staffPerformance(db: Database, months = 3, now = new Date()) {
-  const from = toDateKey(new Date(now.getFullYear(), now.getMonth() - (months - 1), 1));
-  return db.users
-    .filter((u) => u.role !== "admin")
-    .map((u) => {
-      const quotes = db.quotes.filter((q) => q.createdBy === u.id && q.createdAt.slice(0, 10) >= from);
-      const orders = db.orders.filter((o) => o.createdBy === u.id && o.contractDate >= from && o.status !== "cancelled");
-      const jobs = db.orders.filter((o) => o.workerIds.includes(u.id) && o.completedAt && o.completedAt >= from);
-      return {
-        user: u,
-        quotes: quotes.length,
-        orders: orders.length,
-        orderAmount: orders.reduce((a, o) => a + o.total, 0),
-        jobsCompleted: jobs.length,
-      };
-    })
-    .filter((r) => r.quotes + r.orders + r.jobsCompleted > 0)
-    .sort((a, b) => b.orderAmount - a.orderAmount);
-}
-
 /* ---------------- customer 360 ---------------- */
 
 export function customerTimeline(db: Database, customerId: string) {

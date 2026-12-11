@@ -43,8 +43,6 @@ export interface GroupMatch {
 
 const VISITS: readonly ScheduleKind[] = ["survey", "site_survey", "onsite_quote"];
 const KINDS: Record<HandoverRole, readonly ScheduleKind[]> = { pickup: ["pickup"], delivery: ["delivery"], install: ["install", "reform"] };
-
-export const matchKinds = (role: HandoverRole): readonly ScheduleKind[] => KINDS[role];
 export const isMatchKind = (kind: ScheduleKind): boolean => VISITS.includes(kind) || Object.values(KINDS).some((ks) => ks.includes(kind));
 
 const half = (x: { startTime?: string; start?: string; slot?: HandoverSlot }): HandoverSlot | undefined => {

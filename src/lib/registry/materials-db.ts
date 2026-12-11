@@ -372,11 +372,6 @@ export function getDoc(db: MaterialsSqlite, id: string): MaterialDoc | undefined
   return r ? rowToDoc(r) : undefined;
 }
 
-export function docBySha1(db: MaterialsSqlite, sha1: string, exceptId?: string): MaterialDoc | undefined {
-  const r = db.prepare("select * from docs where sha1 = ? and id != ? and duplicate_of is null order by id limit 1").get(sha1, exceptId ?? "");
-  return r ? rowToDoc(r) : undefined;
-}
-
 /** すべての資料 (場所の順)。origin を指定するとその元の資料だけ */
 export function allDocs(db: MaterialsSqlite, origin?: MaterialDoc["origin"]): MaterialDoc[] {
   const rows = origin ? db.prepare("select * from docs where origin = ? order by folder, path").all(origin) : db.prepare("select * from docs order by folder, path").all();
@@ -755,18 +750,4 @@ export function findDocs(db: MaterialsSqlite, query: string, opts: { visibilitie
     .all(...args)
     .map(rowToDoc);
   return { rows, total };
-}
-
-/** 見られる人の範囲 (permissions.ts の canViewKnowledge と同じ) */
-export function visibilitiesFor(role: string): KnowledgeVisibility[] {
-  switch (role) {
-    case "admin":
-      return ["all", "manager", "hq", "admin"];
-    case "hq_staff":
-      return ["all", "manager", "hq"];
-    case "store_manager":
-      return ["all", "manager"];
-    default:
-      return ["all"];
-  }
 }

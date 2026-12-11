@@ -89,10 +89,6 @@ export function lineGroups(db: Pick<Database, "settings">): LineGroup[] {
   return Array.isArray(v?.groups) ? v.groups : [];
 }
 
-export function lineGroupsOfOrder(db: Pick<Database, "settings">, orderId: string): LineGroup[] {
-  return lineGroups(db).filter((g) => g.orderId === orderId && g.status === "joined");
-}
-
 export function lineGroupName(g: Pick<LineGroup, "id" | "name" | "label">): string {
   return g.label || g.name || `LINE グループ (${g.id.slice(0, 8)}…)`;
 }

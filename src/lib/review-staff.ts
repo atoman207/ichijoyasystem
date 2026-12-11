@@ -31,13 +31,6 @@ export interface ReviewStaffResult {
   candidates?: string[];
 }
 
-export const REVIEW_STAFF_LABEL: Record<ReviewStaffStatus, string> = {
-  found: "返信の名前から決定",
-  none: "返信に名前なし",
-  ambiguous: "返信の名前が何人にも当たる",
-  unknown: "返信の名前が社員に当たらない",
-};
-
 /** 旧字体・異体字 → 新字体 (名前の書き方のゆれ) */
 const OLD_FORMS: Record<string, string> = { 髙: "高", 﨑: "崎", 嵜: "崎", 邊: "辺", 邉: "辺", 澤: "沢", 齋: "斉", 齊: "斉", 斎: "斉", 濵: "浜", 濱: "浜", 德: "徳", 廣: "広", 嶋: "島", 嶌: "島", 冨: "富", 國: "国", 櫻: "桜", 籠: "篭", 槇: "槙", 瀨: "瀬", 惠: "恵", 眞: "真", 曻: "昇" };
 const OLD_RE = new RegExp(`[${Object.keys(OLD_FORMS).join("")}]`, "g");

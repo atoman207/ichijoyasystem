@@ -192,8 +192,6 @@ export function searchSchedule(db: Database, user: User, raw: string, today: str
 
 export type CandidateTier = "same" | "near" | "light" | "free" | "busy";
 
-export const CANDIDATE_TIER_LABEL: Record<CandidateTier, string> = { same: "同じ町名に予定あり", near: "近くに予定あり", light: "予定が少ない日", free: "予定なし", busy: "予定が多い日" };
-
 /** 余裕のある日とみなす予定の数 (お客様のご要望「まだ予定が 1〜3 件程度」) */
 export const LIGHT_MAX = 3;
 

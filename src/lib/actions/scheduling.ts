@@ -12,7 +12,7 @@ import { SUGGEST_KINDS } from "@/lib/schedule-capacity";
 import { sendAndRecord, deliverySummary, type Outgoing } from "@/lib/notify/send";
 import { scheduleHoldNotices } from "@/lib/notify/events";
 import { isEmail } from "@/lib/notify/channels";
-import { MASTER_IDS, PROCESS_KEYS, RESOURCE_TYPES, WEIGHT_LABEL, readStaffProfiles, readWeights, type Weights } from "@/lib/scheduling/masters";
+import { MASTER_IDS, PROCESS_KEYS, RESOURCE_TYPES, WEIGHT_LABEL, readWeights, type Weights } from "@/lib/scheduling/masters";
 import { planTablesMissing } from "@/lib/scheduling/tables";
 import { ackHold, confirmHold, createHolds, expireHolds, holdConflicts, offerText, releaseHold, type HoldBase } from "@/lib/scheduling/holds";
 import type { Candidate } from "@/lib/scheduling/engine";
@@ -697,11 +697,4 @@ export async function expireHoldsNow(): Promise<number> {
     n = expireHolds(db);
   });
   return n;
-}
-
-export async function staffProfilesFor(): Promise<Record<string, unknown>> {
-  const user = await requireActionUser();
-  const db = getDb();
-  const p = readStaffProfiles(db);
-  return Object.fromEntries([...p].filter(([id]) => canEditStaffProfile(user, db.users.find((u) => u.id === id) ?? user)));
 }

@@ -80,10 +80,6 @@ export function chatworkWebhookTokens(): string[] {
   return [...new Set(env("CHATWORK_WEBHOOK_TOKEN").split(/[\s,]+/).filter(Boolean))];
 }
 
-export function chatworkWebhookToken(): string | null {
-  return chatworkWebhookTokens()[0] ?? null;
-}
-
 export function webformSecret(): string | null {
   return env("WEBFORM_SECRET") || null;
 }

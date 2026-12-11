@@ -72,8 +72,6 @@ export function arLedger(db: Pick<Database, "customers">, m: ArMonthly, basis: A
 }
 
 export const AR_LEDGER_HEADER = ["得意先区分", "ID", "得意先コード", "得意先名（漢字）", "得意先名（カナ）", "前残", "当月入金", "当月売上", "当残", "対象年月"];
-/** 顧客コード (C-01234・S00599 など) の数字の部分 = コンパスの得意先コード */
-export const compassCode = (code: string): string => code.replace(/^[A-Za-z]+-?/, "").replace(/^0+(?=\d)/, "");
 
 export function arLedgerRows(rows: ArLedgerRow[], month: string): (string | number)[][] {
   const ym = `${month.slice(0, 4)} 年 ${month.slice(5, 7)} 月`;

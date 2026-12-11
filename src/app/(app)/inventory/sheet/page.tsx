@@ -497,22 +497,25 @@ function PricesTab({ sp, view, base }: { sp: Sp; view: StocktakeView; base: stri
   const st = view.st;
   const db = getDb();
   const idx = buildPriceIndex(db, st.date);
-  const show = sp.show === "unpriced" || sp.show === "previous" || sp.show === "manual" ? sp.show : "all";
-  const rows = view.lines.filter((l) => (show === "all" ? true : show === "unpriced" ? l.effPrice === undefined : show === "previous" ? l.effSource?.source === "previous" : l.effSource?.source === "manual"));
+  const SHOWS = { all: "すべて", unpriced: "単価なし", inbox: "読み取った請求書 (未登録)", previous: "前回の棚卸の単価", manual: "手で入れた単価" } as const;
+  type Show = keyof typeof SHOWS;
+  const show: Show = sp.show && sp.show in SHOWS ? (sp.show as Show) : "all";
+  const inShow = (k: Show, l: (typeof view.lines)[number]) => (k === "all" ? true : k === "unpriced" ? l.effPrice === undefined : l.effSource?.source === k);
+  const rows = view.lines.filter((l) => inShow(show, l));
   const editable = st.status !== "confirmed";
   const back = `${base}&tab=prices${show !== "all" ? `&show=${show}` : ""}`;
-  const counts = { all: view.lines.length, unpriced: view.lines.filter((l) => l.effPrice === undefined).length, previous: view.lines.filter((l) => l.effSource?.source === "previous").length, manual: view.lines.filter((l) => l.effSource?.source === "manual").length };
+  const counts = Object.fromEntries((Object.keys(SHOWS) as Show[]).map((k) => [k, view.lines.filter((l) => inShow(k, l)).length])) as Record<Show, number>;
   return (
     <div className="space-y-4">
       <Note>
-        単価 (税抜) は 手で入れた単価 → 棚卸日までの仕入請求書の明細 (同じ名前・覚えた名前のうち一番新しいもの。税込の明細は税抜にします) → 原価表 (管理会計) → 前回の棚卸 の順に決まります。
-        仕入請求書の明細の名前が違うときは、候補の「この明細の単価を使う」で名前を覚えさせると、次から自動で入ります。
+        単価 (税抜) は 手で入れた単価 → 棚卸日までの仕入先の請求書の明細 (同じ名前・覚えた名前のうち一番新しいもの。登録した仕入請求書と、支払の管理の受信箱で読み取ってまだ登録していない請求書。税込の明細は税抜にします) → 原価表 (管理会計) → 前回の棚卸 の順に決まります。
+        請求書の明細の名前が違うときは、候補の「この明細の単価を使う」で名前を覚えさせると、次から自動で入ります。請求書を受信箱に入れると、読み取った単価が使われます。
         {!editable && " 確定した棚卸は確定のときの単価です。"}
       </Note>
       <div className="flex flex-wrap gap-2 text-sm">
-        {(["all", "unpriced", "previous", "manual"] as const).map((k) => (
+        {(Object.keys(SHOWS) as Show[]).map((k) => (
           <Link key={k} href={`${base}&tab=prices${k === "all" ? "" : `&show=${k}`}`} className={`rounded-full border px-3 py-1 ${show === k ? "border-accent bg-accent-soft font-semibold text-accent-ink" : "border-line text-ink-2"}`}>
-            {{ all: "すべて", unpriced: "単価なし", previous: "前回の棚卸の単価", manual: "手で入れた単価" }[k]} ({counts[k]})
+            {SHOWS[k]} ({counts[k]})
           </Link>
         ))}
       </div>
@@ -530,7 +533,7 @@ function PricesTab({ sp, view, base }: { sp: Sp; view: StocktakeView; base: stri
         <tbody>
           {rows.length === 0 && <EmptyRow colSpan={editable ? 6 : 5}>該当する行はありません</EmptyRow>}
           {rows.map((l) => {
-            const cands = editable && (l.effSource?.source === "previous" || l.effPrice === undefined) && !l.oneOff && !(l.lot && !l.lot.last) ? priceCandidates(idx, l, l.item, 4) : [];
+            const cands = editable && (l.effSource?.source === "previous" || l.effSource?.source === "inbox" || l.effPrice === undefined) && !l.oneOff && !(l.lot && !l.lot.last) ? priceCandidates(idx, l, l.item, 4) : [];
             return (
               <Tr key={l.id}>
                 <Td>
@@ -550,7 +553,7 @@ function PricesTab({ sp, view, base }: { sp: Sp; view: StocktakeView; base: stri
                             <input type="hidden" name="key" value={key} />
                             <input type="hidden" name="returnTo" value={back} />
                             <span>
-                              候補: 「{c.name}{c.spec ? ` ${c.spec}` : ""}」{c.supplierName} {ymd(c.date)} 税抜 {yen(c.unitPrice)}
+                              候補: 「{c.name}{c.spec ? ` ${c.spec}` : ""}」{c.supplierName} {ymd(c.date)}{c.via === "inbox" ? " (読み取った請求書・未登録)" : ""} 税抜 {yen(c.unitPrice)}
                             </span>
                             <button type="submit" className="font-medium text-accent-ink hover:underline">この明細の単価を使う</button>
                           </form>

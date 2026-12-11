@@ -1,5 +1,5 @@
 import type { Database, Order, StoreId } from "@/lib/db/types";
-import { SLIP_START, parseSalesCsv, slipGross, slipTaxIncluded } from "@/lib/sales-ledger";
+import { SLIP_START } from "@/lib/sales-ledger";
 import { slipNosOf } from "@/lib/sales-relink";
 import { isLedgerOnly } from "@/lib/sales-reconcile";
 import { compareStoreIds } from "@/lib/store-order";
@@ -316,17 +316,6 @@ export function compassCheck(db: Pick<Database, "orders" | "customers">, data: C
     taxGuessed: { count: guessed.length, amount: guessed.reduce((a, s) => a + s.gross, 0) },
     period: { from: dates[0] ?? "", to: dates.at(-1) ?? "" },
   };
-}
-
-/* ---------------- コンパスのファイルの読み取り ---------------- */
-
-/** 売上明細の CSV (文字に直したもの) → 伝票。税込の金額 = 明細が税込ならその合計、税抜 (と決まらないもの) は消費税を足す */
-export function compassSlipsFromCsv(text: string): CompassSlip[] {
-  return parseSalesCsv(text).slips.map((s) => {
-    const inc = slipTaxIncluded(s);
-    const g = slipGross(s);
-    return { no: s.no, date: s.date, gross: inc === true ? g : g + (s.tax ?? 0), ...(inc === undefined ? { taxGuess: true } : {}), name: s.customerName };
-  });
 }
 
 /** 「月間合計売上実績」の CSV (文字に直したもの) */

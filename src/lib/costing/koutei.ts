@@ -91,8 +91,6 @@ export const weekdayOf = (d: string) => {
 };
 /** 12/20 */
 export const mdOf = (d: string) => `${ymd(d)[1]}/${ymd(d)[2]}`;
-/** 12月20日（火） */
-export const jpDateOf = (d: string) => `${ymd(d)[1]}月${ymd(d)[2]}日（${weekdayOf(d)}）`;
 
 type Closed = (date: string) => boolean;
 

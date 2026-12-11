@@ -25,11 +25,15 @@ export const isStocktakeCategory = (v: string): v is StocktakeCategory => (STOCK
 export type StocktakeStatus = "counting" | "reviewing" | "confirmed";
 export const STOCKTAKE_STATUS_LABEL: Record<StocktakeStatus, string> = { counting: "記入中", reviewing: "確認中", confirmed: "確定" };
 
-/** 単価の出どころ: 手で直した単価 → 仕入請求書の明細 → 管理会計の原価表 → 前回の棚卸。import = 以前の棚卸表 (スプレッドシート) の単価 */
-export type StocktakePriceSource = "manual" | "purchase" | "material" | "previous" | "import";
+/**
+ * 単価の出どころ: 手で直した単価 → 仕入先の請求書の明細 (purchase = 登録した仕入請求書 / inbox = 読み取ってまだ登録していない請求書)
+ * → 管理会計の原価表 → 前回の棚卸。import = 以前の棚卸表 (スプレッドシート) の単価
+ */
+export type StocktakePriceSource = "manual" | "purchase" | "inbox" | "material" | "previous" | "import";
 export const PRICE_SOURCE_LABEL: Record<StocktakePriceSource, string> = {
   manual: "手で入力",
   purchase: "仕入請求書",
+  inbox: "読み取った請求書 (仕入請求書は未登録)",
   material: "原価表 (管理会計)",
   previous: "前回の棚卸",
   import: "以前の棚卸表",
@@ -226,16 +230,31 @@ export function nameSimilarity(a: string, b: string): number {
 export const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /** 数量の文字 → 数 (全角・カンマ・単位の文字を許す。「1/2」= 0.5。読めなければ undefined、負の数は断る) */
+const QTY_UNITS = /(枚|本|個|帖|畳|巻|箱|袋|缶|kg|cs|c\/s|m|部|式|セット|組|ケース|反|束|丁|冊)/gi;
+
+/**
+ * 数量の文字 → 数 (0 以上・小数 2 桁)。全角・桁区切り・単位の文字、分数 (「1/2」「½」)、帯分数 (「1 1/2」「1と1/2」)、
+ * 「半分」「3半」「3本半」(= 3.5) を読む。負の数・読めない文字は undefined
+ */
 export function parseQty(v: unknown): number | undefined {
   if (typeof v === "number") return Number.isFinite(v) && v >= 0 && v < 1e9 ? round2(v) : undefined;
   if (typeof v !== "string") return undefined;
-  const t = v.normalize("NFKC").replace(/[,\s]/g, "").replace(/(枚|本|個|帖|畳|巻|箱|袋|缶|kg|m|cs|c\/s|部|式|セット|組|ケース|反|束|丁|冊)$/i, "");
+  // 「2½」は NFKC で「21⁄2」になるので、先に「2 1/2」にする
+  const vulgar: Record<string, string> = { "½": " 1/2", "⅓": " 1/3", "⅔": " 2/3", "¼": " 1/4", "¾": " 3/4" };
+  const t = v.replace(/[½⅓⅔¼¾]/g, (m) => vulgar[m]).normalize("NFKC").replace(/\u2044/g, "/").replace(/,/g, "").replace(QTY_UNITS, "").trim();
   if (!t) return undefined;
-  const frac = /^(\d+)\/(\d+)$/.exec(t);
-  if (frac) return Number(frac[2]) ? round2(Number(frac[1]) / Number(frac[2])) : undefined;
-  if (!/^\d+(\.\d+)?$/.test(t)) return undefined;
-  const n = Number(t);
-  return Number.isFinite(n) && n < 1e9 ? round2(n) : undefined;
+  const ok = (n: number) => (Number.isFinite(n) && n >= 0 && n < 1e9 ? round2(n) : undefined);
+  const frac = (a: string, b: string) => (Number(b) ? Number(a) / Number(b) : NaN);
+  // 帯分数: 「1 1/2」「1と1/2」(空白を消す前に読む。消すと 11/2 になる)
+  const mixed = /^(\d+)\s*(?:と|\s)\s*(\d+)\s*\/\s*(\d+)$/.exec(t);
+  if (mixed) return ok(Number(mixed[1]) + frac(mixed[2], mixed[3]));
+  const c = t.replace(/\s/g, "");
+  const half = /^(\d+(?:\.\d+)?)?(?:と)?半分?$/.exec(c);
+  if (half) return ok((half[1] ? Number(half[1]) : 0) + 0.5);
+  const f = /^(\d+)\/(\d+)$/.exec(c);
+  if (f) return Number(f[2]) ? ok(frac(f[1], f[2])) : undefined;
+  if (!/^\d+(\.\d+)?$/.test(c)) return undefined;
+  return ok(Number(c));
 }
 
 /** 単価の文字 → 数 (円・カンマ・全角。0 以上・小数 2 桁) */

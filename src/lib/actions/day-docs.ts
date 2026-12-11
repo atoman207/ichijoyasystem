@@ -12,8 +12,7 @@ import { activeReceipts, isReceiptMethod, receiptDraft } from "@/lib/receipts";
 import { documentSettings } from "@/lib/doc-settings";
 import { BACKEND } from "@/lib/db/store";
 import { missingTables, recheckMissingTables } from "@/lib/db/supabase";
-import { fail, requireActionUser, safeReturn, str, withErr, withMsg } from "./guards";
-import { toDateKey } from "@/lib/format";
+import { requireActionUser, safeReturn, str, withErr, withMsg } from "./guards";
 
 /**
  * 予定表の「帳票をまとめて印刷」(お客様のご要望 2026-11-25「⑦」): 選んだ案件の 請求書 (なければ発行)・領収書 (なければ発行)・見積書 を
@@ -120,28 +119,4 @@ export async function prepareDayDocsToPrint(formData: FormData): Promise<{ ok: b
   const r = await runDayDocs(formData);
   if (!r.ok) return { ok: false, error: r.error, path: r.path };
   return { ok: r.docs.length > 0, pdf: r.docs.length ? batchPdf(r.docs, r.date) : undefined, path: r.path, msg: r.msg, error: r.notes.length ? notesText(r.notes) : r.docs.length ? undefined : r.msg };
-}
-
-/**
- * 案件の請求書を発行する (予定表の小さな画面の「帳票」。お客様のご要望 2026-11-25「⑥」)。施工完了の前でも納品・施工の日にお渡しする請求書として発行できる
- * (受注の状態は変えず、売上・売掛は施工完了から。src/lib/invoice-issue.ts)。店長・本部・管理者 (その店舗)
- */
-export async function issueCaseInvoice(orderId: string, formData: FormData) {
-  const user = await requireActionUser();
-  const back = safeReturn(str(formData, "returnTo"), `/orders/${orderId}`);
-  if (!canIssueInvoice(user)) redirect(withErr(back, "請求書の発行は店長・本部・管理者が行えます。"));
-  let number = "";
-  await mutate((db) => {
-    const o = db.orders.find((x) => x.id === orderId);
-    if (!o) fail(back, "受注が見つかりません。");
-    if (!canAccessStore(user, o.storeId)) fail(back, "その店舗の請求書は発行できません (請求書は担当店舗の社員・本部・管理者が発行します)。");
-    const can = canIssueFor(db, o);
-    if (!can.ok) fail(back, can.reason ?? "請求書を発行できません。");
-    const settings = documentSettings(db);
-    const customer = db.customers.find((c) => c.id === o.customerId);
-    const id = buildOrderInvoice(db, user, o, { issueDate: toDateKey(new Date()), dueDays: customer?.type === "corporate" ? Math.max(settings.paymentDays, 30) : 14, sentVia: "visit", note: "予定表から発行" });
-    number = db.invoices.find((i) => i.id === id)?.number ?? "";
-  });
-  revalidatePath("/invoices");
-  redirect(withMsg(back, `請求書 ${number} を発行しました。「請求書 (PDF)」で印刷できます。`));
 }

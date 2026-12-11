@@ -1,12 +1,12 @@
 import "server-only";
-import type { Customer, Database, MapDocument, MapLocation, MapLocationRef, MapRefType, Order, ScheduleEvent, StoreId, User } from "@/lib/db/types";
+import type { Customer, Database, MapDocument, MapLocation, MapLocationRef, MapRefType, Order, ScheduleEvent, User } from "@/lib/db/types";
 import { BACKEND, addAudit, newId, nowIso } from "@/lib/db/store";
 import { missingTables, recheckMissingTables } from "@/lib/db/supabase";
 import { syncOrderEvent } from "@/lib/db/schedule";
 import { toDateKey } from "@/lib/format";
 import { normalizeAddress, sameAddressText, sameHouse } from "./address";
 import { registeredSiteOf, siteChainOf } from "./case-site";
-import { basePlaceOfEvent, eventLocationMode, inquiryLocationId, mapIndex, touchMapIndex, type MapRecordType, type ResolvedPlace } from "./resolve";
+import { basePlaceOfEvent, eventLocationMode, inquiryLocationId, mapIndex, touchMapIndex, type ResolvedPlace } from "./resolve";
 
 /**
  * 地図・住宅地図の書き込み (mutate の中で呼ぶ関数と、表の有無の確認)
@@ -94,11 +94,6 @@ export function ensureLocation(db: Database, user: Pick<User, "id">, place: Pick
     setRef(db, user, { recordType: place.record.type, recordId: place.record.id, mode: place.record.type === "event" ? "custom" : "manual", locationId: location.id, addressSnapshot: place.addressText });
   }
   return { location, created: true };
-}
-
-/** 場所に結び付いた使用中の PDF */
-export function activeDocumentsOf(db: Database, locationId: string): MapDocument[] {
-  return mapIndex(db).docsByLocation.get(locationId) ?? [];
 }
 
 export function linkDocument(db: Database, user: Pick<User, "id">, documentId: string, locationId: string): boolean {
@@ -287,21 +282,6 @@ export function shouldLogView(userId: string, documentId: string): boolean {
 
 export function docLabel(d: Pick<MapDocument, "title" | "fileName">): string {
   return d.title || d.fileName;
-}
-
-export function storeOfRecord(db: Database, type: MapRecordType, id: string): StoreId | undefined {
-  switch (type) {
-    case "customer":
-      return db.customers.find((x) => x.id === id)?.storeId;
-    case "quote":
-      return db.quotes.find((x) => x.id === id)?.storeId;
-    case "order":
-      return db.orders.find((x) => x.id === id)?.storeId;
-    case "event":
-      return db.schedule.find((x) => x.id === id)?.storeId;
-    case "inquiry":
-      return db.inquiries.find((x) => x.id === id)?.storeId;
-  }
 }
 
 /** 住所の正規化 (表示用に再公開) */

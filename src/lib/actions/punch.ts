@@ -7,7 +7,7 @@ import { mutate, syncDb } from "@/lib/db/store";
 import { LeaveError } from "@/lib/hr/apply";
 import { issuePunchCode, registerByCode, registerThisDevice, renamePunchDevice, revokePunchDevice } from "@/lib/hr/devices";
 import { clearPunchCookie, currentPunchDevice, setPunchCookie } from "@/lib/hr/punch-cookie";
-import { punchBoardResult, punchStamp, punchUndo, type PunchResult } from "@/lib/hr/punch-ops";
+import { punchStamp, type PunchResult } from "@/lib/hr/punch-ops";
 import { fail, requireActionUser, safeReturn, str, withErr, withMsg } from "./guards";
 
 /**
@@ -19,20 +19,8 @@ import { fail, requireActionUser, safeReturn, str, withErr, withMsg } from "./gu
 
 export type { PunchResult } from "@/lib/hr/punch-ops";
 
-/**
- * 画面を開いているあいだの更新・打刻・取消し。いまの画面は /api/punch を使う (版を公開しても呼び方が変わらない。お客様のご要望 2026-12-11「■4」)。
- * ここは公開の前に開いていた画面のために残す (src/lib/hr/punch-ops.ts と同じ処理)
- */
-export async function punchBoard(): Promise<PunchResult> {
-  return punchBoardResult();
-}
-
 export async function punch(userId: string, kind: "in" | "out"): Promise<PunchResult> {
   return punchStamp(userId, kind);
-}
-
-export async function undoPunch(userId: string, kind: "in" | "out"): Promise<PunchResult> {
-  return punchUndo(userId, kind);
 }
 
 /* ---------------- 端末の登録 ---------------- */

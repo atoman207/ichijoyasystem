@@ -29,7 +29,6 @@ export const INSPECTION_STATUS: Record<InspectionCallStatus, { label: string; to
 
 /** お客様と話せた電話 (シートの「出た件数」) */
 export const ANSWERED_RESULTS: InspectionResult[] = ["connected", "inspection", "order", "none"];
-export const isAnswered = (r: InspectionResult) => ANSWERED_RESULTS.includes(r);
 export const isInspectionResult = (v: string): v is InspectionResult => (INSPECTION_RESULTS as string[]).includes(v);
 
 /** 結果から決まる状態 (つながらなかった = かけ直し。ほかは済み。まだかけていなければ未対応) */

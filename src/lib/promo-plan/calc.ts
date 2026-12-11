@@ -2,7 +2,7 @@
  * 年間チラシ計画の計算 (部数の配り方・店舗ごとの合計と費用・業者への発注の表)
  * このファイルは画面・サーバー・テストで共通に使う (サーバー専用の import をしない)
  */
-import { type PlanLine, type PromoBudget, type PromoMedium, type PromoPlanYear, type PromoTownSet, type PromoVendor, type VendorArea, PROMO_MEDIA, lineCopies } from "./model";
+import { type PlanLine, type PromoBudget, type PromoMedium, type PromoPlanYear, type PromoTownSet, type PromoVendor, type VendorArea, lineCopies } from "./model";
 import { applyAliases, townKey, vendorAreaTowns } from "./towns";
 
 /** 整数の部数を重みで配る (端数は大きい順。合計は必ず total) */
@@ -214,6 +214,3 @@ export function orderSheets(plan: PromoPlanYear, vendors: PromoVendor[], vendorA
   }
   return [...groups.values()].sort((a, b) => a.date.localeCompare(b.date) || a.vendorName.localeCompare(b.vendorName, "ja"));
 }
-
-/** 媒体の表示の並び */
-export const mediaInUse = (plan: PromoPlanYear): PromoMedium[] => PROMO_MEDIA.filter((m) => m !== "other" || plan.lines.some((l) => l.medium === "other"));

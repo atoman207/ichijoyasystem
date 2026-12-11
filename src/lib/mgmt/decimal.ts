@@ -9,12 +9,6 @@
 
 export type Rounding = "floor" | "round" | "ceil";
 
-export const ROUNDING_LABEL: Record<Rounding, string> = {
-  floor: "切り捨て",
-  round: "四捨五入",
-  ceil: "切り上げ",
-};
-
 // tsconfig の target が ES2017 のため BigInt のリテラル (10n) は使わない
 const SCALE = BigInt(10000);
 
@@ -106,11 +100,6 @@ export function percent1(num: number, den: number): number | null {
 }
 
 export type ApportionMethod = "largest_remainder" | "largest_share";
-
-export const APPORTION_LABEL: Record<ApportionMethod, string> = {
-  largest_remainder: "切り捨てた残りを、端数の大きい順に 1 円ずつ (同じなら並び順)",
-  largest_share: "切り捨てた残りを、案分額の最も大きい先へまとめて",
-};
 
 /**
  * 金額を重み (正の整数) で按分する。結果の合計は必ず total に一致する (決定的)。

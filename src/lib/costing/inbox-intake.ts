@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { getDb, mutate, newId, nowIso, syncDb } from "@/lib/db/store";
+import { mutate, newId, nowIso, syncDb } from "@/lib/db/store";
 import type { Database, StoreId } from "@/lib/db/types";
 import { putObject, removeObjects } from "@/lib/storage";
 import { inspectPdf } from "@/lib/maps/pdf";
@@ -163,14 +163,4 @@ function notifyInbox(db: Database, item: InboxItem): void {
     href: `/quotes/costing?tab=inbox#${item.id}`,
     ref: "届いた見積書",
   });
-}
-
-/** 取り込みを待たずに進める (メール・LINE の受信の処理のあとで)。失敗しても受信の記録は残る */
-export function intakeQuoteLater(input: IncomingQuote): void {
-  intakeQuote(input).catch((err) => console.warn("[quote-inbox] intake failed:", input.sourceKey, (err as Error).message));
-}
-
-/** 画面から読み直す (getDb の最新) */
-export function inboxDb(): Database {
-  return getDb();
 }

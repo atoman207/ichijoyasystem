@@ -32,8 +32,6 @@ export const RUNTIME_SETTINGS = new Set(["knowledge_sync_state", "line_groups", 
 export const PRACTICE = /練習|テスト/;
 /** まとまりの名前に使う記録の優先順 */
 const ROOT_ORDER = ["customers", "inquiries", "quotes", "orders", "invoices", "payments", "schedule", "expenses", "purchases", "purchaseOrders", "leaveRequests", "qualityIssues", "documents", "commLogs", "threads", "approvals", "attachments"];
-/** まとまりの記録の画面 (一覧から開く) */
-export const RECORD_HREF: Record<string, string> = { customers: "/customers/", inquiries: "/inquiries/", quotes: "/quotes/", orders: "/orders/", invoices: "/invoices/", expenses: "/expenses/", purchases: "/purchases/", purchaseOrders: "/purchase-orders/", suppliers: "/suppliers/" };
 
 export const KIND_JA = { add: "追加", mod: "変更", del: "削除" } as const;
 export const SPECIAL_JA: Record<string, string> = { stores: "店舗", settings: "設定", users: "社員 (新規)" };

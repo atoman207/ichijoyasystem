@@ -651,12 +651,6 @@ export function onlineUsers(): string[] {
   return chatDb().prepare("select user_id from presence where at > ?").all(since).map((r) => String(r.user_id));
 }
 
-/** 最後に画面を開いていた時刻 */
-export function lastSeen(userIds: string[]): Map<string, string> {
-  if (!userIds.length) return new Map();
-  return new Map(chatDb().prepare(`select user_id, at from presence where user_id in (${userIds.map(() => "?").join(",")})`).all(...userIds).map((r) => [String(r.user_id), String(r.at)]));
-}
-
 /** 入力中 (key = チャンネルの ID / t:<スレッド>)。6 秒で消える */
 export function setTyping(userId: string, key: string): void {
   chatDb().prepare("insert into typing (user_id, key, at) values (?, ?, ?) on conflict (user_id, key) do update set at = excluded.at").run(userId, key, new Date().toISOString());

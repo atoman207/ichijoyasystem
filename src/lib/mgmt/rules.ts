@@ -187,8 +187,6 @@ export function ruleAt(db: Pick<Database, "mgmtRules">, key: string, date: strin
   return { key, value: d.value, status: d.status, validFrom: d.validFrom };
 }
 
-export const ruleNum = (db: Pick<Database, "mgmtRules">, key: string, date: string) => Number(ruleAt(db, key, date).value);
-
 /** 設定の値を確かめる (誤りなら理由) */
 export function validateRule(key: string, value: string): string | null {
   const def = RULE_DEFS[key];

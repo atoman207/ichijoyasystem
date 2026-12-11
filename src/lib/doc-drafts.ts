@@ -51,8 +51,6 @@ export const DOC_DRAFT_CHANNEL_LABEL: Record<DocDraftChannel, string> = {
 
 export const DOC_DRAFT_FORMAT_LABEL: Record<DocDraftFormat, string> = { email: "メール", line: "LINE (短め)", document: "文書・報告書" };
 
-export const DOC_DRAFT_REF_LABEL: Record<DocDraftRefType, string> = { quote: "見積", order: "受注", inquiry: "問い合わせ", invoice: "請求", customer: "顧客" };
-
 export const DOC_DRAFT_MAX_VERSIONS = 50;
 export const DOC_DRAFT_MAX_BODY = 20000;
 const MAX_SUBJECT = 200;

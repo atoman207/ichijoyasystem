@@ -43,10 +43,6 @@ export function withAiContext<T>(ctx: AiContext, fn: () => Promise<T>): Promise<
   return store.run(ctx, fn);
 }
 
-export function currentAiContext(): AiContext | undefined {
-  return store.getStore();
-}
-
 /** 記録を受け取る。同じ名前は 1 つだけ (画面ごとに読み込まれても二重に記録しない) */
 export function onAiCall(name: string, fn: Listener): void {
   listeners.set(name, fn);

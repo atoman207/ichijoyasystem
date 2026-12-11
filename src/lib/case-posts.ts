@@ -542,12 +542,6 @@ export function recordCasePosting(p: CasePost, user: User, posting: { channel: C
   return { from };
 }
 
-/* ================================================================== */
-/* 一覧・知らせ                                                         */
-/* ================================================================== */
-
-export const lastPostEvent = (p: Pick<CasePost, "events">): CasePostEvent | undefined => p.events[p.events.length - 1];
-
 /** 最後の差し戻しの理由 */
 export function lastReturnComment(p: Pick<CasePost, "events">): string | undefined {
   for (let i = p.events.length - 1; i >= 0; i--) if (p.events[i].action === "return") return p.events[i].comment;

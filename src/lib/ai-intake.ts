@@ -26,7 +26,6 @@ import { personOfPhone } from "@/lib/customer-contacts";
  */
 
 export type IntakeSource = "ai_chat" | "ai_voice" | "ai_phone";
-export const INTAKE_SOURCES: IntakeSource[] = ["ai_chat", "ai_voice", "ai_phone"];
 
 export interface IntakeInput {
   source: IntakeSource;

@@ -408,17 +408,10 @@ export function validateSplits(alloc: Pick<PurchaseLineAlloc, "ocr">, splits: Pu
   return null;
 }
 
-/** 金額を複数の振り分け先へ割合で分ける (合計は一致) */
-export function splitEvenly(amount: number, weights: number[]): number[] {
-  return apportion(amount, weights.map((w) => Math.max(0, Math.round(w))));
-}
-
 /** 在庫の受入の単価 (金額 ÷ 数量。小数 4 桁) */
 export function receiveUnitCost(amount: number, qty: number): number {
   return round4(Number(fmtDec4(divRound(BigInt(amount) * BigInt(100000000), dec4(qty), "round"))));
 }
-
-export const receiveLoc = (storeId: StoreId) => storeLoc(storeId);
 
 /** 振り分けの行を保存する (ID で置き換え。同じ請求書を読み直しても行は増えない) */
 export function upsertLineAllocs(db: Database, rows: PurchaseLineAlloc[]): void {

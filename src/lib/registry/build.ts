@@ -1,4 +1,3 @@
-import type { KnowledgeVisibility } from "@/lib/db/types";
 import type { Section } from "./extract";
 import { classificationKey, dateFromName, maxVisibility, piiSignals, piiVisibility, redactSecrets, sheetPolicy, type Classification } from "./classify";
 import { PLACE_SECTION, type MaterialChunk, type MaterialDoc } from "./materials-db";
@@ -224,11 +223,4 @@ export function buildDoc(input: BuildInput, cls: Classification, now = new Date(
     },
     chunks,
   };
-}
-
-/** 資料の見られる人 (節の中で一番広い範囲。台帳の一覧に出す) */
-export function widestVisibility(chunks: Pick<MaterialChunk, "visibility">[], fallback: KnowledgeVisibility): KnowledgeVisibility {
-  if (!chunks.length) return fallback;
-  const order: KnowledgeVisibility[] = ["all", "manager", "hq", "admin"];
-  return order.find((v) => chunks.some((c) => c.visibility === v)) ?? fallback;
 }

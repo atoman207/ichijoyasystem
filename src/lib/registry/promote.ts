@@ -358,12 +358,6 @@ export function materialIdOf(k: Pick<KnowledgeEntry, "sourceRef">): string | und
   return k.sourceRef.slice(MATERIAL_REF_PREFIX.length).split("#")[0] || undefined;
 }
 
-/** 社内資料の元の節 (material:<ID>#<節>[.<部分>] → 資料の ID と節の番号) */
-export function materialSectionOf(k: Pick<KnowledgeEntry, "sourceRef">): { docId: string; seq: number } | undefined {
-  const m = /^material:([^#]+)#(\d+)/.exec(k.sourceRef ?? "");
-  return m ? { docId: m[1], seq: Number(m[2]) } : undefined;
-}
-
 /**
  * 資料庫の全部 (または指定の資料) について、社内資料をそろえる。
  * 社内資料に登録しない扱いになった資料・資料庫からなくなった資料の社内資料は消す (画面で直したものは残す)。

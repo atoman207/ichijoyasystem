@@ -410,11 +410,6 @@ export function fixedOvertimeOf(s: AttendanceSettings, user: ProfileUser, clerkI
   return { on: true, hours, min: Math.round(hours * 60), source: p?.fixedOvertimeHours !== undefined ? "profile" : "category" };
 }
 
-/** 固定残業 (分/月)。適用しない社員・パート・役員は 0 */
-export function fixedOvertimeMin(s: AttendanceSettings, user: ProfileUser, clerkIds: readonly string[] = [], date?: string): number {
-  return fixedOvertimeOf(s, user, clerkIds, date).min;
-}
-
 /** 勤務表の右の欄の「時給変更2025.12.21～＠1,040」(いまの時給が変更したものなら。以前の表と同じ書き方) */
 export function rateChangeNote(s: AttendanceSettings, userId: string, date: string): string | undefined {
   const rates = s.profiles[userId]?.rates ?? [];

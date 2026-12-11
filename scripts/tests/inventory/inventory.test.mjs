@@ -253,6 +253,37 @@ section("4. 単価の決まり方");
   OPS.forgetPriceKey(db, waraLine.itemId, "畳床 ワラ 特注品", "u1", at);
   eq(priced()("畳床（ワラ）").effSource.source, "previous", "覚えを外せる");
   eq(PR.invoiceTaxRate({ amount: 1000, taxAmount: 0 }), 0, "消費税 0 円の請求書は税込 = 税抜");
+
+  // 明細の単価が税抜の請求書 (明細の合計 = 請求金額 − 消費税): 1.1 で割らない
+  eq(PR.lineTaxBasis(11000, 1000, [{ qty: 10, unitPrice: 1000, amount: 10000 }]), { included: false, sure: true }, "明細の合計が税抜の合計に合えば税抜");
+  eq(PR.lineTaxBasis(11000, 1000, [{ qty: 10, unitPrice: 1100 }]), { included: true, sure: true }, "明細の合計が請求金額に合えば税込");
+  eq(PR.lineTaxBasis(11000, 1000, [{ qty: 1, unitPrice: 3300 }]), { included: true, sure: false }, "どちらにも合わなければ税込として計算し、確かめる印");
+  eq(PR.lineTaxBasis(5000, 0, [{ qty: 1, unitPrice: 5000 }]), { included: false, sure: true }, "消費税のない請求書は割らない");
+  db.purchases.push({ id: "px1", number: "PI-X1", supplierId: "s1", storeId: "koshi", invoiceDate: "2030-12-10", amount: 13200, taxAmount: 1200, status: "approved", createdAt: at, items: [{ name: "草履", qty: 100, unit: "足", unitPrice: 110, amount: 11000 }, { name: "送料", qty: 1, unitPrice: 1000, amount: 1000 }] });
+  get = priced();
+  eq([get("草履").effPrice, get("草履").effSource.source], [110, "purchase"], "税抜の明細の請求書はそのままの単価");
+  ok(/税抜/.test(get("草履").effSource.label) && !/税込/.test(get("草履").effSource.label), "出どころの説明は「税抜」");
+  db.purchases.splice(db.purchases.findIndex((x) => x.id === "px1"), 1);
+
+  // 受信箱で読み取ってまだ登録していない請求書の単価
+  const inboxDoc = (id, date, price, extra = {}) => ({ id, kind: "supplier_invoice", status: "extracted", fileName: `${id}.pdf`, uploadedAt: at, uploadedBy: "u1", storeId: "koshi", extracted: { supplier: "畳材料商店", invoiceNumber: `B-${id}`, invoiceDate: date, amount: price * 11, taxAmount: price, items: [{ name: "草履", qty: 10, unit: "足", unitPrice: price, amount: price * 10 }], _inbox: { via: "upload", sourceKey: `up_${id}`, receivedAt: at, origName: `${id}.pdf`, origSha: id, part: 1, parts: 1, split: "single", supplierId: "s1" } }, ...extra });
+  db.documents = [inboxDoc("d1", "2030-12-15", 150)];
+  get = priced();
+  eq([get("草履").effPrice, get("草履").effSource.source], [150, "inbox"], "読み取ってまだ登録していない請求書の単価 (税抜の明細)");
+  ok(/B-d1/.test(get("草履").effSource.label) && /畳材料商店/.test(get("草履").effSource.label), "出どころは請求書番号と仕入先");
+  db.documents.push(inboxDoc("d2", "2031-01-10", 170));
+  eq(priced()("草履").effPrice, 150, "棚卸日より後の請求書は使わない");
+  db.documents.push(inboxDoc("d3", "2030-12-20", 160, { status: "discarded" }));
+  eq(priced()("草履").effPrice, 150, "破棄した書類は使わない");
+  db.purchases.push({ id: "px2", number: "PI-X2", supplierId: "s1", storeId: "koshi", invoiceDate: "2030-12-15", amount: 1430, taxAmount: 130, status: "approved", createdAt: at, documentId: "d1", items: [{ name: "草履", qty: 10, unitPrice: 130, amount: 1300 }] });
+  eq([priced()("草履").effPrice, priced()("草履").effSource.source], [130, "purchase"], "同じ日なら登録した仕入請求書が先");
+  db.documents[0].linkedType = "purchase";
+  db.documents[0].linkedId = "px2";
+  db.purchases.splice(db.purchases.findIndex((x) => x.id === "px2"), 1);
+  eq(priced()("草履").effSource.source, "material", "仕入請求書に登録した書類は書類としては数えない (登録した請求書で数える)");
+  const cands2 = PR.priceCandidates(PR.buildPriceIndex({ ...db, documents: [inboxDoc("d4", "2030-12-01", 140, { extracted: { ...inboxDoc("d4", "2030-12-01", 140).extracted, items: [{ name: "草履 (黒)", qty: 1, unitPrice: 140, amount: 140 }], amount: 154, taxAmount: 14 } })] }, st.date), lineOf("草履"));
+  ok(cands2.some((c) => c.via === "inbox" && c.unitPrice === 140), "読み取った請求書の明細も候補に出す");
+  delete db.documents;
 }
 
 /* ================================================================== */
@@ -269,6 +300,7 @@ section("5. 記入 (ほかの人が先に直した行)");
   ok(r.changed === 1 && a.qty === undefined, "空欄に戻せる");
   OPS.saveCounts(st, [{ lineId: a.id, qty: 5 }], { userId: "u2", at, manage: false });
   eq([M.parseQty("1/2"), M.parseQty("１，２００"), M.parseQty("abc"), M.parseQty("-1")], [0.5, 1200, undefined, undefined], "数量の読み方 (分数・全角・桁区切り。負の数は不可)");
+  eq(["1 1/2", "1と1/2", "½", "2½", "半分", "3半", "3本半", "2.5本", "１２枚", "10 m", "1/0", "3/4"].map(M.parseQty), [1.5, 1.5, 0.5, 2.5, 0.5, 3.5, 3.5, 2.5, 12, 10, undefined, 0.75], "残量の書き方 (帯分数・½・半分・3本半・単位)");
 }
 
 /* ================================================================== */
@@ -353,6 +385,10 @@ section("8. 撮影・スキャンの読み取り");
   eq(rows.map((r) => r.sure), [false, false, false, false, true, false], "要確認: 同じ行番号 2 回・商品名が違う・ない行番号・分類のない手書きの行");
   ok(rows[3].qty === 0.5 && rows[3].code === a.code, "「1/2」は 0.5・「合1」のような行番号も読む");
   ok(/2 回/.test(rows[0].issue) && /違います/.test(rows[1].issue) && /ありません/.test(rows[2].issue), "要確認の理由");
+  // 書かれた文字の残量 (AI が「3と1/2」を 3 と答えたとき = 実際の AI の答え)
+  const half = SC.normalizeScanRows(s2, "合", [row({ code: a.code, name: a.name, qty: 3, qtyText: "3と1/2" }), row({ code: b.code, name: b.name, qty: 4.5, qtyText: "4本半" }), row({ isNew: true, name: "手書きの品", qty: 2, qtyText: "2〜3", category: "その他" })]);
+  eq(half.map((r) => [r.qty, r.sure]), [[3.5, false], [4.5, true], [2, false]], "書かれた文字 (帯分数・本半) を数にする。AI の数と違えば要確認・読めない書き方も要確認");
+  ok(/3\.5/.test(half[0].issue) && /AI の読み取りは 3/.test(half[0].issue) && /確かめて/.test(half[2].issue), "要確認の理由 (書かれた数量)");
   s2.scans.push({ id: "sc000000000001", fileName: "1.jpg", ext: "jpg", sourceKey: "x", uploadedBy: "u2", uploadedAt: at, pages: [{ page: 1, status: "read", rows }] });
   const r = OPS.applyScanRows(db, s2, "sc000000000001", 1, ["r1", "r3", "r5"], new Map([["r3", { code: b.code }]]), { userId: "u2", at, manage: false });
   eq([r.applied.length, r.skipped.length], [3, 0], "選んだ行だけ反映 (確認の画面で直した行番号を使う)");

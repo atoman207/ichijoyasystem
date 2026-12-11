@@ -24,7 +24,7 @@ import {
   type StocktakeItem,
   type StocktakeLine,
 } from "./model";
-import { buildPriceIndex, resolvePrice } from "./price";
+import { buildPriceIndex, resolvePrice, type PriceDb } from "./price";
 import { stocktakeItemId } from "./item-id";
 
 /**
@@ -33,19 +33,12 @@ import { stocktakeItemId } from "./item-id";
 
 export class StocktakeError extends Error {}
 
-type Db = Pick<Database, "settings" | "stores" | "purchases" | "suppliers" | "materials" | "materialCosts">;
+type Db = PriceDb;
 
 const slash = (d: string) => d.replaceAll("-", "/");
 
 let lineSeq = 0;
 const newLineId = (at: string) => `stl_${Date.parse(at).toString(36)}${(lineSeq++ % 1296).toString(36).padStart(2, "0")}${Math.random().toString(36).slice(2, 6)}`;
-
-export function mustRead(db: Pick<Database, "settings">, date: string, storeId: string): Stocktake {
-  const st = readStocktake(db, date, storeId);
-  if (!st) throw new StocktakeError("この棚卸は見つかりません。一覧から開き直してください。");
-  return st;
-}
-
 function mustEditCounts(st: Stocktake, manage: boolean) {
   if (st.status === "confirmed") throw new StocktakeError("確定した棚卸は変更できません (変えるときは本部で「確定を取り消す」)。");
   if (st.status === "reviewing" && !manage) throw new StocktakeError("記入を終えた棚卸です。直すときは本部に「記入に戻す」を頼んでください。");

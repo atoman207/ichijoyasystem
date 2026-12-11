@@ -383,12 +383,6 @@ export function formalAddress(address: string | undefined | null, opts: FormalOp
   return keep("not_found");
 }
 
-/** 保存する住所 (正式な書き方。決まらなければ書かれたまま) */
-export function formalOr(address: string | undefined | null, opts?: FormalOptions): string {
-  const r = formalAddress(address, opts);
-  return r.status === "none" ? "" : r.text;
-}
-
 /**
  * 登録済みの住所 (市・区まで書いてあるもの) から作る手がかり: 町名 + 丁目 → 市区町村 (同じ町名が 2 つの区にあるとき。例: 帯山)。
  * 2 件以上あって、すべて同じ市区町村のときだけ使う

@@ -58,8 +58,6 @@ export function pendingReceiptVoucher(db: Pick<Database, "receipts" | "payments"
   return Math.max(0, Math.min(unrecordedByMethod(db, inv.id).get("voucher") ?? 0, inv.total - inv.paidAmount - pendingReceiptCash(db, inv)));
 }
 
-export const receiptedTotal = (db: Pick<Database, "receipts">, invoiceId: string): number => activeReceipts(db, invoiceId).reduce((a, r) => a + r.amount, 0);
-
 export interface ReceiptWanted {
   wanted: boolean;
   /** 受注で決めていない (入金の予定方法から自動) */

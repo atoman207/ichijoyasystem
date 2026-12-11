@@ -2,11 +2,11 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import type { CostType, MaterialKind, MaterialTransfer, MgmtEntry, Order, PurchaseSplit, SalesAdjustment, StoreId, User, WorkKind } from "@/lib/db/types";
+import type { CostType, MaterialKind, MaterialTransfer, MgmtEntry, Order, PurchaseSplit, SalesAdjustment, StoreId, WorkKind } from "@/lib/db/types";
 import { addAudit, getDb, mutate, newId, nextNumber, nowIso } from "@/lib/db/store";
 import { toDateKey } from "@/lib/format";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
-import { canAdminMgmt, canEditMgmt, canRecordUsage, canRequestMove, canViewMgmtStore } from "@/lib/mgmt/access";
+import { canAdminMgmt, canEditMgmt, canRecordUsage, canRequestMove } from "@/lib/mgmt/access";
 import { mgmtTablesMissing } from "@/lib/mgmt/tables";
 import { RULE_DEFS, ruleAt, setRule, validateRule } from "@/lib/mgmt/rules";
 import { closedReason, lastClosedMonth, monthOf } from "@/lib/mgmt/close";
@@ -1073,9 +1073,4 @@ export async function saveStoreUnit(fd: FormData) {
     addAudit(db, { userId: user.id, action: "update", entity: "store", entityId: s.id, entityLabel: name, summary: `管理部門: ${before} → ${name}/${shortName}/${openedOn}/${closedOn}/${mergedInto ?? ""}`, storeId: s.id });
   });
   done(back, "店舗を保存しました。");
-}
-
-/** 損益の閲覧範囲の確認 (ページから呼ぶ) */
-export async function assertMgmtStore(user: User, storeId: string, back: string) {
-  if (!canViewMgmtStore(user, storeId)) fail(back, "この店舗の管理会計は見られません。");
 }

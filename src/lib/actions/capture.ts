@@ -476,19 +476,6 @@ export async function discardDocument(id: string) {
   redirect(withMsg("/capture", "書類を破棄しました。"));
 }
 
-/** 図面など、データ化のみ行い保存 (確認画面の「確定して保存」と同じ。古い画面からの呼び出し用) */
-export async function confirmDocument(id: string) {
-  const user = await requireActionUser();
-  await mutate((db) => {
-    const doc = findDoc(db, user, id);
-    if (doc.status === "discarded") fail("/capture", "破棄した書類は確定できません。もう一度取り込んでください。");
-    doc.status = "confirmed";
-    addAudit(db, { userId: user.id, action: "update", entity: "document", entityId: id, entityLabel: doc.fileName, summary: "取込書類の読取内容を確定", storeId: doc.storeId });
-  });
-  revalidatePath("/capture");
-  redirect(withMsg(`/capture?doc=${id}`, "読取内容を確定しました。"));
-}
-
 /* ================================================================== */
 /* 金額を書く前に撮影した手書き見積書 (/capture/calc)                      */
 /* ================================================================== */

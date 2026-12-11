@@ -513,11 +513,6 @@ export async function linkInquiryFromForm(formData: FormData) {
   await linkInquiryToCustomer(str(formData, "inquiryId"), str(formData, "customerId"), str(formData, "returnTo") || undefined, str(formData, "scope") === "inquiry" ? "inquiry" : "case");
 }
 
-/** 問い合わせ画面の検索プルダウンから既存顧客へ紐づける */
-export async function linkInquiryToSelectedCustomer(id: string, formData: FormData) {
-  await linkInquiryToCustomer(id, str(formData, "customerId"));
-}
-
 /**
  * 担当店舗・担当者への依頼 (お客様のご要望 2026-11-24「■ 問い合わせ受付後の業務フロー ①②」)
  * 依頼先 = 店舗 (担当者を選ばなければ店舗の店長・スタッフ全員にメンション) か担当者。依頼の種類 (訪問日程の打ち合わせ・お客様へ連絡・その他) と
