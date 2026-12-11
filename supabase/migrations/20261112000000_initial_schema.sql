@@ -1823,6 +1823,51 @@ create table if not exists tidy_checks (
 );
 comment on table tidy_checks is '整理整頓チェック (店舗 × 日。項目ごとの 良い・要改善・対象外、写真、要改善の対応)';
 
+-- 共有の表 (表の名前・担当者・列と入力のきまり・削除した列・見られる人と編集できる人・保存した表示・期限のお知らせ・取込の記録)
+create table if not exists shared_tables (
+  id text primary key,
+  name text not null,
+  description text,
+  owner_id text not null,
+  columns jsonb not null default '[]',
+  removed_columns jsonb not null default '[]',
+  view_level text not null check (view_level in ('all','manager','hq','admin','stores')),
+  view_stores jsonb not null default '[]',
+  edit_level text not null check (edit_level in ('all','manager','hq','admin','stores')),
+  edit_stores jsonb not null default '[]',
+  own_store_rows boolean not null default false,
+  store_col text,
+  views jsonb not null default '[]',
+  reminder jsonb,
+  imports jsonb not null default '[]',
+  deleted_at timestamptz,
+  deleted_by text,
+  created_by text not null,
+  created_at timestamptz not null,
+  updated_by text,
+  updated_at timestamptz not null
+);
+comment on table shared_tables is '共有の表 (表の名前・担当者・列と入力のきまり・削除した列・見られる人と編集できる人・保存した表示・期限のお知らせ・取込の記録)';
+
+-- 共有の表の行 (セルの値・版・行の店舗・取込の元の行・セルの変更の記録・削除と復元)
+create table if not exists shared_rows (
+  id text primary key,
+  table_id text not null references shared_tables(id),
+  cells jsonb not null default '{}',
+  version integer not null default 1,
+  seq integer not null default 0,
+  store_id text,
+  import_ref jsonb,
+  history jsonb not null default '[]',
+  deleted_at timestamptz,
+  deleted_by text,
+  created_by text not null,
+  created_at timestamptz not null,
+  updated_by text,
+  updated_at timestamptz not null
+);
+comment on table shared_rows is '共有の表の行 (セルの値・版・行の店舗・取込の元の行・セルの変更の記録・削除と復元)';
+
 -- クライアント資料のファイルとフォルダー (source/。画像・動画・フォルダーは場所だけ)
 create table if not exists source_items (
   id text primary key,
@@ -3217,6 +3262,39 @@ alter table tidy_checks add column if not exists created_by text not null;
 alter table tidy_checks add column if not exists created_at timestamptz not null;
 alter table tidy_checks add column if not exists updated_by text;
 alter table tidy_checks add column if not exists updated_at timestamptz not null;
+alter table shared_tables add column if not exists name text not null;
+alter table shared_tables add column if not exists description text;
+alter table shared_tables add column if not exists owner_id text not null;
+alter table shared_tables add column if not exists columns jsonb not null default '[]';
+alter table shared_tables add column if not exists removed_columns jsonb not null default '[]';
+alter table shared_tables add column if not exists view_level text not null check (view_level in ('all','manager','hq','admin','stores'));
+alter table shared_tables add column if not exists view_stores jsonb not null default '[]';
+alter table shared_tables add column if not exists edit_level text not null check (edit_level in ('all','manager','hq','admin','stores'));
+alter table shared_tables add column if not exists edit_stores jsonb not null default '[]';
+alter table shared_tables add column if not exists own_store_rows boolean not null default false;
+alter table shared_tables add column if not exists store_col text;
+alter table shared_tables add column if not exists views jsonb not null default '[]';
+alter table shared_tables add column if not exists reminder jsonb;
+alter table shared_tables add column if not exists imports jsonb not null default '[]';
+alter table shared_tables add column if not exists deleted_at timestamptz;
+alter table shared_tables add column if not exists deleted_by text;
+alter table shared_tables add column if not exists created_by text not null;
+alter table shared_tables add column if not exists created_at timestamptz not null;
+alter table shared_tables add column if not exists updated_by text;
+alter table shared_tables add column if not exists updated_at timestamptz not null;
+alter table shared_rows add column if not exists table_id text not null references shared_tables(id);
+alter table shared_rows add column if not exists cells jsonb not null default '{}';
+alter table shared_rows add column if not exists version integer not null default 1;
+alter table shared_rows add column if not exists seq integer not null default 0;
+alter table shared_rows add column if not exists store_id text;
+alter table shared_rows add column if not exists import_ref jsonb;
+alter table shared_rows add column if not exists history jsonb not null default '[]';
+alter table shared_rows add column if not exists deleted_at timestamptz;
+alter table shared_rows add column if not exists deleted_by text;
+alter table shared_rows add column if not exists created_by text not null;
+alter table shared_rows add column if not exists created_at timestamptz not null;
+alter table shared_rows add column if not exists updated_by text;
+alter table shared_rows add column if not exists updated_at timestamptz not null;
 alter table source_items add column if not exists entry text not null check (entry in ('file','folder','system'));
 alter table source_items add column if not exists path text not null unique deferrable initially deferred;
 alter table source_items add column if not exists parent_path text not null default '';
@@ -3439,6 +3517,9 @@ create index if not exists case_posts_store_id_status_idx on case_posts (store_i
 create index if not exists case_posts_load_order_idx on case_posts (created_at, id);
 create index if not exists tidy_checks_store_id_date_idx on tidy_checks (store_id, date);
 create index if not exists tidy_checks_load_order_idx on tidy_checks (date, created_at, id);
+create index if not exists shared_tables_load_order_idx on shared_tables (created_at, id);
+create index if not exists shared_rows_table_id_seq_idx on shared_rows (table_id, seq);
+create index if not exists shared_rows_load_order_idx on shared_rows (table_id, seq, id);
 create index if not exists source_items_folder_idx on source_items (folder);
 create index if not exists source_items_parent_path_idx on source_items (parent_path);
 create index if not exists source_items_entry_idx on source_items (entry);
@@ -3693,6 +3774,12 @@ grant select, insert, update, delete on table case_posts to service_role;
 alter table tidy_checks enable row level security;
 revoke all on table tidy_checks from anon, authenticated;
 grant select, insert, update, delete on table tidy_checks to service_role;
+alter table shared_tables enable row level security;
+revoke all on table shared_tables from anon, authenticated;
+grant select, insert, update, delete on table shared_tables to service_role;
+alter table shared_rows enable row level security;
+revoke all on table shared_rows from anon, authenticated;
+grant select, insert, update, delete on table shared_rows to service_role;
 alter table source_items enable row level security;
 revoke all on table source_items from anon, authenticated;
 grant select, insert, update, delete on table source_items to service_role;

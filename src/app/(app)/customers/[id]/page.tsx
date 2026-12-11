@@ -35,6 +35,7 @@ import { linkInquiryFromForm } from "@/lib/actions/inquiries";
 import { InquiryLinkSearch } from "@/components/features/LinkSearch";
 import { Camera, Link2 } from "lucide-react";
 import { CustomerCaseGroupsCard, customerCaseGroups } from "@/components/customers/CustomerCases";
+import { RelatedRowsCard } from "@/components/shared-tables/RelatedRowsCard";
 import { CustomerBrandsCard } from "@/components/customers/CustomerBrandsCard";
 import { CustomerPersonsCard } from "@/components/customers/CustomerPersonsCard";
 import { otherPhonesOf } from "@/lib/customer-contacts";
@@ -229,6 +230,7 @@ export default async function CustomerDetailPage({ params, searchParams }: { par
           {/* 進行中の案件・過去の案件 (お客様のご要望 2026-11-26「■7」: 基本情報 + 進行中 + 過去。写真・資料は各案件の画面にもまとまる) */}
           <CustomerCaseGroupsCard groups={caseGroups} showSite={c.type === "corporate"} all={cases === "all"} allHref={`/customers/${c.id}?cases=all#cases-past`} />
           <AttachmentsCard db={db} user={user} parent={{ type: "customer", id: c.id }} customerId={c.id} returnTo={`/customers/${c.id}`} />
+          <RelatedRowsCard db={db} user={user} customerId={c.id} />
           <Card>
             <CardHeader title="外部とのやりとり履歴" description={`${t.comms.length} 件 · 電話・メール・LINE・Web・対面のやりとりを案件に紐付けて残します。メール・LINE は「相手に送信する」で送れます`} />
             <ContactLogForm returnTo={returnTo} customerId={c.id} defaultChannel={c.preferredChannel === "line" ? "line" : c.preferredChannel === "email" ? "email" : "phone"} canSend />

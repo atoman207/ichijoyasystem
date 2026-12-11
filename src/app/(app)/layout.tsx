@@ -44,6 +44,7 @@ import { INBOUND_BELL_DAYS, INBOUND_CHANNEL_LABEL, inboundBellGroups, inboundFor
 import { chatState } from "@/lib/chat/inbox";
 import { prefsOf } from "@/lib/chat/repo";
 import type { ChatSummary } from "@/lib/chat/types";
+import { dueReminders, jstToday as sharedTablesToday, reminderHref, reminderText } from "@/lib/shared-tables/reminders";
 
 export const dynamic = "force-dynamic";
 
@@ -141,6 +142,10 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     { href: "/knowledge", label: "社内資料 (ナレッジ・AI の回答の根拠)", short: "社内資料", icon: "knowledge", group: "業務支援" },
     { href: "/materials", label: "資料・写真", icon: "materials", group: "業務支援" },
   );
+  // 共有の表 (src/lib/shared-tables)。数字 = 自分あての今日・明日の期限 (表の設定の「期限のお知らせ」)
+  const tableDue = dueReminders(getDb(), sharedTablesToday()).filter((d) => d.userId === user.id);
+  const tableDueKeys = tableDue.map((d) => seenKey("stb", `${d.tableId}~${d.rowId}`, d.date));
+  nav.push({ href: "/tables", label: "共有の表 (車両・設備・SNS のネタ・イベントなどの一覧)", short: "共有の表", icon: "sharedTables", group: "業務支援", badge: tableDueKeys.length || undefined, seenKeys: tableDueKeys });
   nav.push({ href: "/leave", label: "有給・休日出勤 (休暇の申請・承認・振休・年度の取得状況)", short: "有給・休暇", icon: "leave", group: "業務支援", badge: leavePending.length || undefined, seenKeys: leaveKeys });
   // 勤怠 (打刻・勤務表・申請・労務士へ送る勤務表)。数字 = 自分の打刻漏れの日 + 承認する打刻修正・休日出勤の申請
   nav.push({ href: "/attendance", label: "勤怠 (出勤・退勤の打刻・勤務表・打刻修正と休日出勤の申請・労務士へ送る勤務表)", short: "勤怠", icon: "attendance", group: "業務支援", badge: attKeys.length || undefined, seenKeys: attKeys });
@@ -268,6 +273,11 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
       });
     }
   }
+  // 共有の表の期限 (自分あて。1 行 1 件、5 件まで)
+  tableDue.slice(0, 5).forEach((d, i) => {
+    const tx = reminderText(d);
+    notifications.push({ kind: "task", title: tx.title, detail: tx.body, href: reminderHref(d), keys: [tableDueKeys[i]] });
+  });
   if (attPending.length > 0) {
     const nameOf = (id: string) => getDb().users.find((u) => u.id === id)?.name ?? "";
     notifications.push({ kind: "approval", title: `打刻修正・休日出勤の申請 ${attPending.length} 件`, detail: `${attPending.slice(0, 3).map((r) => `${nameOf(r.userId)} ${r.date.slice(5).replace("-", "/")}`).join("・")}${attPending.length > 3 ? " ほか" : ""}。承認または却下してください`, href: "/attendance?tab=requests", keys: attPending.map((r) => seenKey("atr", r.id)) });

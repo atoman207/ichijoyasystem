@@ -21,6 +21,7 @@ import { describeTables, runSql, sqlTable, tableList } from "@/lib/datastore/sql
 import { METRICS, VIEWS, dataModelText } from "@/lib/datastore/model";
 import { businessOverview } from "./overview";
 import { managementAccounting } from "./mgmt-tool";
+import { runSharedTablesTool, sharedTablesTool } from "./shared-table-tool";
 import { canViewMgmt } from "@/lib/mgmt/access";
 import { mirrorReady } from "@/lib/datastore/mirror";
 import { allDocs } from "@/lib/chatbot/store";
@@ -83,6 +84,7 @@ export const TOOL_PROGRESS_LABEL: Record<string, string> = {
   search_materials: "クライアント資料を検索",
   read_material: "資料を読む",
   data_registry: "データ台帳を確認",
+  shared_tables: "共有の表を確認",
 };
 
 export interface AgentReply {
@@ -290,6 +292,8 @@ function tools(user: User): ToolDef[] {
   for (const t of scheduleTools) list.push(t.def);
   // データ台帳 (クライアント資料の資料庫・全データの一覧・社内の活動): registry-tool.ts
   for (const t of registryTools) list.push(t.def);
+  // 共有の表 (車両・設備・SNS のネタ・イベントなどの一覧。読み取りだけ): shared-table-tool.ts
+  list.push(sharedTablesTool);
   list.push({
     name: "propose_action",
     description: `データを変える依頼 (予定の登録・変更・削除、問い合わせの登録・状態の変更、受注の進捗の記録、社内連絡・業務依頼を送る、承認・差戻し・却下) のときに、実行の確認のカードを画面に出す。AI は実行しない: 利用者がカードの内容を確かめて「実行する」を押すと、画面のボタンと同じ処理 (権限・入力の確かめ・変更履歴・通知も同じ) で実行される。社員・お客様は名前、案件は番号 (受注・見積・問い合わせ)、予定は ID (list_schedule の結果) で指定してよい。分からない項目は聞き返すか、調べてから呼ぶ。できる操作: ${Object.entries(ACTION_LABEL).map(([k, v]) => `${k} (${v})`).join(", ")}`,
@@ -422,6 +426,7 @@ function systemPrompt(db: Database, user: User, now: Date): string {
     "- 商品・作業の決まった料金 (「○○はいくら」「1 畳いくら」) は、売上の平均単価ではなく、商品の登録 (query_database・search_records) と社内の料金の資料 (search_materials: 社内総合マニュアル・顧客対応マニュアルの価格表) で確かめ、どちらの値かを書く。原価・仕入れ値・原価単価を聞かれたときに、お客様への販売価格 (価格表の金額) を原価として答えない。原価の資料が見当たらなければ「見られる資料には原価の表がありません」と答える (閲覧の範囲の外の資料のことがある)。",
     "- 社内の活動 (誰が・いつ・何を登録・変更・削除・承認・取込したか、最近の変更、操作の多い人・日) は data_registry (view: activity)。どんなデータがあるか・いつからのデータか・データの置き場所は data_registry (view: catalog)、クライアント資料の内訳は data_registry (view: materials)、写真・スキャンを含む資料のファイルの場所は data_registry (view: files)。資料に「注意」が付いていたら、答えにも短く添える (納品物は作った時点の内容・以前の版・文字のない資料)。",
     "- 仕入先・発注履歴は search_records (types: supplier) → get_record (type: supplier)。",
+    "- 車両 (オイル交換・車検)・設備・SNS のネタ・イベントなど、社内の一覧の表 (メニュー「共有の表」) は shared_tables (table を省くと表の一覧)。",
     "- 売上の分析は analyze (subject: sales)。商品名は表記ゆれがあるので、まず品名の一覧を見てから絞る。",
     scheduleSuggestTool ? "- 予定の候補日は suggest_schedule (候補ごとの「入力」のリンクをそのまま回答に入れる。利用者が候補を選んだ・「1 番で入れて」と頼まれたら、その候補の日時・担当者で propose_action (create_schedule_event) の登録のカードを出す)。日程のない案件をまとめて配置・既存の予定の入れ替えは plan_schedule、1 日の回る順番は day_route、仮押さえの状況は schedule_holds、提案に足りない情報は schedule_setup。予定の登録・変更はせず、リンクの画面で利用者が行うと案内する。" : "",
     canUseSql(user)
@@ -679,6 +684,14 @@ ${expr} = ${formatCalc(r.value)}
       }
       out.tools.push({ name: "実行の確認", summary: r.ok ? `${r.action.title} (確認のカード)` : `作れず: ${r.error.slice(0, 80)}` });
       return proposalText(r);
+    }
+    // 共有の表 (shared-table-tool.ts。見られる表だけ。人ごとに変わるので回答を蓄えない)
+    if (call.name === "shared_tables") {
+      out.usedData = true;
+      const r = runSharedTablesTool(db, user, a);
+      out.tools.push({ name: "共有の表", summary: r.summary });
+      for (const src of r.sources) addSource(src);
+      return r.text;
     }
     // データ台帳の道具 (registry-tool.ts: 資料庫の検索・資料を読む・全データの一覧・社内の活動)。人ごとの閲覧範囲で変わるので回答を蓄えない
     const rt = registryTools.find((t) => t.def.name === call.name);

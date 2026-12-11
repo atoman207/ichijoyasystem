@@ -50,6 +50,7 @@
     "test:operation": "node scripts/tests/operation/operation.test.mjs",
     "test:carryover": "node scripts/tests/carryover/carryover.test.mjs",
     "test:chat": "node scripts/tests/chat/chat.test.mjs && node scripts/tests/chat/carryover.test.mjs",
+    "test:shared-tables": "node scripts/tests/shared-tables/core.test.mjs && node scripts/tests/shared-tables/import.test.mjs",
     "testweek:carryover": "node scripts/ops/testweek-carryover.mjs",
     "test:assistant": "npm run test:chatbot && npm run test:acceptance && npm run test:knowledge && npm run test:drafts && npm run test:assistant-actions && npm run test:registry",
     "registry:scan": "node scripts/registry/scan-materials.mjs",

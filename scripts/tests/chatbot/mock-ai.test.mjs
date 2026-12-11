@@ -110,7 +110,9 @@ section("道具の呼び出し (OpenAI): 集計してから答える");
     // production_plan は製造の予定を読むだけ (schedule-tool.ts)
     "production_plan",
     // データ台帳 (src/lib/assistant/registry-tool.ts): 資料庫の検索・資料を読む・全データの一覧と社内の活動 (読み取りだけ)
-    "search_materials", "read_material", "data_registry"];
+    "search_materials", "read_material", "data_registry",
+    // 共有の表 (src/lib/assistant/shared-table-tool.ts): 見られる表の一覧・行の検索と合計 (読み取りだけ)
+    "shared_tables"];
   ok(tools.every((t) => READ_ONLY.includes(t)) && !tools.some((t) => /create|update|delete|approve|send|write|insert|register|pay/i.test(t)), `AI に渡す道具は読み取りだけ (${tools.length} 個)`);
   const calls = aiCallsSince(c0);
   ok(calls.length === 2 && calls.every((c) => c.kind === "assistant" && c.ok === 1 && c.input_tokens === 1200 && c.cached_tokens === 200), "AI の呼び出しをトークン数つきで記録 (目的 = AI アシスタント)");

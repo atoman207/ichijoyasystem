@@ -248,6 +248,7 @@ export const NAV_ITEMS: { href: string; label: string; short?: string }[] = [
   { href: "/work-reports", label: "作業日報 (引取・納品の件数・枚数の月次集計)", short: "作業日報" },
   { href: "/material-orders", label: "材料発注 (襖紙・カーテン・クロス・リフォームの手配・在庫補充)", short: "材料発注" },
   { href: "/promotions", label: "販促と媒体の分析 (チラシ・イベント・DM の反応)", short: "販促分析" },
+  { href: "/tables", label: "共有の表 (車両・設備・SNS のネタ・イベントなどの一覧)", short: "共有の表" },
 ];
 
 /** (app) の外の画面・メニューの画面 (画面の一覧に入らないもの) */
