@@ -1481,3 +1481,25 @@ export function canManageOrderRules(user: User): boolean {
 export function canImportScheduleSheet(user: User): boolean {
   return Boolean(user.active) && canImportData(user);
 }
+
+/* ---- 販促の計画・町別反応率 ---- */
+
+/** 個人件数売上・年間チラシ計画・発注・町別反応率の閲覧: 販促と媒体の分析を見られる人 (店長は自店舗、本部スタッフ・管理者は全店舗。閲覧の範囲の設定どおり) */
+export function canViewPromoPlan(user: User): boolean {
+  return canViewPromoAnalysis(user);
+}
+
+/** 年間チラシ計画の店舗の行・個人件数売上の目標・町別反応率の予測反応率の入力: 本部スタッフ・管理者 (全店舗)・店長 (自店舗) */
+export function canEditPromoPlanStore(user: User, storeId: StoreId): boolean {
+  return Boolean(user.active) && (canSeeAllStores(user) || (user.role === "store_manager" && user.storeId === storeId));
+}
+
+/** 予算・店舗の配分・単価、町名・反応率エリア・業者と発注エリアの登録、スプレッドシートの取込、業者への発注の記録: 本部スタッフ・管理者 */
+export function canManagePromoPlan(user: User): boolean {
+  return Boolean(user.active) && canSeeAllStores(user);
+}
+
+/** 配布済みの記録 (町別反応率の実績になる): 本部スタッフ・管理者 (全店舗)・店長 (自店舗) */
+export function canMarkPromoDistributed(user: User, storeId: StoreId): boolean {
+  return canEditPromoPlanStore(user, storeId);
+}
