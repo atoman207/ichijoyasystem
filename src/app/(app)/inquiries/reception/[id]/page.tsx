@@ -5,7 +5,7 @@ import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canAccessStore, canEditCaseStore, canSeeAllStores } from "@/lib/auth/permissions";
 import { userName } from "@/lib/db/queries";
-import { attachmentsOf } from "@/lib/attachments";
+import { attachmentsOf, toView } from "@/lib/attachments";
 import { registerReception, rereadReception } from "@/lib/actions/reception";
 import { fmtDateTime } from "@/lib/format";
 import { CHANNEL_LABEL } from "@/lib/constants";
@@ -180,7 +180,7 @@ export default async function ReceptionDetailPage({ params, searchParams }: { pa
         mediaDefault={mediaDefault}
         mediaChosen={meta.reg.media}
         canCreateCustomer={userCanCreateCustomer(db, user)}
-        photo={photo?.kind === "photo" ? { src: `/api/attachments/${photo.id}`, fullSrc: `/api/attachments/${photo.id}` } : undefined}
+        photo={photo?.kind === "photo" ? { src: `/api/attachments/${photo.id}`, fullSrc: `/api/attachments/${photo.id}`, attachment: { id: photo.id, rev: toView(db, user, photo).rev, canRotate: toView(db, user, photo).canRotate } } : undefined}
         chosen={chosen}
         caseOptions={caseOptions}
         caseChoice={choice}
@@ -213,7 +213,7 @@ export default async function ReceptionDetailPage({ params, searchParams }: { pa
             {photo &&
               (photo.kind === "photo" ? (
                 <div className="mb-3">
-                  <MemoPhoto src={`/api/attachments/${photo.id}`} fullSrc={`/api/attachments/${photo.id}`} />
+                  <MemoPhoto src={`/api/attachments/${photo.id}`} fullSrc={`/api/attachments/${photo.id}`} attachment={{ id: photo.id, rev: toView(db, user, photo).rev, canRotate: toView(db, user, photo).canRotate }} />
                 </div>
               ) : (
                 <a href={`/api/attachments/${photo.id}`} target="_blank" rel="noopener" className="mb-3 flex h-20 items-center justify-center rounded-lg border border-line bg-subtle text-sm text-accent hover:underline">元のメモ (PDF) を開く</a>

@@ -1,7 +1,7 @@
 import Link from "@/components/ui/Link";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canApprove, canExportAudit, canSeeAllStores } from "@/lib/auth/permissions";
+import { canApprove, canExportAudit, canSeeAllStores, isLeaveApprover } from "@/lib/auth/permissions";
 import { userName } from "@/lib/db/queries";
 import { fmtDateTime, yen } from "@/lib/format";
 import { APPROVAL_STATUS, APPROVAL_TYPE_LABEL } from "@/lib/constants";
@@ -28,6 +28,8 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
   const mine = visible.filter((a) => a.status === "pending" && canApprove(user, a));
   const requested = visible.filter((a) => a.status === "pending" && a.requestedBy === user.id);
   const allPending = visible.filter((a) => a.status === "pending");
+  // 休暇・打刻修正・休日出勤の申請 (承認は勤怠の画面。ヘッダーの承認のアイコンの数字に含める。お客様のご要望 2026-12-11「■2」)
+  const hrPending = [...(db.leaveRequests ?? []), ...(db.attendanceRequests ?? [])].filter((r) => r.status === "pending" && isLeaveApprover(user, r, db.users)).length;
   const tab = sp.tab ?? (mine.length > 0 ? "mine" : requested.length > 0 ? "requested" : "pending");
   // 履歴の絞り込み
   let history = visible.filter((a) => a.status !== "pending");
@@ -52,6 +54,12 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
       <Note>
         承認ルール: 見積・受注の登録と顧客の登録は承認なし (変更履歴に記録)。確定した見積・契約金額の変更は {quoteApprovalText(db)} (本部の案件・店長のいない店舗は管理者。店長の自分の申請と差額が小さい変更は承認なし)。経費は {rules.expenseAdminThreshold.toLocaleString("ja-JP")} 円未満 → 店長、以上と本部分 → 管理者。仕入の支払依頼 → 管理者。顧客の重要情報の変更 → {rules.customerChange ? "店長 (店長・管理者が変更したときは承認なし)" : "承認なし (変更前と変更後を記録し、店舗スタッフの変更は担当店舗の店長・本部・管理者、店長の変更は本部・管理者にお知らせ)"}。申請者本人は判断できません。判断は「承認」「差戻し (修正して再申請)」「却下」の 3 つで、すべて履歴に残ります。
       </Note>
+      {hrPending > 0 && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warn/40 bg-warn-soft px-4 py-3 text-sm text-warn-ink" data-testid="approvals-hr">
+          <span>休暇・打刻修正・休日出勤の申請が {hrPending} 件、あなたの承認を待っています。</span>
+          <LinkButton href="/attendance?tab=requests" size="sm">勤怠の申請・承認を開く</LinkButton>
+        </div>
+      )}
       <div className="mt-4">
         <LinkTabs
           current={`${base}?tab=${tab}`}

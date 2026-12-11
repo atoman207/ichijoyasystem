@@ -1213,6 +1213,21 @@ export function canApproveLeave(user: User, req: { userId: string; storeId: Stor
 }
 
 /**
+ * 休暇・勤怠 (打刻修正・休日出勤・有給・振休・特別休暇) の申請を承認する人か (お客様のご要望 2026-12-11「■2」:
+ * 店舗スタッフの申請は所属店舗の店長の承認だけで完了。本部・管理者の承認はいらない)。
+ * 承認する人 = 申請した社員の所属店舗の店長 (店長が 2 人なら両方)。店長のいない店舗・本部の社員・店長本人の申請は管理者
+ * (承認の知らせ src/lib/notify/events.ts の leaveApprovers と同じ)。
+ * ヘッダーの承認の数字・ベル・「承認待ち」の一覧はこの人だけ。管理者は店長のいる店舗の申請も承認はできるが (canApproveLeave。店長が不在のときなど)、承認待ちには数えない
+ */
+export function isLeaveApprover(user: User, req: { userId: string; storeId: StoreId }, users: Pick<User, "id" | "email" | "role" | "storeId" | "active">[]): boolean {
+  if (!user.active || !canApproveLeave(user, req)) return false;
+  if (user.role === "store_manager") return true;
+  const requester = users.find((u) => u.id === req.userId);
+  const demo = requester ? isDemoAccount(requester) : false;
+  return !users.some((u) => u.active && u.role === "store_manager" && u.storeId === req.storeId && u.id !== req.userId && !isReviewAccount(u) && isDemoAccount(u) === demo);
+}
+
+/**
  * 休暇の取消し: 申請中は本人・申請した人・承認できる人。
  * 承認済みは承認できる人 (店長・管理者) と、まだ始まっていない休暇の本人 (予定表の「休暇」も消える)
  */
@@ -1220,6 +1235,17 @@ export function canCancelLeave(user: User, req: { userId: string; storeId: Store
   if (req.status === "pending") return req.userId === user.id || req.requestedBy === user.id || canApproveLeave(user, req);
   if (req.status !== "approved") return false;
   return canApproveLeave(user, req) || (req.userId === user.id && req.date > today);
+}
+
+/**
+ * 休暇の日付の変更 (お客様のご要望 2026-12-11「■5」): 申請中・承認済みの休暇。本人・代わりに申請できる人 (店長は自店舗・本部と管理者は全員)。
+ * 始まっている承認済みの休暇 (過ぎた日を含む) は承認できる人 (店長・管理者) だけ。承認済みの休暇の変更は、承認されるまで元の日付のまま
+ */
+export function canChangeLeaveDate(user: User, req: { userId: string; storeId: StoreId; requestedBy: string; status: string; date: string }, today: string): boolean {
+  if (!user.active) return false;
+  if (req.status !== "pending" && req.status !== "approved") return false;
+  if (!(req.userId === user.id || req.requestedBy === user.id || canRequestLeaveFor(user, { id: req.userId, storeId: req.storeId }))) return false;
+  return req.status === "pending" || req.date > today || canApproveLeave(user, req);
 }
 
 /** 休日出勤の登録・削除と、振休の登録 (承認済みとして): 本部スタッフ (事務)・管理者は全員、店長は自店舗の社員 */
@@ -1315,6 +1341,16 @@ export function canApproveAttendance(user: User, req: { userId: string; storeId:
 export function canCancelAttendanceRequest(user: User, req: { userId: string; storeId: StoreId; requestedBy: string; status: string }): boolean {
   if (req.status === "pending") return req.userId === user.id || req.requestedBy === user.id || canApproveAttendance(user, req);
   return req.status === "approved" && canApproveAttendance(user, req);
+}
+
+/**
+ * 休日出勤の日付の変更 (お客様のご要望 2026-12-11「■5」): 申請中の休日出勤と、まだ来ていない承認済みの休日出勤。本人・代わりに申請できる人。
+ * 過ぎた (働いた) 休日出勤は変えない (承認の取消し → 申請し直し)
+ */
+export function canChangeHolidayWorkDate(user: User, req: { userId: string; storeId: StoreId; requestedBy: string; status: string; date: string; kind: string }, today: string): boolean {
+  if (!user.active || req.kind !== "holiday_work") return false;
+  if (req.status !== "pending" && !(req.status === "approved" && req.date > today)) return false;
+  return req.userId === user.id || req.requestedBy === user.id || canRequestAttendanceFor(user, { id: req.userId, storeId: req.storeId });
 }
 
 /**

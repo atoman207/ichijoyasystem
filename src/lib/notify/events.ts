@@ -178,7 +178,7 @@ export function scheduleHoldNotices(db: Database, holds: { id: string; title: st
 
 /* ---------------- 有給・休日出勤 (src/lib/hr) ---------------- */
 
-type LeaveNotice = { id: string; number: string; userId: string; storeId: string; requestedBy: string; status: string; date: string; endDate?: string; slot: string; days: number; reason?: string; decidedBy?: string; decisionComment?: string; leaveType: string };
+type LeaveNotice = { id: string; number: string; userId: string; storeId: string; requestedBy: string; status: string; date: string; endDate?: string; slot: string; days: number; reason?: string; decidedBy?: string; decisionComment?: string; leaveType: string; replacesId?: string };
 const LEAVE_KIND: Record<string, string> = { paid: "有給休暇", comp: "振休", special: "特別休暇" };
 const leaveWhen = (r: LeaveNotice) => `${r.date}${r.endDate && r.endDate > r.date ? `〜${r.endDate}` : ""}${r.slot === "am" ? " 午前" : r.slot === "pm" ? " 午後" : ""} (${r.days} 日)`;
 
@@ -194,6 +194,11 @@ function leaveApprovers(db: Database, r: LeaveNotice): User[] {
 /** 休暇の申請 (承認者へ) */
 export function leaveRequestNotices(db: Database, r: LeaveNotice): Outgoing[] {
   const by = r.requestedBy !== r.userId ? ` (${nameOf(db, r.requestedBy)} さんが代理で登録)` : "";
+  // 日付の変更の申請 (お客様のご要望 2026-12-11「■5」)
+  const old = r.replacesId ? db.leaveRequests.find((x) => x.id === r.replacesId) : undefined;
+  if (old) {
+    return build(db, "leave", leaveApprovers(db, r), `休暇の日付の変更: ${nameOf(db, r.userId)} ${LEAVE_KIND[r.leaveType] ?? ""}`, `${nameOf(db, r.userId)} さんから休暇の日付の変更の申請があります${by}。\n種類: ${LEAVE_KIND[r.leaveType] ?? r.leaveType}\n変更前: ${leaveWhen(old)} (${old.number})\n変更後: ${leaveWhen(r)}${r.reason ? `\n理由: ${r.reason}` : ""}\n${old.status === "approved" ? "承認すると、元の休暇を取り消して新しい日付の「休暇」を予定表に入れます (承認するまでは元の日付のまま)。" : "承認すると予定表に「休暇」として登録されます。"}`, "/leave?tab=approve", {});
+  }
   return build(db, "leave", leaveApprovers(db, r), `休暇の申請: ${nameOf(db, r.userId)} ${LEAVE_KIND[r.leaveType] ?? ""}`, `${nameOf(db, r.userId)} さんから休暇の申請があります${by}。\n種類: ${LEAVE_KIND[r.leaveType] ?? r.leaveType}\n日付: ${leaveWhen(r)}${r.reason ? `\n理由: ${r.reason}` : ""}\n承認すると予定表に「休暇」として登録されます。`, "/leave?tab=approve", {});
 }
 
@@ -205,12 +210,16 @@ export function leaveResultNotices(db: Database, r: LeaveNotice): Outgoing[] {
 }
 
 /** 打刻修正・休日出勤の申請 (src/lib/hr/timecard-apply.ts): 承認できる人へ (休暇と同じ人・同じ通知の設定) */
-type AttendanceNotice = { number: string; userId: string; storeId: string; requestedBy: string; status: string; kind: string; date: string; reason: string; decidedBy?: string; decisionComment?: string };
+type AttendanceNotice = { number: string; userId: string; storeId: string; requestedBy: string; status: string; kind: string; date: string; reason: string; decidedBy?: string; decisionComment?: string; replacesId?: string };
 const ATT_KIND: Record<string, string> = { correction: "打刻修正", holiday_work: "休日出勤" };
 
 export function attendanceRequestNotices(db: Database, r: AttendanceNotice, summary: string): Outgoing[] {
   const by = r.requestedBy !== r.userId ? ` (${nameOf(db, r.requestedBy)} さんが代理で申請)` : "";
   const approvers = leaveApprovers(db, { id: "", number: r.number, userId: r.userId, storeId: r.storeId, requestedBy: r.requestedBy, status: r.status, date: r.date, slot: "day", days: 0, leaveType: "" });
+  const old = r.replacesId ? db.attendanceRequests.find((x) => x.id === r.replacesId) : undefined;
+  if (old) {
+    return build(db, "leave", approvers, `${ATT_KIND[r.kind] ?? "勤怠"}の日付の変更: ${nameOf(db, r.userId)} ${old.date} → ${r.date}`, `${nameOf(db, r.userId)} さんから${ATT_KIND[r.kind] ?? "勤怠"}の日付の変更の申請があります${by}。\n変更前: ${old.date} (${old.number})\n変更後: ${r.date}\n内容: ${summary}\n理由: ${r.reason}${old.status === "approved" ? "\n承認すると、予定表の「休日出勤」と振休が新しい日付に移ります (承認するまでは元の日付のまま)。" : ""}`, "/attendance?tab=requests", {});
+  }
   return build(db, "leave", approvers, `${ATT_KIND[r.kind] ?? "勤怠"}の申請: ${nameOf(db, r.userId)} ${r.date}`, `${nameOf(db, r.userId)} さんから${ATT_KIND[r.kind] ?? "勤怠"}の申請があります${by}。\n日付: ${r.date}\n内容: ${summary}\n理由: ${r.reason}`, "/attendance?tab=requests", {});
 }
 

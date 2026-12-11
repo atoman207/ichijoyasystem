@@ -6,6 +6,7 @@ import { triggerInboundMail } from "@/lib/inbound/mail";
 import { triggerAttendanceAuto } from "@/lib/hr/attendance-auto";
 import { triggerTrialReset } from "@/lib/hr/trial-reset-run";
 import { triggerGoogleReviews } from "@/lib/google/business-reviews";
+import { triggerRequestAutoClose } from "@/lib/request-autoclose-run";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -24,5 +25,7 @@ export async function GET() {
   triggerTrialReset();
   // Google 口コミの取り込みと返信のない口コミの知らせ (管理者が Google に接続したときだけ。30 分に 1 回まで。src/lib/google/business-reviews.ts)
   triggerGoogleReviews();
+  // 案件の対応が済んだ依頼を完了にする (1 分に 1 回まで。要対応から消える。お客様のご要望 2026-12-11「■3」。src/lib/request-autoclose.ts)
+  triggerRequestAutoClose();
   return NextResponse.json(liveSignature(user), { headers: { "Cache-Control": "private, no-store" } });
 }

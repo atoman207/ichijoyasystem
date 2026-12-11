@@ -5,7 +5,8 @@ import { getDb } from "@/lib/db/store";
 import { canSeeAllStores, scopeByStore } from "@/lib/auth/permissions";
 import { recheckCalc, retryExtraction, saveCalc, uploadDocument } from "@/lib/actions/capture";
 import { aiStatus } from "@/lib/ai/provider";
-import { attachmentsOf } from "@/lib/attachments";
+import { attachmentsOf, toView } from "@/lib/attachments";
+import { RotatableImage } from "@/components/attachments/RotateTools";
 import { fmtDateTime } from "@/lib/format";
 import type { LineItem } from "@/lib/ai/ocr";
 import { CaptureUploader } from "@/components/features/CaptureUploader";
@@ -157,10 +158,7 @@ export default async function QuoteCalcPage({ searchParams }: { searchParams: Pr
       <div className="grid grid-cols-1 gap-4 @4xl:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
         <div className="space-y-2">
           {photo && photo.kind === "photo" ? (
-            <a href={`/api/attachments/${photo.id}`} target="_blank" rel="noopener" className="block overflow-hidden rounded-lg border border-line bg-subtle">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={`/api/attachments/${photo.id}${photo.thumbKey ? "?size=thumb" : ""}`} alt={`撮影した見積書 ${photo.fileName}`} className="max-h-64 w-full object-contain" />
-            </a>
+            <RotatableImage id={photo.id} rev={toView(db, user, photo).rev} thumb={Boolean(photo.thumbKey)} alt={`撮影した見積書 ${photo.fileName}`} linkClassName="rounded-lg border border-line bg-subtle" imgClassName="max-h-64 w-full object-contain" canRotate={toView(db, user, photo).canRotate} />
           ) : (
             <div className="flex h-24 items-center justify-center rounded-lg border border-dashed border-line px-3 text-center text-xs text-ink-3">{ex._sample ? "サンプル (画像なし)" : "撮影した画像はありません"}</div>
           )}

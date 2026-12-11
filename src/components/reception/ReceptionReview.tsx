@@ -162,7 +162,7 @@ export function ReceptionReview({
   /** 顧客の新規登録ができる (「新しいお客様として登録」で顧客も登録する) */
   canCreateCustomer?: boolean;
   /** 受付メモの写真 (狭い画面では欄の上に出し、見比べながら直す。お客様のご要望 2026-11-25「⑧」) */
-  photo?: { src: string; fullSrc: string };
+  photo?: { src: string; fullSrc: string; attachment?: { id: string; rev: number; canRotate: boolean } };
   /** 紐付けたお客様・この画面で登録した新規顧客 (選んだあとは選び直さない。お客様のご要望 2026-11-25「問い合わせ登録時の顧客登録・紐付け」) */
   /** 紐付けた法人・施設のお客様の担当者 (お客様のご要望 2026-12-03) */
   person?: { choices: { id: string; label: string }[]; defaultId: string; newDefaults: PersonNewDefaults };
@@ -227,7 +227,7 @@ export function ReceptionReview({
         <details open className="rounded-xl border border-line bg-panel p-2 @4xl:hidden" data-testid="reception-photo-inline">
           <summary className="cursor-pointer text-xs font-semibold text-ink">メモの写真を見ながら直す</summary>
           <div className="mt-2">
-            <MemoPhoto src={photo.src} fullSrc={photo.fullSrc} compact />
+            <MemoPhoto src={photo.src} fullSrc={photo.fullSrc} attachment={photo.attachment} compact />
           </div>
         </details>
       )}

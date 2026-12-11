@@ -441,7 +441,8 @@ export async function updateQuote(id: string, formData: FormData) {
   const user = await requireActionUser();
   // 予定表の小さな画面から明細を直したときは、その画面に戻る (returnTo。お客様のご要望 2026-11-25「③」)
   const ret = safeReturn(str(formData, "returnTo"), "");
-  const back = ret || `/quotes/${id}/edit`;
+  // 見積の編集の画面を「見積書を修正」から開いたとき: 入力の誤りは編集の画面に戻し (errorTo)、保存したら元の画面 (returnTo) へ (お客様のご要望 2026-12-11「■10」)
+  const back = safeReturn(str(formData, "errorTo"), "") || ret || `/quotes/${id}/edit`;
   const items = parseItems(formData, back);
   const intent = str(formData, "intent");
   let message = "見積を更新しました。";

@@ -1762,6 +1762,8 @@ export const TABLES: TableDef[] = [
       ["updatedAt", `${ts} not null`],
       ["exception", "text"],
       ["source", "text"],
+      // 2026-12-11: 日付の変更の申請の元の申請 (お客様のご要望「■5」)
+      ["replacesId", "text"],
     ],
     orderBy: ["date", "requested_at"],
     indexes: [["user_id", "date"], ["status"]],
@@ -1910,6 +1912,8 @@ export const TABLES: TableDef[] = [
       ["updatedAt", `${ts} not null`],
       ["comp", "jsonb"],
       ["exception", "text"],
+      // 2026-12-11: 休日出勤の日付の変更の申請の元の申請 (お客様のご要望「■5」)
+      ["replacesId", "text"],
     ],
     orderBy: ["date", "requested_at"],
     indexes: [["user_id", "date"], ["status"]],

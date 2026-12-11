@@ -392,7 +392,7 @@ export function paidLedger(db: LedgerDb, userId: string, asOf: string, opts: Led
     .map((g) => ({ grant: g, halves: toHalves(g.days), usedHalves: 0, remainingHalves: toHalves(g.days), state: asOf < g.grantDate ? "future" : asOf > g.expiresOn ? "expired" : "active", uses: [] }));
   const cmp = (a: GrantState, b: GrantState) => a.grant.expiresOn.localeCompare(b.grant.expiresOn) || a.grant.grantDate.localeCompare(b.grant.grantDate) || a.grant.id.localeCompare(b.grant.id);
   const units = [
-    ...db.leaveRequests.filter((r) => r.userId === userId && r.leaveType === "paid" && (r.status === "approved" || (opts.includePending && r.status === "pending"))).flatMap(requestUnits),
+    ...db.leaveRequests.filter((r) => r.userId === userId && r.leaveType === "paid" && (r.status === "approved" || (opts.includePending && r.status === "pending" && !replacesApproved(db, r)))).flatMap(requestUnits),
     ...(opts.extra ?? []),
   ].sort(byDate);
   const shortages = new Map<string, number>();
@@ -522,13 +522,20 @@ export interface CompLedger {
 type CompDb = Pick<Database, "holidayWorks" | "leaveRequests">;
 
 /** 振休の計算: 振休を日付の順に、指定の休日出勤 → 古い休日出勤から順に充てる */
+/**
+ * 承認済みの休暇の日付の変更を申請中 (お客様のご要望 2026-12-11「■5」): 承認されるまで元の休暇が残るので、申請中の分は数えない (二重に数えない)
+ */
+function replacesApproved(db: { leaveRequests: Pick<LeaveRequest, "id" | "status">[] }, r: Pick<LeaveRequest, "replacesId">): boolean {
+  return Boolean(r.replacesId && db.leaveRequests.some((o) => o.id === r.replacesId && o.status === "approved"));
+}
+
 export function compLedger(db: CompDb, userId: string, opts: LedgerOptions = {}): CompLedger {
   const works: WorkState[] = db.holidayWorks
     .filter((w) => w.userId === userId)
     .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
     .map((w) => ({ work: w, planned: Boolean(opts.today) && w.kind === "work" && w.date > opts.today!, halves: toHalves(w.days), usedHalves: 0, remainingHalves: toHalves(w.days), uses: [] }));
   const units = [
-    ...db.leaveRequests.filter((r) => r.userId === userId && r.leaveType === "comp" && (r.status === "approved" || (opts.includePending && r.status === "pending"))).flatMap(requestUnits),
+    ...db.leaveRequests.filter((r) => r.userId === userId && r.leaveType === "comp" && (r.status === "approved" || (opts.includePending && r.status === "pending" && !replacesApproved(db, r)))).flatMap(requestUnits),
     ...(opts.extra ?? []),
   ].sort(byDate);
   const shortages = new Map<string, number>();
@@ -614,13 +621,45 @@ export function compShortageMessage(db: CompDb, r: Pick<LeaveRequest, "id" | "us
  * この休日出勤を足したあとの、取る日の決まっていない振休の日数 (申請中の振休も取る日が決まったものとみる)。
  * comp = 一緒に決める振休の日数。上限を超えるかの判定に使う (src/lib/hr/apply.ts)
  */
-export function compAfterWork(db: CompDb, userId: string, add: number, comp: number): number {
+export function compAfterWork(db: CompDb & Partial<Pick<Database, "attendanceRequests">>, userId: string, add: number, comp: number): number {
   const l = compLedger(db, userId, { includePending: true });
-  return fromHalves(l.works.reduce((s, w) => s + w.remainingHalves, 0)) + add - comp;
+  // 承認待ちの休日出勤の申請の分も数える (申請を続けて出したときに、どれも上限の確かめを通らないように。お客様のご要望 2026-12-11「■7」)
+  const pendingHalves = (db.attendanceRequests ?? [])
+    // 承認済みの休日出勤の日付の変更の申請は数えない (承認で日付が移るだけで、振休は増えない)
+    .filter((r) => r.userId === userId && r.kind === "holiday_work" && r.status === "pending" && !r.holidayWorkId && !(r.replacesId && (db.attendanceRequests ?? []).some((o) => o.id === r.replacesId && o.status === "approved")))
+    .reduce((s, r) => s + toHalves((r.slot ?? "day") === "day" ? 1 : 0.5) - (r.comp ? toHalves(r.comp.slot === "day" ? 1 : 0.5) : 0), 0);
+  return fromHalves(l.works.reduce((s, w) => s + w.remainingHalves, 0) + Math.max(0, pendingHalves)) + add - comp;
+}
+
+/** 休日出勤の申請の画面の「振休を取る日」の判定の材料 (src/components/attendance/CompDateGate.tsx) */
+export interface CompGate {
+  /** 取る日の決まっていない振休 (この休日出勤を足す前・申請中を含む) */
+  untaken: number;
+  limit: number;
+  /** 上限を超えるときは取る日が必須 */
+  require: boolean;
+  /** 日数を画面に出す (残日数を見られる人だけ。canViewLeaveBalanceOf) */
+  showDays: boolean;
+}
+
+export function compGateOf(db: CompDb & Pick<Database, "settings"> & Partial<Pick<Database, "attendanceRequests">>, userId: string, showDays: boolean): CompGate {
+  const s = hrSettings(db);
+  return { untaken: compAfterWork(db, userId, 0, 0), limit: s.compLimit, require: s.compOver === "require", showDays };
+}
+
+/** 休日出勤の日付の変更のときの判定の材料: 変える前の申請・休日出勤・一緒に決めた振休を数えない (お客様のご要望 2026-12-11「■5」) */
+export function compGateForChange(db: CompDb & Pick<Database, "settings"> & Partial<Pick<Database, "attendanceRequests">>, r: { id: string; userId: string; holidayWorkId?: string; comp?: { leaveId?: string } }, showDays: boolean): CompGate {
+  const view = {
+    ...db,
+    attendanceRequests: (db.attendanceRequests ?? []).filter((x) => x.id !== r.id),
+    holidayWorks: db.holidayWorks.filter((w) => w.id !== r.holidayWorkId),
+    leaveRequests: r.comp?.leaveId ? db.leaveRequests.filter((l) => l.id !== r.comp!.leaveId) : db.leaveRequests,
+  };
+  return compGateOf(view, r.userId, showDays);
 }
 
 /** 振休が上限を超えるときの説明 (超えなければ null) */
-export function compOverMessage(db: CompDb & Pick<Database, "settings">, userId: string, add: number, comp: number): string | null {
+export function compOverMessage(db: CompDb & Pick<Database, "settings"> & Partial<Pick<Database, "attendanceRequests">>, userId: string, add: number, comp: number): string | null {
   const s = hrSettings(db);
   const after = compAfterWork(db, userId, add, comp);
   if (after <= s.compLimit) return null;

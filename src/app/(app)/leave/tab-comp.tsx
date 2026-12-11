@@ -1,7 +1,7 @@
 import Link from "@/components/ui/Link";
 import { canApproveLeave, canExceptLeave, canRegisterHolidayWork } from "@/lib/auth/permissions";
 import { fmtDate } from "@/lib/format";
-import { LEAVE_SLOT, compBalance, daysBetweenKeys, fmtDays, md } from "@/lib/hr/leave";
+import { LEAVE_SLOT, compAfterWork, compBalance, daysBetweenKeys, fmtDays, md } from "@/lib/hr/leave";
 import { registerHolidayWork, requestLeave } from "@/lib/actions/leave";
 import { Button, Card, CardHeader, EmptyRow, Field, Input, Note, Select, StoreTag, Table, Td, Th, Tr } from "@/components/ui";
 import { CompDateFields, EmployeeOptions, type Ctx } from "./parts";
@@ -99,7 +99,7 @@ export function CompTab({ ctx }: { ctx: Ctx }) {
                     </Select>
                   </Field>
                 </div>
-                <CompDateFields limit={ctx.settings.compLimit} require={ctx.settings.compOver === "require"} except={canExceptLeave(user)} />
+                <CompDateFields gate={{ limit: ctx.settings.compLimit, require: ctx.settings.compOver === "require", showDays: true }} byUser={Object.fromEntries(registrable.map((u) => [u.id, compAfterWork(db, u.id, 0, 0)]))} except={canExceptLeave(user)} />
                 <Field label="メモ (任意)"><Input name="note" placeholder="例: 〇〇様 施工" /></Field>
                 <Button type="submit" size="sm">休日出勤を登録</Button>
               </form>

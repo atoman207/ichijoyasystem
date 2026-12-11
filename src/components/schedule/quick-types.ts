@@ -239,7 +239,8 @@ export interface QuickWork {
 }
 
 export interface QuickDocs {
-  quote?: { id: string; number: string; version: number; draft: boolean; outputs: number; canPrint: boolean };
+  /** canEdit = 見積の編集画面を開ける (「見積書を修正」。お客様のご要望 2026-12-11「■10」) */
+  quote?: { id: string; number: string; version: number; draft: boolean; outputs: number; canPrint: boolean; canEdit?: boolean };
   invoice?: { id: string; number: string; total: number; paidAmount: number; outputs: number; canPrint: boolean; href: string };
   /** 納品書 (受注。請求書と同じ内容で表題が「納品書」) */
   delivery?: { orderId: string; number: string; outputs: number; canPrint: boolean };

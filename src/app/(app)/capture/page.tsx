@@ -8,7 +8,8 @@ import { canSeeAllStores, scopeByStore } from "@/lib/auth/permissions";
 import { userName } from "@/lib/db/queries";
 import { attachDocument, discardDocument, retryExtraction, saveExtraction, uploadDocument } from "@/lib/actions/capture";
 import { aiStatus } from "@/lib/ai/provider";
-import { attachmentsOf } from "@/lib/attachments";
+import { attachmentsOf, toView } from "@/lib/attachments";
+import { RotatableImage } from "@/components/attachments/RotateTools";
 import { ATTACHABLE_KINDS, REGISTER_TARGETS } from "@/lib/capture-fields";
 import { fmtDateTime } from "@/lib/format";
 import { DOCUMENT_KIND_LABEL, DOCUMENT_STATUS } from "@/lib/constants";
@@ -183,10 +184,8 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
                 <div className="space-y-2">
                   {original ? (
                     original.kind === "photo" ? (
-                      <a href={`/api/attachments/${original.id}`} target="_blank" rel="noopener" className="block overflow-hidden rounded-lg border border-line bg-subtle">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img src={`/api/attachments/${original.id}${original.thumbKey ? "?size=thumb" : ""}`} alt={`元の書類 ${original.fileName}`} className="max-h-72 w-full object-contain" />
-                      </a>
+                      // 向きが違うときは 90 度ずつ回して保存できる (お客様のご要望 2026-12-11「■9」。保存したあと「読み取り直す」と新しい向きで読む)
+                      <RotatableImage id={original.id} rev={toView(db, user, original).rev} thumb={Boolean(original.thumbKey)} alt={`元の書類 ${original.fileName}`} linkClassName="rounded-lg border border-line bg-subtle" imgClassName="max-h-72 w-full object-contain" canRotate={toView(db, user, original).canRotate} />
                     ) : (
                       <a href={`/api/attachments/${original.id}`} target="_blank" rel="noopener" className="flex h-28 items-center justify-center rounded-lg border border-line bg-subtle text-sm text-accent hover:underline">
                         元の書類 (PDF) を開く

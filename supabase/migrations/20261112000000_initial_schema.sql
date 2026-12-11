@@ -1458,7 +1458,8 @@ create table if not exists leave_requests (
   cancel_reason text,
   updated_at timestamptz not null,
   exception text,
-  source text
+  source text,
+  replaces_id text
 );
 comment on table leave_requests is '休暇の申請 (有給・振休・特別休暇。承認すると予定表に「休暇」を登録)';
 
@@ -1583,7 +1584,8 @@ create table if not exists attendance_requests (
   cancelled_at timestamptz,
   updated_at timestamptz not null,
   comp jsonb,
-  exception text
+  exception text,
+  replaces_id text
 );
 comment on table attendance_requests is '打刻修正・休日出勤の申請';
 
@@ -2961,6 +2963,7 @@ alter table leave_requests add column if not exists cancel_reason text;
 alter table leave_requests add column if not exists updated_at timestamptz not null;
 alter table leave_requests add column if not exists exception text;
 alter table leave_requests add column if not exists source text;
+alter table leave_requests add column if not exists replaces_id text;
 alter table leave_grants add column if not exists user_id text not null;
 alter table leave_grants add column if not exists kind text not null default 'grant' check (kind in ('grant','opening'));
 alter table leave_grants add column if not exists grant_date date not null;
@@ -3050,6 +3053,7 @@ alter table attendance_requests add column if not exists cancelled_at timestampt
 alter table attendance_requests add column if not exists updated_at timestamptz not null;
 alter table attendance_requests add column if not exists comp jsonb;
 alter table attendance_requests add column if not exists exception text;
+alter table attendance_requests add column if not exists replaces_id text;
 alter table work_report_days add column if not exists store_id text not null references stores(id);
 alter table work_report_days add column if not exists date date not null;
 alter table work_report_days add column if not exists visitors integer check (visitors is null or visitors >= 0);

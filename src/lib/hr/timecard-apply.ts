@@ -1,10 +1,10 @@
 import "server-only";
 import { addAudit, newId, nextNumber, nowIso } from "@/lib/db/store";
-import type { AttendanceDay, AttendanceRequest, Database, LeaveSlot, ScheduleEvent, User } from "@/lib/db/types";
-import { canApproveAttendance, canCancelAttendanceRequest, canExceptLeave, canRequestAttendanceFor, canStampAttendance } from "@/lib/auth/permissions";
+import type { AttendanceDay, AttendanceRequest, Database, HolidayWork, LeaveSlot, ScheduleEvent, User } from "@/lib/db/types";
+import { canApproveAttendance, canCancelAttendanceRequest, canChangeHolidayWorkDate, canExceptLeave, canRequestAttendanceFor, canStampAttendance } from "@/lib/auth/permissions";
 import { toDateKey } from "@/lib/format";
-import { addHolidayWork, assertCompLimit, cancelLeave, checkCompDate, LeaveError, removeHolidayWork } from "./apply";
-import { LEAVE_SLOT, addYearsKey, hrSettings, md } from "./leave";
+import { addApprovedLeave, addHolidayWork, assertCompLimit, cancelLeave, checkCompDate, LeaveError, removeHolidayWork } from "./apply";
+import { LEAVE_SLOT, addYearsKey, compLedger, hrSettings, md } from "./leave";
 import { HM_RE, KIND_LABEL, attendanceSettings, clock, dayRecordId, dayTypeOf, isoOnDay, minutesOnDay, shiftOn, toMin, DAY_TYPE } from "./timecard";
 import { kpiSettings } from "@/lib/kpi-settings";
 
@@ -139,7 +139,8 @@ export interface RequestResult {
   warning?: string;
 }
 
-export function createAttendanceRequest(db: Database, actor: User, input: RequestInput, today: string): RequestResult {
+/** replaces = 休日出勤の日付の変更の元の申請 (changeHolidayWorkDate) */
+export function createAttendanceRequest(db: Database, actor: User, input: RequestInput, today: string, opts: { replaces?: AttendanceRequest } = {}): RequestResult {
   const target = db.users.find((u) => u.id === input.userId);
   if (!target || !target.active) err("社員が見つかりません。");
   if (!canRequestAttendanceFor(actor, target!)) err("この社員の申請をする権限がありません (店長は自店舗の社員、本部・管理者は全員の分を申請できます)。");
@@ -152,16 +153,27 @@ export function createAttendanceRequest(db: Database, actor: User, input: Reques
   if (input.clockIn && input.clockOut && toMin(input.clockOut) <= toMin(input.clockIn)) err("退勤は出勤より後の時刻にしてください。");
   const s = attendanceSettings(db);
   const typ = dayTypeOf(db, s, input.date);
+  // 日付の変更: 元の申請・休日出勤・一緒に決めた振休は、重なり・上限の確かめに数えない (承認されると移る)
+  const replaces = opts.replaces;
+  const oldCompLeave = replaces?.comp?.leaveId;
+  const checkDb: Database = replaces
+    ? {
+        ...db,
+        attendanceRequests: db.attendanceRequests.filter((r) => r.id !== replaces.id),
+        holidayWorks: db.holidayWorks.filter((w) => w.id !== replaces.holidayWorkId),
+        leaveRequests: oldCompLeave ? db.leaveRequests.filter((l) => l.id !== oldCompLeave) : db.leaveRequests,
+      }
+    : db;
   if (input.kind === "holiday_work") {
     if (typ === "work") err(`${md(input.date)} は出勤日です。休日出勤の申請は会社の休業日にしてください (休業日は休日カレンダー)。`);
     if (!input.slot || !LEAVE_SLOT[input.slot]) err("終日・午前・午後を選んでください。");
-    if (db.holidayWorks.some((w) => w.userId === target!.id && w.kind === "work" && w.date === input.date)) err(`${md(input.date)} の休日出勤はすでに登録されています。`);
-    if (input.comp) checkCompDate(db, target!.id, { date: input.date, slot: input.slot! }, input.comp);
-    assertCompLimit(db, actor, target!.id, input.slot!, input.comp, input.exception);
+    if (checkDb.holidayWorks.some((w) => w.userId === target!.id && w.kind === "work" && w.date === input.date)) err(`${md(input.date)} の休日出勤はすでに登録されています。`);
+    if (input.comp) checkCompDate(checkDb, target!.id, { date: input.date, slot: input.slot! }, input.comp);
+    assertCompLimit(checkDb, actor, target!.id, input.slot!, input.comp, input.exception);
   }
   const rec = db.attendanceDays.find((r) => r.id === dayRecordId(target!.id, input.date));
   if (input.kind === "correction" && !input.clockIn && !input.clockOut && !input.skipBreaks) err("直す出勤・退勤の時刻か、外す休憩を入れてください。");
-  const dup = db.attendanceRequests.find((r) => r.userId === target!.id && r.date === input.date && r.kind === input.kind && r.status === "pending");
+  const dup = checkDb.attendanceRequests.find((r) => r.userId === target!.id && r.date === input.date && r.kind === input.kind && r.status === "pending");
   if (dup) err(`${md(input.date)} の${KIND_LABEL[input.kind]}はすでに申請中です (${dup.number})。取り下げてから申請し直してください。`);
   const now = nowIso();
   const req: AttendanceRequest = {
@@ -182,10 +194,28 @@ export function createAttendanceRequest(db: Database, actor: User, input: Reques
     ...(input.kind === "holiday_work" && input.comp ? { comp: { date: input.comp.date, slot: input.comp.slot } } : {}),
     ...(input.kind === "holiday_work" && input.exception?.trim() ? { exception: input.exception.trim().slice(0, 200) } : {}),
     previous: rec ? { clockIn: hmOf(rec.clockIn, rec.date), clockOut: hmOf(rec.clockOut, rec.date), skipBreaks: rec.skipBreaks } : undefined,
+    ...(replaces ? { replacesId: replaces.id } : {}),
     updatedAt: now,
   };
   db.attendanceRequests.push(req);
-  addAudit(db, { userId: actor.id, action: "create", entity: "attendance_request", entityId: req.id, entityLabel: requestLabel(db, req), summary: `${KIND_LABEL[req.kind]}を申請${req.userId !== actor.id ? ` (${actor.name} が代わりに)` : ""} (${req.reason}${req.comp ? `・振休を取る日 ${md(req.comp.date)}${req.comp.date < req.date ? " (前取り)" : ""}` : ""}${req.exception ? `・例外: ${req.exception}` : ""})`, storeId: req.storeId });
+  addAudit(db, {
+    userId: actor.id,
+    action: "create",
+    entity: "attendance_request",
+    entityId: req.id,
+    entityLabel: requestLabel(db, req),
+    summary: `${KIND_LABEL[req.kind]}${replaces ? `の日付の変更を申請 (${replaces.number} ${hwWhen(replaces)} → ${hwWhen(req)})` : "を申請"}${req.userId !== actor.id ? ` (${actor.name} が代わりに)` : ""} (${req.reason}${req.comp ? `・振休を取る日 ${md(req.comp.date)}${req.comp.date < req.date ? " (前取り)" : ""}` : ""}${req.exception ? `・例外: ${req.exception}` : ""})`,
+    storeId: req.storeId,
+    ...(replaces ? { changes: [{ field: "date", before: hwWhen(replaces), after: hwWhen(req) }] } : {}),
+  });
+  // 申請中の休日出勤の日付の変更: 元の申請はすぐに取り下げる (承認済みは、変更が承認されたときに日付を移す)
+  if (replaces?.status === "pending") {
+    replaces.status = "cancelled";
+    replaces.cancelledBy = actor.id;
+    replaces.cancelledAt = now;
+    replaces.updatedAt = now;
+    addAudit(db, { userId: actor.id, action: "status", entity: "attendance_request", entityId: replaces.id, entityLabel: requestLabel(db, replaces), summary: `${KIND_LABEL[replaces.kind]}を取下げ (日付の変更 ${req.number} のため)`, storeId: replaces.storeId, changes: [{ field: "status", before: "pending", after: "cancelled" }] });
+  }
   if (canApproveAttendance(actor, req)) {
     const r = approveIn(db, actor, req, "申請者が承認", today);
     return { request: req, approved: true, warning: r.warning };
@@ -220,31 +250,22 @@ function approveIn(db: Database, actor: User, req: AttendanceRequest, comment: s
   }
   if (rec) rec.updatedAt = now;
   if (req.kind === "holiday_work") {
-    const r = addHolidayWork(db, actor, { userId: req.userId, date: req.date, slot: req.slot ?? "day", note: `休日出勤の申請 ${req.number}: ${req.reason}`, comp: req.comp ? { date: req.comp.date, slot: req.comp.slot } : undefined, exception: req.exception ?? (canExceptLeave(actor) && comment.trim() && comment !== "申請者が承認" && comment !== "まとめて承認" ? comment.trim() : undefined) }, { today });
-    req.holidayWorkId = r.work.id;
-    if (req.comp && r.comp) req.comp = { ...req.comp, leaveId: r.comp.id };
-    warning = r.warning;
-    const s = attendanceSettings(db);
-    const hr = hrSettings(db);
-    const shift = shiftOn(db, s, target, req.date, kpiSettings(db).clerkUserIds);
-    const slot = req.slot ?? "day";
-    const ev: ScheduleEvent = {
-      id: newId("ev"),
-      title: `${target.name ?? ""} 休日出勤${slot === "day" ? "" : ` (${LEAVE_SLOT[slot]})`}`,
-      kind: "other",
-      date: req.date,
-      startTime: req.clockIn ?? (slot === "pm" ? hr.pmStart : shift.start),
-      endTime: req.clockOut && toMin(req.clockOut) < 24 * 60 ? req.clockOut : slot === "am" ? hr.amEnd : shift.end,
-      storeId: req.storeId,
-      assigneeIds: [req.userId],
-      source: "manual",
-      memo: `休日出勤の申請 ${req.number} から登録 (勤怠の画面で取り消すと、この予定も消えます)。${req.reason}`,
-      createdBy: actor.id,
-      createdAt: now,
-    };
-    db.schedule.push(ev);
-    req.eventId = ev.id;
-    addAudit(db, { userId: actor.id, action: "create", entity: "schedule", entityId: ev.id, entityLabel: ev.title, summary: `休日出勤の承認で予定を登録 (${req.number})`, storeId: ev.storeId });
+    // 日付の変更の申請 (お客様のご要望 2026-12-11「■5」): 承認済みの元の休日出勤の日付を移す (充てた振休はそのまま)
+    const old = req.replacesId ? db.attendanceRequests.find((r) => r.id === req.replacesId && r.status === "approved") : undefined;
+    const oldWork = old?.holidayWorkId ? db.holidayWorks.find((w) => w.id === old.holidayWorkId) : undefined;
+    if (old && oldWork) {
+      moveHolidayWork(db, actor, req, old, oldWork, target, today, now);
+    } else {
+      if (old) cancelAttendanceRequest(db, actor, old.id, `日付を変更 (${req.number})`);
+      const r = addHolidayWork(db, actor, { userId: req.userId, date: req.date, slot: req.slot ?? "day", note: `休日出勤の申請 ${req.number}: ${req.reason}`, comp: req.comp ? { date: req.comp.date, slot: req.comp.slot } : undefined, exception: req.exception ?? (canExceptLeave(actor) && comment.trim() && comment !== "申請者が承認" && comment !== "まとめて承認" ? comment.trim() : undefined) }, { today, limitChecked: true });
+      req.holidayWorkId = r.work.id;
+      if (req.comp && r.comp) req.comp = { ...req.comp, leaveId: r.comp.id };
+      warning = r.warning;
+      const ev: ScheduleEvent = { id: newId("ev"), ...holidayEventShape(db, req, target), createdBy: actor.id, createdAt: now };
+      db.schedule.push(ev);
+      req.eventId = ev.id;
+      addAudit(db, { userId: actor.id, action: "create", entity: "schedule", entityId: ev.id, entityLabel: ev.title, summary: `休日出勤の承認で予定を登録 (${req.number})`, storeId: ev.storeId });
+    }
   }
   req.status = "approved";
   req.decidedBy = actor.id;
@@ -253,6 +274,118 @@ function approveIn(db: Database, actor: User, req: AttendanceRequest, comment: s
   req.updatedAt = now;
   addAudit(db, { userId: actor.id, action: "approve", entity: "attendance_request", entityId: req.id, entityLabel: requestLabel(db, req), summary: `${KIND_LABEL[req.kind]}を承認${req.kind === "holiday_work" ? ` (振休を付与・予定表に登録${req.comp ? `・振休 ${md(req.comp.date)} も承認` : ""})` : " (打刻を修正)"}`, storeId: req.storeId, changes: [{ field: "status", before: "pending", after: "approved" }] });
   return { warning };
+}
+
+/** 休日出勤の予定表の予定 (承認・日付の変更で共通) */
+function holidayEventShape(db: Database, req: AttendanceRequest, target: User): Omit<ScheduleEvent, "id" | "createdBy" | "createdAt"> {
+  const s = attendanceSettings(db);
+  const hr = hrSettings(db);
+  const shift = shiftOn(db, s, target, req.date, kpiSettings(db).clerkUserIds);
+  const slot = req.slot ?? "day";
+  return {
+    title: `${target.name ?? ""} 休日出勤${slot === "day" ? "" : ` (${LEAVE_SLOT[slot]})`}`,
+    kind: "other",
+    date: req.date,
+    startTime: req.clockIn ?? (slot === "pm" ? hr.pmStart : shift.start),
+    endTime: req.clockOut && toMin(req.clockOut) < 24 * 60 ? req.clockOut : slot === "am" ? hr.amEnd : shift.end,
+    storeId: req.storeId,
+    assigneeIds: [req.userId],
+    source: "manual",
+    memo: `休日出勤の申請 ${req.number} から登録 (勤怠の画面で取り消すと、この予定も消えます)。${req.reason}`,
+  };
+}
+
+const hwWhen = (r: Pick<AttendanceRequest, "date" | "slot">) => `${md(r.date)}${(r.slot ?? "day") === "day" ? "" : ` ${LEAVE_SLOT[r.slot!]}`}`;
+const sameComp = (a?: { date: string; slot: LeaveSlot }, b?: { date: string; slot: LeaveSlot }) => Boolean(a && b && a.date === b.date && a.slot === b.slot);
+
+/**
+ * 承認済みの休日出勤の日付を移す (日付の変更の申請の承認。お客様のご要望 2026-12-11「■5」)。
+ * 休日出勤の記録 (振休) と予定表の「休日出勤」を新しい日付にし、充てた振休はそのまま。一緒に決めた振休の日が変わったときは振休も入れ替える
+ * (取得済みの振休は変えない)。元の申請は取消しにする
+ */
+function moveHolidayWork(db: Database, actor: User, req: AttendanceRequest, old: AttendanceRequest, work: HolidayWork, target: User, today: string, now: string): void {
+  if (old.date <= today) err(`元の休日出勤の日 (${md(old.date)}) が過ぎています。日付の変更ではなく、元の申請を取り消して (店長・管理者)、正しい日で申請し直してください。`);
+  const slot = req.slot ?? "day";
+  const before = { date: work.date, slot: work.slot, days: work.days };
+  const shortBefore = compLedger(db, req.userId).shortHalves;
+  work.date = req.date;
+  work.slot = slot;
+  work.days = slot === "day" ? 1 : 0.5;
+  work.note = `休日出勤の申請 ${req.number}: ${req.reason}`;
+  if (compLedger(db, req.userId).shortHalves > shortBefore) err("半日に変えると、この休日出勤に充てた振休が足りなくなります。先に振休を見直してください。");
+  addAudit(db, { userId: actor.id, action: "update", entity: "holiday_work", entityId: work.id, entityLabel: `${target.name ?? ""} 休日出勤 ${md(work.date)}`, summary: `休日出勤の日付を変更 (${old.number} → ${req.number})`, storeId: work.storeId, changes: [{ field: "date", before: before.date, after: work.date }, ...(before.slot !== work.slot ? [{ field: "slot", before: before.slot, after: work.slot }] : [])] });
+  // 一緒に決めた振休
+  const oldLeave = old.comp?.leaveId ? db.leaveRequests.find((l) => l.id === old.comp!.leaveId && (l.status === "approved" || l.status === "pending")) : undefined;
+  if (oldLeave && (sameComp(req.comp, old.comp) || oldLeave.date <= today)) {
+    if (req.comp && !sameComp(req.comp, old.comp)) err(`振休 (${md(oldLeave.date)}) はすでに取得しています。振休を取る日は変えられません。`);
+    req.comp = { date: oldLeave.date, slot: oldLeave.slot, leaveId: oldLeave.id };
+  } else {
+    if (oldLeave) cancelLeave(db, actor, oldLeave.id, `休日出勤の日付の変更 (${req.number})`, today);
+    if (req.comp) {
+      const advance = req.comp.date < work.date;
+      const leave = addApprovedLeave(db, actor, { userId: req.userId, leaveType: "comp", date: req.comp.date, slot: req.comp.slot, holidayWorkId: work.id, reason: `${md(work.date)} の休日出勤の振休${advance ? " (前取り)" : ""}`, comment: `休日出勤 ${md(work.date)} と一緒に決めた振休${advance ? " (前取り)" : ""}` }, today);
+      req.comp = { ...req.comp, leaveId: leave.id };
+    }
+  }
+  // 予定表の「休日出勤」
+  const shape = holidayEventShape(db, req, target);
+  const ev = old.eventId ? db.schedule.find((e) => e.id === old.eventId) : undefined;
+  if (ev) {
+    const prev = { date: ev.date, startTime: ev.startTime, endTime: ev.endTime };
+    Object.assign(ev, { title: shape.title, date: shape.date, startTime: shape.startTime, endTime: shape.endTime, memo: shape.memo, updatedAt: now });
+    req.eventId = ev.id;
+    addAudit(db, { userId: actor.id, action: "update", entity: "schedule", entityId: ev.id, entityLabel: ev.title, summary: `休日出勤の日付の変更で予定を移動 (${req.number})`, storeId: ev.storeId, changes: [{ field: "date", before: prev.date, after: ev.date }, { field: "startTime", before: prev.startTime, after: ev.startTime }, { field: "endTime", before: prev.endTime, after: ev.endTime }] });
+  } else {
+    const created: ScheduleEvent = { id: newId("ev"), ...shape, createdBy: actor.id, createdAt: now };
+    db.schedule.push(created);
+    req.eventId = created.id;
+    addAudit(db, { userId: actor.id, action: "create", entity: "schedule", entityId: created.id, entityLabel: created.title, summary: `休日出勤の日付の変更で予定を登録 (${req.number})`, storeId: created.storeId });
+  }
+  req.holidayWorkId = work.id;
+  // 元の申請は取消し (休日出勤・予定・振休は新しい申請のもの)
+  old.status = "cancelled";
+  old.cancelledBy = actor.id;
+  old.cancelledAt = now;
+  old.updatedAt = now;
+  old.holidayWorkId = undefined;
+  old.eventId = undefined;
+  if (old.comp) old.comp = { date: old.comp.date, slot: old.comp.slot };
+  addAudit(db, { userId: actor.id, action: "status", entity: "attendance_request", entityId: old.id, entityLabel: requestLabel(db, old), summary: `休日出勤の日付を変更 (${hwWhen(old)} → ${hwWhen(req)}・${req.number})`, storeId: old.storeId, changes: [{ field: "status", before: "approved", after: "cancelled" }] });
+}
+
+/** 休日出勤の日付の変更 (お客様のご要望 2026-12-11「■5」) */
+export interface HolidayWorkChangeInput {
+  id: string;
+  date: string;
+  slot: LeaveSlot;
+  reason?: string;
+  clockIn?: string;
+  clockOut?: string;
+  comp?: { date: string; slot: LeaveSlot };
+  exception?: string;
+}
+
+/**
+ * 申請中・承認済み (まだ来ていない) の休日出勤の日付を変える。新しい日付の休日出勤の申請 (replacesId = 元の申請) を作る。
+ * 申請中は元の申請を取り下げ、承認済みは変更が承認されたときに日付を移す (予定表の「休日出勤」・振休も)。店長・管理者が変えたときはそのまま移る
+ */
+export function changeHolidayWorkDate(db: Database, actor: User, input: HolidayWorkChangeInput, today: string): RequestResult & { replaced: AttendanceRequest } {
+  const old = db.attendanceRequests.find((r) => r.id === input.id);
+  if (!old || old.kind !== "holiday_work") err("休日出勤の申請が見つかりません。");
+  if (old!.status !== "pending" && old!.status !== "approved") err("取り消し・却下された休日出勤の日付は変えられません。新しく申請してください。");
+  if (!canChangeHolidayWorkDate(actor, old!, today)) err(old!.status === "approved" && old!.date <= today ? `${md(old!.date)} の休日出勤はすでに過ぎています。日付を変えるときは、店長・管理者が元の申請を取り消してから、正しい日で申請し直します。` : "この休日出勤の日付を変える権限がありません。");
+  const waiting = db.attendanceRequests.find((r) => r.replacesId === old!.id && r.status === "pending");
+  if (waiting) err(`この休日出勤の日付の変更はすでに申請中です (${waiting.number} ${hwWhen(waiting)})。取り下げてから申請し直してください。`);
+  const compSame = (!input.comp && !old!.comp) || sameComp(input.comp, old!.comp);
+  if (input.date === old!.date && input.slot === (old!.slot ?? "day") && compSame) err("日付・区分・振休を取る日が変わっていません。");
+  const r = createAttendanceRequest(
+    db,
+    actor,
+    { userId: old!.userId, kind: "holiday_work", date: input.date, slot: input.slot, reason: input.reason?.trim() || old!.reason, clockIn: input.clockIn, clockOut: input.clockOut, comp: input.comp, exception: input.exception },
+    today,
+    { replaces: old! },
+  );
+  return { ...r, replaced: old! };
 }
 
 export function decideAttendanceRequest(db: Database, actor: User, id: string, decision: "approved" | "rejected", comment: string): RequestResult {

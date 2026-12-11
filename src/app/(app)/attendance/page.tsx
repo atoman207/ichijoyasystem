@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { toDateKey } from "@/lib/format";
-import { canApproveAttendance, canApproveLeave, canManageAttendance, canUseSpecialShift, canViewAttendance, canViewPunchTimes, canManagePunchDevices } from "@/lib/auth/permissions";
+import { isLeaveApprover, canManageAttendance, canUseSpecialShift, canViewAttendance, canViewPunchTimes, canManagePunchDevices } from "@/lib/auth/permissions";
 import { currentPunchDevice } from "@/lib/hr/punch-cookie";
 import { attendanceTablesReady } from "@/lib/hr/tables";
 import { attendanceSettings } from "@/lib/hr/timecard";
@@ -39,7 +39,7 @@ export default async function AttendancePage({ searchParams }: { searchParams: P
   const ctx: Ctx = { db, user, sp, today, settings: attendanceSettings(db), clerks: kpiSettings(db).clerkUserIds, ready: attendanceTablesReady(), device: await currentPunchDevice() };
   const approver = user.role === "admin" || user.role === "store_manager";
   const pending =
-    db.attendanceRequests.filter((r) => r.status === "pending" && canApproveAttendance(user, r)).length + db.leaveRequests.filter((r) => r.status === "pending" && canApproveLeave(user, r)).length;
+    db.attendanceRequests.filter((r) => r.status === "pending" && isLeaveApprover(user, r, db.users)).length + db.leaveRequests.filter((r) => r.status === "pending" && isLeaveApprover(user, r, db.users)).length;
   const tabs = [
     { id: "stamp", label: "打刻", show: true },
     { id: "everyone", label: "全員の出退勤", show: canViewPunchTimes(user) },

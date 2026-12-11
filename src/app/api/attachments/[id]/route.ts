@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth/session";
 import { syncDb } from "@/lib/db/store";
@@ -7,7 +8,7 @@ import { readObject } from "@/lib/storage";
 export const dynamic = "force-dynamic";
 
 /**
- * 添付ファイルの表示・ダウンロード: /api/attachments/<ID>?size=thumb (縮小画像) &download=1 (保存)
+ * 添付ファイルの表示・ダウンロード: /api/attachments/<ID>?size=thumb (縮小画像) &download=1 (保存) &v=<画像の版> (向きを回すと変わる)
  * ログインと閲覧権限 (登録先の記録の店舗・ロール) を確かめてから、このサーバー (VPS) に保存したファイルを返す
  */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -23,6 +24,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const thumb = url.searchParams.get("size") === "thumb" && a.thumbKey;
   const download = url.searchParams.get("download") === "1";
   const key = thumb ? a.thumbKey! : a.storageKey;
+  // 写真の向きを回して保存すると保存先のキーが変わる (src/lib/attachment-rotate.ts)。キーを印 (ETag) にして、同じなら 304 で返す
+  const etag = `"${createHash("sha1").update(key).digest("base64url").slice(0, 20)}"`;
+  // ?v= (画像の版) を付けた URL は中身が変わらないので 10 分。付けていない URL は 1 分で確かめ直す (回したあとの古い向きを長く残さない)
+  const cache = url.searchParams.has("v") ? "private, max-age=600" : "private, max-age=60";
+  if (req.headers.get("if-none-match") === etag) return new NextResponse(null, { status: 304, headers: { ETag: etag, "Cache-Control": cache } });
   const body = await readObject(key);
   if (!body) {
     console.error("[attachments] file missing on disk:", a.id, key);
@@ -33,8 +39,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const inline = !download && (type.startsWith("image/") || type === "application/pdf") && type !== "image/svg+xml";
   return new NextResponse(new Uint8Array(body), {
     headers: {
-      // ファイルの中身は変わらない (キーは ID ごと)。権限の変更をすぐ反映できるよう、ブラウザでの保持は 10 分まで
-      "Cache-Control": "private, max-age=600",
+      // 権限の変更をすぐ反映できるよう、ブラウザでの保持は 10 分まで (版のない URL は 1 分)
+      "Cache-Control": cache,
+      ETag: etag,
       "X-Content-Type-Options": "nosniff",
       "Content-Type": type,
       "Content-Length": String(body.length),

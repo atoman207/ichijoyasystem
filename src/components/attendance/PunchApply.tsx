@@ -1,13 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CalendarClock, CalendarDays, Check, ClipboardEdit, KeyRound, RefreshCw, Sun, TriangleAlert, X } from "lucide-react";
-import { openPunchApply, punchApplyDay, submitPunchApply, type PunchApplyDay, type PunchApplyInfo, type PunchApplyInput, type PunchApplyResult } from "@/lib/actions/punch-apply";
+import { CalendarClock, CalendarDays, Check, ClipboardEdit, Ellipsis, KeyRound, RefreshCw, Sun, TriangleAlert, X } from "lucide-react";
+import { openPunchApply, punchApplyDay, submitPunchApply, type ApplyRequestRow, type PunchApplyDay, type PunchApplyInfo, type PunchApplyInput, type PunchApplyResult } from "@/lib/actions/punch-apply";
 import { Avatar, buttonClass } from "@/components/ui";
 import { PasswordInput } from "@/components/ui/PasswordInput";
 
 /**
- * 打刻端末の画面からの申請 (お客様のご要望 2026-12-10「■7」)。名前を押す →「申請する」→ パスワード → 有給休暇・振替休日・打刻修正・休日出勤。
+ * 打刻端末の画面からの申請 (お客様のご要望 2026-12-10「■7」)。名前を押す →「申請する」→ パスワード → 有給休暇・振替休日・打刻修正・休日出勤・その他 (特別休暇)。
+ * 「その他」は頻度の少ない申請 (いまは特別休暇) をまとめる (お客様のご要望 2026-12-11「■6」: 申請項目を増やしすぎない)。
+ * 休日出勤の「振休を取る日」は、取る日の決まっていない振休が上限 (3 日) を超えるときだけ必須 (2026-12-11「■7」。判定は自動)。
  * 共用の端末なので、さわらないまま 3 分たつと閉じる (残日数などを出したままにしない)。処理はサーバーの src/lib/actions/punch-apply.ts
  */
 
@@ -20,6 +22,9 @@ const KINDS: { id: Kind; label: string; icon: typeof Sun }[] = [
   { id: "correction", label: "打刻修正", icon: ClipboardEdit },
   { id: "holiday_work", label: "休日出勤", icon: CalendarClock },
 ];
+/** 「その他」の中の申請 (頻度の少ないもの) */
+const OTHER_KINDS: { id: Kind; label: string; note: string }[] = [{ id: "special", label: "特別休暇", note: "慶弔など。有給・振休の残日数からは引きません" }];
+const kindLabel = (k: Kind) => KINDS.find((x) => x.id === k)?.label ?? OTHER_KINDS.find((x) => x.id === k)?.label ?? "";
 const SLOTS: { id: Slot; label: string }[] = [
   { id: "day", label: "終日" },
   { id: "am", label: "午前" },
@@ -61,7 +66,14 @@ export function PunchApply({ person, onClose }: Props) {
   const [skip, setSkip] = useState<number[]>([]);
   const [compDate, setCompDate] = useState("");
   const [compSlot, setCompSlot] = useState<Slot>("day");
+  /** 上限以内でも振休を取る日を決める (前取りなど) */
+  const [compOpen, setCompOpen] = useState(false);
+  /** 日付を変える申請 (お客様のご要望 2026-12-11「■5」) */
+  const [changing, setChanging] = useState<ApplyRequestRow | null>(null);
   const idle = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 振休の上限: この休日出勤を足した、取る日の決まっていない振休 (振休を取る日を決めた分は引く。サーバーの assertCompLimit と同じ判定)
+  const compAfter = info ? (changing?.change?.untaken ?? info.comp.untaken) + (slot === "day" ? 1 : 0.5) : 0;
+  const compOver = Boolean(info) && compAfter > (info?.comp.limit ?? 0);
 
   // さわらないまま 3 分で閉じる
   const poke = useCallback(() => {
@@ -83,6 +95,8 @@ export function PunchApply({ person, onClose }: Props) {
     setWorkId("");
     setCompDate("");
     setCompSlot("day");
+    setCompOpen(false);
+    setChanging(null);
     setChangeBreaks(false);
     if (k === "correction") {
       setDate(d?.date ?? today);
@@ -137,6 +151,30 @@ export function PunchApply({ person, onClose }: Props) {
     if (k === "correction" && day?.date !== info.today) void loadDay(info.today);
   };
 
+  /** 「日付を変更」: 今の申請の値を欄に入れる */
+  const startChange = (r: ApplyRequestRow) => {
+    if (!info || !r.change) return;
+    const c = r.change;
+    setKind(c.kind);
+    setDone("");
+    resetFields(c.kind, info.today, info.paidNeedsAdvance, null);
+    setChanging(r);
+    setDate(c.date);
+    setEndDate(c.endDate ?? "");
+    setSlot(c.slot);
+    setReason(c.reason ?? "");
+    if (c.kind === "holiday_work") {
+      setClockIn(c.clockIn ?? "");
+      setClockOut(c.clockOut ?? "");
+      if (c.compDate) {
+        setCompDate(c.compDate);
+        setCompSlot(c.compSlot ?? c.slot);
+        setCompOpen(true);
+      }
+    }
+    if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
   const loadDay = async (d: string) => {
     if (!token || !d) return;
     try {
@@ -160,7 +198,7 @@ export function PunchApply({ person, onClose }: Props) {
     setError("");
     setDone("");
     try {
-      const input: PunchApplyInput = { kind, date, endDate: endDate || undefined, slot, reason, holidayWorkId: workId || undefined, clockIn, clockOut, changeBreaks, skipBreaks: skip, compDate: compDate || undefined, compSlot };
+      const input: PunchApplyInput = { kind, date, endDate: endDate || undefined, slot, reason, holidayWorkId: workId || undefined, clockIn, clockOut, changeBreaks, skipBreaks: skip, compDate: (kind === "holiday_work" && (compOver || compOpen) && compDate) || undefined, compSlot, replacesId: changing?.id };
       const r = await submitPunchApply(token, input);
       if (expired(r)) return;
       if (!r.ok) {
@@ -183,7 +221,7 @@ export function PunchApply({ person, onClose }: Props) {
       <Avatar name={person.name} id={person.userId} size={56} src={person.avatar} />
       <div className="min-w-0 flex-1">
         <div className="text-xl font-semibold text-ink">{person.name} さんの申請</div>
-        <div className="text-sm text-ink-2">有給休暇・振替休日・打刻修正・休日出勤</div>
+        <div className="text-sm text-ink-2">有給休暇・振替休日・打刻修正・休日出勤・その他 (特別休暇)</div>
       </div>
       <button type="button" onClick={onClose} className="inline-flex min-h-12 items-center gap-1 rounded-xl border border-line px-4 text-base text-ink-2 hover:bg-subtle" data-testid="punch-apply-close">
         <X className="h-5 w-5" aria-hidden /> 閉じる
@@ -226,8 +264,10 @@ export function PunchApply({ person, onClose }: Props) {
 
   const comp = kind === "comp";
   const paid = kind === "paid";
-  const leave = paid || comp;
+  const special = kind === "special";
+  const leave = paid || comp || special;
   const minDate = paid && info.paidNeedsAdvance ? addDays(info.today, 1) : undefined;
+  const otherKind = OTHER_KINDS.find((k) => k.id === kind);
 
   return (
     <section className="@container rounded-2xl border border-line bg-panel p-5 shadow-card" onPointerDown={poke} onKeyDown={poke} data-testid="punch-apply">
@@ -251,7 +291,24 @@ export function PunchApply({ person, onClose }: Props) {
             <k.icon className="h-5 w-5" aria-hidden /> {k.label}
           </button>
         ))}
+        <button type="button" role="tab" aria-selected={Boolean(otherKind)} onClick={() => pickKind("special")} className={`col-span-2 inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border text-base font-semibold @xl:col-span-4 ${otherKind ? "border-accent bg-accent text-white" : "border-line bg-panel text-ink-2 hover:bg-subtle"}`} data-testid="punch-apply-kind-other">
+          <Ellipsis className="h-5 w-5" aria-hidden /> その他 (特別休暇など)
+        </button>
       </div>
+
+      {otherKind && (
+        <fieldset className="mt-3">
+          <legend className="label">その他の申請</legend>
+          <div className="flex flex-wrap gap-2">
+            {OTHER_KINDS.map((k) => (
+              <button key={k.id} type="button" onClick={() => pickKind(k.id)} aria-pressed={kind === k.id} className={`min-h-12 rounded-xl border px-4 text-base font-medium ${kind === k.id ? "border-accent bg-accent-soft text-accent-ink" : "border-line bg-panel text-ink-2"}`} data-testid={`punch-apply-kind-${k.id}`}>
+                {k.label}
+              </button>
+            ))}
+          </div>
+          <p className="mt-1 text-sm text-ink-3">{otherKind.note}</p>
+        </fieldset>
+      )}
 
       {done && (
         <p className="mt-4 flex items-start gap-2 rounded-xl border border-good/50 bg-good-soft px-3 py-3 text-base font-medium text-good-ink" role="status" data-testid="punch-apply-done">
@@ -266,9 +323,17 @@ export function PunchApply({ person, onClose }: Props) {
           void submit();
         }}
       >
+        {changing && (
+          <p className="flex flex-wrap items-center gap-2 rounded-xl border border-accent/40 bg-accent-soft px-3 py-2 text-base text-accent-ink" data-testid="punch-apply-changing">
+            {changing.number} ({changing.label}・{changing.when}) の日付を変更します。{changing.change?.approved ? "承認されるまでは今の日付のままです (店長・本部・管理者の変更はそのまま反映)。" : "新しい日付で申請し直します。"}
+            <button type="button" onClick={() => pickKind(kind)} className="ml-auto rounded-lg border border-line bg-panel px-3 py-1 text-sm text-ink-2">
+              やめる
+            </button>
+          </p>
+        )}
         <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
           <label className="block">
-            <span className="label">{kind === "correction" ? "直す日" : kind === "holiday_work" ? "休日出勤の日" : "休む日"}</span>
+            <span className="label">{changing ? "新しい日付" : kind === "correction" ? "直す日" : kind === "holiday_work" ? "休日出勤の日" : "休む日"}</span>
             <input
               type="date"
               value={date}
@@ -356,10 +421,28 @@ export function PunchApply({ person, onClose }: Props) {
         )}
 
         {kind === "holiday_work" && (
+          <p className={`rounded-xl px-3 py-2 text-base ${compOver ? (info.comp.require ? "border border-warn/50 bg-warn-soft text-warn-ink" : "bg-subtle text-ink-2") : "text-ink-3"}`} data-testid={compOver ? "punch-apply-comp-over" : "punch-apply-comp-ok"}>
+            {compOver
+              ? `この休日出勤で、取る日の決まっていない振休が ${days(compAfter)} になり、上限 ${days(info.comp.limit)} を超えます。${info.comp.require ? "振休を取る日を入れてください (入れないと申請できません)。" : "振休を取る日を決めておくことをおすすめします。"}`
+              : `取る日の決まっていない振休は、この休日出勤を足して ${days(compAfter)} (上限 ${days(info.comp.limit)} 以内) なので、振休を取る日の入力はいりません。`}
+            {!compOver && !compOpen && (
+              <>
+                {" "}
+                <button type="button" onClick={() => setCompOpen(true)} className="text-accent underline" data-testid="punch-apply-comp-open">
+                  振休を取る日を決める (前取りなど)
+                </button>
+              </>
+            )}
+          </p>
+        )}
+
+        {kind === "holiday_work" && (compOver || compOpen) && (
           <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
             <label className="block">
-              <span className="label">振休を取る日 (決まっていれば)</span>
-              <input type="date" value={compDate} onChange={(e) => setCompDate(e.target.value)} className="field h-14 text-lg" data-testid="punch-apply-comp-date" />
+              <span className="label">
+                振休を取る日{compOver && info.comp.require ? <span className="ml-1 text-critical">* 必須</span> : " (任意)"}
+              </span>
+              <input type="date" value={compDate} onChange={(e) => setCompDate(e.target.value)} required={compOver && info.comp.require} className="field h-14 text-lg" data-testid="punch-apply-comp-date" />
             </label>
             {compDate && (
               <fieldset>
@@ -377,13 +460,13 @@ export function PunchApply({ person, onClose }: Props) {
         )}
 
         <label className="block">
-          <span className="label">{leave ? "理由 (任意)" : "理由 (必須)"}</span>
-          <input value={reason} onChange={(e) => setReason(e.target.value)} required={!leave} maxLength={300} placeholder={kind === "correction" ? "例: 出勤の打刻を忘れた" : kind === "holiday_work" ? "例: 〇〇様邸の納品" : "例: 私用"} className="field h-14 text-lg" data-testid="punch-apply-reason" />
+          <span className="label">{leave && !special ? "理由 (任意)" : "理由 (必須)"}</span>
+          <input value={reason} onChange={(e) => setReason(e.target.value)} required={!leave || special} maxLength={300} placeholder={kind === "correction" ? "例: 出勤の打刻を忘れた" : kind === "holiday_work" ? "例: 〇〇様邸の納品" : special ? "例: 慶弔 (祖母の葬儀)" : "例: 私用"} className="field h-14 text-lg" data-testid="punch-apply-reason" />
         </label>
 
         {alert}
         <button type="submit" disabled={busy} className={buttonClass("primary", "lg", "h-16 w-full text-xl")} data-testid="punch-apply-submit">
-          {busy ? <RefreshCw className="h-6 w-6 animate-spin" aria-hidden /> : <Check className="h-6 w-6" aria-hidden />} {KINDS.find((k) => k.id === kind)?.label}を申請する
+          {busy ? <RefreshCw className="h-6 w-6 animate-spin" aria-hidden /> : <Check className="h-6 w-6" aria-hidden />} {changing ? `${kindLabel(kind)}の日付の変更を申請する` : `${kindLabel(kind)}を申請する`}
         </button>
         <p className="text-xs text-ink-3">申請は店長などの承認のあと、{kind === "correction" ? "勤務表に反映されます" : kind === "holiday_work" ? "予定表に「休日出勤」が入り、振休が付きます" : "予定表に「休暇」として入ります"}。店長・本部・管理者の申請はそのまま登録されます。</p>
       </form>
@@ -398,6 +481,12 @@ export function PunchApply({ person, onClose }: Props) {
                 <span className="text-ink-2">{r.when}</span>
                 <span className="text-ink-3">{r.number}</span>
                 <span className={`ml-auto rounded-md px-2 py-0.5 text-xs font-medium ${r.status === "approved" ? "bg-good-soft text-good-ink" : r.status === "pending" ? "bg-warn-soft text-warn-ink" : "bg-subtle text-ink-3"}`}>{r.statusLabel}</span>
+                {r.change && (
+                  <button type="button" onClick={() => startChange(r)} className="inline-flex min-h-10 items-center rounded-lg border border-line px-3 text-sm text-accent hover:bg-subtle" data-testid="punch-apply-change">
+                    日付を変更
+                  </button>
+                )}
+                {r.note && <span className="basis-full text-xs text-ink-3">{r.note}</span>}
               </li>
             ))}
           </ul>

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, FilePenLine, Info, LogIn, LogOut, RefreshCw, TriangleAlert, Undo2, X } from "lucide-react";
-import { punch, punchBoard, undoPunch, type PunchResult } from "@/lib/actions/punch";
+import type { PunchResult } from "@/lib/hr/punch-ops";
 import type { PunchRow } from "@/lib/hr/punch-board";
 import { Avatar } from "@/components/ui";
 import { LiveClock } from "./LiveClock";
@@ -11,11 +11,41 @@ import { PunchApply } from "./PunchApply";
 /**
  * 店舗の打刻端末の画面 (お客様のご要望 2026-12-01「■5」)。名前を押す → 出勤 / 退勤 を押す、だけで打刻できる (ログインなし)。
  * 押したあとは数秒で一覧に戻り、押し間違いは「取り消す」(同じ端末・5 分以内)。20 秒ごとに全社員の出退勤を読み直す。
- * 名前を押したあとの「申請する」から 有給休暇・振替休日・打刻修正・休日出勤 を申請できる (パスワードで本人を確かめる。PunchApply.tsx。お客様のご要望 2026-12-10「■7」)
+ * 名前を押したあとの「申請する」から 有給休暇・振替休日・打刻修正・休日出勤・その他 (特別休暇) を申請できる (パスワードで本人を確かめる。PunchApply.tsx。お客様のご要望 2026-12-10「■7」)
+ *
+ * 一晩中開いたままでも朝そのまま使えるように (お客様のご連絡 2026-12-11「■4」):
+ * 読み込み・打刻は版が変わっても同じ場所 /api/punch を呼ぶ。つながらないときは数秒後に読み直し、続けて 2 回つながらないときだけ「通信できません」。
+ * 画面に戻ったとき・電波が戻ったときもすぐ読み直す。サーバーの版 (build) が新しくなっていたら、誰も操作していないときに画面を読み込み直す
  */
 
 const REFRESH_MS = 20_000;
 const BACK_MS = 6_000;
+/** つながらなかったときの読み直し (3 秒後・10 秒後) */
+const RETRY_MS = [3_000, 10_000];
+const FETCH_TIMEOUT_MS = 12_000;
+/** 長く開いたままの画面は、操作していないときに読み込み直す (つながっているときだけ) */
+const MAX_OPEN_MS = 12 * 60 * 60_000;
+
+/** /api/punch を呼ぶ (12 秒で打ち切る)。サーバーの答え (JSON) がなければ投げる */
+async function callPunch(body?: { op: "in" | "out" | "undo"; userId: string; kind?: "in" | "out" }): Promise<PunchResult> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch("/api/punch", {
+      method: body ? "POST" : "GET",
+      headers: body ? { "content-type": "application/json", "x-punch": "1" } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+      cache: "no-store",
+      credentials: "same-origin",
+      signal: ctrl.signal,
+    });
+    const type = res.headers.get("content-type") ?? "";
+    if (!type.includes("application/json")) throw new Error(`HTTP ${res.status}`);
+    return (await res.json()) as PunchResult;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 interface Props {
   device: { name: string; storeId: string };
@@ -25,6 +55,8 @@ interface Props {
   notice?: { tone: "ok" | "error"; text: string };
   /** 勤怠の運用の確認の期間 (この日までの打刻・申請は翌日 0:00 に消える。src/lib/hr/trial-reset.ts) */
   trial?: { until: string; startsOn: string };
+  /** この画面を作ったアプリの版 (src/lib/build-id.ts)。サーバーの版が変わったら読み込み直す */
+  build?: string;
 }
 
 const STATE: Record<PunchRow["state"], { label: string; className: string }> = {
@@ -34,7 +66,7 @@ const STATE: Record<PunchRow["state"], { label: string; className: string }> = {
   outOnly: { label: "退勤だけ", className: "text-critical-ink" },
 };
 
-export function PunchBoard({ device, stores, initial, notice, trial }: Props) {
+export function PunchBoard({ device, stores, initial, notice, trial, build }: Props) {
   const [rows, setRows] = useState(initial);
   const [pickedId, setPickedId] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
@@ -42,36 +74,75 @@ export function PunchBoard({ device, stores, initial, notice, trial }: Props) {
   const [done, setDone] = useState<{ ok: boolean; message: string; userId?: string; kind?: "in" | "out" } | null>(notice ? { ok: notice.tone === "ok", message: notice.text } : null);
   const [offline, setOffline] = useState(false);
   const [storeId, setStoreId] = useState("all");
+  const [reloadWanted, setReloadWanted] = useState(false);
   const busyRef = useRef(false);
   const backTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const loadedAt = useRef(0);
+  const failures = useRef(0);
 
-  const apply = useCallback((r: PunchResult) => {
-    if (r.unregistered) {
-      window.location.reload();
-      return;
-    }
-    if (r.rows) setRows(r.rows);
+  useEffect(() => {
+    loadedAt.current = Date.now();
   }, []);
 
-  // 全社員の状況を読み直す (ほかの端末での打刻)。つながらないときは知らせる
+  const apply = useCallback(
+    (r: PunchResult) => {
+      if (r.unregistered) {
+        window.location.reload();
+        return;
+      }
+      if (r.rows) setRows(r.rows);
+      // サーバーの版が新しくなった・長く開いたまま → 操作していないときに読み込み直す (下の effect)
+      if ((r.build && build && r.build !== build) || (loadedAt.current && Date.now() - loadedAt.current > MAX_OPEN_MS)) setReloadWanted(true);
+    },
+    [build],
+  );
+
+  // 全社員の状況を読み直す (ほかの端末での打刻)。つながらないときは数秒後に読み直し、続けて 2 回だめなときだけ知らせる
   useEffect(() => {
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    let inFlight = false;
+    let stopped = false;
     const load = () => {
-      if (busyRef.current || document.visibilityState !== "visible") return;
-      punchBoard()
+      if (stopped || inFlight || busyRef.current || document.visibilityState !== "visible") return;
+      inFlight = true;
+      if (retry) clearTimeout(retry);
+      retry = null;
+      callPunch()
         .then((r) => {
+          failures.current = 0;
           setOffline(false);
           apply(r);
         })
-        .catch(() => setOffline(true));
+        .catch(() => {
+          failures.current += 1;
+          if (failures.current >= 2) setOffline(true);
+          const wait = RETRY_MS[Math.min(failures.current - 1, RETRY_MS.length - 1)];
+          if (!stopped) retry = setTimeout(load, wait);
+        })
+        .finally(() => {
+          inFlight = false;
+        });
     };
+    load();
     const t = setInterval(load, REFRESH_MS);
     const onShow = () => document.visibilityState === "visible" && load();
     document.addEventListener("visibilitychange", onShow);
+    window.addEventListener("online", load);
+    window.addEventListener("focus", load);
     return () => {
+      stopped = true;
       clearInterval(t);
+      if (retry) clearTimeout(retry);
       document.removeEventListener("visibilitychange", onShow);
+      window.removeEventListener("online", load);
+      window.removeEventListener("focus", load);
     };
   }, [apply]);
+
+  // 読み込み直しは、名前を選んでいない・申請の画面を開いていない・打刻の結果を出していないときだけ (操作の途中で画面を消さない)
+  useEffect(() => {
+    if (reloadWanted && !pickedId && !applying && !busy && !done) window.location.reload();
+  }, [reloadWanted, pickedId, applying, busy, done]);
 
   const backSoon = useCallback(() => {
     if (backTimer.current) clearTimeout(backTimer.current);
@@ -100,14 +171,15 @@ export function PunchBoard({ device, stores, initial, notice, trial }: Props) {
     busyRef.current = true;
     setBusy(undo ? "undo" : kind);
     try {
-      const r = undo ? await undoPunch(userId, kind) : await punch(userId, kind);
+      const r = await callPunch(undo ? { op: "undo", userId, kind } : { op: kind, userId });
+      failures.current = 0;
       setOffline(false);
       apply(r);
       setPickedId(null);
       setDone({ ok: r.ok, message: r.message, ...(r.ok && !undo ? { userId, kind } : {}) });
     } catch {
       setOffline(true);
-      setDone({ ok: false, message: "通信できませんでした。打刻は記録されていません。電波・Wi-Fi を確かめて、もう一度押してください。" });
+      setDone({ ok: false, message: "通信できませんでした。打刻されていないことがあります。電波・Wi-Fi を確かめて、一覧の時刻を見てから、打刻されていなければもう一度押してください。" });
     } finally {
       busyRef.current = false;
       setBusy(null);
@@ -187,7 +259,7 @@ export function PunchBoard({ device, stores, initial, notice, trial }: Props) {
             </button>
           </div>
           <button type="button" onClick={() => setApplying(true)} disabled={Boolean(busy)} className="mt-4 inline-flex min-h-14 w-full items-center justify-center gap-2 rounded-2xl border border-line bg-subtle/60 text-lg font-medium text-ink hover:bg-subtle" data-testid="punch-apply-start">
-            <FilePenLine className="h-6 w-6" aria-hidden /> 申請する (有給休暇・振替休日・打刻修正・休日出勤)
+            <FilePenLine className="h-6 w-6" aria-hidden /> 申請する (有給・振休・打刻修正・休日出勤・その他)
           </button>
           {(picked.clockIn || picked.clockOut) && <p className="mt-3 text-sm text-ink-3">打刻済みの時刻を直すときは「申請する」→「打刻修正」で申請します。</p>}
         </section>
@@ -225,7 +297,7 @@ export function PunchBoard({ device, stores, initial, notice, trial }: Props) {
               </div>
             </section>
           ))}
-          <p className="text-xs text-ink-3">名前を押して「出勤」「退勤」を押します。有給休暇・振替休日・打刻修正・休日出勤の申請は、名前を押して「申請する」から (ログインのパスワードで本人を確かめます)。所属の店舗に関係なく、どの店舗の打刻端末でも打刻できます。時刻はサーバーの時刻で記録します。</p>
+          <p className="text-xs text-ink-3">名前を押して「出勤」「退勤」を押します。有給休暇・振替休日・打刻修正・休日出勤・特別休暇の申請は、名前を押して「申請する」から (ログインのパスワードで本人を確かめます)。所属の店舗に関係なく、どの店舗の打刻端末でも打刻できます。時刻はサーバーの時刻で記録します。</p>
         </>
       )}
     </main>

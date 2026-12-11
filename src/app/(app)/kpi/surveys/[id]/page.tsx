@@ -11,6 +11,8 @@ import { recentOrderOptions, staffOptions, surveyPhoto } from "@/lib/kpi-options
 import { fmtDate, fmtDateTime } from "@/lib/format";
 import { COMMENT_TONE_LABEL, SCORE_LABEL, SCORE_QUESTIONS } from "@/lib/survey";
 import { userName } from "@/lib/db/queries";
+import { toView } from "@/lib/attachments";
+import { RotatableImage } from "@/components/attachments/RotateTools";
 import { SurveyForm } from "@/components/kpi/SurveyForm";
 import { Badge, Button, Card, CardHeader, Dl, Field, Flash, Input, PageHeader, StoreTag } from "@/components/ui";
 
@@ -98,10 +100,14 @@ export default async function SurveyDetailPage({ params, searchParams }: { param
           <Card>
             <CardHeader title="はがきの写真" />
             {photo ? (
-              <a href={`/api/attachments/${photo.id}`} target="_blank" rel="noopener" className="block overflow-hidden rounded-lg border border-line bg-subtle">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={`/api/attachments/${photo.id}${photo.thumbKey ? "?size=thumb" : ""}`} alt="アンケートはがき" className="w-full object-contain" />
-              </a>
+              photo.kind === "photo" ? (
+                <RotatableImage id={photo.id} rev={toView(db, user, photo).rev} thumb={Boolean(photo.thumbKey)} alt="アンケートはがき" linkClassName="rounded-lg border border-line bg-subtle" imgClassName="w-full object-contain" canRotate={toView(db, user, photo).canRotate} />
+              ) : (
+                <a href={`/api/attachments/${photo.id}`} target="_blank" rel="noopener" className="block overflow-hidden rounded-lg border border-line bg-subtle">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={`/api/attachments/${photo.id}${photo.thumbKey ? "?size=thumb" : ""}`} alt="アンケートはがき" className="w-full object-contain" />
+                </a>
+              )
             ) : (
               <p className="text-sm text-ink-3">{s.source === "import" ? "スプレッドシートから移行したアンケートです" : "写真はありません"}</p>
             )}

@@ -7,6 +7,7 @@ import { runTrialResetIfDue } from "@/lib/hr/trial-reset-run";
 import { toDateKey } from "@/lib/format";
 import { registerPunchDevice } from "@/lib/actions/punch";
 import { PunchBoard } from "@/components/attendance/PunchBoard";
+import { buildId } from "@/lib/build-id";
 import { IchijoyaLogo } from "@/components/brand/Logo";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { buttonClass } from "@/components/ui";
@@ -38,7 +39,7 @@ export default async function PunchPage({ searchParams }: { searchParams: Promis
             </label>
             <PendingButton type="submit" className={buttonClass("primary", "md", "w-full")}>登録する</PendingButton>
           </form>
-          <p className="mt-4 text-xs text-ink-3">個人のスマートフォンからは打刻できません。有給休暇・振替休日・打刻修正・休日出勤の申請は、打刻端末の画面 (名前を押して「申請する」) か、個人のスマートフォンからログインして行えます。</p>
+          <p className="mt-4 text-xs text-ink-3">個人のスマートフォンからは打刻できません。有給休暇・振替休日・打刻修正・休日出勤・特別休暇の申請は、打刻端末の画面 (名前を押して「申請する」) か、個人のスマートフォンからログインして行えます。</p>
         </div>
       </main>
     );
@@ -53,6 +54,7 @@ export default async function PunchPage({ searchParams }: { searchParams: Promis
       initial={punchBoardRows(getDb(), now)}
       trial={trialNotice(getDb(), toDateKey(now))}
       initialNow={now.toISOString()}
+      build={buildId()}
       notice={err ? { tone: "error", text: err } : msg ? { tone: "ok", text: msg } : undefined}
     />
   );

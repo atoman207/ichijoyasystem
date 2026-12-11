@@ -1,13 +1,15 @@
 import Link from "@/components/ui/Link";
+import type { AttendanceRequest } from "@/lib/db/types";
 import { Printer } from "lucide-react";
 import { canApproveAttendance, canExceptLeave, canRequestAttendanceFor, canViewAttendance, canViewLeaveBalanceOf } from "@/lib/auth/permissions";
 import { noteFor } from "@/lib/hr/attendance-build";
 import { incentiveNote, monthIncentives } from "@/lib/hr/incentive-month";
-import { requestAttendance } from "@/lib/actions/timecard";
-import { fmtDays, LEAVE_SLOT, LEAVE_TYPE } from "@/lib/hr/leave";
+import { changeHolidayWork, requestAttendance } from "@/lib/actions/timecard";
+import { compGateOf, fmtDays, LEAVE_SLOT, LEAVE_TYPE, type CompGate } from "@/lib/hr/leave";
 import { PUNCH_LOG_LABEL, jstStamp, punchLogText } from "@/lib/hr/punch-log";
 import { KIND_LABEL, attendancePeriod, clock, fmtHm, periodSummary, STAFF_CATEGORY, type DayCalc } from "@/lib/hr/timecard";
 import { PendingButton } from "@/components/ui/PendingButton";
+import { CompDateGate } from "@/components/attendance/CompDateGate";
 import { Badge, Card, CardHeader, Field, Input, Select, Stat, buttonClass } from "@/components/ui";
 import { DayTypeBadge, mdw, monthChoices, visibleEmployees, ymLabel, type Ctx } from "./parts";
 
@@ -39,6 +41,7 @@ export function SheetTab({ ctx }: { ctx: Ctx }) {
   const note = noteFor(sum, incentive);
   const todo = sum.days.filter((d) => d.date <= today && (d.missing || d.warnings.length > 0 || d.pending.length > 0));
   const except = canExceptLeave(user);
+  const comp = compGateOf(db, target.id, balance);
   const store = db.stores.find((s) => s.id === target.storeId);
   return (
     <div className="space-y-4">
@@ -152,7 +155,7 @@ export function SheetTab({ ctx }: { ctx: Ctx }) {
             </thead>
             <tbody>
               {sum.days.map((d) => (
-                <DayRow key={d.date} d={d} ctx={ctx} targetId={target.id} canAsk={canAsk && (d.date <= today || d.dayType !== "work")} settles={settles} back={back} full={full} except={except} />
+                <DayRow key={d.date} d={d} ctx={ctx} targetId={target.id} canAsk={canAsk && (d.date <= today || d.dayType !== "work")} settles={settles} back={back} full={full} except={except} comp={comp} />
               ))}
             </tbody>
             <tfoot className="border-t-2 border-line bg-subtle font-medium">
@@ -184,7 +187,7 @@ export function SheetTab({ ctx }: { ctx: Ctx }) {
   );
 }
 
-function DayRow({ d, ctx, targetId, canAsk, settles, back, full, except }: { d: DayCalc; ctx: Ctx; targetId: string; canAsk: boolean; settles: boolean; back: string; full: boolean; except: boolean }) {
+function DayRow({ d, ctx, targetId, canAsk, settles, back, full, except, comp }: { d: DayCalc; ctx: Ctx; targetId: string; canAsk: boolean; settles: boolean; back: string; full: boolean; except: boolean; comp: CompGate }) {
   const off = d.dayType !== "work";
   const warn = d.missing || d.warnings.length > 0;
   const tone = d.date === ctx.today ? "bg-accent-soft/40" : off ? "bg-subtle/60" : "";
@@ -233,7 +236,7 @@ function DayRow({ d, ctx, targetId, canAsk, settles, back, full, except }: { d: 
           <details className="group">
             <summary className="cursor-pointer list-none text-accent hover:underline">{off && !d.holidayWork ? "申請" : "直す"}</summary>
             <div className="mt-2 w-[20rem] max-w-[80vw] space-y-3 rounded-xl border border-line bg-panel p-3 shadow-card">
-              {!off || d.holidayWork ? <CorrectionForm d={d} targetId={targetId} back={back} settles={settles} /> : <HolidayWorkForm date={d.date} targetId={targetId} back={back} settles={settles} future={d.date > ctx.today} except={except} clockIn={hm(d.inMin)} clockOut={hm(d.outMin)} />}
+              {!off || d.holidayWork ? <CorrectionForm d={d} targetId={targetId} back={back} settles={settles} /> : <HolidayWorkForm date={d.date} targetId={targetId} back={back} settles={settles} future={d.date > ctx.today} except={except} clockIn={hm(d.inMin)} clockOut={hm(d.outMin)} comp={comp} />}
               {d.record?.log.length ? (
                 <div className="border-t border-line pt-2 text-[11px] text-ink-3">
                   <div className="mb-1 font-medium text-ink-2">打刻の記録</div>
@@ -300,7 +303,7 @@ function CorrectionForm({ d, targetId, back, settles }: { d: DayCalc; targetId: 
 }
 
 /** 休日出勤の申請 (先の日付も可)。振休を取る日も一緒に決められる (休日出勤より前の日 = 振休の前取り。お客様のご要望 2026-12-01「■7」「■8」) */
-export function HolidayWorkForm({ date, targetId, back, settles, future, except, clockIn, clockOut }: { date?: string; targetId: string; back: string; settles: boolean; future?: boolean; except: boolean; clockIn?: string; clockOut?: string }) {
+export function HolidayWorkForm({ date, targetId, back, settles, future, except, clockIn, clockOut, comp }: { date?: string; targetId: string; back: string; settles: boolean; future?: boolean; except: boolean; clockIn?: string; clockOut?: string; /** 振休の上限 (取る日の決まっていない振休の日数・上限・必須か)。お客様のご要望 2026-12-11「■7」 */ comp: CompGate }) {
   return (
     <form action={requestAttendance} className="space-y-2">
       <input type="hidden" name="kind" value="holiday_work" />
@@ -331,24 +334,7 @@ export function HolidayWorkForm({ date, targetId, back, settles, future, except,
           <Input name="clockOut" defaultValue={clockOut} placeholder="17:20" inputMode="numeric" />
         </Field>
       </div>
-      <div className="grid grid-cols-2 gap-2">
-        <Field label="振休を取る日" hint="休日出勤より前の日 = 前取り。残りが上限を超えるときは必須">
-          <Input type="date" name="compDate" />
-        </Field>
-        <Field label="振休の区分">
-          <Select name="compSlot" defaultValue="">
-            <option value="">休日出勤と同じ</option>
-            <option value="day">終日</option>
-            <option value="am">午前</option>
-            <option value="pm">午後</option>
-          </Select>
-        </Field>
-      </div>
-      {except && (
-        <Field label="例外として認める理由 (管理者)" hint="上限を超えて、取る日を決めずに登録するときだけ">
-          <Input name="exception" />
-        </Field>
-      )}
+      <CompDateGate untaken={comp.untaken} limit={comp.limit} require={comp.require} except={except} showDays={comp.showDays} />
       <Field label="理由" required>
         <Input name="reason" required placeholder="例: 現場の納品のため" />
       </Field>
@@ -356,5 +342,48 @@ export function HolidayWorkForm({ date, targetId, back, settles, future, except,
         {settles ? "休日出勤を登録 (承認済み)" : "休日出勤を申請"}
       </PendingButton>
     </form>
+  );
+}
+
+/**
+ * 休日出勤の日付の変更 (お客様のご要望 2026-12-11「■5」)。申請中の休日出勤と、まだ来ていない承認済みの休日出勤。
+ * 承認済みは、変更が承認されたときに予定表の「休日出勤」と振休が新しい日付に移る (承認されるまでは今の日付のまま。店長・管理者の変更はそのまま反映)
+ */
+export function HolidayWorkChangeForm({ r, back, settles, except, comp }: { r: AttendanceRequest; back: string; settles: boolean; except: boolean; comp: CompGate }) {
+  return (
+    <details className="group" data-testid="holiday-change">
+      <summary className="cursor-pointer list-none text-xs text-accent hover:underline">日付を変更</summary>
+      <form action={changeHolidayWork} className="mt-2 w-[20rem] max-w-[80vw] space-y-2 rounded-xl border border-line bg-panel p-3 shadow-card">
+        <input type="hidden" name="id" value={r.id} />
+        <input type="hidden" name="returnTo" value={back} />
+        <div className="text-[11px] text-ink-3">今の日付: {mdw(r.date)} {LEAVE_SLOT[r.slot ?? "day"]} ({r.number})</div>
+        <div className="grid grid-cols-2 gap-2">
+          <Field label="新しい休日出勤の日" required>
+            <Input type="date" name="date" defaultValue={r.date} required />
+          </Field>
+          <Field label="区分">
+            <Select name="slot" defaultValue={r.slot ?? "day"}>
+              <option value="day">終日</option>
+              <option value="am">午前</option>
+              <option value="pm">午後</option>
+            </Select>
+          </Field>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <Field label="出勤の予定" hint="空で可">
+            <Input name="clockIn" defaultValue={r.clockIn} placeholder="08:00" inputMode="numeric" />
+          </Field>
+          <Field label="退勤の予定">
+            <Input name="clockOut" defaultValue={r.clockOut} placeholder="17:20" inputMode="numeric" />
+          </Field>
+        </div>
+        <CompDateGate untaken={comp.untaken} limit={comp.limit} require={comp.require} except={except} showDays={comp.showDays} defaultDate={r.comp?.date} defaultSlot={r.comp && r.comp.slot !== (r.slot ?? "day") ? r.comp.slot : ""} testId="holiday-change-comp" />
+        <Field label="理由">
+          <Input name="reason" defaultValue={r.reason} />
+        </Field>
+        <p className="text-[11px] text-ink-3">{settles ? "変更すると、予定表の「休日出勤」と振休がすぐに新しい日付に移ります。" : r.status === "approved" ? "店長の承認で移ります。承認されるまでは今の日付のままです。" : "新しい日付で申請し直します。"}</p>
+        <PendingButton type="submit" className={buttonClass("primary", "sm")}>{settles ? "日付を変更する" : "日付の変更を申請"}</PendingButton>
+      </form>
+    </details>
   );
 }

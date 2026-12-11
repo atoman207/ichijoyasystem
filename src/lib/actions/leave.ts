@@ -9,7 +9,7 @@ import { toDateKey } from "@/lib/format";
 import { LEAVE_SLOT, LEAVE_TYPE, fmtDays, parseOpeningImport } from "@/lib/hr/leave";
 import { balancePlanText, parseImportDate, planLeaveImport, type BalanceEdit, type ImportTable } from "@/lib/hr/leave-import";
 import { readLeaveBatch, removeLeaveBatch, rowsOfText, saveLeaveBatch, saveLeaveBatchEdits, tablesOfFile } from "@/lib/hr/leave-import-batch";
-import { LeaveError, addGrant, addHolidayWork, applyLeaveImport, applyOpeningImport, cancelLeave, createLeave, decideLeave, removeGrant, removeHolidayWork, saveProfile, saveRules, updateGrant, type LeaveResult } from "@/lib/hr/apply";
+import { LeaveError, addGrant, addHolidayWork, applyLeaveImport, applyOpeningImport, cancelLeave, changeLeaveDate, createLeave, decideLeave, removeGrant, removeHolidayWork, saveProfile, saveRules, updateGrant, type LeaveResult } from "@/lib/hr/apply";
 import { hrTablesMissing } from "@/lib/hr/tables";
 import { leaveRequestNotices, leaveResultNotices } from "@/lib/notify/events";
 import { sendAndRecord } from "@/lib/notify/send";
@@ -99,6 +99,41 @@ export async function decideLeaveRequest(id: string, decision: "approved" | "rej
   revalidate();
   const name = db.users.find((u) => u.id === result.request.userId)?.name ?? "";
   redirect(withMsg(back, decision === "approved" ? resultMessage(result, name) : `${name} さんの休暇の申請を却下しました。`));
+}
+
+/**
+ * 休暇の日付の変更 (お客様のご要望 2026-12-11「■5」)。申請中の休暇は申請し直し、承認済みの休暇は変更の承認で入れ替わる
+ * (承認されるまで元の日付のまま)。店長・管理者の変更はそのまま反映 (予定表の「休暇」・残日数・勤務表)
+ */
+export async function changeLeaveRequest(id: string, formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), BACK);
+  await ready(back);
+  const today = toDateKey(new Date());
+  const input = {
+    id,
+    date: str(formData, "date"),
+    endDate: str(formData, "endDate") || undefined,
+    slot: choice<LeaveSlot>(formData, "slot", LEAVE_SLOT, "day"),
+    reason: str(formData, "reason") || undefined,
+    exception: str(formData, "exception") || undefined,
+  };
+  const result = await mutate((db) => run(back, () => changeLeaveDate(db, user, input, today)));
+  const db = getDb();
+  await sendAndRecord(result.approved ? leaveResultNotices(db, notice(result.request)) : leaveRequestNotices(db, notice(result.request)), user.id);
+  revalidate();
+  redirect(withMsg(back, changeMessage(result.request, result.replaced, result.approved)));
+}
+
+const md = (d: string) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
+const whenOf = (r: Pick<LeaveRequest, "date" | "endDate" | "slot">) => `${md(r.date)}${r.endDate && r.endDate > r.date ? `〜${md(r.endDate)}` : ""}${r.slot === "day" ? "" : ` ${LEAVE_SLOT[r.slot]}`}`;
+
+function changeMessage(req: LeaveRequest, old: LeaveRequest, approved: boolean): string {
+  const what = `${LEAVE_TYPE[req.leaveType].label}の日付 (${whenOf(old)} → ${whenOf(req)})`;
+  if (approved) return `${what}を変更し、予定表の「休暇」と残日数を入れ替えました。`;
+  return old.status === "approved"
+    ? `${what}の変更を申請しました (${req.number})。承認されるまでは元の日付 (${whenOf(old)}) のままです。`
+    : `${what}を変更して申請し直しました (${req.number})。`;
 }
 
 export async function cancelLeaveRequest(id: string, formData: FormData) {

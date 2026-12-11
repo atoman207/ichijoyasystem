@@ -8,7 +8,7 @@ import { adjustmentDate, adjustmentLines } from "@/lib/mgmt/attribution";
 import { taxRate } from "@/lib/sales-ledger";
 import { SCORE_QUESTIONS, type ScoreKey } from "@/lib/survey";
 import { isOpeningPurchase } from "@/lib/payables/opening";
-import { orderTaxIndex } from "@/lib/billing";
+import { orderNetIndex } from "@/lib/order-net";
 
 /**
  * 経営ダッシュボード (レポート) の集計
@@ -452,18 +452,9 @@ export function managementReport(db: Database, user: User, filter: MgmtFilter, n
 
   // ---- 税抜 / 税込 (filter.tax。税抜は 受注・仕入・経費・配分。請求・入金・残高はいつも税込) ----
   const ex = filter.tax === "ex";
-  const taxOf = ex ? orderTaxIndex(db) : undefined;
-  const noTax = ex ? new Set((db.orderAttributions ?? []).filter((a) => a.taxCategory === "exempt" || a.taxCategory === "non_taxable" || a.taxCategory === "out_of_scope").map((a) => a.orderId)) : undefined;
-  const netCache = new Map<string, number>();
-  const oAmt = (o: Order): number => {
-    if (!ex) return o.total;
-    let v = netCache.get(o.id);
-    if (v === undefined) {
-      v = o.total - (noTax!.has(o.id) ? 0 : taxOf!(o));
-      netCache.set(o.id, v);
-    }
-    return v;
-  };
+  // 受注の税抜の金額 (ホームのダッシュボードと同じ計算。src/lib/order-net.ts)
+  const netOf = ex ? orderNetIndex(db) : undefined;
+  const oAmt = (o: Order): number => (netOf ? netOf(o) : o.total);
   const eAmt = (e: Pick<Expense, "amount" | "taxAmount">) => (ex ? e.amount - (e.taxAmount ?? 0) : e.amount);
   const pAmt = (p: Pick<PurchaseInvoice, "amount" | "taxAmount">) => (ex ? p.amount - (p.taxAmount ?? 0) : p.amount);
 

@@ -6,6 +6,7 @@ import { customerAccess, inquiryAccess, orderAccess, quoteAccess } from "@/lib/c
 import { newId, nowIso } from "@/lib/db/store";
 import { putObject, removeObjects } from "@/lib/storage";
 import { fmtDateTime } from "@/lib/format";
+import { ROTATABLE_TYPES, rotationCount } from "@/lib/attachment-rotate";
 
 /**
  * 添付ファイル (資料・写真)
@@ -204,6 +205,10 @@ export interface AttachmentView {
   parentId: string;
   /** 書き込みをして新しい写真として保存できる (登録先に写真を足せる人。写真だけ) */
   canAnnotate: boolean;
+  /** 向きを回して保存できる (JPEG・PNG・WebP の写真で、名前を変更できる人。お客様のご要望 2026-12-11「■9」) */
+  canRotate: boolean;
+  /** 画像の版 (向きを回して保存するたびに変わる。URL の ?v= に付けて、前の向きの画像をブラウザに残さない) */
+  rev: number;
 }
 
 export function toView(db: Database, user: User, a: Attachment): AttachmentView {
@@ -228,6 +233,8 @@ export function toView(db: Database, user: User, a: Attachment): AttachmentView 
     parentType: a.parentType,
     parentId: a.parentId,
     canAnnotate: a.kind === "photo" && Boolean(p && canAddToParent(user, db, p)),
+    canRotate: a.kind === "photo" && ROTATABLE_TYPES.has(a.contentType) && canEditAttachmentInfo(user, db, a, p),
+    rev: rotationCount(a.storageKey),
   };
 }
 

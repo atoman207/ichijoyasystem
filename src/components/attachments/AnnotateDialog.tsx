@@ -53,7 +53,7 @@ function draw(ctx: CanvasRenderingContext2D, img: HTMLImageElement, ops: Op[], w
   }
 }
 
-export function AnnotateDialog({ attachmentId, fileName, parentType, parentId, onClose, onSaved }: { attachmentId: string; fileName: string; parentType: string; parentId: string; onClose: () => void; onSaved: () => void }) {
+export function AnnotateDialog({ attachmentId, rev = 0, fileName, parentType, parentId, onClose, onSaved }: { attachmentId: string; rev?: number; fileName: string; parentType: string; parentId: string; onClose: () => void; onSaved: () => void }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
@@ -75,8 +75,9 @@ export function AnnotateDialog({ attachmentId, fileName, parentType, parentId, o
       setSize({ w: Math.round(img.naturalWidth * scale), h: Math.round(img.naturalHeight * scale) });
     };
     img.onerror = () => setError("画像を読み込めませんでした。");
-    img.src = `/api/attachments/${encodeURIComponent(attachmentId)}`;
-  }, [attachmentId]);
+    // v = 画像の版 (向きを回して保存したあとも、前の向きの画像を使わない)
+    img.src = `/api/attachments/${encodeURIComponent(attachmentId)}?v=${rev}`;
+  }, [attachmentId, rev]);
 
   useEffect(() => {
     const c = canvas.current;

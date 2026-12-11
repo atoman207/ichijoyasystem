@@ -718,11 +718,8 @@ export function ChatApp({ boot, initial }: { boot: ChatBootstrap; initial: ChatI
         value={editing.text}
         onChange={(e) => setEditing({ ...editing, text: e.target.value })}
         onKeyDown={(e) => {
+          // Enter キーは改行 (保存は「保存する」を押したときだけ。お客様のご要望 2026-12-11「■1」)
           if (e.key === "Escape") setEditing(null);
-          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229 && window.matchMedia("(pointer: fine)").matches) {
-            e.preventDefault();
-            void saveEdit();
-          }
         }}
         rows={3}
         className="w-full resize-y rounded-xl border border-accent bg-panel px-3 py-2 text-[14px] outline-none ring-4 ring-accent/15"

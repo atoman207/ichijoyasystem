@@ -9,7 +9,7 @@ import { sheetsOf } from "@/lib/costing/store";
 import { kouteisFor } from "@/lib/costing/koutei-store";
 import { buildCaseMap, caseHref, summarizeCase } from "@/lib/case-group";
 import { caseIndex, STAGE_TONE } from "@/lib/case-status";
-import { completedCaseLock, completedLockMessage, customerAccessInfo, inquiryAccessInfo, invoiceAccessInfo, orderAccessInfo, quoteAccessInfo } from "@/lib/case-access";
+import { canEditQuoteNow, completedCaseLock, completedLockMessage, customerAccessInfo, inquiryAccessInfo, invoiceAccessInfo, orderAccessInfo, quoteAccessInfo } from "@/lib/case-access";
 import { logRecordView } from "@/lib/record-views";
 import { liveInvoicesOfOrder } from "@/lib/billing";
 import { activeReceipts } from "@/lib/receipts";
@@ -232,6 +232,10 @@ export default async function CasePage({ params, searchParams }: { params: Promi
                       <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                         <span className="mr-1 text-sm font-semibold text-ink tnum">{yen(q.total)}</span>
                         <PdfLink href={`/api/pdf/quotes/${q.id}`} returnTo={returnTo} className={buttonClass("ghost", "sm")}>見積書</PdfLink>
+                        {/* 見積書の修正 (編集の画面へ。保存するとこの案件の画面に戻る。お客様のご要望 2026-12-11「■10」) */}
+                        {canEditQuoteNow(db, user, q) && (
+                          <Link href={`/quotes/${q.id}/edit?returnTo=${encodeURIComponent(returnTo)}`} className={buttonClass("secondary", "sm")} data-testid="case-quote-edit">見積書を修正</Link>
+                        )}
                         {!o && !lost && canEdit && q.status !== "draft" && q.status !== "pending_approval" && (
                           <Link href={`/quotes/${q.id}#to-order`} className={buttonClass("primary", "sm")} data-testid="case-quote-order">受注にする</Link>
                         )}

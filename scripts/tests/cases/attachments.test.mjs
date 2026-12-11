@@ -196,6 +196,60 @@ section("5. 削除 (deleteAttachment)");
   ok(!a("att_at_4") && /削除しました/.test(r3.msg ?? ""), "登録した本人は削除できる");
 }
 
+section("6. 写真の向きを 90 度単位で回して保存 (rotateAttachment。お客様のご要望 2026-12-11「■9」)");
+{
+  const sharp = (await import("sharp")).default;
+  const storage = await imp("lib/storage.ts");
+  const R = await imp("lib/attachment-rotate.ts");
+  // 横 300 × 縦 200 の写真 (左半分が赤・右半分が青)
+  const px = Buffer.alloc(300 * 200 * 3);
+  for (let y = 0; y < 200; y++) for (let x = 0; x < 300; x++) px.set(x < 150 ? [255, 0, 0] : [0, 0, 255], (y * 300 + x) * 3);
+  const jpg = await sharp(px, { raw: { width: 300, height: 200, channels: 3 } }).jpeg().toBuffer();
+  await storage.putObject("order/2026-12/att_at_5.jpg", jpg);
+  await storage.putObject("order/2026-12/att_at_5_thumb.jpg", jpg);
+  await store.mutate((x) => {
+    x.attachments.push({ id: "att_at_5", parentType: "order", parentId: "o_at_1", customerId: "c_at_1", storeId: S, kind: "photo", fileName: "IMG_0005.jpg", contentType: "image/jpeg", size: jpg.length, storageKey: "order/2026-12/att_at_5.jpg", thumbKey: "order/2026-12/att_at_5_thumb.jpg", width: 300, height: 200, uploadedBy: "u_at_staff", uploadedAt: now });
+    x.attachments.push({ id: "att_at_6", parentType: "order", parentId: "o_at_1", customerId: "c_at_1", storeId: S, kind: "photo", fileName: "anim.gif", contentType: "image/gif", size: 1, storageKey: "order/2026-12/att_at_6.gif", uploadedBy: "u_at_staff", uploadedAt: now });
+  });
+  eq([R.rotationCount("order/2026-12/att_at_5.jpg"), R.rotationCount("order/2026-12/att_at_5_r3.jpg")], [0, 3], "保存の回数はキーの _r<回数>");
+  eq(R.rotatedKeys("order/2026-12/att_at_5_r1.jpg", "att_at_5"), { key: "order/2026-12/att_at_5_r2.jpg", thumbKey: "order/2026-12/att_at_5_r2_thumb.jpg" }, "回した写真は新しいキー (同じフォルダー・同じ拡張子)");
+  const v0 = A.toView(db(), u("u_at_staff_b"), a("att_at_5"));
+  eq([v0.canRotate, v0.rev], [true, 0], "名前を変更できる社員は向きを変えられる (画面の版は 0)");
+  eq(A.toView(db(), u("u_at_staff"), a("att_at_6")).canRotate, false, "GIF は回せない");
+
+  const logs0 = db().auditLogs.length;
+  const r1 = await act(u("u_at_staff_b"), () => ACT.rotateAttachment("att_at_5", 1));
+  const x1 = a("att_at_5");
+  ok(r1.value.ok && r1.value.rev === 1, "右に 90 度で保存できる (版 1)");
+  eq([x1.width, x1.height, x1.storageKey, x1.thumbKey], [200, 300, "order/2026-12/att_at_5_r1.jpg", "order/2026-12/att_at_5_r1_thumb.jpg"], "縦と横が入れ替わり、本体と縮小画像は新しいキー");
+  const body1 = await storage.readObject(x1.storageKey);
+  const meta1 = await sharp(body1).metadata();
+  eq([meta1.width, meta1.height, meta1.format], [200, 300, "jpeg"], "保存した画像そのものが回っている (JPEG のまま)");
+  // stats() は元の画像の値なので、切り出した画像を作ってから調べる
+  const part = async (left, top) => (await sharp(await sharp(body1).extract({ left, top, width: 100, height: 60 }).toBuffer()).stats()).channels.map((c) => c.mean);
+  const [topPx, bottomPx] = [await part(50, 20), await part(50, 220)];
+  ok(topPx[0] > 200 && topPx[2] < 80 && bottomPx[2] > 200 && bottomPx[0] < 80, "右に 90 度: 左にあった赤が上・右にあった青が下になる");
+  ok(x1.size === body1.length, "大きさ (バイト数) も新しい画像の値");
+  ok((await storage.readObject("order/2026-12/att_at_5.jpg")) === null && (await storage.readObject("order/2026-12/att_at_5_thumb.jpg")) === null, "前の向きのファイルは消す");
+  const thumb1 = await sharp(await storage.readObject(x1.thumbKey)).metadata();
+  ok(thumb1.height > thumb1.width, "縮小画像も作り直す (縦長)");
+  const log = db().auditLogs.at(-1);
+  ok(db().auditLogs.length === logs0 + 1 && log.userId === "u_at_staff_b" && /写真の向きを変更 \(IMG_0005\.jpg・右に 90 度\)/.test(log.summary) && log.changes[0].field === "rotation", "変更履歴に残す (誰が・どの写真を・どちらに)");
+  eq(A.toView(db(), u("u_at_staff_b"), a("att_at_5")).rev, 1, "画面の版が変わる (URL の ?v= で読み直す)");
+
+  const r2 = await act(u("u_at_staff"), () => ACT.rotateAttachment("att_at_5", 3));
+  const meta2 = await sharp(await storage.readObject(a("att_at_5").storageKey)).metadata();
+  ok(r2.value.ok && a("att_at_5").storageKey === "order/2026-12/att_at_5_r2.jpg" && meta2.width === 300 && meta2.height === 200, "左に 90 度で元の向きに戻せる (版 2)");
+  const r3 = await act(u("u_at_staff"), () => ACT.rotateAttachment("att_at_5", 4));
+  ok(!r3.value.ok && /変わっていません/.test(r3.value.error) && a("att_at_5").storageKey === "order/2026-12/att_at_5_r2.jpg", "1 周 (360 度) は何もしない");
+  const r4 = await act(u("u_at_staff"), () => ACT.rotateAttachment("att_at_6", 1));
+  ok(!r4.value.ok && /回転できません/.test(r4.value.error), "GIF は断る");
+  const r5 = await act({ ...u("u_at_other"), active: false }, () => ACT.rotateAttachment("att_at_5", 1));
+  ok(!r5.value.ok && a("att_at_5").storageKey === "order/2026-12/att_at_5_r2.jpg", "変更できない人は断る");
+  const r6 = await act(u("u_at_staff"), () => ACT.rotateAttachment("att_none", 1));
+  ok(!r6.value.ok && /見つかりません/.test(r6.value.error), "削除された写真は知らせる");
+}
+
 console.log(`\n${pass} passed, ${fails.length} failed`);
 if (fails.length) {
   console.log(fails.map((f) => `  - ${f}`).join("\n"));
