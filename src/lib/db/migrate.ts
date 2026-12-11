@@ -36,6 +36,8 @@ export const POST_COLLECTIONS = ["casePosts", "tidyChecks"] as const;
 
 /** 点検電話 (src/lib/inspections) のコレクション (後から追加。無ければ空で作る) */
 export const INSPECTION_COLLECTIONS = ["inspectionCalls"] as const;
+/** 社内資料の以前の版のコレクション (後から追加。無ければ空で作る) */
+export const KNOWLEDGE_COLLECTIONS = ["knowledgeVersions"] as const;
 
 /** アンケートの過去の集計 (お客様アンケート集計表の H26〜R4) のコレクション (後から追加。無ければ空で作る) */
 export const SURVEY_HISTORY_COLLECTIONS = ["surveyHistory"] as const;
@@ -53,7 +55,7 @@ export const DATA_VERSION = 3;
 export function migrateDb(db: Database): Database {
   const version = db.meta?.version ?? 1;
   if (version < 2) migrateV2(db);
-  for (const key of ["holidays", "surveys", "qualityIssues", "reviews", "sourceFiles", "photoAlbums", "settings", "attachments", "cashEntries", "deliveries", "knowledge", "purchaseOrders", "faxMessages", "faxNumbers", "mapLocations", "mapLocationRefs", "mapDocuments", "mapDocumentLinks", ...MGMT_COLLECTIONS, ...PLAN_COLLECTIONS, ...HR_COLLECTIONS, ...OPS_COLLECTIONS, ...PRODUCTION_COLLECTIONS, ...MATERIAL_COLLECTIONS, ...OFFICE_COLLECTIONS, ...DRAFT_COLLECTIONS, ...SURVEY_HISTORY_COLLECTIONS, ...POST_COLLECTIONS, ...NOTICE_COLLECTIONS, ...DOC_COLLECTIONS, ...INSPECTION_COLLECTIONS] as const) {
+  for (const key of ["holidays", "surveys", "qualityIssues", "reviews", "sourceFiles", "photoAlbums", "settings", "attachments", "cashEntries", "deliveries", "knowledge", "purchaseOrders", "faxMessages", "faxNumbers", "mapLocations", "mapLocationRefs", "mapDocuments", "mapDocumentLinks", ...MGMT_COLLECTIONS, ...PLAN_COLLECTIONS, ...HR_COLLECTIONS, ...OPS_COLLECTIONS, ...PRODUCTION_COLLECTIONS, ...MATERIAL_COLLECTIONS, ...OFFICE_COLLECTIONS, ...DRAFT_COLLECTIONS, ...SURVEY_HISTORY_COLLECTIONS, ...POST_COLLECTIONS, ...NOTICE_COLLECTIONS, ...DOC_COLLECTIONS, ...INSPECTION_COLLECTIONS, ...KNOWLEDGE_COLLECTIONS] as const) {
     if (!Array.isArray(db[key])) (db as unknown as Record<string, unknown[]>)[key] = [];
   }
   if (version < DATA_VERSION) db.meta = { ...db.meta, version: DATA_VERSION };

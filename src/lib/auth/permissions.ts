@@ -1521,3 +1521,36 @@ export function canViewInspectionIncentiveOf(user: User, target: Pick<User, "id"
   if (user.id === target.id || canSeeAllStores(user)) return true;
   return user.role === "store_manager" && user.storeId === target.storeId;
 }
+
+/* ---- 社内資料の版・議事録 ---- */
+
+/** 社内資料の以前の版の閲覧・違いの表示: その資料を見られる社員 (版の内容も資料と同じ範囲) */
+export function canViewKnowledgeVersions(user: User, k: Pick<KnowledgeEntry, "visibility">): boolean {
+  return Boolean(user.active) && canViewKnowledge(user, k);
+}
+
+/** 社内資料を以前の版に戻す: その資料を見られる店長・本部スタッフ・管理者 (社内資料を編集できる人) */
+export function canRestoreKnowledgeVersion(user: User, k: Pick<KnowledgeEntry, "visibility">): boolean {
+  return Boolean(user.active) && canEditKnowledge(user) && canViewKnowledge(user, k);
+}
+
+/** 議事録 (/minutes) を見る: 社内資料と同じ (見られる人の範囲。既定は全員) */
+export function canViewMinutes(user: User, k: Pick<KnowledgeEntry, "visibility">): boolean {
+  return Boolean(user.active) && canViewKnowledge(user, k);
+}
+
+/** 議事録の作成: 店長・本部スタッフ・管理者 (社内資料を編集できる人) */
+export function canCreateMinutes(user: User): boolean {
+  return Boolean(user.active) && canEditKnowledge(user);
+}
+
+/** 議事録の修正・削除: 見られる店長・本部スタッフ・管理者と、作成した本人 (見られる範囲の中) */
+export function canEditMinutes(user: User, k: Pick<KnowledgeEntry, "visibility" | "createdBy">): boolean {
+  if (!user.active || !canViewKnowledge(user, k)) return false;
+  return canEditKnowledge(user) || k.createdBy === user.id;
+}
+
+/** 過去の議事録 (データ台帳の資料庫) の取込: データ台帳の資料の扱いを変えられる人 (本部スタッフ・管理者) */
+export function canImportMinutes(user: User): boolean {
+  return Boolean(user.active) && canManageRegistry(user);
+}

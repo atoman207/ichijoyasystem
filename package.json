@@ -31,7 +31,7 @@
     "test:inbound": "node scripts/tests/inbound/inbound.test.mjs",
     "test:registry": "node scripts/tests/registry/registry.test.mjs",
     "test:drafts": "node scripts/tests/drafts/drafts.test.mjs",
-    "test:knowledge": "node scripts/tests/knowledge/knowledge.test.mjs",
+    "test:knowledge": "node scripts/tests/knowledge/knowledge.test.mjs && node scripts/tests/knowledge/versions-minutes.test.mjs",
     "test:acceptance": "node scripts/tests/chatbot/acceptance.test.mjs",
     "test:intake": "node scripts/tests/ai-intake/intake.test.mjs",
     "test:reception": "node scripts/tests/reception/reception.test.mjs && node scripts/tests/reception/case-choice.test.mjs && node scripts/tests/reception/placeholder-case.test.mjs && node scripts/tests/reception/new-customer-confirm.test.mjs && node scripts/tests/reception/memo-address.test.mjs && node scripts/tests/reception/link-1204.test.mjs && node scripts/tests/reception/sync-1207.test.mjs",

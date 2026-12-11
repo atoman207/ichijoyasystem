@@ -1013,6 +1013,10 @@ export const TABLES: TableDef[] = [
       ["reviewIntervalDays", "integer"],
       ["reviewedAt", ts],
       ["reviewedBy", "text"],
+      // 2026-12-11: 議事録の項目・マニュアルの部分の位置・資料庫から登録した内容を画面で直した日時 (src/lib/minutes.ts・src/lib/knowledge-versions.ts)
+      ["meeting", "jsonb"],
+      ["outline", "jsonb"],
+      ["editedAt", ts],
     ],
     orderBy: ["created_at"],
     indexes: [["source_ref"]],
@@ -2234,6 +2238,32 @@ export const TABLES: TableDef[] = [
     ],
     orderBy: ["campaign_id", "created_at"],
     indexes: [["campaign_id", "store_id", "status"], ["customer_id"], ["event_id"]],
+  },
+  /* ---- 社内資料の以前の版 (2026-12-11。src/lib/knowledge-versions.ts) ---- */
+  {
+    collection: "knowledgeVersions",
+    table: "knowledge_versions",
+    label: "社内資料の以前の版 (保存する前の内容。社内資料ごとに版の番号)",
+    columns: [
+      ["id", "text primary key"],
+      ["knowledgeId", "text not null"],
+      ["version", "integer not null"],
+      ["title", "text not null default ''"],
+      ["body", "text not null default ''"],
+      ["category", "text not null default ''"],
+      ["tags", "text[] not null default '{}'"],
+      ["visibility", "text"],
+      ["recordDate", "date"],
+      ["meeting", "jsonb"],
+      ["outline", "jsonb"],
+      ["savedBy", "text not null"],
+      ["savedAt", `${ts} not null`],
+      ["replacedBy", "text not null"],
+      ["replacedAt", `${ts} not null`],
+      ["reason", "text not null check (reason in ('edit','promote','sheet','minutes','restore','delete'))"],
+    ],
+    orderBy: ["replaced_at"],
+    indexes: [["knowledge_id", "version"]],
   },
 ];
 

@@ -3,13 +3,12 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { KnowledgeVisibility, User } from "@/lib/db/types";
-import { addAudit, mutate, newId, nowIso } from "@/lib/db/store";
+import { addAudit, mutate } from "@/lib/db/store";
 import { canManageRegistry } from "@/lib/auth/permissions";
 import { putObject, removeObjects } from "@/lib/storage";
 import { ACTION_LABEL, REGISTRY_CATEGORIES, type RegistryAction } from "@/lib/registry/classify";
-import { addRun, deleteDoc, effAction, effCategory, effVisibility, getDoc, openMaterials, setKnowledgeIds, setOverride, type MaterialsSqlite } from "@/lib/registry/materials-db";
-import { promoteFromMaterials } from "@/lib/registry/promote";
-import { initialReview, reviewSettings } from "@/lib/knowledge-review";
+import { addRun, deleteDoc, effAction, effCategory, effVisibility, getDoc, openMaterials, setOverride, type MaterialsSqlite } from "@/lib/registry/materials-db";
+import { runPromote } from "@/lib/registry/promote-run";
 import { ingestUpload, UPLOAD_EXTS } from "@/lib/registry/ingest";
 import { KNOWLEDGE_VISIBILITY_LABEL } from "@/lib/knowledge";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
@@ -41,18 +40,9 @@ function done(back: string, msg: string): never {
   redirect(withMsg(back, msg));
 }
 
-/** 社内資料を資料庫に合わせる (指定の資料、または全部) */
+/** 社内資料を資料庫に合わせる (指定の資料、または全部)。資料を選んで登録した指定 (knowledge_selection) もそのまま使う */
 async function syncKnowledge(user: User, mdb: MaterialsSqlite, docIds: string[] | undefined, label: string) {
-  const r = await mutate((db) => {
-    const rs = reviewSettings(db);
-    const x = promoteFromMaterials(db, mdb, { userId: user.id, now: nowIso(), newId: () => newId("kn"), review: (d) => initialReview(rs, d.category) }, { docIds });
-    if (x.added || x.updated || x.removed) {
-      addAudit(db, { userId: user.id, action: "import", entity: "knowledge", entityId: docIds?.length === 1 ? docIds[0] : "registry", entityLabel: label, summary: `データ台帳から社内資料をそろえる (${label}: 追加 ${x.added}・更新 ${x.updated}・削除 ${x.removed})` });
-    }
-    return x;
-  });
-  for (const [id, ids] of r.perDoc) setKnowledgeIds(mdb, id, ids);
-  return r;
+  return runPromote(user.id, mdb, { docIds, label });
 }
 
 /** 資料の扱い・見られる人・分類・メモを変える (空欄 = 自動の判定に戻す) */

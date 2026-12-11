@@ -12,7 +12,7 @@ import { aiEnabled } from "@/lib/ai/provider";
 import { googleSheetsStatus } from "@/lib/google/sheets";
 import Link from "@/components/ui/Link";
 import { KnowledgeSelectAll } from "@/components/features/KnowledgeSelectAll";
-import { Badge, Button, Card, CardHeader, Field, Flash, Input, Note, PageHeader, Pager, Select, Textarea, paginate } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, Field, Flash, Input, LinkButton, Note, PageHeader, Pager, Select, Textarea, paginate } from "@/components/ui";
 
 export const maxDuration = 60;
 
@@ -67,7 +67,16 @@ export default async function KnowledgePage({ searchParams }: { searchParams: Pr
   return (
     <div>
       <Flash msg={sp.msg} err={sp.err} />
-      <PageHeader title="社内資料 (ナレッジ)" description={`AI アシスタントは、ここにある資料をもとに回答します。登録 ${readable.length} 件 (うち AI に使う ${quality.active} 件)`} />
+      <PageHeader
+        title="社内資料 (ナレッジ)"
+        description={`AI アシスタントは、ここにある資料をもとに回答します。登録 ${readable.length} 件 (うち AI に使う ${quality.active} 件)`}
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <LinkButton href="/knowledge/manual" variant="secondary" size="sm">マニュアル・覚書を読む</LinkButton>
+            <LinkButton href="/minutes" variant="secondary" size="sm">議事録</LinkButton>
+          </div>
+        }
+      />
       <Note>
         商品・価格の目安、施工の手順、お客様対応の決まり、社内ルール、議事録、よくある質問などを登録してください。どの資料にも<strong>担当者・次に確かめる日・見られる人・分類</strong>を付け、担当者が定期的に内容を確かめて「確認した」を押します。期限を過ぎた資料は担当者に知らせ、AI は「古い可能性がある」と添えて答えます。
       </Note>

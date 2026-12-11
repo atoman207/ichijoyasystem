@@ -3,6 +3,7 @@ import type { Database, User } from "@/lib/db/types";
 import { addAudit, getDb, mutate, newId, nowIso } from "@/lib/db/store";
 import { KNOWLEDGE_SOURCES_ID, knowledgeSources, type KnowledgeSheetSource, type KnowledgeSyncRun } from "@/lib/knowledge";
 import { applySheetPlan, planSheetSync, planSummary, sheetPrefix, type SheetPlan } from "@/lib/knowledge-sheet";
+import { knowledgeVersionsReady } from "@/lib/knowledge-versions-ready";
 import { myReviewItems, reviewCtx, todayKey, addDays } from "@/lib/knowledge-review";
 import { fetchSheetCsv } from "@/lib/data-io";
 import { parseCsv } from "@/lib/csv";
@@ -150,6 +151,7 @@ export async function syncSource(sourceId: string, userId: string, opts: SyncOpt
     error = `シートから消えた行が多いため (登録済み ${plan.counts.remove + plan.counts.update + plan.counts.unchanged + plan.kept.length} 件のうち ${plan.counts.remove} 件を削除する計画)、同期を止めました。シートを確かめ、問題なければ取込元の画面で「確認する」→ 削除を確かめて同期してください。`;
   }
   let notify: "failed" | "recovered" | undefined;
+  const versions = await knowledgeVersionsReady();
   const outcome = await mutate((db): SyncOutcome & { src?: KnowledgeSheetSource } => {
     const sources = knowledgeSources(db);
     const s = sources.find((x) => x.id === sourceId);
@@ -171,7 +173,7 @@ export async function syncSource(sourceId: string, userId: string, opts: SyncOpt
       addAudit(db, { userId, action: "import", entity: "knowledge", entityId: s.id, entityLabel: s.label, summary: `社内資料の同期に失敗 (${s.label}${opts.trigger === "cron" ? "・定期" : ""}: ${msg.slice(0, 80)})` });
       return { ok: false, message: `「${s.label}」を同期できませんでした: ${msg}`, src: { ...s } };
     }
-    const r = applySheetPlan(db, s, plan, userId, () => newId("kn"));
+    const r = applySheetPlan(db, s, plan, userId, () => newId("kn"), new Date(), versions);
     if (s.failCount && s.lastNotifiedAt) notify = "recovered";
     s.failCount = 0;
     s.lastError = undefined;

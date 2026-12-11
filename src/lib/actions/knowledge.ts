@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { BACKEND, addAudit, diffChanges, getDb, mutate, newId, nowIso } from "@/lib/db/store";
 import { missingTables, recheckMissingTables } from "@/lib/db/supabase";
-import { canEditKnowledge, canManageKnowledgeSources, canViewKnowledge } from "@/lib/auth/permissions";
+import { canEditKnowledge, canManageKnowledgeSources, canRestoreKnowledgeVersion, canViewKnowledge } from "@/lib/auth/permissions";
 import type { Database, KnowledgeEntry, KnowledgeVisibility, User } from "@/lib/db/types";
 import { KNOWLEDGE_CATEGORY_HINTS, KNOWLEDGE_VISIBILITY_LABEL, knowledgeSources, parseKnowledgeRows, parseKnowledgeText, splitTags, type KnowledgeDraft, type KnowledgeSheetSource } from "@/lib/knowledge";
 import { KNOWLEDGE_REVIEW_ID, REVIEW_INTERVAL_CHOICES, addDays, confirmedPatch, entryInterval, initialReview, ownerCandidates, reviewSettings, todayKey, type KnowledgeReviewSettings } from "@/lib/knowledge-review";
@@ -12,6 +12,11 @@ import { saveSources, syncSource } from "@/lib/knowledge-sync";
 import { sheetCsvUrl } from "@/lib/data-io";
 import { decodeCsv, parseCsv } from "@/lib/csv";
 import { AiError, aiEnabled, generateJson } from "@/lib/ai/provider";
+import { recordVersion, restoreVersion, snapshotOf, versionsOf, type KnowledgeSnapshot } from "@/lib/knowledge-versions";
+import { knowledgeVersionsReady } from "@/lib/knowledge-versions-ready";
+import { MATERIAL_REF_PREFIX, materialIdOf, rememberRemovedRef } from "@/lib/registry/promote";
+import { openMaterials } from "@/lib/registry/materials-db";
+import { runPromote } from "@/lib/registry/promote-run";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
 
 const BACK = "/knowledge";
@@ -62,6 +67,15 @@ function contentOf(formData: FormData): KnowledgeDraft & { recordDate?: string }
 
 const activeOf = (formData: FormData) => formData.getAll("active").map(String).includes("on") || !formData.has("activeShown");
 
+const isMaterialEntry = (e: Pick<KnowledgeEntry, "sourceRef">) => Boolean(e.sourceRef?.startsWith(MATERIAL_REF_PREFIX));
+
+/** 変える前の内容を版に残し、資料庫から登録した資料なら「画面で直した」印を付ける (資料の読み直しで上書きしない) */
+function afterContentChange(db: Database, e: KnowledgeEntry, before: KnowledgeSnapshot, userId: string, now: string, versions: boolean) {
+  const v = recordVersion(db, before, e, { userId, now, newId: () => newId("kv"), reason: "edit", enabled: versions });
+  const changed = v !== null || JSON.stringify({ t: before.title, b: before.body, c: before.category, g: before.tags, v: before.visibility ?? "all", d: before.recordDate ?? "" }) !== JSON.stringify({ t: e.title, b: e.body, c: e.category, g: e.tags, v: e.visibility ?? "all", d: e.recordDate ?? "" });
+  if (changed && isMaterialEntry(e)) e.editedAt = now;
+}
+
 export async function createKnowledge(formData: FormData) {
   const user = await requireActionUser();
   if (!canEditKnowledge(user)) fail(BACK, "社内資料の登録は店長・本部スタッフ・管理者が行います。");
@@ -100,7 +114,8 @@ export async function updateKnowledge(id: string, formData: FormData) {
   const db0 = getDb();
   const cur0 = db0.knowledge.find((x) => x.id === id);
   if (!cur0) fail(BACK, "社内資料が見つかりません。");
-  const sheet = cur0.source === "sheet";
+  // スプレッドシートの資料はシートが正、議事録は議事録の画面で直す (項目から本文を作るため)
+  const sheet = cur0.source === "sheet" || Boolean(cur0.meeting);
   if (!sheet && (!d.title || !d.body)) fail(back, "タイトルと内容を入力してください。");
   if (!sheet && !d.category) fail(back, "分類を選んでください。");
   const visibility = visibilityOf(formData, user, back, cur0.visibility);
@@ -110,17 +125,21 @@ export async function updateKnowledge(id: string, formData: FormData) {
   if (!isDate(due)) fail(back, "次に確かめる日を入力してください。");
   const confirm = str(formData, "confirm") === "on";
   const s = reviewSettings(db0);
+  const versions = await knowledgeVersionsReady();
   await mutate((db) => {
     const e = db.knowledge.find((x) => x.id === id);
     if (!e) fail(BACK, "社内資料が見つかりません。");
     if (!canViewKnowledge(user, e)) fail(BACK, "この社内資料を変更する権限がありません。");
     const before = { ...e, tags: [...e.tags] };
+    const snap = snapshotOf(e);
     if (!sheet) Object.assign(e, { title: d.title, body: d.body, category: d.category, tags: d.tags, ...(formData.has("recordDate") ? { recordDate: d.recordDate } : {}) });
     Object.assign(e, { active: activeOf(formData), visibility, ownerId, reviewIntervalDays: interval, reviewDue: due });
     if (confirm) Object.assign(e, confirmedPatch(s, e, user.id));
     const changes = diffChanges(before, e, TRACKED);
     if (!changes.length) fail(back, "変更はありませんでした。");
-    Object.assign(e, { updatedBy: user.id, updatedAt: nowIso() });
+    const now = nowIso();
+    Object.assign(e, { updatedBy: user.id, updatedAt: now });
+    afterContentChange(db, e, snap, user.id, now, versions);
     addAudit(db, { userId: user.id, action: "update", entity: "knowledge", entityId: id, entityLabel: e.title, summary: `社内資料を修正 (${e.title}${confirm ? "・内容を確認" : ""})`, changes });
   });
   revalidatePath(BACK);
@@ -149,16 +168,113 @@ export async function confirmKnowledge(id: string, formData: FormData) {
 export async function deleteKnowledge(id: string) {
   const user = await requireActionUser();
   if (!canEditKnowledge(user)) fail(`${BACK}/${id}`, "社内資料の削除は店長・本部スタッフ・管理者が行います。");
+  const versions = await knowledgeVersionsReady();
   await mutate((db) => {
     const i = db.knowledge.findIndex((x) => x.id === id);
     if (i < 0) fail(BACK, "社内資料が見つかりません。");
     if (!canViewKnowledge(user, db.knowledge[i])) fail(BACK, "この社内資料を削除する権限がありません。");
     if (db.knowledge[i].source === "sheet") fail(`${BACK}/${id}`, "スプレッドシートから取り込んだ資料は、シートの行を消してください (ここで消しても次の同期で戻ります)。AI に使わないだけなら「AI の回答に使う」を外してください。");
+    const now = nowIso();
+    recordVersion(db, snapshotOf(db.knowledge[i]), null, { userId: user.id, now, newId: () => newId("kv"), reason: "delete", enabled: versions });
     const [e] = db.knowledge.splice(i, 1);
-    addAudit(db, { userId: user.id, action: "delete", entity: "knowledge", entityId: id, entityLabel: e.title, summary: `社内資料を削除 (${e.title})` });
+    // 資料庫から登録した資料は、資料を読み直しても登録し直さない
+    if (e.sourceRef) rememberRemovedRef(db, e.sourceRef, user.id, now);
+    addAudit(db, { userId: user.id, action: "delete", entity: "knowledge", entityId: id, entityLabel: e.title, summary: `社内資料を削除 (${e.title})`, changes: [{ field: "deletedRecord", before: { title: e.title, category: e.category, sourceRef: e.sourceRef }, after: null }] });
   });
   revalidatePath(BACK);
   redirect(withMsg(BACK, "社内資料を削除しました。"));
+}
+
+/* ================================================================== */
+/* 版の履歴・資料庫から登録した資料の直し                                   */
+/* ================================================================== */
+
+/** 以前の版に戻す (戻す前の内容も版に残る)。スプレッドシートの資料はシートが正なので戻さない */
+export async function restoreKnowledgeVersion(id: string, formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), `${BACK}/${id}`);
+  const version = Number(str(formData, "version"));
+  const db0 = getDb();
+  const e0 = db0.knowledge.find((x) => x.id === id);
+  if (!e0) fail(BACK, "社内資料が見つかりません。");
+  if (!canRestoreKnowledgeVersion(user, e0)) fail(back, "以前の版に戻せるのは、この資料を見られる店長・本部スタッフ・管理者です。");
+  if (e0.source === "sheet") fail(back, "スプレッドシートから取り込んだ資料は、シートの内容が正です。シートを直してください。");
+  const versions = await knowledgeVersionsReady();
+  if (!versions) fail(back, "版の履歴の表がまだデータベースにありません。システムの管理担当に連絡してください。");
+  await mutate((db) => {
+    const e = db.knowledge.find((x) => x.id === id);
+    if (!e) fail(BACK, "社内資料が見つかりません。");
+    const v = versionsOf(db, id).find((x) => x.version === version);
+    if (!v) fail(back, "その版が見つかりません。");
+    const before = { ...e, tags: [...e.tags] };
+    const now = nowIso();
+    if (!restoreVersion(db, e, v, { userId: user.id, now, newId: () => newId("kv") })) fail(back, "今の内容はその版と同じです。");
+    if (isMaterialEntry(e)) e.editedAt = now;
+    addAudit(db, { userId: user.id, action: "update", entity: "knowledge", entityId: id, entityLabel: e.title, summary: `社内資料を以前の版 (版 ${version}) に戻す (${e.title})`, changes: diffChanges(before, e, ["title", "body", "category", "tags", "visibility", "recordDate", "meeting"]) });
+  });
+  revalidatePath(BACK);
+  revalidatePath("/minutes");
+  redirect(withMsg(back, `版 ${version} の内容に戻しました (戻す前の内容も版に残しています)。`));
+}
+
+/** 資料庫から登録した資料の「画面で直した」印を外し、資料の内容に戻す (次からは資料の読み直しで更新される) */
+export async function releaseKnowledgeEdit(id: string, formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), `${BACK}/${id}`);
+  const db0 = getDb();
+  const e0 = db0.knowledge.find((x) => x.id === id);
+  if (!e0) fail(BACK, "社内資料が見つかりません。");
+  if (!canEditKnowledge(user) || !canViewKnowledge(user, e0)) fail(back, "この社内資料を変える権限がありません。");
+  if (!e0.editedAt || !isMaterialEntry(e0)) fail(back, "この資料は資料の読み直しで更新される状態です。");
+  const docId = materialIdOf(e0)!;
+  await mutate((db) => {
+    const e = db.knowledge.find((x) => x.id === id);
+    if (!e) fail(BACK, "社内資料が見つかりません。");
+    const at = e.editedAt;
+    delete e.editedAt;
+    addAudit(db, { userId: user.id, action: "update", entity: "knowledge", entityId: id, entityLabel: e.title, summary: `資料の読み直しで更新されるように戻す (${e.title})`, changes: [{ field: "editedAt", before: at, after: null }] });
+  });
+  const mdb = openMaterials();
+  let note = "次に資料を読み直したときに、資料の内容になります。";
+  if (mdb) {
+    const r = await runPromote(user.id, mdb, { docIds: [docId], label: e0.title });
+    note = r.updated || r.removed ? "資料の内容に戻しました (画面で直した内容は版の履歴に残っています)。" : "資料の内容と同じです。";
+  }
+  revalidatePath(BACK);
+  redirect(withMsg(back, note));
+}
+
+/** マニュアルの画面での部分ごとの編集 (タイトルと本文だけ。版を残す) */
+export async function saveManualPart(id: string, formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), "/knowledge/manual");
+  const title = str(formData, "title").slice(0, 200);
+  const body = str(formData, "body").slice(0, 20000);
+  if (!title || !body) fail(back, "タイトルと本文を入力してください。");
+  const db0 = getDb();
+  const e0 = db0.knowledge.find((x) => x.id === id);
+  if (!e0) fail(back, "社内資料が見つかりません。");
+  if (!canEditKnowledge(user) || !canViewKnowledge(user, e0)) fail(back, "社内資料の編集は、この資料を見られる店長・本部スタッフ・管理者が行います。");
+  if (e0.source === "sheet") fail(back, "スプレッドシートから取り込んだ資料は、シートで直してください。");
+  if (e0.meeting) fail(back, "議事録は議事録の画面で直してください。");
+  const versions = await knowledgeVersionsReady();
+  await mutate((db) => {
+    const e = db.knowledge.find((x) => x.id === id);
+    if (!e) fail(back, "社内資料が見つかりません。");
+    const before = { ...e, tags: [...e.tags] };
+    const snap = snapshotOf(e);
+    e.title = title;
+    e.body = body;
+    const changes = diffChanges(before, e, ["title", "body"]);
+    if (!changes.length) fail(back, "変更はありませんでした。");
+    const now = nowIso();
+    Object.assign(e, { updatedBy: user.id, updatedAt: now });
+    afterContentChange(db, e, snap, user.id, now, versions);
+    addAudit(db, { userId: user.id, action: "update", entity: "knowledge", entityId: id, entityLabel: e.title, summary: `マニュアルの部分を編集 (${e.title})`, changes });
+  });
+  revalidatePath(BACK);
+  revalidatePath("/knowledge/manual");
+  redirect(withMsg(back, "保存しました (変える前の内容は版の履歴に残っています)。"));
 }
 
 /* ================================================================== */
@@ -184,6 +300,7 @@ export async function bulkUpdateKnowledge(formData: FormData) {
   if (op === "due" && !isDate(value)) fail(back, "次に確かめる日を入力してください。");
   const interval = op === "interval" ? (value === "" ? undefined : Number(value)) : undefined;
   if (op === "interval" && value !== "" && !(REVIEW_INTERVAL_CHOICES as readonly number[]).includes(interval!)) fail(back, "確かめる間隔を選んでください。");
+  const versions = await knowledgeVersionsReady();
   const r = await mutate((db) => {
     const s = reviewSettings(db);
     let changed = 0;
@@ -192,6 +309,7 @@ export async function bulkUpdateKnowledge(formData: FormData) {
       const e = db.knowledge.find((x) => x.id === id);
       if (!e || !canViewKnowledge(user, e)) continue;
       const before = { ...e, tags: [...e.tags] };
+      const snap = snapshotOf(e);
       const why = applyBulk(op, value, interval, e, s, db, user);
       if (why) {
         skipped.push(`${e.title} (${why})`);
@@ -201,6 +319,7 @@ export async function bulkUpdateKnowledge(formData: FormData) {
       if (!changes.length) continue;
       e.updatedBy = user.id;
       e.updatedAt = nowIso();
+      afterContentChange(db, e, snap, user.id, e.updatedAt, versions);
       addAudit(db, { userId: user.id, action: "update", entity: "knowledge", entityId: e.id, entityLabel: e.title, summary: `社内資料をまとめて変更 (${BULK_LABEL[op]}: ${e.title})`, changes });
       changed++;
     }

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Database, KnowledgeEntry, KnowledgeVisibility, User } from "@/lib/db/types";
 import { KNOWLEDGE_HEAD, splitTags, type KnowledgeSheetSource } from "@/lib/knowledge";
 import { initialReview, reviewSettings, todayKey } from "@/lib/knowledge-review";
+import { recordVersion, snapshotOf } from "@/lib/knowledge-versions";
 
 /**
  * 社内資料と Google スプレッドシートの同期の計画 (一方向: シート → システム)
@@ -270,9 +271,19 @@ export interface ApplyResult {
  * 計画のとおりに書く (mutate の中で呼ぶ)。新しい資料の担当者・見られる人・間隔は シートの値 → 取込元の既定 → 確認のルールの既定。
  * 登録済みの資料の「AI に使う」・確かめた記録はシステム側の値を残す (シートで変えるのは内容と、シートに列のある項目だけ)
  */
-export function applySheetPlan(db: Pick<Database, "knowledge" | "settings">, src: Pick<KnowledgeSheetSource, "id" | "ownerId" | "visibility" | "reviewIntervalDays">, plan: SheetPlan, userId: string, newId: () => string, now = new Date()): ApplyResult {
+export function applySheetPlan(
+  db: Pick<Database, "knowledge" | "settings"> & Partial<Pick<Database, "knowledgeVersions">>,
+  src: Pick<KnowledgeSheetSource, "id" | "ownerId" | "visibility" | "reviewIntervalDays">,
+  plan: SheetPlan,
+  userId: string,
+  newId: () => string,
+  now = new Date(),
+  /** 変える前の内容を版に残す (表がまだない間は false) */
+  versions = true,
+): ApplyResult {
   const prefix = sheetPrefix(src.id);
   const iso = now.toISOString();
+  const vdb = db as Pick<Database, "knowledgeVersions">;
   const s = reviewSettings(db);
   let added = 0;
   let updated = 0;
@@ -303,6 +314,7 @@ export function applySheetPlan(db: Pick<Database, "knowledge" | "settings">, src
     }
     const cur = db.knowledge.find((k) => k.id === r.entryId);
     if (!cur) continue;
+    const before = snapshotOf(cur);
     Object.assign(cur, {
       title: d.title,
       body: d.body,
@@ -315,10 +327,12 @@ export function applySheetPlan(db: Pick<Database, "knowledge" | "settings">, src
       updatedBy: userId,
       updatedAt: iso,
     });
+    recordVersion(vdb, before, cur, { userId, now: iso, newId, reason: "sheet", enabled: versions });
     updated++;
   }
   if (plan.remove.length) {
     const drop = new Set(plan.remove.map((x) => x.id));
+    for (const k of db.knowledge) if (drop.has(k.id)) recordVersion(vdb, snapshotOf(k), null, { userId, now: iso, newId, reason: "delete", enabled: versions });
     db.knowledge = db.knowledge.filter((k) => !drop.has(k.id));
   }
   return { added, updated, removed: plan.remove.length, unchanged: plan.counts.unchanged, skipped: plan.counts.skip };

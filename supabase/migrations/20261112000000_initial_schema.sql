@@ -823,7 +823,10 @@ create table if not exists knowledge (
   review_due date,
   review_interval_days integer,
   reviewed_at timestamptz,
-  reviewed_by text
+  reviewed_by text,
+  meeting jsonb,
+  outline jsonb,
+  edited_at timestamptz
 );
 comment on table knowledge is '社内資料 (ナレッジ・AI の回答の根拠)';
 
@@ -1859,6 +1862,27 @@ create table if not exists inspection_calls (
 );
 comment on table inspection_calls is '点検電話 (以前に施工したお客様への点検のご案内の電話。お客様 × 回 に 1 行。電話の記録・結果・点検の予定・つなげた案件。回は settings の inspection_campaigns)';
 
+-- 社内資料の以前の版 (保存する前の内容。社内資料ごとに版の番号)
+create table if not exists knowledge_versions (
+  id text primary key,
+  knowledge_id text not null,
+  version integer not null,
+  title text not null default '',
+  body text not null default '',
+  category text not null default '',
+  tags text[] not null default '{}',
+  visibility text,
+  record_date date,
+  meeting jsonb,
+  outline jsonb,
+  saved_by text not null,
+  saved_at timestamptz not null,
+  replaced_by text not null,
+  replaced_at timestamptz not null,
+  reason text not null check (reason in ('edit','promote','sheet','minutes','restore','delete'))
+);
+comment on table knowledge_versions is '社内資料の以前の版 (保存する前の内容。社内資料ごとに版の番号)';
+
 -- クライアント資料のファイルとフォルダー (source/。画像・動画・フォルダーは場所だけ)
 create table if not exists source_items (
   id text primary key,
@@ -2521,6 +2545,9 @@ alter table knowledge add column if not exists review_due date;
 alter table knowledge add column if not exists review_interval_days integer;
 alter table knowledge add column if not exists reviewed_at timestamptz;
 alter table knowledge add column if not exists reviewed_by text;
+alter table knowledge add column if not exists meeting jsonb;
+alter table knowledge add column if not exists outline jsonb;
+alter table knowledge add column if not exists edited_at timestamptz;
 alter table purchase_orders add column if not exists number text not null unique;
 alter table purchase_orders add column if not exists supplier_id text not null references suppliers(id);
 alter table purchase_orders add column if not exists store_id text not null references stores(id);
@@ -3283,6 +3310,21 @@ alter table inspection_calls add column if not exists created_by text not null;
 alter table inspection_calls add column if not exists created_at timestamptz not null;
 alter table inspection_calls add column if not exists updated_by text;
 alter table inspection_calls add column if not exists updated_at timestamptz not null;
+alter table knowledge_versions add column if not exists knowledge_id text not null;
+alter table knowledge_versions add column if not exists version integer not null;
+alter table knowledge_versions add column if not exists title text not null default '';
+alter table knowledge_versions add column if not exists body text not null default '';
+alter table knowledge_versions add column if not exists category text not null default '';
+alter table knowledge_versions add column if not exists tags text[] not null default '{}';
+alter table knowledge_versions add column if not exists visibility text;
+alter table knowledge_versions add column if not exists record_date date;
+alter table knowledge_versions add column if not exists meeting jsonb;
+alter table knowledge_versions add column if not exists outline jsonb;
+alter table knowledge_versions add column if not exists saved_by text not null;
+alter table knowledge_versions add column if not exists saved_at timestamptz not null;
+alter table knowledge_versions add column if not exists replaced_by text not null;
+alter table knowledge_versions add column if not exists replaced_at timestamptz not null;
+alter table knowledge_versions add column if not exists reason text not null check (reason in ('edit','promote','sheet','minutes','restore','delete'));
 alter table source_items add column if not exists entry text not null check (entry in ('file','folder','system'));
 alter table source_items add column if not exists path text not null unique deferrable initially deferred;
 alter table source_items add column if not exists parent_path text not null default '';
@@ -3509,6 +3551,8 @@ create index if not exists inspection_calls_campaign_id_store_id_status_idx on i
 create index if not exists inspection_calls_customer_id_idx on inspection_calls (customer_id);
 create index if not exists inspection_calls_event_id_idx on inspection_calls (event_id);
 create index if not exists inspection_calls_load_order_idx on inspection_calls (campaign_id, created_at, id);
+create index if not exists knowledge_versions_knowledge_id_version_idx on knowledge_versions (knowledge_id, version);
+create index if not exists knowledge_versions_load_order_idx on knowledge_versions (replaced_at, id);
 create index if not exists source_items_folder_idx on source_items (folder);
 create index if not exists source_items_parent_path_idx on source_items (parent_path);
 create index if not exists source_items_entry_idx on source_items (entry);
@@ -3766,6 +3810,9 @@ grant select, insert, update, delete on table tidy_checks to service_role;
 alter table inspection_calls enable row level security;
 revoke all on table inspection_calls from anon, authenticated;
 grant select, insert, update, delete on table inspection_calls to service_role;
+alter table knowledge_versions enable row level security;
+revoke all on table knowledge_versions from anon, authenticated;
+grant select, insert, update, delete on table knowledge_versions to service_role;
 alter table source_items enable row level security;
 revoke all on table source_items from anon, authenticated;
 grant select, insert, update, delete on table source_items to service_role;
