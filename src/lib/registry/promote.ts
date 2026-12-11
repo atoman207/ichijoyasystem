@@ -22,6 +22,8 @@ import { allDocs, effAction, effCategory, getChunks, getDoc, PLACE_SECTION, type
 
 export const KNOWLEDGE_ENTRY_MAX = 8000;
 const MAX_PARTS = 6;
+/** 資料を選んで登録したとき (マニュアル・規定など。システムで直接直すので、長い節も最後まで登録する) の部分の数の上限 */
+const MAX_PARTS_SELECTED = 60;
 export const MATERIAL_REF_PREFIX = "material:";
 
 export interface MaterialKnowledgeDraft {
@@ -182,9 +184,11 @@ export function knowledgeDrafts(doc: MaterialDoc, chunks: MaterialChunk[], sel?:
     const source = `出典: クライアント資料「${doc.folder ? `${doc.folder}/` : ""}${doc.path}」${section ? ` の「${section}」` : ""}`;
     const pieces: string[] = [];
     let rest = g.text.trim();
-    while (rest && pieces.length < MAX_PARTS) {
+    const maxParts = sel ? MAX_PARTS_SELECTED : MAX_PARTS;
+    while (rest && pieces.length < maxParts) {
       if (rest.length <= KNOWLEDGE_ENTRY_MAX) {
         pieces.push(rest);
+        rest = "";
         break;
       }
       let cut = rest.lastIndexOf("\n", KNOWLEDGE_ENTRY_MAX);
@@ -192,10 +196,12 @@ export function knowledgeDrafts(doc: MaterialDoc, chunks: MaterialChunk[], sel?:
       pieces.push(rest.slice(0, cut).trim());
       rest = rest.slice(cut).trim();
     }
-    const truncated = Boolean(rest) && pieces.length >= MAX_PARTS && rest.length > pieces[pieces.length - 1].length;
+    // 上限で切った残りは、最後の部分に「続きは資料庫」と書く (以前は残りが最後の部分より短いと何も書かずに落としていた)
+    const truncated = Boolean(rest);
     const base = sel ? (doc.override?.visibility ? maxVisibility(doc.override.visibility, g.visibility) : g.visibility) : (doc.override?.visibility ?? g.first.visibility);
     pieces.forEach((body, i) => {
-      if (body.length < 30) return;
+      // 資料を選んで登録したときは短い節 (表紙・図面の見出しなど) も残す (「全タブを取り込む」)。自動の登録は 30 文字未満を省く
+      if (body.length < (sel ? 1 : 30)) return;
       const n = pieces.length;
       const full = `${source}${n > 1 ? ` (${i + 1}/${n})` : ""}\n\n${body}${truncated && i === n - 1 ? "\n…(続きはデータ台帳の資料庫にあります)" : ""}`;
       out.push({

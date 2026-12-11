@@ -300,6 +300,15 @@ section("社内資料への登録: 追加・変わらなければ更新なし・
   const chunks = B.splitText("あ".repeat(20000)).map((body, i, a) => ({ id: `d_long:${i}`, docId: "d_long", seq: i, section: "", part: i + 1, parts: a.length, visibility: "all", category: "マニュアル", knowledge: true, head: "長い", body }));
   const drafts = P.knowledgeDrafts(long, chunks);
   ok(drafts.length === 3 && drafts.every((d) => d.body.length <= P.KNOWLEDGE_ENTRY_MAX + 200) && drafts[0].title.endsWith("(1/3)"), "長い節は 8,000 文字ごとに分けて登録");
+  // 資料を選んで登録した (マニュアル・規定) 長い節は最後まで登録する (2026-12-12: 6 つに切って残りを落とし、社内総合マニュアルの 4,246 文字が抜けていた)
+  const huge = B.splitText("い".repeat(60000)).map((body, i, a) => ({ id: `d_long:h${i}`, docId: "d_long", seq: 100 + i, section: "通常業務", part: i + 1, parts: a.length, visibility: "all", category: "マニュアル", knowledge: true, head: "長い", body }));
+  const chars = (ds) => ds.reduce((a, d) => a + d.body.split("\n").filter((l) => !/^出典: /.test(l) && !/^…\(続き/.test(l)).join("").replace(/\s+/g, "").length, 0);
+  const sel = P.knowledgeDrafts(long, huge, { category: "マニュアル" });
+  eq([sel.length > 6, chars(sel), sel.some((d) => d.body.includes("続きはデータ台帳"))], [true, 60000, false], "選んで登録した長い節は 6 つより多くても最後まで (文字数が元と同じ)");
+  const auto = P.knowledgeDrafts(long, huge);
+  ok(auto.length === 6 && auto[5].body.includes("続きはデータ台帳"), "自動の登録は 6 つまでで、残りがあれば必ず「続きは資料庫」と書く");
+  const tiny = [{ id: "d_long:t", docId: "d_long", seq: 200, section: "表紙", part: 1, parts: 1, visibility: "all", category: "マニュアル", knowledge: true, head: "表紙", body: "旅費規定 表紙" }];
+  eq([P.knowledgeDrafts(long, tiny, {}).length, P.knowledgeDrafts(long, tiny).length], [1, 0], "選んで登録したときは短い節 (表紙) も残す・自動の登録は 30 文字未満を省く");
 }
 
 /* ================================================================== */
