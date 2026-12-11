@@ -330,6 +330,8 @@ export async function deleteReview(id: string, formData: FormData) {
     const r = db.reviews[idx];
     assertStore(user, r.storeId, back);
     if (!canManageKpi(user) && r.createdBy !== user.id) fail(back, "削除は登録した本人・店長・本部・管理者が行えます。");
+    // Google から取り込んだ口コミは、消しても次の取り込みで戻るため消さない (支給しないときは担当者を「担当者なし」に。2026-12-11「■12」)
+    if (r.googleId) fail(back, "Google から取り込んだ口コミは削除できません。支給しないときは担当者を「担当者なし (支給しない)」にしてください。");
     db.reviews.splice(idx, 1);
     addAudit(db, { userId: user.id, action: "delete", entity: "review", entityId: r.id, entityLabel: `Google 口コミ ${r.postedOn}`, summary: `Google 口コミを削除 (${db.users.find((u) => u.id === r.userId)?.name ?? r.userId} / ${r.points} 点)`, storeId: r.storeId });
   });

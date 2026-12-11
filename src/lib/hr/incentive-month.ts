@@ -1,4 +1,5 @@
 import type { Database, StoreId, User } from "@/lib/db/types";
+import { reviewMonthCheck } from "@/lib/google-reviews";
 import { monthlyAllowances, readMonthlyEntries } from "@/lib/kpi-monthly";
 import { kpiSettings } from "@/lib/kpi-settings";
 import { visitedInspectionCounts } from "@/lib/inspections/visit";
@@ -138,6 +139,11 @@ export function monthIncentives(db: IncDb, yearMonth: string, users: User[], tod
       const points = a ?? got?.points ?? 0;
       if (points > 0) add(u.id, { key: "review", label: "口コミ", yen: points * rules.review.yen, pay: rules.review.pay, detail: `Google 口コミ ${points} 点${a !== undefined ? " (手入力)" : got ? ` (${got.count} 件)` : ""} × ${rules.review.yen.toLocaleString()} 円 (${rr.label})` });
     }
+    // 集計の時点で、担当者未確定・返信のない口コミを知らせる (支給に入らない。お客様のご要望 2026-12-11「■12 ⑤」)
+    const chk = reviewMonthCheck(db.reviews ?? [], rr.from, rr.to);
+    const open = chk.unassigned.filter((r) => r.staffBy !== "manual");
+    if (open.length) notes.push(`口コミ (${rr.label}) に担当者未確定が ${open.length} 件あります (支給に入っていません)。KPI → Google 口コミ で担当者を確かめてください。`);
+    if (chk.unreplied.length) notes.push(`口コミ (${rr.label}) に返信していない口コミが ${chk.unreplied.length} 件あります。返信で担当者の名前を書くと支給に入ります。`);
   }
 
   const ir = incentiveRange(db, yearMonth, rules.inspection.period);

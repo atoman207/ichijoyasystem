@@ -17,6 +17,7 @@ import { analyzeConflicts, compareEvents, lastDay, occursOn, periodLabel } from 
 import { caseEvents } from "./schedule";
 import { customerPhoneIncludes } from "@/lib/customer-contacts";
 import { invoiceOfOrder } from "@/lib/billing";
+import { matchesSearch } from "@/lib/search-text";
 
 /* ---------------- lookups ---------------- */
 
@@ -77,14 +78,8 @@ export function customerOptions(scoped: Customer[], q: string | undefined, selec
   const digits = term.replace(/[^0-9]/g, "");
   const hits = term
     ? scoped
-        .filter((c) =>
-          c.name.includes(term) ||
-          c.kana.includes(term) ||
-          c.code.includes(term) ||
-          (c.address ?? "").includes(term) ||
-          (c.area ?? "").includes(term) ||
-          customerPhoneIncludes(c, digits),
-        )
+        // お名前の全角・半角のスペース・スペースのあるなしは区別しない (お客様のご要望 2026-12-11「■16」。src/lib/search-text.ts)
+        .filter((c) => matchesSearch([c.name, c.kana, c.code, c.address, c.area], term) || customerPhoneIncludes(c, digits))
         .slice(0, 50)
     : [];
   const selected = selectedId ? scoped.find((c) => c.id === selectedId) : undefined;

@@ -14,6 +14,7 @@ import { mapIndex } from "@/lib/maps/resolve";
 import { recordPlaceMark } from "@/lib/maps/list-marks";
 import { MapMarkIcon } from "@/components/maps/MapMarkIcon";
 import { Badge, Button, EmptyRow, Flash, Input, LinkTabs, PageHeader, Select, StatusBadge, StoreTag, Table, Td, Th, Tr, Pager, paginate } from "@/components/ui";
+import { matchesSearch } from "@/lib/search-text";
 
 const ACTIVE: OrderStatus[] = ["pending_approval", "returned", "confirmed", "scheduled", "in_progress"];
 
@@ -34,7 +35,8 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   else if (status !== "all" && ORDER_STATUS[status as OrderStatus]) rows = rows.filter((o) => o.status === status);
   if (allStores && sp.store) rows = rows.filter((o) => o.storeId === sp.store);
   const q = (sp.q ?? "").trim().toLowerCase();
-  if (q) rows = rows.filter((o) => [o.number, o.title, customerName(o.customerId), o.siteAddress].join(" ").toLowerCase().includes(q));
+  // お名前のスペース (全角・半角・なし) は区別しない (お客様のご要望 2026-12-11「■16」)
+  if (q) rows = rows.filter((o) => matchesSearch([o.number, o.title, customerName(o.customerId), o.siteAddress], q));
   rows = [...rows].sort((a, b) =>
     status === "active"
       ? (a.scheduledStart ?? "9999").localeCompare(b.scheduledStart ?? "9999")

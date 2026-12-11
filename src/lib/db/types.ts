@@ -664,6 +664,11 @@ export interface Order {
   /** 売上確定のときに決めた畳の材料 (明細ごとの縁の品番・畳床。原価の自動計算に使う。src/lib/mgmt/tatami-choice.ts) */
   tatamiMaterials?: OrderTatamiMaterials;
   /**
+   * 販売管理ソフト (コンパス) の伝票の「売上媒体名」(案件ごとの媒体。移行した受注。お客様のご要望 2026-12-11「■17」)。
+   * 書かれたままの文字で、全社共通の分類には対応表で読み替える (src/lib/media.ts の orderMedia)
+   */
+  slipMedia?: string;
+  /**
    * 作業の担当 (実績。現地見積・引取・納品・施工をした社員。複数可)。空のあいだは予定表の予定の担当者から自動 (src/lib/work-staff.ts)。
    * 施工完了・売上確定のときに確かめて保存し、この値をインセンティブ (アンケートの ②③ の担当) と経営ダッシュボードの担当に使う (お客様のご要望 2026-11-25「④」)
    */
@@ -1689,7 +1694,7 @@ export interface GoogleReview {
   /** 口コミの投稿日 (集計月の判定に使う) */
   postedOn: string;
   storeId: StoreId;
-  /** ポイントの対象の担当者 */
+  /** ポイントの対象の担当者 (空 = 担当者未確定。Google から取り込んだ口コミは返信の文の名前で決める。src/lib/review-staff.ts) */
   userId: string;
   reviewerName?: string;
   /** 星の数 (1〜5) */
@@ -1707,6 +1712,21 @@ export interface GoogleReview {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+  /** Google の口コミの名前 (accounts/…/locations/…/reviews/…)。Google から取り込んだ口コミ・取り込みで結び付けた口コミ (お客様のご要望 2026-12-11「■12」。src/lib/google-reviews.ts) */
+  googleId?: string;
+  /** コメントあり (コメントの文を残さない口コミも) */
+  hasComment?: boolean;
+  /** 当社の返信の文 (空 = 返信なし) */
+  reply?: string;
+  repliedAt?: string;
+  /** 返信の文で名乗った名前 (社員に当たらないときも残す) */
+  staffName?: string;
+  /** 担当者の決め方 (reply = 返信の名前から自動 / manual = 人が選んだ。manual は取り込みで変えない) */
+  staffBy?: "reply" | "manual";
+  /** Google の更新日時 (変わったときだけ取り込み直す) */
+  googleUpdatedAt?: string;
+  /** 返信がないことを店舗に知らせた (業務依頼の ID) */
+  unrepliedNotice?: { at: string; threadId: string };
 }
 
 /**

@@ -1,0 +1,208 @@
+// 実行: npm run test:inbound (または node scripts/tests/inbound/mail-compose.test.mjs)
+// システムから送る通常のメール (お客様のご質問 2026-12-11「■14」): 宛先の読み取り・返信の件名と引用・添付の確かめ・送信 (偽物のメールサービス)・
+// お客様のやりとり履歴・登録のない相手の返信を表示する登録・返信できる人。名前・アドレスはすべて架空
+import fs from "node:fs";
+import os from "node:os";
+import http from "node:http";
+import path from "node:path";
+import { createJiti } from "jiti";
+
+const here = path.dirname(new URL(import.meta.url).pathname);
+const root = path.resolve(here, "../../..");
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "ichijoya-mail-compose-test-"));
+fs.mkdirSync(path.join(work, "data"), { recursive: true });
+fs.mkdirSync(path.join(work, "src"), { recursive: true });
+fs.symlinkSync(path.join(root, "src/assets"), path.join(work, "src/assets"));
+for (const k of Object.keys(process.env)) if (/^(SMTP_|RESEND_|SENDGRID_|LINE_|CHATWORK_|OPENAI_|ANTHROPIC_|GOOGLE_MAPS_|NEXT_PUBLIC_SUPABASE_|SUPABASE_|FAX_|MAIL_)/.test(k)) delete process.env[k];
+
+// メールサービスの偽物 (Resend の形)。宛先に fail を含むと 500
+const sent = [];
+const mailServer = http.createServer((req, res) => {
+  let body = "";
+  req.on("data", (c) => (body += c));
+  req.on("end", () => {
+    const j = JSON.parse(body || "{}");
+    if ((j.to ?? []).some((a) => a.includes("fail"))) {
+      res.writeHead(500, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ message: "rejected" }));
+      return;
+    }
+    sent.push({ path: req.url, auth: req.headers.authorization, body: j });
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ id: `re_${sent.length}` }));
+  });
+});
+await new Promise((r) => mailServer.listen(0, "127.0.0.1", r));
+const mailBase = `http://127.0.0.1:${mailServer.address().port}`;
+
+Object.assign(process.env, {
+  DATA_BACKEND: "json",
+  DATA_FILE_NAME: "mail-compose-test-db.json",
+  FILE_STORAGE_DIR: path.join(work, "uploads"),
+  DB_SNAPSHOT: "off",
+  ICHIJOYA_DATA_DB: "off",
+  ICHIJOYA_DATA_DB_PATH: path.join(work, "mirror.sqlite"),
+  CHATBOT_DB_PATH: path.join(work, "chatbot.sqlite"),
+  ROUTING_DB_PATH: path.join(work, "routing.sqlite"),
+  PUSH_DB_PATH: path.join(work, "push.sqlite"),
+  PUSH_VAPID_FILE: path.join(work, "push-vapid.json"),
+  SESSION_SECRET: "test-secret-for-mail-compose",
+  APP_BASE_URL: "https://example.test",
+  TZ: "Asia/Tokyo",
+});
+process.chdir(work);
+const stubs = path.join(root, "scripts/tests/ops-reports/stubs");
+const jiti = createJiti(import.meta.url, {
+  alias: {
+    "next/navigation": path.join(stubs, "next-navigation.cjs"),
+    "next/cache": path.join(stubs, "next-cache.cjs"),
+    "@/lib/auth/session": path.join(stubs, "session.cjs"),
+    "@": path.join(root, "src"),
+    "server-only": path.join(root, "scripts/tests/maps/empty.cjs"),
+  },
+  moduleCache: true,
+});
+const imp = (p) => jiti.import(path.join(root, "src", p));
+
+let pass = 0;
+const fails = [];
+const ok = (cond, msg) => {
+  if (cond) {
+    pass++;
+    console.log("  ✓", msg);
+  } else {
+    fails.push(msg);
+    console.log("  ✗", msg);
+  }
+};
+const eq = (a, b, msg) => ok(JSON.stringify(a) === JSON.stringify(b), JSON.stringify(a) === JSON.stringify(b) ? msg : `${msg} (got ${JSON.stringify(a)}, want ${JSON.stringify(b)})`);
+const section = (t) => console.log(`\n■ ${t}`);
+async function as(user, fn) {
+  globalThis.__testUser = user;
+  try {
+    return await fn();
+  } finally {
+    globalThis.__testUser = undefined;
+  }
+}
+const form = (obj, files = []) => {
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(obj)) if (v !== undefined && v !== null) fd.set(k, String(v));
+  for (const f of files) fd.append("files", f);
+  return fd;
+};
+
+const store = await imp("lib/db/store.ts");
+const C = await imp("lib/mail-compose.ts");
+const A = await imp("lib/actions/mail.ts");
+const FEED = await imp("lib/inbound/feed.ts");
+const SND = await imp("lib/inbound/senders.ts");
+const db = () => store.getDb();
+const now = new Date().toISOString();
+
+section("宛先の読み取り");
+{
+  const r = C.parseMailRecipients("架空 太郎 <Taro@Example.test>、jiro@example.test; jiro@example.test\nnot-mail");
+  eq(r.list, ["taro@example.test", "jiro@example.test"], "名前つき・読点・セミコロン・改行で区切り、小文字にして重ねない");
+  eq(r.bad, ["not-mail"], "形の正しくない宛先を知らせる");
+  ok(C.parseMailRecipients("a@x.test,b@x.test,c@x.test,d@x.test,e@x.test,f@x.test").tooMany, "6 件は多すぎる");
+  eq(C.parseMailRecipients("ｙａｍａｄａ＠ｅｘａｍｐｌｅ．ｔｅｓｔ").list, ["yamada@example.test"], "全角で書いたアドレスも読む");
+  eq(C.parseMailRecipients("").list, [], "空");
+}
+
+section("返信の件名と引用・署名・添付");
+{
+  eq(C.replySubject("見積の件"), "Re: 見積の件", "Re: を付ける");
+  eq(C.replySubject("RE: 見積の件"), "RE: 見積の件", "すでに RE: ならそのまま");
+  eq(C.replySubject("Re：見積の件"), "Re：見積の件", "全角のコロンもそのまま");
+  const q = C.replyQuote({ from: "架空工務店", fromDetail: "info@kakuu-koumuten.example.test", at: "2026-12-10T01:30:00.000Z", subject: "日程の件", text: "お世話になります。\n来週はいかがでしょうか。" });
+  ok(q.includes("架空工務店 <info@kakuu-koumuten.example.test>") && q.includes("件名: 日程の件") && q.includes("> 来週はいかがでしょうか。"), "元のメールを > で引用する");
+  const sig = C.mailSignature({ company: "株式会社一畳屋", store: "架空店", name: "架空 一郎", phone: "096-000-0000", email: "info@example.test" });
+  eq(sig.split("\n"), ["--", "株式会社一畳屋 架空店", "架空 一郎", "TEL 096-000-0000", "info@example.test"], "署名");
+  eq(C.cleanMailFileName("../図面/a:b?.pdf"), "ab.pdf", "ファイル名の場所と使えない文字を外す");
+  eq(C.cleanMailFileName(""), "添付", "空の名前");
+  ok(C.mailFilesProblem(Array.from({ length: 6 }, (_, i) => ({ name: `${i}.pdf`, size: 10 })))?.includes("5 つ"), "6 つは多すぎる");
+  ok(C.mailFilesProblem([{ name: "a.pdf", size: 5 * 1024 * 1024 }])?.includes("4 MB"), "合計 4 MB まで");
+  eq(C.mailFilesProblem([{ name: "a.pdf", size: 1000 }]), undefined, "小さなファイルは送れる");
+}
+
+const staffA = db().users.find((u) => u.active && u.role === "store_staff");
+const S = staffA.storeId;
+const staffB = db().users.find((u) => u.active && u.role === "store_staff" && u.storeId !== S);
+await store.mutate((x) => {
+  x.customers.push({ id: "c_mc1", code: "C-99971", name: "架空 花子", kana: "", phone: "", postalCode: "", address: "熊本県架空市架空町1-1", storeId: S, type: "individual", preferredChannel: "email", firstContactChannel: "email", tags: [], notes: "", email: "hanako@example.test", createdAt: now, updatedAt: now });
+  x.settings.push({ id: SND.MAIL_SENDER_SEEN_ID, value: { list: [{ address: "new-partner@example.test", firstAt: now, lastAt: now, count: 1 }] }, updatedBy: "system", updatedAt: now });
+  FEED.addInbound(x, { id: "mail_77_1", channel: "email", at: now, from: "架空工務店", fromDetail: "info@kakuu-koumuten.example.test", subject: "日程の件", text: "来週はいかがでしょうか。", storeId: S, party: "other" });
+});
+
+section("送信の設定がないとき");
+{
+  const r = await as(staffA, () => A.sendOrdinaryMail(form({ to: "hanako@example.test", subject: "件名", body: "本文" })));
+  ok(!r.ok && r.error.includes("送信設定"), "設定がなければ送らずに知らせる");
+  eq(sent.length, 0, "何も送らない");
+}
+
+Object.assign(process.env, { RESEND_API_KEY: "test-key", RESEND_API_BASE: mailBase, MAIL_FROM: "一畳屋 <info@example.test>" });
+
+section("入力の確かめ");
+{
+  const bad = await as(staffA, () => A.sendOrdinaryMail(form({ to: "hanako@example", subject: "件名", body: "本文" })));
+  ok(!bad.ok && bad.error.includes("形が正しくない"), "形の正しくない宛先は断る");
+  const noSub = await as(staffA, () => A.sendOrdinaryMail(form({ to: "hanako@example.test", subject: " ", body: "本文" })));
+  ok(!noSub.ok && noSub.error.includes("件名"), "件名は必須");
+  const noBody = await as(staffA, () => A.sendOrdinaryMail(form({ to: "hanako@example.test", subject: "件名", body: "  \n " })));
+  ok(!noBody.ok && noBody.error.includes("本文"), "本文は必須");
+  const big = await as(staffA, () => A.sendOrdinaryMail(form({ to: "hanako@example.test", subject: "件名", body: "本文" }, [new File([new Uint8Array(4 * 1024 * 1024 + 10)], "big.pdf", { type: "application/pdf" })])));
+  ok(!big.ok && big.error.includes("4 MB"), "添付が大きすぎれば断る");
+  eq(sent.length, 0, "どれも送らない");
+}
+
+section("送信 (お客様と登録のない相手・添付つき)");
+{
+  const r = await as(staffA, () =>
+    A.sendOrdinaryMail(form({ to: "hanako@example.test, new-partner@example.test", subject: "畳の色の件\n(ご確認)", body: "架空 花子 様\n\n見本の写真をお送りします。", registerReply: "on" }, [new File(["%PDF-1.4 test"], "見本/色.pdf", { type: "application/pdf" })])),
+  );
+  ok(r.ok && r.message.includes("架空 花子 (hanako@example.test)") && r.message.includes("new-partner@example.test") && r.message.includes("届いたメッセージ"), `結果の知らせ (${r.ok ? r.message : r.error})`);
+  eq(sent.length, 2, "宛先ごとに 1 通ずつ");
+  eq(sent.map((s) => s.body.to), [["hanako@example.test"], ["new-partner@example.test"]], "ほかの宛先は相手に見えない");
+  eq(sent[0].body.subject, "畳の色の件 (ご確認)", "件名の改行は空白にする");
+  eq(sent[0].body.from, "一畳屋 <info@example.test>", "送信元は会社のメール");
+  eq(sent[0].body.attachments?.map((a) => [a.filename, Buffer.from(a.content, "base64").toString()]), [["色.pdf", "%PDF-1.4 test"]], "添付を送る");
+  const ds = db().deliveries.filter((d) => d.purpose === "message" && d.channel === "email");
+  eq(ds.map((d) => [d.recipient, d.status, d.userId === staffA.id]), [["hanako@example.test", "sent", true], ["new-partner@example.test", "sent", true]], "送信履歴に残す");
+  const log = db().commLogs.find((c) => c.customerId === "c_mc1" && c.channel === "email");
+  ok(log && log.direction === "outbound" && log.subject === "畳の色の件 (ご確認)" && log.body.includes("(添付: 色.pdf)") && log.deliveryId === ds[0].id && log.storeId === S, "お客様のやりとり履歴に残す");
+  const reg = SND.mailSenders(db()).find((x) => x.address === "new-partner@example.test");
+  ok(reg && reg.kind === "other" && reg.storeId === S && reg.addedBy === staffA.id, "登録のない相手は返信を表示するため差出人に登録 (送った人の店舗)");
+  ok(!SND.seenSenders(db()).some((x) => x.address === "new-partner@example.test"), "「最近届いた登録のない差出人」から外す");
+  ok(!SND.mailSenders(db()).some((x) => x.address === "hanako@example.test"), "お客様は差出人に登録しない (お客様のメールはもともと表示する)");
+  ok(db().auditLogs.some((a) => a.entity === "delivery" && a.action === "send" && a.summary.includes("畳の色の件")), "変更履歴に送信を残す");
+}
+
+section("差出人に登録しない・送れなかった宛先");
+{
+  sent.length = 0;
+  const r = await as(staffA, () => A.sendOrdinaryMail(form({ to: "other@example.test, fail@example.test", subject: "件名", body: "本文" })));
+  ok(r.ok && r.message.includes("fail@example.test には送れませんでした"), "一部の宛先に送れなかったことを知らせる");
+  ok(!SND.mailSenders(db()).some((x) => x.address === "other@example.test"), "チェックを外せば差出人に登録しない");
+  const all = await as(staffA, () => A.sendOrdinaryMail(form({ to: "fail@example.test", subject: "件名", body: "本文" })));
+  ok(!all.ok && all.error.startsWith("送信できませんでした"), "どこにも送れなければエラー (入力は画面に残る)");
+}
+
+section("届いたメールへの返信");
+{
+  sent.length = 0;
+  const other = await as(staffB, () => A.sendOrdinaryMail(form({ to: "info@kakuu-koumuten.example.test", subject: "Re: 日程の件", body: "本文", replyId: "mail_77_1" })));
+  ok(!other.ok && other.error.includes("元のメール"), "元のメールを見られない社員は返信できない");
+  eq(sent.length, 0, "送らない");
+  const mine = await as(staffA, () => A.sendOrdinaryMail(form({ to: "info@kakuu-koumuten.example.test", subject: "Re: 日程の件", body: "来週の水曜日はいかがでしょうか。", replyId: "mail_77_1", registerReply: "on" })));
+  ok(mine.ok && sent.length === 1 && sent[0].body.to[0] === "info@kakuu-koumuten.example.test", "届いた店舗の社員は返信できる");
+  ok(db().auditLogs.some((a) => a.entity === "delivery" && a.summary.includes("届いたメールへの返信")), "返信であることを変更履歴に残す");
+}
+
+mailServer.close();
+console.log(`\n${pass} passed, ${fails.length} failed`);
+if (fails.length) {
+  for (const f of fails) console.log("  ✗", f);
+  process.exit(1);
+}

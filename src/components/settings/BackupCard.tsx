@@ -1,9 +1,11 @@
-import { backupAvailable, backupDir, backupDisk, backupHistory, listBackups, listChatbotBackups, readBackupStatus, storageBackupStats, type BackupStatus } from "@/lib/backup";
+import { backupAvailable, backupDir, backupDisk, backupHistory, listBackupDays, listBackups, listChatbotBackups, readBackupStatus, storageBackupStats, type BackupStatus } from "@/lib/backup";
+import type { BackupLogRow } from "@/lib/backup-sets";
 import { storageStats } from "@/lib/storage";
 import { runBackupNow } from "@/lib/actions/backup";
 import { fmtDateTime } from "@/lib/format";
 import { Badge, Card, CardHeader } from "@/components/ui";
 import { BackupAutoRefresh, BackupButton } from "./BackupControls";
+import { BackupDownloadPanel } from "./BackupDownloadPanel";
 
 const mb = (n?: number) => (n == null ? "-" : n >= 1073741824 ? `${(n / 1073741824).toFixed(1)} GB` : n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
@@ -19,13 +21,15 @@ const LINK = "font-medium text-accent hover:underline";
 
 /**
  * 設定 → データ管理: バックアップ (管理者)。保存先はすべてこの VPS。
- * ファイルはダウンロードして社外にも保管できる (api/backups/download)。downloadBlocked = ダウンロードできない理由 (初期パスワードのままなど)
+ * ファイルはダウンロードして社外にも保管できる (api/backups/download)。downloadBlocked = ダウンロードできない理由 (初期パスワードのままなど)。
+ * 日付を選ぶとその日のデータベース一式 (ZIP) のダウンロードがすぐに始まる (BackupDownloadPanel)。downloads = ダウンロードの記録 (変更履歴から)、me = 見ている管理者の名前
  */
-export async function BackupCard({ downloadBlocked }: { downloadBlocked?: string } = {}) {
+export async function BackupCard({ downloadBlocked, downloads = [], me = "" }: { downloadBlocked?: string; downloads?: BackupLogRow[]; me?: string } = {}) {
   const avail = backupAvailable();
   const status = readBackupStatus();
   const running = status?.status === "running";
   const files = listBackups();
+  const days = listBackupDays();
   const chatbot = listChatbotBackups()[0];
   const stored = storageBackupStats();
   const history = backupHistory(6);
@@ -56,9 +60,11 @@ export async function BackupCard({ downloadBlocked }: { downloadBlocked?: string
       {!avail.ok && <p className="mt-2 text-xs text-warn-ink">{avail.reason}</p>}
       {status && !running && status.message && <p className={`mt-2 text-xs ${status.status === "ok" ? "text-ink-2" : "text-critical-ink"}`}>{status.message}</p>}
 
+      <BackupDownloadPanel days={days} log={downloads} me={me} blocked={downloadBlocked} />
+
       <div className="mt-4 grid grid-cols-1 gap-4 @3xl:grid-cols-2">
-        <div>
-          <div className="mb-1 text-xs font-medium text-ink">保存してあるデータベースのバックアップ ({files.length} 件)</div>
+        <details className="text-xs">
+          <summary className="mb-1 cursor-pointer font-medium text-ink">業務データ (.dump) を 1 つずつダウンロード ({files.length} 件)</summary>
           {files.length ? (
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
@@ -85,8 +91,8 @@ export async function BackupCard({ downloadBlocked }: { downloadBlocked?: string
           ) : (
             <p className="text-xs text-ink-3">まだありません。</p>
           )}
-          <p className="mt-1 text-[11px] text-ink-3">自動は 14 日分、手動は 30 日分を残します。</p>
-        </div>
+          <p className="mt-1 text-[11px] text-ink-3">自動は 14 日分、手動は 30 日分を残します。ふだんは上の「日付を選んでダウンロード」(データベース一式) をお使いください。</p>
+        </details>
         <div className="space-y-2 text-xs text-ink-2">
           <div>
             <div className="font-medium text-ink">保存先 (この VPS)</div>
@@ -124,7 +130,7 @@ export async function BackupCard({ downloadBlocked }: { downloadBlocked?: string
           </p>
         ) : (
           <ul className="mt-2 space-y-1">
-            <li>データベース: 上の一覧の「ダウンロード」(最新のものを保管すれば十分です)</li>
+            <li>データベース一式: 上の「日付を選んでダウンロード」で日付を選ぶ (最新のものを保管すれば十分です)</li>
             <li>
               添付ファイル・写真・顔写真 (一式): {stored ? `${stored.files.toLocaleString("ja-JP")} ファイル · ${mb(stored.bytes)} · ` : ""}
               {stored ? <a href={dl("kind=files")} download className={LINK}>まとめてダウンロード (tar.gz)</a> : <span className="text-ink-3">まだありません</span>}

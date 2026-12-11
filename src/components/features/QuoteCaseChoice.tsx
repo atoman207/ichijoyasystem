@@ -14,7 +14,7 @@ type Cases = { open: CaseOption[]; past: CaseOption[]; pastTotal: number } | nul
  * 進行中の案件が 1 件ならその案件を最初から選ぶ (src/components/inquiries/InquiryForm.tsx と同じ)。送る値は hidden の caseId ("new" = 新しい案件)。
  * createQuote が quoteLinkForCase でつなぐ
  */
-export function QuoteCaseChoice({ initialCustomerId, initialCustomerName }: { initialCustomerId?: string; initialCustomerName?: string }) {
+export function QuoteCaseChoice({ initialCustomerId, initialCustomerName, initialCaseId }: { initialCustomerId?: string; initialCustomerName?: string; initialCaseId?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const [customer, setCustomer] = useState<{ id: string; name: string } | undefined>(initialCustomerId ? { id: initialCustomerId, name: initialCustomerName ?? "" } : undefined);
   const [cases, setCases] = useState<Record<string, Cases>>({});
@@ -50,7 +50,8 @@ export function QuoteCaseChoice({ initialCustomerId, initialCustomerName }: { in
   const loaded = customerId ? cases[customerId] : undefined;
   const loading = Boolean(customerId) && loaded === undefined;
   const suggestedId = loaded && loaded.open.length === 1 && loaded.open[0].canAdd ? loaded.open[0].id : undefined;
-  const raw = customerId ? (choices[customerId] ?? suggestedId ?? "new") : "new";
+  // 見積を複製するとき (initialCaseId) は、最初のお客様のあいだは複製元の見積の案件を選んでおく (お客様のご要望 2026-12-11「■11」)
+  const raw = customerId ? (choices[customerId] ?? (customerId === initialCustomerId ? initialCaseId : undefined) ?? suggestedId ?? "new") : "new";
   const value = loaded && (raw === "new" || [...loaded.open, ...loaded.past].some((c) => c.id === raw && c.canAdd)) ? raw : "new";
   const hasCases = Boolean(loaded && (loaded.open.length > 0 || loaded.past.length > 0));
 

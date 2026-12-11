@@ -25,7 +25,7 @@ import {
   tileIcon,
   tileLabel,
 } from "./header-parts";
-import { Award, BookOpen, Calculator, CalendarCheck, CircleHelp, ClipboardList, Coins, Printer, Landmark, ListTodo, PhoneCall, Truck, ListChecks, Bell, CalendarDays, CalendarOff, CalendarPlus, ChartColumn, ChevronDown, CircleUser, ClipboardCheck, ClockFading, ClipboardClock, FileSpreadsheet, FileText, Hammer, FolderOpen, House, Inbox, LayoutGrid, LogOut, Menu, MessageSquare, MessagesSquare, Package, Plus, Receipt, ScanLine, Search, Settings, Sparkles, UserCog, Users, Wallet, X, type LucideIcon, MapPinned, Scale, NotebookPen, Layers, ClipboardPen, Megaphone, Database, PackageCheck, PhoneOutgoing, ScrollText, Boxes, Table2 } from "lucide-react";
+import { Award, BookOpen, Calculator, CalendarCheck, CircleHelp, ClipboardList, Coins, Printer, Landmark, ListTodo, PhoneCall, Truck, ListChecks, Bell, CalendarDays, CalendarOff, CalendarPlus, ChartColumn, ChevronDown, CircleUser, ClipboardCheck, ClockFading, ClipboardClock, FileSpreadsheet, FileText, Hammer, FolderOpen, House, Inbox, LayoutGrid, LogOut, Menu, MessageSquare, MessagesSquare, Package, Plus, Receipt, ScanLine, Search, Settings, Sparkles, UserCog, Users, Wallet, X, type LucideIcon, MapPinned, Scale, NotebookPen, Layers, ClipboardPen, Megaphone, Database, PackageCheck, PhoneOutgoing, ScrollText, Boxes, Table2, Mail } from "lucide-react";
 import { Avatar, Badge } from "@/components/ui";
 import { IchijoyaLogo } from "@/components/brand/Logo";
 import { ChatbotWidget } from "@/components/chatbot/ChatbotWidget";
@@ -188,6 +188,7 @@ const CREATE_ITEMS: { href: string; label: string; desc: string; icon: LucideIco
   { href: "/chat", label: "チャットで連絡", desc: "店舗・全社のチャンネル・DM。写真・資料も送れます", icon: MessagesSquare },
   { href: "/messages/new?kind=request", label: "業務を依頼", desc: "担当者・期限つき。確認 → 報告 → 完了", icon: ListTodo },
   { href: "/contacts", label: "やりとりを記録", desc: "お客様・協力業者との電話・メール・LINE", icon: PhoneCall },
+  { href: "/mail/new", label: "メールを作成", desc: "お客様・取引先などへ通常のメールを送る (添付も)", icon: Mail },
   { href: "/expenses/new", label: "経費を登録", desc: "備品・ガソリン代など (勘定科目の候補つき)", icon: Wallet },
   { href: "/capture", label: "書類を取り込む", desc: "紙を撮影 → AI が読取", icon: ScanLine },
 ];

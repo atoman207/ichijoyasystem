@@ -6,6 +6,7 @@ import { triggerInboundMail } from "@/lib/inbound/mail";
 import { triggerAttendanceAuto } from "@/lib/hr/attendance-auto";
 import { triggerTrialReset } from "@/lib/hr/trial-reset-run";
 import { triggerSharedTableReminders } from "@/lib/shared-tables/reminders-run";
+import { triggerGoogleReviews } from "@/lib/google/business-reviews";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -24,5 +25,7 @@ export async function GET() {
   triggerTrialReset();
   // 共有の表の期限のお知らせ (10 分に 1 回まで。1 つの行・1 人に 1 日 1 回。src/lib/shared-tables/reminders-run.ts)
   triggerSharedTableReminders();
+  // Google 口コミの取り込みと返信のない口コミの知らせ (管理者が Google に接続したときだけ。30 分に 1 回まで。src/lib/google/business-reviews.ts)
+  triggerGoogleReviews();
   return NextResponse.json(liveSignature(user), { headers: { "Cache-Control": "private, no-store" } });
 }

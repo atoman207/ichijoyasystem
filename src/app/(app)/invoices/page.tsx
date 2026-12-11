@@ -9,6 +9,7 @@ import type { Invoice } from "@/lib/db/types";
 import { receiptWaitIndex } from "@/lib/receipt-wait";
 import { SEND_STATE, sendIndex, type SendStateKey } from "@/lib/invoice-send";
 import { Badge, Button, EmptyRow, Flash, Input, LinkButton, LinkTabs, Note, PageHeader, Select, Stat, StatusBadge, StoreTag, Table, Td, Th, Tr, Pager, paginate } from "@/components/ui";
+import { matchesSearch } from "@/lib/search-text";
 
 function effectiveStatus(i: Invoice, today: string) {
   if ((i.status === "issued" || i.status === "partially_paid") && i.dueDate < today) return "overdue" as const;
@@ -39,7 +40,8 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
   if (allStores && sp.store) rows = rows.filter((i) => i.storeId === sp.store);
   if (send) rows = rows.filter((i) => (send === "sent" ? ["sent", "handed"].includes(sendStateOf(i)) : sendStateOf(i) === send));
   const q = (sp.q ?? "").trim().toLowerCase();
-  if (q) rows = rows.filter((i) => [i.number, customerName(i.customerId)].join(" ").toLowerCase().includes(q));
+  // お名前のスペース (全角・半角・なし) は区別しない (お客様のご要望 2026-12-11「■16」)
+  if (q) rows = rows.filter((i) => matchesSearch([i.number, customerName(i.customerId)], q));
   rows = [...rows].sort((a, b) => (status === "expected" ? (a.expectedDate ?? "").localeCompare(b.expectedDate ?? "") : a.dueDate.localeCompare(b.dueDate)));
   const paged = paginate(rows, sp.page);
   const storeMap = new Map(db.stores.map((s) => [s.id, s]));
@@ -72,7 +74,7 @@ export default async function InvoicesPage({ searchParams }: { searchParams: Pro
     byCustomer.set(i.customerId, r);
   }
   let customerRows = [...byCustomer.entries()].map(([id, r]) => ({ id, name: customerName(id), ...r }));
-  if (q) customerRows = customerRows.filter((r) => r.name.toLowerCase().includes(q));
+  if (q) customerRows = customerRows.filter((r) => matchesSearch([r.name], q));
   if (sp.only === "open") customerRows = customerRows.filter((r) => r.open > 0);
   customerRows.sort((a, b) => b.overdue - a.overdue || b.open - a.open || b.billed - a.billed);
   const customerPaged = paginate(customerRows, sp.page);

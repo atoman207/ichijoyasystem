@@ -193,7 +193,7 @@ const submittedText = (r: { role: string; auto: boolean }) => (r.auto ? "確定�
  */
 function newQuoteBack(formData: FormData): string {
   const qs = new URLSearchParams();
-  for (const k of ["documentId", "pattern", "inquiryId", "caseId", "customerId", "returnTo"]) {
+  for (const k of ["documentId", "pattern", "inquiryId", "caseId", "customerId", "copyFrom", "returnTo"]) {
     const v = str(formData, k);
     if (v) qs.set(k, v);
   }
@@ -290,6 +290,8 @@ export async function createQuote(formData: FormData) {
     assertCaseStore(user, storeId, back);
     const today = toDateKey(new Date());
     const now = nowIso();
+    // 既存の見積を複製して作った見積 (お客様のご要望 2026-12-11「■11」): 複製元は読むだけで変えない。変更履歴に複製元の番号を残す
+    const copySrc = str(formData, "copyFrom") ? db.quotes.find((x) => x.id === str(formData, "copyFrom")) : undefined;
     const taxMode = taxModeIn(formData);
     const t = calc(items, Number(str(formData, "discount")) || 0, taxMode);
     if (t.total <= 0) fail(back, "合計が 0 円以下です。明細を確認してください。");
@@ -349,9 +351,10 @@ export async function createQuote(formData: FormData) {
       entity: "quote",
       entityId: id,
       entityLabel: q.number,
-      summary: `見積を作成 (${customer.name} 様 / ${title} / ${t.total.toLocaleString("ja-JP")}円${byPattern ? ` / 手書き見積書のパターン${patternNo} (${patternCount} パターン中)` : ""})`,
+      summary: `見積を作成 (${customer.name} 様 / ${title} / ${t.total.toLocaleString("ja-JP")}円${byPattern ? ` / 手書き見積書のパターン${patternNo} (${patternCount} パターン中)` : ""}${copySrc ? ` / 見積 ${copySrc.number} を複製` : ""})`,
       storeId,
       changes: [
+        ...(copySrc ? [{ field: "copiedFrom", before: null, after: copySrc.number }] : []),
         { field: "title", before: null, after: title },
         { field: "total", before: null, after: t.total },
         { field: "items", before: null, after: items.map((i) => `${i.name}${i.spec ? ` ${i.spec}` : ""} ${i.qty}${i.unit} × ${i.unitPrice.toLocaleString("ja-JP")}円`).join(" / ").slice(0, 500) },

@@ -210,7 +210,7 @@ export default async function OrderDetailPage({ params, searchParams }: { params
           const wait = receiptWaitIndex(db).order(o);
           return wait ? <Badge tone="warn">{wait.label}</Badge> : <StatusBadge value={o.status} map={ORDER_STATUS} />;
         })()}
-        description={<span className="inline-flex flex-wrap items-center gap-2">{CATEGORY_LABEL[o.category]} · <StoreTag store={store} /> · 契約日 {fmtDate(o.contractDate)} · 金額 {yen(o.total)} (税込){o.salesDate ? ` · 売上計上日 ${fmtDate(o.salesDate)}` : ""}{chain.invoice && chain.invoice.status !== "void" ? ` · 請求書の発行日 ${fmtDate(chain.invoice.issueDate)}` : ""}</span>}
+        description={<span className="inline-flex flex-wrap items-center gap-2">{CATEGORY_LABEL[o.category]} · <StoreTag store={store} /> · 契約日 {fmtDate(o.contractDate)} · 金額 {yen(o.total)} (税込){o.salesDate ? ` · 売上計上日 ${fmtDate(o.salesDate)}` : ""}{chain.invoice && chain.invoice.status !== "void" ? ` · 請求書の発行日 ${fmtDate(chain.invoice.issueDate)}` : ""}{o.slipMedia ? ` · 媒体 (販売管理ソフト) ${o.slipMedia}` : ""}</span>}
         back={{ href: "/orders", label: "受注・施工一覧" }}
         actions={
           <>
