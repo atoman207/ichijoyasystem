@@ -118,6 +118,10 @@ const plan = IM.planImport(g, { baseYear: 2026, columns: { c6: { type: "number" 
   eq([p3.rows.find((r) => r.row === 5).cells.c0, "c1" in p3.rows[0].cells, p3.columns.find((c) => c.key === "c8").name], [null, false, "オイル代"], "列ごとの指定 (空欄は空欄のまま・取り込まない列・列の名前)");
   const p4 = IM.planImport(g, { baseYear: 2026, stopAtRepeat: false, lastRow: 7 }, ctxOf(db0));
   eq([p4.rows.map((r) => r.row), p4.stoppedAt?.row], [[4, 5, 7], 8], "取り込む最後の行 (lastRow) から先は取り込まない");
+  // 縦に結合した区分の中の空いた行 (区分の値しかない行) は空の行 (2026-12-12: SNS 管理表の 88・95 行目が「その他」だけの行として入っていた)
+  const mg = RS.gridsFromFile("区分.xlsx", makeXlsx([{ name: "企画", rows: { 1: ["区分", "企画", "メモ"], 2: ["その他", "案 1", "a"], 3: ["", "", ""], 4: ["", "案 2", "b"], 5: ["料理", "案 3", "c"] }, merges: ["A2:A4"] }]))[0];
+  const pm = IM.planImport(mg, { baseYear: 2026, headerRow: 1 }, ctxOf(db0));
+  eq([pm.rows.map((r) => r.row), pm.rows.find((r) => r.row === 4)?.cells.c0, pm.skipped.blank], [[2, 4, 5], "その他", 1], "結合した区分の中の空いた行は取り込まず、続きの行は区分の値を持つ");
   const p5 = IM.planImport(g, { baseYear: 2026, stopAtRepeat: false, lastRow: 999 }, ctxOf(db0));
   eq([p5.rows.map((r) => r.row), p5.stoppedAt], [[4, 5, 7, 12], undefined], "最後の行が表より後なら最後まで");
 }

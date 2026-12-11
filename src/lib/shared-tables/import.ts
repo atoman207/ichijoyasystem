@@ -400,7 +400,8 @@ export function planImport(g: SourceGrid, settings: ImportSettings, ctx: ImportC
     const cells = rowCells(sh, r, width);
     const values = rawCols.map((c) => joinedValue(cells, c.sources));
     const filled = values.filter(Boolean);
-    if (!filled.length) {
+    // 縦に結合したセル (区分など) の値しかない行は空の行 (結合した範囲の中の空いた行。元の行に書いた値がない)
+    if (!filled.length || !rawCols.some((c) => c.sources.some((s) => sh.raw(r, s)))) {
       skipped.blank++;
       continue;
     }

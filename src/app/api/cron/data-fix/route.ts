@@ -10,6 +10,7 @@ import { knowledgePromoteFix } from "@/lib/data-fix/knowledge-1211";
 import { promoPlanWorkbookFix } from "@/lib/data-fix/promo-plan";
 import { stocktakeImportFix } from "@/lib/data-fix/stocktake";
 import { sharedTableImportFix } from "@/lib/data-fix/shared-tables-1211";
+import { officeImportFix } from "@/lib/data-fix/office-1212";
 import { compassStopsFix, ctiHistoryFix, slipMediaFix } from "@/lib/data-fix/compass-1211";
 import { timingSafeEqual } from "node:crypto";
 import { addAudit, mutate, newId, nowIso, syncDb } from "@/lib/db/store";
@@ -218,6 +219,8 @@ export const maxDuration = 60;
  *   task = shared-table-import: スプレッドシートの表を「共有の表」に取り込む (画面の 共有の表 →「Excel・CSV から作る」と同じ。src/lib/data-fix/shared-tables-1211.ts)。
  *     本文 (JSON) = { owner: 社員の ID かログイン ID, files: [{ name, base64 }], tables: [{ name, description?, file, sheets: [{ sheet, settings? }] }] }。
  *     既定は確認だけ (表ごとの列・行数・読めなかった値)、apply=1 で書く。同じ名前の表に同じファイル・シートの取込があれば取り込まない
+ *   task = office-import: 事務改善シート・慶弔リストを事務の画面 (/office) と同じ取込で登録する (src/lib/data-fix/office-1212.ts)。
+ *     本文 (JSON) = { owner: 社員の ID かログイン ID, files: [{ kind: kaizen | keicho, name, base64 }] }。既定は確認だけ、apply=1 で書く。登録済みと同じ行は取り込まない
  */
 export async function POST(req: Request) {
   const secret = (process.env.CRON_SECRET ?? "").trim();
@@ -282,6 +285,7 @@ export async function POST(req: Request) {
   if (task === "promo-plan-workbook") return promoPlanWorkbookFix(url, req);
   if (task === "stocktake-import") return stocktakeImportFix(url, req);
   if (task === "shared-table-import") return sharedTableImportFix(url, req);
+  if (task === "office-import") return officeImportFix(url, req);
   if (task === "compass-stops") return compassStopsFix(url, req);
   if (task === "slip-media") return slipMediaFix(url, req);
   if (task === "cti-history") return ctiHistoryFix(url, req);
