@@ -231,6 +231,7 @@ export const NAV_ITEMS: { href: string; label: string; short?: string }[] = [
   { href: "/contacts", label: "連絡履歴 (お客様・協力業者)", short: "連絡履歴" },
   { href: "/ai", label: "AIアシスタント (質問・検索・文書の作成)", short: "AI" },
   { href: "/knowledge", label: "社内資料 (ナレッジ・AI の回答の根拠)", short: "社内資料" },
+  { href: "/minutes", label: "議事録 (会議ごとの決定事項・宿題)", short: "議事録" },
   { href: "/materials", label: "資料・写真" },
   { href: "/kpi", label: "KPI (アンケート・クレーム・口コミ・インセンティブ)", short: "KPI" },
   { href: "/reports", label: "経営ダッシュボード (売上・受注・施工・請求・経費)", short: "経営" },

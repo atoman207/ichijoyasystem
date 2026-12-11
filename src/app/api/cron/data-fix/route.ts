@@ -6,6 +6,7 @@ import { mandayAllowanceFix, postingTargetsFix } from "@/lib/data-fix/kpi-1210";
 import { cashlessRematchFix, duesRateFix } from "@/lib/data-fix/client-1207";
 import { mailSendersFix } from "@/lib/data-fix/mail-senders";
 import { attendanceTrialFix } from "@/lib/data-fix/client-1210";
+import { knowledgePromoteFix } from "@/lib/data-fix/knowledge-1211";
 import { timingSafeEqual } from "node:crypto";
 import { addAudit, mutate, newId, nowIso, syncDb } from "@/lib/db/store";
 import { importCompassAr } from "@/lib/ar-opening-import";
@@ -200,6 +201,9 @@ export const maxDuration = 60;
  *     今の写真と同じ中身なら何もしない。前の写真は以前の写真に残し、ファイルは消さない (src/lib/avatar-photos.ts)。既定は確認だけ、apply=1 で書き込み、社員ごとに変更履歴
  *   task = attendance-trial: 勤怠の確認の期間の最後の日 (?until=YYYY-MM-DD。お客様のご連絡 2026-12-10「■7」。src/lib/data-fix/client-1210.ts・src/lib/hr/trial-reset.ts)。
  *     翌日 0:00 に確認の期間の打刻・申請を消す (移行した有給・振休の残日数と設定は残す)。既定は確認だけ、apply=1 で決める
+ *   task = knowledge-promote: データ台帳の資料庫の資料を選んで社内資料に登録する (2026-12-11 社内総合マニュアル・覚書・議事録。src/lib/data-fix/knowledge-1211.ts)。
+ *     本文 (JSON) = { docs: [{ doc, sections?, exclude?, category?, visibility?, widen?, minutes? }], owner?, remove?, replace? }。
+ *     既定は確認だけ (資料ごとの節・社内資料の件数)、apply=1 で書く。画面で直した社内資料は上書きしない。何度実行しても同じ
  */
 export async function POST(req: Request) {
   const secret = (process.env.CRON_SECRET ?? "").trim();
@@ -260,6 +264,7 @@ export async function POST(req: Request) {
   if (task === "cashless-rematch") return cashlessRematchFix(url);
   if (task === "mail-senders") return mailSendersFix(url, req);
   if (task === "attendance-trial") return attendanceTrialFix(url);
+  if (task === "knowledge-promote") return knowledgePromoteFix(url, req);
   if (task === "payee-master") return payeeMasterFix(url, req);
   if (task === "payables-setup") return payablesSetupFix(url, req);
   if (task === "payables-takeover" || task === "purchase-import" || task === "transfer-statement") return payablesDataFix(task, url, req);

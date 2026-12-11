@@ -1,5 +1,8 @@
-import type { Database, KnowledgeEntry, KnowledgeVisibility } from "@/lib/db/types";
-import { effAction, effCategory, getChunks, getDoc, type MaterialChunk, type MaterialDoc, type MaterialsSqlite } from "./materials-db";
+import type { AppSetting, Database, KnowledgeEntry, KnowledgeMeeting, KnowledgeOutline, KnowledgeVisibility } from "@/lib/db/types";
+import { recordVersion, snapshotOf, type VersionCtx } from "@/lib/knowledge-versions";
+import { groupMinutesChunks, MINUTES_CATEGORY, minutesParts } from "@/lib/minutes";
+import { isOldPath, maxVisibility, piiSignals, piiVisibility } from "./classify";
+import { allDocs, effAction, effCategory, getChunks, getDoc, PLACE_SECTION, type MaterialChunk, type MaterialDoc, type MaterialsSqlite } from "./materials-db";
 
 /**
  * データ台帳: 資料の節を社内資料 (knowledge) に登録する
@@ -8,6 +11,13 @@ import { effAction, effCategory, getChunks, getDoc, type MaterialChunk, type Mat
  * 1 つの節 (シート・会議) = 社内資料 1 件。長い節は 8,000 文字ごとに分ける。
  * 取込元は sourceRef = material:<資料の ID>#<節の番号>[.<分けた番号>]。同じ資料を読み直すと、同じ sourceRef の資料を更新し、なくなった節は消す。
  * 画面の操作 (src/lib/actions/registry.ts) とスクリプト (scripts/registry/promote-knowledge.mjs) が使う
+ *
+ * 2026-12-11:
+ * - 画面で直した社内資料 (editedAt) は、資料を読み直しても上書き・削除しない (取込元の印 sourceRef は残す)
+ * - 内容を変える・消すときは前の内容を版に残す (knowledge-versions.ts)
+ * - 資料を選んで登録 (settings の id = knowledge_selection): 扱いが「社内資料」でない資料も登録し、節 (シート・タブ) を名前で選び、
+ *   分類・見られる人を決められる。minutes = 議事録として会議ごとに登録 (minutes.ts)
+ * - マニュアルの部分の位置 (outline = 資料の名前・節・何番目の部分か) を持つ (/knowledge/manual で節ごとにつないで読む)
  */
 
 export const KNOWLEDGE_ENTRY_MAX = 8000;
@@ -22,21 +32,146 @@ export interface MaterialKnowledgeDraft {
   tags: string[];
   visibility: KnowledgeVisibility;
   recordDate?: string;
+  outline?: KnowledgeOutline;
+  meeting?: KnowledgeMeeting;
 }
 
 const STORE_NAME: Record<string, string> = { koshi: "合志店", chuo: "中央店", nishi: "西店", tamana: "玉名店", hq: "本部" };
 
-/** 資料の社内資料の下書き (登録しない扱いのときは空) */
-export function knowledgeDrafts(doc: MaterialDoc, chunks: MaterialChunk[]): MaterialKnowledgeDraft[] {
-  if (effAction(doc) !== "knowledge" || doc.duplicateOf) return [];
-  const picked = chunks.filter((c) => c.knowledge);
+/* ================================================================== */
+/* 資料を選んで登録 (settings の knowledge_selection)                    */
+/* ================================================================== */
+
+export const KNOWLEDGE_SELECTION_ID = "knowledge_selection";
+
+/** 1 つの資料の選び方 */
+export interface MaterialSelection {
+  /** 登録する節・タブの名前 (空白・全角半角の違いは無視。完全に同じ名前 → 名前に含む の順。* は何文字でも)。空 = すべての節 */
+  sections?: string[];
+  /** 登録しない節・タブの名前 (同じ書き方) */
+  exclude?: string[];
+  /** 社内資料の分類 (空 = 資料庫の分類) */
+  category?: string;
+  /** 見られる人。既定は資料庫の見られる人より広げない (狭いほう)。widen = true のときはこの値にする (個人情報らしいものがあれば上げる) */
+  visibility?: KnowledgeVisibility;
+  widen?: boolean;
+  /** 議事録として会議ごとに登録する */
+  minutes?: boolean;
+  /** 選んだときの資料の名前 (画面・報告用) */
+  name?: string;
+  by?: string;
+  at?: string;
+}
+
+export interface KnowledgeSelection {
+  docs: Record<string, MaterialSelection>;
+  /** 画面で削除した社内資料の取込元 (material:…)。資料を読み直しても登録し直さない */
+  removedRefs?: string[];
+}
+
+export function knowledgeSelectionOf(db: Pick<Database, "settings">): KnowledgeSelection {
+  const v = db.settings.find((s) => s.id === KNOWLEDGE_SELECTION_ID)?.value as Partial<KnowledgeSelection> | undefined;
+  const removed = Array.isArray(v?.removedRefs) ? v.removedRefs.filter((x): x is string => typeof x === "string") : [];
+  return { docs: v?.docs && typeof v.docs === "object" ? { ...v.docs } : {}, ...(removed.length ? { removedRefs: removed } : {}) };
+}
+
+/** 画面で削除した資料庫の社内資料の取込元を覚える (読み直しで戻さない) */
+export function rememberRemovedRef(db: Pick<Database, "settings">, sourceRef: string, userId: string, now: string): void {
+  if (!sourceRef.startsWith(MATERIAL_REF_PREFIX)) return;
+  const sel = knowledgeSelectionOf(db);
+  const list = sel.removedRefs ?? [];
+  if (list.includes(sourceRef)) return;
+  saveKnowledgeSelection(db, { ...sel, removedRefs: [...list, sourceRef].slice(-2000) }, userId, now);
+}
+
+export function saveKnowledgeSelection(db: Pick<Database, "settings">, sel: KnowledgeSelection, userId: string, now: string): void {
+  const row = db.settings.find((s) => s.id === KNOWLEDGE_SELECTION_ID);
+  if (row) Object.assign(row, { value: sel, updatedBy: userId, updatedAt: now });
+  else db.settings.push({ id: KNOWLEDGE_SELECTION_ID, value: sel, updatedBy: userId, updatedAt: now } as unknown as AppSetting);
+}
+
+/** 名前の比べ方 (全角・半角・空白の違いをなくす) */
+export const sectionKey = (s: string): string => s.normalize("NFKC").replace(/[\s　]+/g, "").toLowerCase();
+
+function patternMatcher(pattern: string): (section: string) => "exact" | "glob" | "part" | null {
+  const p = sectionKey(pattern);
+  if (!p) return () => null;
+  if (p.includes("*")) {
+    const re = new RegExp(`^${p.split("*").map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
+    return (s) => (re.test(sectionKey(s)) ? "glob" : null);
+  }
+  return (s) => {
+    const k = sectionKey(s);
+    return k === p ? "exact" : k.includes(p) ? "part" : null;
+  };
+}
+
+/** 節の名前 (名前のない節 = 資料の名前) */
+const sectionName = (doc: Pick<MaterialDoc, "name">, c: Pick<MaterialChunk, "section">): string => c.section.trim() || doc.name.replace(/\.[^.]+$/, "");
+
+/**
+ * 選んだ節の部分。パターンごとに: 完全に同じ名前の節があればそれだけ、なければ名前に含む節すべて (* があれば当てはまる節すべて)。
+ * 当たらなかったパターンも返す (報告用)
+ */
+export function selectChunks(doc: MaterialDoc, chunks: MaterialChunk[], sel: MaterialSelection): { picked: MaterialChunk[]; unmatched: string[] } {
+  const text = chunks.filter((c) => c.section !== PLACE_SECTION && c.body.trim());
+  const unmatched: string[] = [];
+  let picked: MaterialChunk[];
+  if (sel.sections?.length) {
+    const names = new Set<string>();
+    for (const p of sel.sections) {
+      const m = patternMatcher(p);
+      const hits = text.map((c) => [sectionName(doc, c), m(sectionName(doc, c))] as const).filter(([, r]) => r);
+      const exact = hits.filter(([, r]) => r === "exact" || r === "glob");
+      const use = exact.length ? exact : hits;
+      if (!use.length) unmatched.push(p);
+      for (const [n] of use) names.add(n);
+    }
+    picked = text.filter((c) => names.has(sectionName(doc, c)));
+  } else {
+    // すべての節: 資料庫で社内資料にする節があればそれ (個人の管理表などのシートは規則で外してある)、なければ文字のある節すべて
+    const flagged = text.filter((c) => c.knowledge);
+    picked = flagged.length ? flagged : text;
+  }
+  if (sel.exclude?.length) {
+    const ms = sel.exclude.map(patternMatcher);
+    picked = picked.filter((c) => !ms.some((m) => m(sectionName(doc, c))));
+  }
+  return { picked, unmatched };
+}
+
+function selectionVisibility(base: KnowledgeVisibility, sel: MaterialSelection | undefined, body: string): KnowledgeVisibility {
+  if (!sel?.visibility) return base;
+  if (!sel.widen) return maxVisibility(base, sel.visibility);
+  return piiVisibility(piiSignals(body), sel.visibility).visibility;
+}
+
+/* ================================================================== */
+/* 下書き                                                               */
+/* ================================================================== */
+
+/** 資料の社内資料の下書き (登録しない扱いのときは空)。sel = 資料を選んで登録したときの指定 */
+export function knowledgeDrafts(doc: MaterialDoc, chunks: MaterialChunk[], sel?: MaterialSelection): MaterialKnowledgeDraft[] {
+  if (doc.duplicateOf) return [];
+  const action = effAction(doc);
+  // 個人の情報として取り込まない資料は、選んでも登録しない
+  if (action === "exclude") return [];
+  let picked: MaterialChunk[];
+  if (sel) picked = selectChunks(doc, chunks, sel).picked;
+  else {
+    if (action !== "knowledge") return [];
+    picked = chunks.filter((c) => c.knowledge);
+  }
   if (!picked.length) return [];
+  if (sel?.minutes) return minutesDrafts(doc, picked, sel);
   // 節ごとにまとめ直す (分けた part をつなぐ)
-  const groups: { first: MaterialChunk; text: string }[] = [];
+  const groups: { first: MaterialChunk; text: string; visibility: KnowledgeVisibility }[] = [];
   for (const c of picked) {
     const last = groups[groups.length - 1];
-    if (last && c.part > 1 && last.first.section === c.section) last.text += `\n${c.body}`;
-    else groups.push({ first: c, text: c.body });
+    if (last && c.part > 1 && last.first.section === c.section) {
+      last.text += `\n${c.body}`;
+      last.visibility = maxVisibility(last.visibility, c.visibility);
+    } else groups.push({ first: c, text: c.body, visibility: c.visibility });
   }
   const baseName = doc.name.replace(/\.[^.]+$/, "");
   const single = new Set(picked.map((c) => c.section)).size === 1 && !picked[0].section;
@@ -58,22 +193,56 @@ export function knowledgeDrafts(doc: MaterialDoc, chunks: MaterialChunk[]): Mate
       rest = rest.slice(cut).trim();
     }
     const truncated = Boolean(rest) && pieces.length >= MAX_PARTS && rest.length > pieces[pieces.length - 1].length;
+    const base = sel ? (doc.override?.visibility ? maxVisibility(doc.override.visibility, g.visibility) : g.visibility) : (doc.override?.visibility ?? g.first.visibility);
     pieces.forEach((body, i) => {
       if (body.length < 30) return;
       const n = pieces.length;
+      const full = `${source}${n > 1 ? ` (${i + 1}/${n})` : ""}\n\n${body}${truncated && i === n - 1 ? "\n…(続きはデータ台帳の資料庫にあります)" : ""}`;
       out.push({
         sourceRef: `${MATERIAL_REF_PREFIX}${doc.id}#${g.first.seq}${n > 1 ? `.${i + 1}` : ""}`,
         title: `${titleBase}${n > 1 ? ` (${i + 1}/${n})` : ""}`.slice(0, 200),
-        body: `${source}${n > 1 ? ` (${i + 1}/${n})` : ""}\n\n${body}${truncated && i === n - 1 ? "\n…(続きはデータ台帳の資料庫にあります)" : ""}`,
-        category: doc.override?.category ?? g.first.category ?? effCategory(doc),
+        body: full,
+        category: sel?.category?.trim() || (doc.override?.category ?? g.first.category ?? effCategory(doc)),
         tags: [...new Set(["クライアント資料", doc.folderLabel || doc.folder, doc.storeId ? STORE_NAME[doc.storeId] : ""].filter(Boolean))],
-        visibility: doc.override?.visibility ?? g.first.visibility,
+        visibility: selectionVisibility(base, sel, full),
         recordDate: g.first.recordDate ?? doc.recordDate,
+        outline: { book: baseName, section: section || baseName, order: g.first.seq, part: i + 1, parts: n },
       });
     });
   }
   return out;
 }
+
+/** 議事録として会議ごとの下書き (minutes.ts の groupMinutesChunks) */
+function minutesDrafts(doc: MaterialDoc, picked: MaterialChunk[], sel: MaterialSelection): MaterialKnowledgeDraft[] {
+  const { meetings } = groupMinutesChunks(picked);
+  const baseTags = ["クライアント資料", doc.folderLabel || doc.folder, doc.storeId ? STORE_NAME[doc.storeId] : ""].filter(Boolean);
+  const out: MaterialKnowledgeDraft[] = [];
+  for (const m of meetings) {
+    const origin = `${doc.id}#${m.firstSeq}`;
+    const parts = minutesParts(m, `material:${origin}`, origin);
+    const source = `出典: クライアント資料「${doc.folder ? `${doc.folder}/` : ""}${doc.path}」 の「${m.heading}」`;
+    const base = doc.override?.visibility ? maxVisibility(doc.override.visibility, m.visibility) : m.visibility;
+    parts.forEach((p, i) => {
+      const body = `${p.body}\n\n${source}`;
+      out.push({
+        sourceRef: `${MATERIAL_REF_PREFIX}${origin}${parts.length > 1 ? `.${i + 1}` : ""}`,
+        title: p.title,
+        body,
+        category: sel.category?.trim() || MINUTES_CATEGORY,
+        tags: [...new Set([...p.tags, ...baseTags])],
+        visibility: selectionVisibility(base, sel, body),
+        recordDate: p.recordDate,
+        meeting: p.meeting,
+      });
+    });
+  }
+  return out;
+}
+
+/* ================================================================== */
+/* 社内資料にそろえる                                                     */
+/* ================================================================== */
 
 export interface PromoteCtx {
   userId: string;
@@ -81,56 +250,100 @@ export interface PromoteCtx {
   newId: () => string;
   /** 新しく登録する資料の 担当者・次に確かめる日・間隔 (knowledge-review.ts の initialReview)。登録済みの資料の値は変えない */
   review?: (d: MaterialKnowledgeDraft) => Pick<KnowledgeEntry, "ownerId" | "reviewDue" | "reviewIntervalDays">;
+  /** 版を残す (表がまだない間は false)。既定 true */
+  versions?: boolean;
+  /** 版の ID (既定は newId) */
+  versionId?: () => string;
+  /** 登録しない取込元 (画面で削除したもの) */
+  skipRefs?: ReadonlySet<string>;
 }
 
 export interface PromoteResult {
   added: number;
   updated: number;
   removed: number;
+  /** 画面で直したため資料の内容で上書き・削除しなかった件数 */
+  kept: number;
   ids: string[];
+}
+
+type Content = Pick<KnowledgeEntry, "title" | "body" | "category" | "tags" | "visibility" | "recordDate" | "outline" | "meeting">;
+
+function contentChanged(cur: KnowledgeEntry, next: Content): boolean {
+  return (
+    cur.title !== next.title ||
+    cur.body !== next.body ||
+    cur.category !== next.category ||
+    cur.tags.join(",") !== next.tags.join(",") ||
+    (cur.visibility ?? "all") !== next.visibility ||
+    (cur.recordDate ?? "") !== (next.recordDate ?? "") ||
+    JSON.stringify(cur.outline ?? null) !== JSON.stringify(next.outline ?? null) ||
+    JSON.stringify(cur.meeting ?? null) !== JSON.stringify(next.meeting ?? null)
+  );
 }
 
 /**
  * 1 つの資料の社内資料を、下書きのとおりにそろえる (同じ sourceRef は更新・増えたものは追加・なくなったものは削除)。
- * 画面で直接直した社内資料も、資料を読み直すと資料の内容に戻る (資料を正とする)。止めた (active = false) ものは止めたまま
+ * 画面で直した社内資料 (editedAt) は上書き・削除しない。止めた (active = false) ものは止めたまま。変える前の内容は版に残す
  */
 export function applyKnowledgeDrafts(
-  db: Pick<Database, "knowledge">,
+  db: Pick<Database, "knowledge"> & Partial<Pick<Database, "knowledgeVersions">>,
   docId: string,
   drafts: MaterialKnowledgeDraft[],
   ctx: PromoteCtx,
 ): PromoteResult {
   const prefix = `${MATERIAL_REF_PREFIX}${docId}#`;
   const existing = new Map(db.knowledge.filter((k) => k.sourceRef?.startsWith(prefix)).map((k) => [k.sourceRef!, k]));
+  const vctx = (reason: VersionCtx["reason"]): VersionCtx => ({ userId: ctx.userId, now: ctx.now, newId: ctx.versionId ?? ctx.newId, reason, enabled: ctx.versions !== false });
+  const vdb = db as Pick<Database, "knowledgeVersions">;
   const seen = new Set<string>();
   let added = 0;
   let updated = 0;
+  let kept = 0;
   const ids: string[] = [];
   for (const d of drafts) {
     if (seen.has(d.sourceRef)) continue;
     seen.add(d.sourceRef);
     const cur = existing.get(d.sourceRef);
-    const next: Pick<KnowledgeEntry, "title" | "body" | "category" | "tags" | "visibility" | "recordDate"> = { title: d.title, body: d.body, category: d.category, tags: d.tags, visibility: d.visibility, recordDate: d.recordDate };
+    if (!cur && ctx.skipRefs?.has(d.sourceRef)) continue;
+    const next: Content = { title: d.title, body: d.body, category: d.category, tags: d.tags, visibility: d.visibility, recordDate: d.recordDate, outline: d.outline, meeting: d.meeting };
     if (cur) {
       ids.push(cur.id);
-      const changed = cur.title !== next.title || cur.body !== next.body || cur.category !== next.category || cur.tags.join(",") !== next.tags.join(",") || (cur.visibility ?? "all") !== next.visibility || (cur.recordDate ?? "") !== (next.recordDate ?? "");
-      if (changed) {
-        Object.assign(cur, next, { updatedBy: ctx.userId, updatedAt: ctx.now });
-        updated++;
+      if (!contentChanged(cur, next)) continue;
+      if (cur.editedAt) {
+        kept++;
+        continue;
       }
+      const before = snapshotOf(cur);
+      for (const [k, v] of Object.entries(next)) {
+        if (v === undefined) delete (cur as unknown as Record<string, unknown>)[k];
+        else (cur as unknown as Record<string, unknown>)[k] = v;
+      }
+      cur.updatedBy = ctx.userId;
+      cur.updatedAt = ctx.now;
+      recordVersion(vdb, before, cur, vctx("promote"));
+      updated++;
     } else {
       const id = ctx.newId();
       ids.push(id);
-      db.knowledge.push({ id, ...next, source: "file", sourceRef: d.sourceRef, active: true, createdBy: ctx.userId, createdAt: ctx.now, updatedAt: ctx.now, ...(ctx.review?.(d) ?? {}) });
+      const clean = Object.fromEntries(Object.entries(next).filter(([, v]) => v !== undefined)) as Content;
+      db.knowledge.push({ id, ...clean, source: "file", sourceRef: d.sourceRef, active: true, createdBy: ctx.userId, createdAt: ctx.now, updatedAt: ctx.now, ...(ctx.review?.(d) ?? {}) });
       added++;
     }
   }
-  const stale = [...existing.entries()].filter(([ref]) => !seen.has(ref)).map(([, k]) => k.id);
-  if (stale.length) {
-    const drop = new Set(stale);
-    db.knowledge = db.knowledge.filter((k) => !drop.has(k.id));
+  const stale = [...existing.entries()].filter(([ref]) => !seen.has(ref)).map(([, k]) => k);
+  const drop = new Set<string>();
+  for (const k of stale) {
+    if (k.editedAt) {
+      kept++;
+      ids.push(k.id);
+      continue;
+    }
+    recordVersion(vdb, snapshotOf(k), null, vctx("delete"));
+    drop.add(k.id);
   }
-  return { added, updated, removed: stale.length, ids };
+  if (drop.size) db.knowledge = db.knowledge.filter((k) => !drop.has(k.id));
+  return { added, updated, removed: drop.size, kept, ids };
 }
 
 /** 社内資料がどの資料から来たか (material:<ID>#… → ID) */
@@ -139,43 +352,137 @@ export function materialIdOf(k: Pick<KnowledgeEntry, "sourceRef">): string | und
   return k.sourceRef.slice(MATERIAL_REF_PREFIX.length).split("#")[0] || undefined;
 }
 
+/** 社内資料の元の節 (material:<ID>#<節>[.<部分>] → 資料の ID と節の番号) */
+export function materialSectionOf(k: Pick<KnowledgeEntry, "sourceRef">): { docId: string; seq: number } | undefined {
+  const m = /^material:([^#]+)#(\d+)/.exec(k.sourceRef ?? "");
+  return m ? { docId: m[1], seq: Number(m[2]) } : undefined;
+}
+
 /**
  * 資料庫の全部 (または指定の資料) について、社内資料をそろえる。
- * 社内資料に登録しない扱いになった資料・資料庫からなくなった資料の社内資料は消す。
+ * 社内資料に登録しない扱いになった資料・資料庫からなくなった資料の社内資料は消す (画面で直したものは残す)。
+ * selections = 資料を選んで登録した指定 (knowledgeSelectionOf)。指定のある資料は扱いが「社内資料」でなくても登録する。
  * 資料庫の knowledge_ids は呼び出し側が保存のあとに setKnowledgeIds で書く (保存に失敗したときに食い違わないように)
  */
 export function promoteFromMaterials(
-  db: Pick<Database, "knowledge">,
+  db: Pick<Database, "knowledge"> & Partial<Pick<Database, "knowledgeVersions">>,
   mdb: MaterialsSqlite,
   ctx: PromoteCtx,
-  opts: { docIds?: string[] } = {},
+  opts: { docIds?: string[]; selections?: KnowledgeSelection } = {},
 ): PromoteResult & { perDoc: Map<string, string[]>; docs: number } {
-  const total: PromoteResult = { added: 0, updated: 0, removed: 0, ids: [] };
+  const total: PromoteResult = { added: 0, updated: 0, removed: 0, kept: 0, ids: [] };
   const perDoc = new Map<string, string[]>();
   const want = opts.docIds ? new Set(opts.docIds) : undefined;
+  const sels = opts.selections?.docs ?? {};
   const ids = new Set<string>(
     mdb
       .prepare("select id from docs where duplicate_of is null and (coalesce(o_action, action) = 'knowledge' or coalesce(knowledge_ids, '[]') != '[]')")
       .all()
       .map((r) => String(r.id)),
   );
+  for (const id of Object.keys(sels)) ids.add(id);
   // 社内資料にあるのに資料庫で対象でない (扱いを変えた・なくなった) もの
   for (const k of db.knowledge) {
     const id = materialIdOf(k);
     if (id) ids.add(id);
   }
+  const skip = opts.selections?.removedRefs?.length ? new Set(opts.selections.removedRefs) : undefined;
+  const c2: PromoteCtx = skip ? { ...ctx, skipRefs: skip } : ctx;
   let docs = 0;
   for (const id of ids) {
     if (want && !want.has(id)) continue;
     const doc = getDoc(mdb, id);
-    const drafts = doc ? knowledgeDrafts(doc, getChunks(mdb, id)) : [];
-    const r = applyKnowledgeDrafts(db, id, drafts, ctx);
+    const drafts = doc ? knowledgeDrafts(doc, getChunks(mdb, id), sels[id]) : [];
+    const r = applyKnowledgeDrafts(db, id, drafts, c2);
     total.added += r.added;
     total.updated += r.updated;
     total.removed += r.removed;
+    total.kept += r.kept;
     total.ids.push(...r.ids);
     if (doc) perDoc.set(id, r.ids);
     docs++;
   }
   return { ...total, perDoc, docs };
+}
+
+/* ================================================================== */
+/* 資料を選ぶ (名前で探す)・登録の前の確認                                 */
+/* ================================================================== */
+
+/**
+ * 資料を ID か名前で探す (名前は拡張子・空白・全角半角の違いを無視。フォルダーからの場所の終わりでも可。同じ名前がなければ名前の始まり)。
+ * 同じ名前がいくつもあるときは、中身の重複・以前の版 (_旧 など) の場所の資料を除いて 1 つに決まるときだけ
+ */
+export function resolveMaterialDoc(mdb: MaterialsSqlite, key: string): { doc?: MaterialDoc; candidates: MaterialDoc[] } {
+  const byId = getDoc(mdb, key.trim());
+  if (byId) return { doc: byId, candidates: [byId] };
+  const k = sectionKey(key.replace(/\.(xlsx|xlsm|xls|csv|docx|doc|pdf|pptx|txt)$/i, ""));
+  if (!k) return { candidates: [] };
+  const all = allDocs(mdb);
+  const nameKey = (d: MaterialDoc) => sectionKey(d.name.replace(/\.[^.]+$/, ""));
+  const pathKey = (d: MaterialDoc) => sectionKey(`${d.folder}/${d.path}`.replace(/\.[^.]+$/, ""));
+  let hits = all.filter((d) => nameKey(d) === k || (k.includes("/") && pathKey(d).endsWith(k)));
+  // 同じ名前がなければ、名前がその言葉で始まる資料 (「書類保管期限」→「書類保管期限Ｒ3.2.26」)
+  if (!hits.length) hits = all.filter((d) => nameKey(d).startsWith(k));
+  if (hits.length > 1) {
+    const live = hits.filter((d) => !d.duplicateOf);
+    if (live.length) hits = live;
+  }
+  if (hits.length > 1) {
+    const current = hits.filter((d) => !isOldPath(`${d.folder}/${d.path}`));
+    if (current.length) hits = current;
+  }
+  return hits.length === 1 ? { doc: hits[0], candidates: hits } : { candidates: hits };
+}
+
+export interface PromotePreview {
+  docId: string;
+  name: string;
+  path: string;
+  /** 資料庫の扱い (選んだときは「社内資料」でなくても登録する) */
+  action: string;
+  drafts: MaterialKnowledgeDraft[];
+  /** 登録する節 (名前・部分の数・文字数・見られる人) */
+  sections: { name: string; parts: number; chars: number; visibility: KnowledgeVisibility }[];
+  /** 当たらなかった節の名前の指定 */
+  unmatched: string[];
+  counts: { added: number; updated: number; removed: number; kept: number };
+  /** 議事録として取り込むとき: 会議の数と、取り込まない節 */
+  minutes?: { meetings: number; skipped: { seq: number; section: string; reason: string }[] };
+}
+
+/** 登録の前の確認 (何も書かない。社内資料の写しで追加・更新・削除の数を数える) */
+export function previewPromote(db: Pick<Database, "knowledge" | "settings">, mdb: MaterialsSqlite, docId: string, sel?: MaterialSelection): PromotePreview | null {
+  const doc = getDoc(mdb, docId);
+  if (!doc) return null;
+  const chunks = getChunks(mdb, docId);
+  const drafts = knowledgeDrafts(doc, chunks, sel);
+  const picked = sel ? selectChunks(doc, chunks, sel) : { picked: effAction(doc) === "knowledge" ? chunks.filter((c) => c.knowledge) : [], unmatched: [] };
+  const sections: PromotePreview["sections"] = [];
+  for (const c of picked.picked) {
+    const name = sectionName(doc, c);
+    const last = sections[sections.length - 1];
+    if (last && last.name === name && c.part > 1) {
+      last.parts++;
+      last.chars += c.body.length;
+      last.visibility = maxVisibility(last.visibility, c.visibility);
+    } else sections.push({ name, parts: 1, chars: c.body.length, visibility: c.visibility });
+  }
+  const prefix = `${MATERIAL_REF_PREFIX}${docId}#`;
+  const copy = { knowledge: db.knowledge.filter((k) => k.sourceRef?.startsWith(prefix)).map((k) => ({ ...k, tags: [...k.tags] })), knowledgeVersions: [] };
+  let n = 0;
+  const removed = knowledgeSelectionOf(db).removedRefs;
+  const r = applyKnowledgeDrafts(copy, docId, drafts, { userId: "preview", now: new Date().toISOString(), newId: () => `preview_${++n}`, versions: false, ...(removed?.length ? { skipRefs: new Set(removed) } : {}) });
+  const minutes = sel?.minutes ? groupMinutesChunks(picked.picked) : undefined;
+  return {
+    docId,
+    name: doc.name,
+    path: `${doc.folder ? `${doc.folder}/` : ""}${doc.path}`,
+    action: effAction(doc),
+    drafts,
+    sections,
+    unmatched: picked.unmatched,
+    counts: { added: r.added, updated: r.updated, removed: r.removed, kept: r.kept },
+    ...(minutes ? { minutes: { meetings: minutes.meetings.length, skipped: minutes.skipped } } : {}),
+  };
 }

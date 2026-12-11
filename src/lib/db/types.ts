@@ -24,6 +24,8 @@ import type { CasePost, TidyCheck } from "./types-posts";
 export type * from "./types-posts";
 import type { DocOutput, Receipt } from "./types-docs";
 export type * from "./types-docs";
+import type { KnowledgeMeeting, KnowledgeOutline, KnowledgeVersion } from "./types-knowledge";
+export type * from "./types-knowledge";
 
 export type Role = "admin" | "store_manager" | "store_staff" | "hq_staff";
 
@@ -1384,6 +1386,12 @@ export interface KnowledgeEntry {
   reviewIntervalDays?: number;
   reviewedAt?: string;
   reviewedBy?: string;
+  /** 議事録の項目 (会議名・日付・種類・場所・参加者・議題・決定事項・宿題・本文。src/lib/minutes.ts) */
+  meeting?: KnowledgeMeeting;
+  /** マニュアル・覚書の部分の位置 (資料庫から登録した資料の名前・節・何番目の部分か) */
+  outline?: KnowledgeOutline;
+  /** 資料庫から登録した内容を画面で直した日時 (あれば資料の読み直しで上書き・削除しない) */
+  editedAt?: string;
 }
 
 export type KnowledgeVisibility = "all" | "manager" | "hq" | "admin";
@@ -2269,6 +2277,8 @@ export interface Database {
   /* 施工事例の投稿・整理整頓チェック (types-posts.ts。src/lib/case-posts.ts・src/lib/tidy.ts) */
   casePosts: CasePost[];
   tidyChecks: TidyCheck[];
+  /* 社内資料の以前の版 (types-knowledge.ts。src/lib/knowledge-versions.ts) */
+  knowledgeVersions: KnowledgeVersion[];
 }
 
 export type CollectionName = Exclude<keyof Database, "meta">;
