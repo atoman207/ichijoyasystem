@@ -3,8 +3,12 @@ import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import type { MaterialOrderCategory } from "@/lib/db/types";
-import { canEditStockList, canManageOrderRules, canViewMaterialOrders } from "@/lib/auth/permissions";
-import { deleteOrderMemoryEntry, deleteSupplierDefault, importSupplierDefaults, saveDeliveryRules, saveOrderMemoryEntry, saveStockList, saveSupplierDefault } from "@/lib/actions/order-rules";
+import { canEditStockList, canManageOrderRules, canViewMaterialOrders, canViewSuppliers } from "@/lib/auth/permissions";
+import { deleteOrderMemoryEntry, deleteSupplierDefault, importSupplierDefaults, saveDeliveryRules, saveOrderMemoryEntry, saveStockList, saveSupplierDefault, saveSupplierSendMethods } from "@/lib/actions/order-rules";
+import { PO_SEND_VIAS, PO_SEND_VIA_LABEL, inferSendVia, readSendMethods, sendMethodProblems } from "@/lib/po-send-method";
+import { poLineTargets } from "@/lib/po-line";
+import { fmtFax } from "@/lib/fax/numbers";
+import Link from "@/components/ui/Link";
 import { readSupplierDefaults } from "@/lib/material-orders/supplier-defaults";
 import { MATERIAL_CATEGORIES, MATERIAL_CATEGORY } from "@/lib/material-orders/plan";
 import { ALL_STORES_STOCK, readStockLists, stockListOf } from "@/lib/material-orders/stock-list";
@@ -19,7 +23,7 @@ import { Card, CardHeader, Field, Input, LinkTabs, Note, PageHeader, Select, but
 export const metadata: Metadata = { title: "在庫品一覧・発注先・納品先・発注単位" };
 export const dynamic = "force-dynamic";
 
-const TABS = ["stock", "suppliers", "delivery", "units"] as const;
+const TABS = ["stock", "suppliers", "send", "delivery", "units"] as const;
 type Tab = (typeof TABS)[number];
 
 /**
@@ -50,6 +54,7 @@ export default async function MaterialOrderSettingsPage({ searchParams }: { sear
         items={[
           { href: href({ tab: "stock" }), label: "在庫品一覧 (全店・店舗)" },
           { href: `/material-orders/settings?tab=suppliers`, label: "材料ごとの発注先" },
+          { href: `/material-orders/settings?tab=send`, label: "発注書の送り方" },
           { href: `/material-orders/settings?tab=delivery`, label: "納品先のきまり" },
           { href: `/material-orders/settings?tab=units`, label: "発注単位・発注先" },
         ]}
@@ -117,6 +122,7 @@ export default async function MaterialOrderSettingsPage({ searchParams }: { sear
         </Card>
       )}
       {tab === "suppliers" && <SuppliersTab db={db} q={sp.q ?? ""} canEdit={rulesManager} />}
+      {tab === "send" && <SendTab db={db} q={sp.q ?? ""} canEdit={rulesManager} canOpenSupplier={canViewSuppliers(user)} />}
       {tab === "units" && <UnitsTab db={db} q={sp.q ?? ""} canEdit={rulesManager} />}
     </div>
   );
@@ -293,6 +299,98 @@ function SuppliersTab({ db, q, canEdit }: { db: ReturnType<typeof getDb>; q: str
             </li>
           ))}
         </ul>
+      )}
+    </Card>
+  );
+}
+
+/** 仕入先ごとの発注書の送り方 (FAX 連携の第 1 段階。発注書の画面で、この送り方の欄を先に出す) */
+function SendTab({ db, q, canEdit, canOpenSupplier }: { db: ReturnType<typeof getDb>; q: string; canEdit: boolean; canOpenSupplier: boolean }) {
+  const methods = readSendMethods(db);
+  const t = q.trim().normalize("NFKC");
+  const rows = db.suppliers
+    .filter((s) => s.active !== false && (!t || `${s.name} ${s.kana ?? ""} ${s.category ?? ""}`.normalize("NFKC").includes(t)))
+    .sort((a, b) => (a.kana || a.name).localeCompare(b.kana || b.name, "ja"))
+    .map((s) => {
+      const hasLine = poLineTargets(db, { supplierId: s.id }).length > 0;
+      const setVia = methods[s.id]?.via;
+      const autoVia = inferSendVia(s, hasLine);
+      return { s, hasLine, setVia, autoVia, problems: sendMethodProblems(setVia ?? autoVia, s, hasLine) };
+    });
+  const unset = rows.filter((r) => !r.setVia && !r.autoVia).length;
+  const returnTo = `/material-orders/settings?tab=send${q ? `&q=${encodeURIComponent(q)}` : ""}`;
+  return (
+    <Card>
+      <CardHeader
+        title="発注書の送り方 (仕入先ごと)"
+        description="発注書の画面で、ここで決めた送り方の欄を先に出します (ほかの送り方でも送れます)。「自動」は仕入先の登録から決めます: FAX 番号があれば FAX、メールアドレスだけならメール、LINE だけなら LINE。FAX 番号・メールアドレスは仕入先の画面で登録します"
+      />
+      <form method="get" className="mb-3 flex flex-wrap items-end gap-2">
+        <input type="hidden" name="tab" value="send" />
+        <Field label="仕入先の名前で探す">
+          <Input name="q" defaultValue={q} placeholder="例: ナスク" />
+        </Field>
+        <button type="submit" className={buttonClass("secondary", "md")}>
+          探す
+        </button>
+        <span className="text-xs text-ink-2">
+          {rows.length} 社{unset ? ` · 送り方の決まらない仕入先 ${unset} 社 (FAX・メール・LINE が未登録)` : ""}
+        </span>
+      </form>
+      {!rows.length ? (
+        <p className="text-sm text-ink-3">当てはまる仕入先はありません。</p>
+      ) : (
+        <form action={saveSupplierSendMethods} data-testid="send-methods-form">
+          <input type="hidden" name="returnTo" value={returnTo} />
+          <input type="hidden" name="ids" value={rows.map((r) => r.s.id).join(",")} />
+          <ul className="divide-y divide-line rounded-xl border border-line">
+            {rows.map(({ s, hasLine, setVia, autoVia, problems }) => (
+              <li key={s.id} className="grid grid-cols-1 items-center gap-2 px-3 py-2 @3xl:grid-cols-[minmax(10rem,1fr)_minmax(12rem,1.4fr)_13rem]" data-testid="send-method-row">
+                <div className="min-w-0">
+                  {canOpenSupplier ? (
+                    <Link href={`/suppliers/${s.id}#send-method`} className="font-semibold text-accent hover:underline">
+                      {s.name}
+                    </Link>
+                  ) : (
+                    <span className="font-semibold text-ink">{s.name}</span>
+                  )}
+                  {s.category && <div className="text-[11px] text-ink-3">{s.category}</div>}
+                </div>
+                <div className="text-xs text-ink-2">
+                  FAX {s.fax ? fmtFax(s.fax) : "-"} · メール {s.email ?? "-"} · LINE {hasLine ? "あり" : "-"}
+                  {problems.map((p) => (
+                    <div key={p} className="text-critical-ink">
+                      {p}
+                    </div>
+                  ))}
+                </div>
+                <div>
+                  {canEdit ? (
+                    <select name={`via:${s.id}`} defaultValue={setVia ?? ""} className="field" aria-label={`${s.name} の送り方`}>
+                      <option value="">自動{autoVia ? ` (${PO_SEND_VIA_LABEL[autoVia]})` : " (未設定)"}</option>
+                      {PO_SEND_VIAS.map((v) => (
+                        <option key={v} value={v}>
+                          {PO_SEND_VIA_LABEL[v]}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <span className="text-sm">{setVia ? PO_SEND_VIA_LABEL[setVia] : autoVia ? `${PO_SEND_VIA_LABEL[autoVia]} (自動)` : "未設定"}</span>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+          {canEdit ? (
+            <PendingButton type="submit" className={`${buttonClass("primary", "sm")} mt-3`}>
+              送り方を保存
+            </PendingButton>
+          ) : (
+            <div className="mt-3">
+              <Note tone="neutral">送り方は、店長・本部・管理者が変えられます。</Note>
+            </div>
+          )}
+        </form>
       )}
     </Card>
   );

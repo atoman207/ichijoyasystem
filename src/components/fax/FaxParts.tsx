@@ -7,6 +7,7 @@ import { fmtDate, fmtDateTime } from "@/lib/format";
 import { fmtFax } from "@/lib/fax/numbers";
 import { faxConnection, faxLocalNumber } from "@/lib/fax/adapter";
 import { isUnrouted } from "@/lib/fax/attention";
+import { PO_SEND_TROUBLE_LABEL, poSendTrouble } from "@/lib/po-send-method";
 import { Badge, Card, CardHeader, EmptyRow, Note, StatusBadge, StoreTag, Table, Td, Th, Tr } from "@/components/ui";
 
 /** FAX の状態のバッジ (受信は 対応済み / 未対応・振り分け待ち・仕分け、送信は送信の状態) */
@@ -134,7 +135,13 @@ export function PurchaseOrderTable({ db, user, rows, empty = "発注書はまだ
               {p.orderIds.length === 0 && <span className="text-ink-3">-</span>}
             </Td>
             <Td className="whitespace-nowrap text-xs tnum">{fmtDate(p.issuedOn)}<div className="text-ink-3">{p.desiredDate ? `納期 ${fmtDate(p.desiredDate)}` : "納期 指定なし"}</div></Td>
-            <Td><StatusBadge value={p.status} map={PURCHASE_ORDER_STATUS} /></Td>
+            <Td>
+              <StatusBadge value={p.status} map={PURCHASE_ORDER_STATUS} />
+              {(() => {
+                const trouble = poSendTrouble(p, db.faxMessages, db.deliveries);
+                return trouble ? <div className="mt-0.5 text-[11px] font-semibold text-critical-ink" data-testid="po-send-trouble">{PO_SEND_TROUBLE_LABEL[trouble]}</div> : null;
+              })()}
+            </Td>
             <Td className="text-xs">{users.get(p.createdBy) ?? "-"}</Td>
           </Tr>
         ))}

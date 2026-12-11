@@ -13,6 +13,7 @@ import { FilePreviewButtons, type PreviewFile } from "./FilePreview";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { StatusBadge, StoreTag, buttonClass } from "@/components/ui";
 import { PURCHASE_ORDER_STATUS } from "@/lib/constants";
+import { PO_SEND_TROUBLE_LABEL } from "@/lib/po-send-method";
 import type { PurchaseOrderStatus } from "@/lib/db/types";
 
 /**
@@ -224,8 +225,8 @@ function MaterialRowView({ r, canEdit, returnTo, orderedByName, poFormId }: { r:
             <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-2">
               <FileText className="h-3.5 w-3.5" aria-hidden />
               {r.purchaseOrders.map((p) => (
-                <Link key={p.id} href={`/purchase-orders/${p.id}`} className="text-accent hover:underline">
-                  発注書 {p.number} ({PURCHASE_ORDER_STATUS[p.status as PurchaseOrderStatus]?.label ?? p.status})
+                <Link key={p.id} href={`/purchase-orders/${p.id}`} className={p.trouble ? "font-semibold text-critical-ink hover:underline" : "text-accent hover:underline"} data-testid={p.trouble ? "material-po-trouble" : undefined}>
+                  発注書 {p.number} ({p.trouble ? PO_SEND_TROUBLE_LABEL[p.trouble] : (PURCHASE_ORDER_STATUS[p.status as PurchaseOrderStatus]?.label ?? p.status)})
                 </Link>
               ))}
               {r.status !== "ordered" && <span className="text-ink-3">送ると「発注済み」になります</span>}

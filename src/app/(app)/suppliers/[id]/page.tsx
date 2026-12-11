@@ -2,8 +2,11 @@ import Link from "@/components/ui/Link";
 import { notFound, redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canEditSuppliers, canManagePurchaseOrders, canPay, canViewPurchase, canViewSuppliers } from "@/lib/auth/permissions";
+import { canEditSuppliers, canManageOrderRules, canManagePurchaseOrders, canPay, canViewPurchase, canViewSuppliers } from "@/lib/auth/permissions";
 import { updateSupplier } from "@/lib/actions/suppliers";
+import { saveSupplierSendMethod } from "@/lib/actions/order-rules";
+import { PO_SEND_VIAS, PO_SEND_VIA_LABEL, inferSendVia, readSendMethods, sendMethodProblems } from "@/lib/po-send-method";
+import { poLineTargets } from "@/lib/po-line";
 import { fmtDate, toDateKey, yen } from "@/lib/format";
 import { BILL_CYCLE_LABEL, BILL_VIA_LABEL, PURCHASE_PAY_METHOD_LABEL, PURCHASE_STATUS, SUPPLIER_KIND_LABEL } from "@/lib/constants";
 import { bankLabel } from "@/lib/payables/zengin";
@@ -30,6 +33,12 @@ export default async function SupplierDetailPage({ params, searchParams }: { par
   const faxes = db.faxMessages.filter((f) => f.supplierId === s.id);
   const returnTo = `/suppliers/${id}`;
   const kind = supplierKindOf(s);
+  // 発注書の送り方 (登録 → 仕入先の FAX・メール・LINE から推定)
+  const hasLine = poLineTargets(db, { supplierId: s.id }).length > 0;
+  const setVia = readSendMethods(db)[s.id]?.via;
+  const autoVia = inferSendVia(s, hasLine);
+  const via = setVia ?? autoVia;
+  const viaProblems = sendMethodProblems(via, s, hasLine);
 
   return (
     <div>
@@ -80,6 +89,25 @@ export default async function SupplierDetailPage({ params, searchParams }: { par
           </Card>
         </div>
         <div className="space-y-4">
+          <Card id="send-method">
+            <CardHeader title="発注書の送り方" description="発注書の画面で、この送り方の欄を先に出します (ほかの送り方でも送れます)" />
+            <p className="text-sm" data-testid="supplier-send-method">
+              {via ? <span className="font-medium">{PO_SEND_VIA_LABEL[via]}</span> : <span className="text-ink-3">未設定 (FAX 番号・メールアドレス・LINE が未登録)</span>}
+              {via && !setVia && <span className="ml-1 text-xs text-ink-3">(登録から推定)</span>}
+            </p>
+            {viaProblems.map((p) => <p key={p} className="mt-1 text-xs text-critical-ink">{p}</p>)}
+            {canManageOrderRules(user) && s.active !== false && (
+              <form action={saveSupplierSendMethod} className="mt-3 space-y-2">
+                <input type="hidden" name="supplierId" value={s.id} />
+                <input type="hidden" name="returnTo" value={`${returnTo}#send-method`} />
+                <select name="via" className="field" defaultValue={setVia ?? ""} aria-label="発注書の送り方">
+                  <option value="">自動 (登録から推定{autoVia ? `: ${PO_SEND_VIA_LABEL[autoVia]}` : ""})</option>
+                  {PO_SEND_VIAS.map((v) => <option key={v} value={v}>{PO_SEND_VIA_LABEL[v]}</option>)}
+                </select>
+                <Button type="submit" size="sm" variant="secondary">送り方を保存</Button>
+              </form>
+            )}
+          </Card>
           {canEditSuppliers(user) && (
             <Card>
               <CardHeader title="情報を変更" />

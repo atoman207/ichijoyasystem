@@ -5,6 +5,7 @@ import { stockItemsFor, stockMatch, type StockItem } from "./stock-list";
 import { brandIndex, findBrand, heriText, tatamiLineInfo, type BrandIndex } from "@/lib/mgmt/tatami-auto";
 import { quoteLineSalesCategory } from "@/lib/mgmt/categories";
 import { materialSalesCategory } from "@/lib/sales-category";
+import { poSendTrouble, type PoSendTrouble } from "@/lib/po-send-method";
 
 /**
  * 材料発注 (お客様のご要望 2026-11-27「■4 材料発注フロー」「■5 案件画面と材料発注の連動」「■6 リフォーム案件の発注管理」)
@@ -254,8 +255,8 @@ export interface MaterialRow {
   stockItem?: string;
   /** 当たった在庫品の一覧 (all = 全店共通在庫 / store = 店舗独自在庫) */
   stockScope?: "all" | "store";
-  /** この材料を入れた発注書 (取り消したものを除く) */
-  purchaseOrders: { id: string; number: string; status: string }[];
+  /** この材料を入れた発注書 (取り消したものを除く。trouble = 最後の送信が送れなかった・届いたか不明) */
+  purchaseOrders: MaterialPoRef[];
   /**
    * 売上区分 (管理会計の品目。発注書の明細に載せる。お客様のご要望 2026-12-08)。
    * 自動の行 = 案件の見積の明細の品目 (障子の新調はリフォーム)、手入力の行 = 材料の種類
@@ -263,17 +264,26 @@ export interface MaterialRow {
   salesCategory?: string;
 }
 
-type PlanDb = Pick<Database, "orders" | "quotes" | "customers" | "schedule" | "materialOrders"> & Partial<Pick<Database, "settings" | "purchaseOrders" | "products" | "materials">>;
+type PlanDb = Pick<Database, "orders" | "quotes" | "customers" | "schedule" | "materialOrders"> & Partial<Pick<Database, "settings" | "purchaseOrders" | "products" | "materials" | "faxMessages" | "deliveries">>;
+
+export interface MaterialPoRef {
+  id: string;
+  number: string;
+  status: string;
+  trouble?: PoSendTrouble;
+}
 
 /** 材料の行の印 → 入れた発注書 (取り消したものを除く。明細の materialKey) */
-export function materialPoIndex(db: Partial<Pick<Database, "purchaseOrders">>): Map<string, { id: string; number: string; status: string }[]> {
-  const out = new Map<string, { id: string; number: string; status: string }[]>();
+export function materialPoIndex(db: Partial<Pick<Database, "purchaseOrders" | "faxMessages" | "deliveries">>): Map<string, MaterialPoRef[]> {
+  const out = new Map<string, MaterialPoRef[]>();
   for (const po of db.purchaseOrders ?? []) {
     if (po.status === "cancelled") continue;
+    let trouble: PoSendTrouble | undefined | null = null;
     for (const l of po.lines) {
       if (!l.materialKey) continue;
+      if (trouble === null) trouble = poSendTrouble(po, db.faxMessages ?? [], db.deliveries ?? []);
       const cur = out.get(l.materialKey) ?? [];
-      if (!cur.some((x) => x.id === po.id)) cur.push({ id: po.id, number: po.number, status: po.status });
+      if (!cur.some((x) => x.id === po.id)) cur.push({ id: po.id, number: po.number, status: po.status, ...(trouble ? { trouble } : {}) });
       out.set(l.materialKey, cur);
     }
   }

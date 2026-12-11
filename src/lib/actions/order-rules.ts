@@ -10,6 +10,7 @@ import { cleanDeliveryRules, readDeliveryRules, writeDeliveryRules, DELIVERY_MOD
 import { readOrderMemory, writeOrderMemory } from "@/lib/material-orders/order-memory";
 import { MATERIAL_CATEGORY } from "@/lib/material-orders/plan";
 import { MAX_SUPPLIER_DEFAULTS, defaultKey, mergeSupplierDefaults, planSupplierDefaults, readSupplierDefaults, writeSupplierDefaults, type SupplierDefault } from "@/lib/material-orders/supplier-defaults";
+import { PO_SEND_VIA_LABEL, inferSendVia, isPoSendVia, readSendMethods, writeSendMethods, type PoSendVia } from "@/lib/po-send-method";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
 
 /**
@@ -217,4 +218,62 @@ export async function deleteSupplierDefault(formData: FormData) {
   });
   revalidateAll();
   redirect(withMsg(ret, "消しました。"));
+}
+
+/** 送り方の文 (変更履歴・知らせ)。空 = 登録から推定 */
+function viaText(via: PoSendVia | undefined, s: { fax?: string; email?: string; lineId?: string }): string {
+  if (via) return PO_SEND_VIA_LABEL[via];
+  const auto = inferSendVia(s);
+  return `自動 (登録から推定${auto ? `: ${PO_SEND_VIA_LABEL[auto]}` : ": なし"})`;
+}
+
+/** 仕入先ごとの送り方を保存する (pairs = 仕入先 ID → 送り方。空 = 登録を外して推定に戻す)。変わった仕入先の数を返す */
+async function saveSendMethods(userId: string, pairs: [string, string][], ret: string): Promise<{ changed: string[] }> {
+  const db0 = getDb();
+  for (const [id, v] of pairs) {
+    if (!db0.suppliers.some((x) => x.id === id)) fail(ret, "仕入先が見つかりません。画面を開き直してください。");
+    if (v && !isPoSendVia(v)) fail(ret, "送り方を選び直してください。");
+  }
+  const changed: string[] = [];
+  await mutate((db) => {
+    const now = nowIso();
+    const cur = readSendMethods(db);
+    const next = { ...cur };
+    for (const [id, v] of pairs) {
+      const before = cur[id]?.via;
+      const after = v && isPoSendVia(v) ? v : undefined;
+      if (before === after) continue;
+      if (after) next[id] = { via: after, by: userId, at: now };
+      else delete next[id];
+      const sup = db.suppliers.find((x) => x.id === id)!;
+      changed.push(sup.name);
+      addAudit(db, { userId, action: "update", entity: "supplier", entityId: id, entityLabel: sup.name, summary: `発注書の送り方を「${viaText(after, sup)}」に`, changes: [{ field: "poSendVia", before: viaText(before, sup), after: viaText(after, sup) }] });
+    }
+    if (changed.length) writeSendMethods(db, next, userId, now);
+  });
+  return { changed };
+}
+
+/** 仕入先 1 社の発注書の送り方 (仕入先の画面) */
+export async function saveSupplierSendMethod(formData: FormData) {
+  const user = await requireActionUser();
+  const supplierId = str(formData, "supplierId");
+  const ret = safeReturn(str(formData, "returnTo"), `/suppliers/${encodeURIComponent(supplierId)}`);
+  if (!canManageOrderRules(user)) fail(ret, "発注書の送り方を変える権限がありません (店長・本部・管理者)。");
+  const { changed } = await saveSendMethods(user.id, [[supplierId, str(formData, "via")]], ret);
+  revalidateAll();
+  revalidatePath(`/suppliers/${supplierId}`);
+  redirect(withMsg(ret, changed.length ? "発注書の送り方を保存しました。次に開く発注書から、この送り方の欄を先に出します。" : "変更はありません。"));
+}
+
+/** 仕入先の一覧で、発注書の送り方をまとめて保存する (材料発注 → 設定 →「発注書の送り方」) */
+export async function saveSupplierSendMethods(formData: FormData) {
+  const user = await requireActionUser();
+  const ret = safeReturn(str(formData, "returnTo"), `${PAGE}?tab=send`);
+  if (!canManageOrderRules(user)) fail(ret, "発注書の送り方を変える権限がありません (店長・本部・管理者)。");
+  const ids = str(formData, "ids").split(",").map((x) => x.trim()).filter(Boolean).slice(0, 500);
+  const pairs = ids.map((id): [string, string] => [id, str(formData, `via:${id}`)]);
+  const { changed } = await saveSendMethods(user.id, pairs, ret);
+  revalidateAll();
+  redirect(withMsg(ret, changed.length ? `発注書の送り方を保存しました (${changed.length} 社: ${changed.slice(0, 5).join("・")}${changed.length > 5 ? " ほか" : ""})。` : "変更はありません。"));
 }
