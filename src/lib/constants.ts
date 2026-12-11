@@ -435,6 +435,8 @@ export const ENTITY_LABEL: Record<string, string> = {
   doc_draft: "文書の下書き",
   case_post: "施工事例の投稿",
   tidy_check: "整理整頓チェック",
+  stocktake: "棚卸",
+  stocktake_item: "棚卸の品目",
 };
 
 /** 勘定科目 (仕入) */
