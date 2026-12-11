@@ -8,6 +8,7 @@ import { mailSendersFix } from "@/lib/data-fix/mail-senders";
 import { attendanceTrialFix } from "@/lib/data-fix/client-1210";
 import { knowledgePromoteFix } from "@/lib/data-fix/knowledge-1211";
 import { promoPlanWorkbookFix } from "@/lib/data-fix/promo-plan";
+import { promoVendorFilesFix } from "@/lib/data-fix/promo-vendor-1212";
 import { stocktakeImportFix } from "@/lib/data-fix/stocktake";
 import { sharedTableImportFix } from "@/lib/data-fix/shared-tables-1211";
 import { officeImportFix } from "@/lib/data-fix/office-1212";
@@ -214,6 +215,10 @@ export const maxDuration = 60;
  *   task = promo-plan-workbook: スプレッドシート「年間チラシ計画」の取込 (販促と媒体の分析 → エリア設定 の取込と同じ。src/lib/data-fix/promo-plan.ts)。
  *     本文 (JSON) = { files: [{ name, base64 }] } (.xlsx か タブごとの CSV「年間チラシ計画 - 町別反応率.csv」) か { file: base64, name }。
  *     既定は確認だけ (件数・町名に分けきれなかったエリア)、apply=1 で書き込み。何度実行しても同じ (画面で直した内容は残す)
+ *   task = promo-vendor-files: これまでの業者の部数表のファイル (ハイコム・西日本新聞総合オリコミ・すぱいす) を年間チラシ計画に入れる = 業者と区域表の登録 +
+ *     計画の行の発注エリアごとの部数 (発注済み・配布済み。src/lib/data-fix/promo-vendor-1212.ts)。本文 (JSON) = { owner, files: [{ name (フォルダーを含めて), base64 }], assign? }。
+ *     promo-plan-workbook のあとに。既定は確認だけ (突き合わせの結果)、apply=1 で書く。何度送っても同じ (画面で入れた部数は変えない)。
+ *     ファイルが多いときは &stage=<名前> で分けて預け (本文 { files })、&stage=<名前>&run=1 (本文 { owner, assign? }) で預けたすべてのファイルを使う
  *   task = stocktake-import: 以前の棚卸表 (スプレッドシートの .xlsx) を棚卸の品目と確定した棚卸として取り込む (src/lib/data-fix/stocktake.ts・src/lib/inventory/import.ts。
  *     画面の 棚卸 →「以前の棚卸表の取込」と同じ)。本文 (JSON) = { file: ".xlsx の base64", fileName?, date?: "YYYY-MM-DD" }。既定は確認だけ、apply=1 で書く。何度送っても同じ
  *   task = shared-table-import: スプレッドシートの表を「共有の表」に取り込む (画面の 共有の表 →「Excel・CSV から作る」と同じ。src/lib/data-fix/shared-tables-1211.ts)。
@@ -283,6 +288,7 @@ export async function POST(req: Request) {
   if (task === "attendance-trial") return attendanceTrialFix(url);
   if (task === "knowledge-promote") return knowledgePromoteFix(url, req);
   if (task === "promo-plan-workbook") return promoPlanWorkbookFix(url, req);
+  if (task === "promo-vendor-files") return promoVendorFilesFix(url, req);
   if (task === "stocktake-import") return stocktakeImportFix(url, req);
   if (task === "shared-table-import") return sharedTableImportFix(url, req);
   if (task === "office-import") return officeImportFix(url, req);

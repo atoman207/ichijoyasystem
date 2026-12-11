@@ -40,8 +40,8 @@ export function spreadToTowns(copies: number, towns: string[], households: Map<s
 }
 
 /** 発注エリアの町名 (登録した町名がなければ名前から) */
-export function vendorAreaTownList(a: Pick<VendorArea, "towns" | "name">, aliases: PromoTownSet["aliases"] = []): string[] {
-  const list = a.towns.length ? a.towns : vendorAreaTowns(a.name);
+export function vendorAreaTownList(a: Pick<VendorArea, "towns" | "name" | "noGuess">, aliases: PromoTownSet["aliases"] = []): string[] {
+  const list = a.towns.length ? a.towns : a.noGuess ? [] : vendorAreaTowns(a.name);
   return [...new Set(list.map((t) => applyAliases(townKey(t), aliases)).filter(Boolean))];
 }
 

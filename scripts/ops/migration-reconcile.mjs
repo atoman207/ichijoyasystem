@@ -13,6 +13,7 @@
  *    システムの行は元の行番号 (取込の印) で 1 行ずつ対応させ、列ごとに 入力のあるセルの数 と 数値・金額の合計 を 元のシート / 取込の計画 / システム で比べる
  *  - 社内資料・議事録: 資料庫の選んだ節 (タブ) の文字数 (空白を除く) と、登録した社内資料の本文 (出典の行を除く) の文字数・件数。本文は取込の計画と 1 件ずつ同じか
  *  - 棚卸・年間チラシ計画・事務改善シート・慶弔リスト: 取込の計画の件数・合計とシステムの件数・合計
+ *  - 業者の部数表のファイル (vendor-NN.json): ファイルから決まる計画の行 (年度 × 店舗) の行数・部数と、システムの行 (元のファイルの印 areaFiles のある行) の行数・部数
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -89,6 +90,9 @@ const OFFICE = await imp("lib/office.ts");
 const PROMO_FILES = await imp("lib/promo-plan/import-files.ts");
 const PROMO_WB = await imp("lib/promo-plan/workbook.ts");
 const PROMO_KPI = await imp("lib/ops-reports/promo-products.ts");
+const VREAD = await imp("lib/promo-plan/vendor-read.ts");
+const VIMP = await imp("lib/promo-plan/vendor-import.ts");
+const PMODEL = await imp("lib/promo-plan/model.ts");
 const XW = await imp("lib/xlsx-write.ts");
 
 const readBody = (name) => {
@@ -102,6 +106,9 @@ const B = {
   promo: readBody("promo-plan.json"),
   office: readBody("office.json"),
 };
+// 業者の部数表のファイル (分けた本文。読むときに 1 つずつ)
+const vendorBodies = fs.readdirSync(bodies).filter((n) => /^vendor-\d+\.json$/.test(n)).sort();
+const vendorRun = readBody("vendor-run.json");
 
 /* ---------------- システムの側のデータ ---------------- */
 const db = store.getDb();
@@ -147,6 +154,15 @@ if (mirror) {
   if (B.promo) await call("lib/data-fix/promo-plan.ts", "promoPlanWorkbookFix", "promo-plan-workbook", B.promo);
   if (B.shared) await call("lib/data-fix/shared-tables-1211.ts", "sharedTableImportFix", "shared-table-import", { ...B.shared, owner: admin.id });
   if (B.office) await call("lib/data-fix/office-1212.ts", "officeImportFix", "office-import", { ...B.office, owner: admin.id });
+  if (vendorBodies.length && vendorRun) {
+    const VF = await imp("lib/data-fix/promo-vendor-1212.ts");
+    for (const n of vendorBodies) {
+      const res = await VF.promoVendorFilesFix(new URL("http://reconcile.local/api/cron/data-fix?task=promo-vendor-files&stage=reconcile"), new Request("http://reconcile.local/", { method: "POST", body: fs.readFileSync(path.join(bodies, n)), headers: { "content-type": "application/json" } }));
+      const j = await res.json();
+      console.log(`予行 promo-vendor-files 預ける ${n}: HTTP ${res.status} ${j.staged ?? ""}${j.problems?.length ? ` 問題: ${j.problems.slice(0, 3).join(" / ")}` : ""}`);
+    }
+    await call("lib/data-fix/promo-vendor-1212.ts", "promoVendorFilesFix", "promo-vendor-files&stage=reconcile&run=1", { ...vendorRun, owner: admin.id });
+  }
   const d = store.getDb();
   target = { sharedTables: d.sharedTables ?? [], sharedRows: d.sharedRows ?? [], knowledge: d.knowledge ?? [], settings: d.settings ?? [], officeImprovements: d.officeImprovements ?? [], condolences: d.condolences ?? [] };
   source = "予行 (一時フォルダーの JSON に同じ取込を書いたもの。本番ではありません)";
@@ -330,12 +346,14 @@ if (B.stocktake) {
 if (B.promo) {
   const sheets = B.promo.files.flatMap((f) => PROMO_FILES.sheetsFromFile(f.name, Buffer.from(f.base64, "base64")));
   const p = PROMO_WB.planPromoWorkbook(db, sheets, PROMO_KPI.promoKpiSettings(db).fyStartMonth);
-  if (p.plan) {
-    const sys = setting(`promo_plan:${p.plan.fy}`);
-    const imported = (sys?.lines ?? []).filter((l) => l.source !== "screen");
+  for (const plan of [p.plan, p.prior].filter(Boolean)) {
+    const sys = setting(`promo_plan:${plan.fy}`);
+    // 取込の行 (ID が内容から決まる) だけ。画面で足した行は数えない
+    const srcIds = new Set(plan.lines.map((l) => l.id));
+    const imported = (sys?.lines ?? []).filter((l) => srcIds.has(l.id));
     const byStore = new Map();
-    for (const l of p.plan.lines) byStore.set(l.storeId, (byStore.get(l.storeId) ?? { src: 0, srcCopies: 0, sys: 0, sysCopies: 0 }));
-    for (const l of p.plan.lines) {
+    for (const l of plan.lines) byStore.set(l.storeId, (byStore.get(l.storeId) ?? { src: 0, srcCopies: 0, sys: 0, sysCopies: 0 }));
+    for (const l of plan.lines) {
       const e = byStore.get(l.storeId);
       e.src++;
       e.srcCopies += l.copies;
@@ -348,7 +366,7 @@ if (B.promo) {
     }
     for (const [sid, e] of byStore) {
       const name = db.stores.find((s) => s.id === sid)?.name ?? sid;
-      results.other.push({ area: "年間チラシ計画", item: `${p.plan.fy}年度 ${name} (行数・部数)`, srcCount: e.src, sysCount: e.sys, srcSum: e.srcCopies, sysSum: e.sysCopies, verdict: verdict(e.src === e.sys && e.srcCopies === e.sysCopies), note: sys ? "" : "システムにありません (取込の前)" });
+      results.other.push({ area: "年間チラシ計画", item: `${plan.fy}年度 ${name} (行数・部数)`, srcCount: e.src, sysCount: e.sys, srcSum: e.srcCopies, sysSum: e.sysCopies, verdict: verdict(e.src === e.sys && e.srcCopies === e.sysCopies), note: sys ? "" : "システムにありません (取込の前)" });
     }
   }
   const hist = setting("promo_reaction_history");
@@ -359,6 +377,51 @@ if (B.promo) {
   const srcCustomers = srcAreas.reduce((a, x) => a + Object.values(x.actual ?? {}).reduce((b, v) => b + (v?.customers ?? 0), 0), 0);
   results.other.push({ area: "町別反応率", item: "エリアの数・配布部数の合計 (取り込んだ年)", srcCount: srcAreas.length, sysCount: sysAreas.length, srcSum: srcCopies, sysSum: sum(sysAreas, "copies"), verdict: verdict(srcAreas.length === sysAreas.length && srcCopies === sum(sysAreas, "copies")), note: hist ? "" : "システムにありません (取込の前)" });
   results.other.push({ area: "町別反応率", item: "件数の合計 (取り込んだ年)", srcCount: null, sysCount: null, srcSum: srcCustomers, sysSum: sum(sysAreas, "customers"), verdict: verdict(srcCustomers === sum(sysAreas, "customers")), note: "" });
+}
+if (vendorBodies.length) {
+  // ファイルから決まる行と部数: システムの計画の行から、ファイルで入れた部数 (areaFiles のある行) を外した形で突き合わせ直す
+  const files = [];
+  const seen = new Set();
+  for (const n of vendorBodies) {
+    for (const f of JSON.parse(fs.readFileSync(path.join(bodies, n), "utf8")).files ?? []) {
+      const buf = Buffer.from(f.base64, "base64");
+      const key = `${sha(buf.toString("base64"))}|${String(f.name).split("/").pop().normalize("NFKC")}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      files.push({ name: f.name, read: VREAD.readVendorBytes(buf) });
+    }
+  }
+  const bare = target.settings.map((x) => {
+    if (!/^promo_plan:\d{4}$/.test(x.id) || !x.value?.lines) return x;
+    return { ...x, value: { ...x.value, lines: x.value.lines.map((l) => (l.areaFiles ? { ...l, areas: [], areaFiles: undefined, vendorId: undefined } : l)) } };
+  });
+  const fresh = { settings: bare.filter((x) => x.id !== PMODEL.PROMO_VENDORS_ID && !String(x.id).startsWith("promo_vendor_areas:")), stores: db.stores };
+  const vp = VIMP.planVendorImport(fresh, files, { by: "reconcile", at: new Date().toISOString(), today: new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" }) });
+  const sysLines = new Map();
+  for (const x of target.settings) if (/^promo_plan:\d{4}$/.test(x.id)) for (const l of x.value?.lines ?? []) sysLines.set(l.id, l);
+  const groups = new Map();
+  const sum = (areas) => (areas ?? []).reduce((a, x) => a + (x.copies ?? 0), 0);
+  for (const l of vp.lines.filter((x) => x.status === "areas")) {
+    const k = `${l.fy}|${l.storeId}`;
+    const e = groups.get(k) ?? { fy: l.fy, storeId: l.storeId, src: 0, srcCopies: 0, sys: 0, sysCopies: 0, diff: [] };
+    const exp = vp.write.plans.get(l.fy)?.find((x) => x.id === l.lineId);
+    e.src++;
+    e.srcCopies += sum(exp?.areas);
+    const s2 = sysLines.get(l.lineId);
+    if (s2?.areaFiles && JSON.stringify(s2.areaFiles.names) === JSON.stringify(exp?.areaFiles?.names)) {
+      e.sys++;
+      e.sysCopies += sum(s2.areas);
+      if (sum(s2.areas) !== sum(exp?.areas)) e.diff.push(`${l.date} ${l.content}`);
+    } else e.diff.push(`${l.date} ${l.content} (${s2 ? "ファイルの部数が入っていません" : "行がありません"})`);
+    groups.set(k, e);
+  }
+  for (const e of [...groups.values()].sort((a, b) => a.fy - b.fy || String(a.storeId).localeCompare(String(b.storeId)))) {
+    const name = db.stores.find((x) => x.id === e.storeId)?.name ?? e.storeId;
+    results.other.push({ area: "年間チラシ計画 (業者の部数表)", item: `${e.fy}年度 ${name} (部数表のある行・部数)`, srcCount: e.src, sysCount: e.sys, srcSum: e.srcCopies, sysSum: e.sysCopies, verdict: verdict(!e.diff.length), note: e.diff.slice(0, 5).join(" / ") });
+  }
+  const un = vp.files.flatMap((f) => f.results.filter((r) => !r.line).map((r) => `${f.name}${r.round ? ` (${r.round})` : ""}: ${r.why ?? "決まらない"}`));
+  results.notes.push(`業者の部数表: ${files.length} ファイル (同じ中身・同じ名前を除く)。計画の行に決まった ${vp.counts.matchedRounds} 回・決まらない ${vp.counts.unmatchedRounds} 回 (同じ回の別のファイル・下書き・取りやめ・前の年度の計画の回など)。様式の分からないファイル ${vp.unknown.length} 件`);
+  for (const t of un.filter((x) => !/同じ回の別のファイル|取りやめ/.test(x)).slice(0, 40)) results.notes.push(`業者の部数表 (行の決まらないファイル): ${t}`);
 }
 if (B.office) {
   for (const f of B.office.files) {

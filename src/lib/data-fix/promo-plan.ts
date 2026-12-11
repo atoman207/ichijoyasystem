@@ -12,7 +12,7 @@ import { applyPromoWorkbook, planPromoWorkbook, planSummary, type WorkbookPlan }
 /**
  * 開発担当用の手直し task = promo-plan-workbook (/api/cron/data-fix)
  * スプレッドシート「年間チラシ計画」(.xlsx のまま・タブごとの CSV) を取り込む = 販促と媒体の分析 → エリア設定 の「スプレッドシートの取込」と同じ処理
- * (町別反応率 → 反応率エリアと過去の年の部数・件数・反応率 / 個人件数売上 → 年度 × 店舗の目標・前年実績 / 一番新しい「YYYY年度チラシ計画」→ 予算・単価・計画の行)。
+ * (町別反応率 → 反応率エリアと過去の年の部数・件数・反応率 / 個人件数売上 → 年度 × 店舗の目標・前年実績 / 一番新しい「YYYY年度チラシ計画」とその前の年度 → 予算・単価・計画の行)。
  * 本文 (JSON) = { files: [{ name: "年間チラシ計画.xlsx", base64 }] } か { file: base64, name }。画面の送信の上限 (10 MB) を超えるファイルもここから入れられる。
  * 確認だけ → apply=1 で書く。何度実行しても同じ (画面で直したエリア・計画の行・目標は変えない。前回と同じ内容なら書かない)
  */
@@ -36,7 +36,7 @@ function snapshot(db: Pick<Database, "settings">, ids: string[]): string {
 }
 
 function changesOf(db: Pick<Database, "stores" | "settings">, p: WorkbookPlan): boolean {
-  const ids = [...TOUCHED, ...(p.plan ? [planId(p.plan.fy)] : [])];
+  const ids = [...TOUCHED, ...[p.plan, p.prior].filter((x) => x !== undefined).map((x) => planId(x.fy))];
   const probe = { stores: db.stores, settings: db.settings.map((s) => ({ ...s, value: structuredClone(s.value) })) };
   const before = snapshot(probe, ids);
   applyPromoWorkbook(probe, p, SYSTEM_USER, nowIso());
@@ -77,6 +77,7 @@ export async function promoPlanWorkbookFix(url: URL, req: Request) {
     counts: p.counts,
     historyYears: p.historyYears,
     plan: p.plan ? { fy: p.plan.fy, lines: p.plan.lines.length, budget: p.plan.budget } : null,
+    prior: p.prior ? { fy: p.prior.fy, lines: p.prior.lines.length } : null,
     review: p.review,
     warnings: p.warnings,
     summary: planSummary(p),

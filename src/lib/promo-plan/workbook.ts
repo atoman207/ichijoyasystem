@@ -2,7 +2,8 @@
  * スプレッドシート「年間チラシ計画」の取込 (確認 = planPromoWorkbook / 取込 = applyPromoWorkbook。何度取り込んでも同じ)
  * - 町別反応率 → 反応率エリア (店舗ごと) と過去の年の 配布部数・件数・反応率、年度の予測・配布予定
  * - 個人件数売上 → 年度 × 店舗 × 月 の目標・前年実績、目標の客単価
- * - YYYY年度チラシ計画 (一番新しい年度) → 予算・店舗の配分・単価・MAX と、計画の行 (配布日・種類・内容・按分 / 店舗別・部数)
+ * - YYYY年度チラシ計画 (一番新しい年度) → 予算・店舗の配分・単価・MAX と、計画の行 (配布日・種類・内容・按分 / 店舗別・部数)。
+ *   その前の年度の計画も取り込む (暦年の町別反応率の実績 = 1〜6 月は前の年度の配布。それより前の年度は取り込まない)
  * 読むのはタブごとの表 (.xlsx は src/lib/xlsx.ts、CSV は 1 つのタブ)。合志店町別反応率 (町別反応率と同じ内容の別案) は読まない
  */
 import type { Database, Store } from "@/lib/db/types";
@@ -311,19 +312,23 @@ export function parsePlanSheet(s: XlsxSheet, storeOf: StoreResolver, startMonth 
       if (!raw && !copies) continue;
       const parts = raw.normalize("NFKC").split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
       const first = parts[0] ?? "";
-      const dm = /^(\d{1,2}\s*\/\s*[\d.・,、]+)\s*(.*)$/.exec(first);
+      // 「9/3.4」「7/31・8/1」「10/8~10」「1/7-9」まで配布日 (続きの日は日付の書き方に残す)
+      const dm = /^(\d{1,2}\s*\/\s*\d{1,2}(?:\s*[.・,、~〜\-－]\s*(?:\d{1,2}\s*\/\s*)?\d{1,2})*)\s*(.*)$/.exec(first);
       const dateText = dm ? dm[1].replace(/\s+/g, "") : "";
       const rest = [dm ? dm[2] : first, ...parts.slice(1)].map((x) => x.trim()).filter(Boolean);
       let alloc = md.alloc;
       const words: string[] = [];
       const notes: string[] = [];
       for (const w of rest) {
-        const inner = /^[（(](.+)[）)]$/.exec(w)?.[1];
-        if (inner) {
-          if (/店舗別/.test(inner)) alloc = "store";
-          else if (/按分/.test(inner)) alloc = alloc ?? "shared";
-          const extra = inner.replace(/店舗別|按分/g, "").replace(/^[・、\s]+|[・、\s]+$/g, "");
-          if (extra) notes.push(extra);
+        // 「(店舗別)」「(予定)(店舗別)」= かっこの中だけの言葉 → 按分 / 店舗別 とメモ
+        if (/^(?:[（(][^（()）]+[）)]\s*)+$/.test(w)) {
+          for (const m of w.matchAll(/[（(]([^（()）]+)[）)]/g)) {
+            const inner = m[1];
+            if (/店舗別/.test(inner)) alloc = "store";
+            else if (/按分/.test(inner)) alloc = alloc ?? "shared";
+            const extra = inner.replace(/店舗別|按分/g, "").replace(/^[・、\s]+|[・、\s]+$/g, "");
+            if (extra) notes.push(extra);
+          }
         } else words.push(w);
       }
       let date = dateText ? planDate(dateText, fy, startMonth) : undefined;
@@ -383,6 +388,8 @@ export interface WorkbookPlan {
   historyYears: number[];
   individual: ParsedIndividual[];
   plan?: ParsedPlan;
+  /** その前の年度の計画 (plan.fy − 1) */
+  prior?: ParsedPlan;
   /** 読んだタブ */
   sheets: string[];
   /** 読まなかったタブ */
@@ -401,6 +408,9 @@ export interface WorkbookPlan {
     updatedLines: number;
     removedLines: number;
     keptLines: number;
+    /** 前の年度の計画の行 */
+    priorLines: number;
+    newPriorLines: number;
   };
 }
 
@@ -433,11 +443,17 @@ export function planPromoWorkbook(db: Pick<Database, "stores" | "settings">, she
     } else skipped.push(s.name);
   }
   const plan = plans.sort((a, b) => b.fy - a.fy)[0];
+  const prior = plan ? plans.find((p) => p.fy === plan.fy - 1) : undefined;
   if (plan) {
     read.push(plan.sheet ?? `${plan.fy}年度チラシ計画`);
     warnings.push(...plan.warnings);
-    for (const p of plans.slice(1)) skipped.push(`${p.fy}年度チラシ計画 (過去の年度の計画は取り込みません)`);
+    if (prior) {
+      read.push(prior.sheet ?? `${prior.fy}年度チラシ計画`);
+      warnings.push(...prior.warnings);
+    }
+    for (const p of plans) if (p !== plan && p !== prior) skipped.push(`${p.sheet?.trim() ?? `${p.fy}年度チラシ計画`} (2 年度より前の計画は取り込みません)`);
   }
+  const priorExisting = prior ? new Set(readPlan(db, prior.fy).lines.map((l) => l.id)) : new Set<string>();
   const existingAreas = new Set(readAreas(db).map((a) => a.id));
   const existingLines = plan ? new Map(readPlan(db, plan.fy).lines.map((l) => [l.id, l])) : new Map<string, PlanLine>();
   const newIds = new Set(plan?.lines.map((l) => l.id) ?? []);
@@ -456,6 +472,7 @@ export function planPromoWorkbook(db: Pick<Database, "stores" | "settings">, she
     historyYears,
     individual,
     plan,
+    ...(prior ? { prior } : {}),
     sheets: read,
     skipped,
     warnings,
@@ -471,6 +488,8 @@ export function planPromoWorkbook(db: Pick<Database, "stores" | "settings">, she
       updatedLines: updated,
       removedLines: removed,
       keptLines: kept,
+      priorLines: prior?.lines.length ?? 0,
+      newPriorLines: (prior?.lines ?? []).filter((l) => !priorExisting.has(l.id)).length,
     },
   };
 }
@@ -482,6 +501,7 @@ export function planSummary(p: WorkbookPlan): string {
   const c = p.counts;
   const parts = [`反応率エリア ${c.areas} 件 (新しく ${c.newAreas} 件・町名 ${c.towns} 件)`, `過去の年の値 ${c.historyRows} 件 (${p.historyYears.join("・") || "なし"} 年)`, `個人件数売上の目標 ${c.individualStores} 件 (年度 × 店舗)`];
   if (p.plan) parts.push(`${p.plan.fy}年度の計画の行 ${c.planLines} 件 (新しく ${c.newLines} 件・更新 ${c.updatedLines} 件・画面で直した行はそのまま ${c.keptLines} 件・なくなった行 ${c.removedLines} 件)`);
+  if (p.prior) parts.push(`${p.prior.fy}年度 (前の年度) の計画の行 ${c.priorLines} 件 (新しく ${c.newPriorLines} 件)`);
   return parts.join(" / ");
 }
 
@@ -517,19 +537,20 @@ export function applyPromoWorkbook(db: Pick<Database, "stores" | "settings">, p:
     }
     writeSetting(db, PROMO_INDIVIDUAL_ID, { years: cur }, by, at);
   }
-  // 年度の計画
-  if (p.plan) {
-    const cur = readPlan(db, p.plan.fy);
-    const budget = cur.budget.source === "screen" ? cur.budget : p.plan.budget;
+  // 年度の計画 (今の年度と前の年度)
+  for (const plan of [p.plan, p.prior]) {
+    if (!plan) continue;
+    const cur = readPlan(db, plan.fy);
+    const budget = cur.budget.source === "screen" ? cur.budget : plan.budget;
     const old = new Map(cur.lines.map((l) => [l.id, l]));
-    const ids = new Set(p.plan.lines.map((l) => l.id));
+    const ids = new Set(plan.lines.map((l) => l.id));
     const lines: PlanLine[] = [];
-    for (const l of p.plan.lines) {
+    for (const l of plan.lines) {
       const o = old.get(l.id);
       if (o && (o.updatedAt || o.areas.length || o.ordered || o.distributed)) lines.push(o);
       else lines.push({ ...l, createdBy: o?.createdBy ?? by, createdAt: o?.createdAt ?? at });
     }
     for (const l of cur.lines) if (!ids.has(l.id) && !removableLine(l)) lines.push(l);
-    writeSetting(db, planId(p.plan.fy), { budget, lines }, by, at);
+    writeSetting(db, planId(plan.fy), { budget, lines }, by, at);
   }
 }

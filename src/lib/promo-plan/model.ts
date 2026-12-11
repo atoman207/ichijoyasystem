@@ -81,6 +81,12 @@ export interface VendorArea {
   towns: string[];
   /** 世帯数 (配布できる部数の目安) */
   households?: number;
+  /** 地区 (ハイコムの地区・販売店の市郡など。業者のファイルから) */
+  district?: string;
+  /** 町名を業者のファイルの名前から決めた (画面で直すまで、新しいファイルの読み込みで決め直す) */
+  townsAuto?: boolean;
+  /** 名前から町名を推し量らない (新聞の販売店。町名を入れるまで町別反応率では「町名に配れなかった部数」) */
+  noGuess?: boolean;
 }
 
 export interface Stamp {
@@ -116,6 +122,8 @@ export interface PlanLine {
   ordered?: Stamp;
   /** 配布が済んだ (町別反応率の実績) */
   distributed?: Stamp;
+  /** 発注エリアごとの部数を業者の部数表のファイルから入れた (ファイルの名前・ファイルの合計を行の部数に合わせたときの元の合計) */
+  areaFiles?: { names: string[]; scaledFrom?: number; by: string; at: string };
   source?: "import" | "screen";
   createdBy: string;
   createdAt: string;
@@ -256,7 +264,7 @@ export function readVendorAreas(db: SettingsDb, vendorId: string): VendorArea[] 
   return (Array.isArray(v.areas) ? v.areas : [])
     .map((x) => {
       const o = x as Partial<VendorArea>;
-      return { id: str(o.id), name: str(o.name), code: str(o.code) || undefined, towns: strs(o.towns), households: num(o.households) };
+      return { id: str(o.id), name: str(o.name), code: str(o.code) || undefined, towns: strs(o.towns), households: num(o.households), ...(str(o.district) ? { district: str(o.district) } : {}), ...(o.townsAuto === true ? { townsAuto: true } : {}), ...(o.noGuess === true ? { noGuess: true } : {}) };
     })
     .filter((x) => x.id && x.name);
 }
@@ -268,6 +276,15 @@ export function allVendorAreas(db: SettingsDb): Map<string, VendorArea & { vendo
 }
 
 const emptyBudget = (): PromoBudget => ({ stores: {}, prices: {}, max: {} });
+
+function areaFilesOf(v: unknown): PlanLine["areaFiles"] {
+  const o = v as Partial<NonNullable<PlanLine["areaFiles"]>> | undefined;
+  if (!o || typeof o !== "object") return undefined;
+  const names = strs(o.names);
+  if (!names.length) return undefined;
+  const from = num(o.scaledFrom);
+  return { names, ...(from !== undefined ? { scaledFrom: from } : {}), by: str(o.by), at: str(o.at) };
+}
 
 export function readPlan(db: SettingsDb, fy: number): PromoPlanYear {
   const v = valueOf(db, planId(fy));
@@ -304,6 +321,7 @@ export function readPlan(db: SettingsDb, fy: number): PromoPlanYear {
         note: str(o.note) || undefined,
         ordered: stamp(o.ordered),
         distributed: stamp(o.distributed),
+        areaFiles: areaFilesOf(o.areaFiles),
         source: o.source === "import" ? "import" : o.source === "screen" ? "screen" : undefined,
         createdBy: str(o.createdBy),
         createdAt: str(o.createdAt),

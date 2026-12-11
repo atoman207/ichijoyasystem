@@ -159,8 +159,17 @@ const PLAN_GRID = [
   ["", "", "ポスMAX", "新聞折込MAX"],
   ["", "合志店", "80000", "30000"],
 ];
-const OLD_PLAN_GRID = [["", "年間チラシ計画（2029年度）"], ["", "", "合志店【1枚】", "", "中央店【1枚】"]];
-const wbSheets = () => [W.sheetFromGrid("町別反応率", REACTION_GRID), W.sheetFromGrid("個人件数売上", INDIVIDUAL_GRID), W.sheetFromGrid("2030年度チラシ計画", PLAN_GRID), W.sheetFromGrid("2029年度チラシ計画", OLD_PLAN_GRID), W.sheetFromGrid("合志店町別反応率", [["x"]])];
+const OLD_PLAN_GRID = [["", "年間チラシ計画（2028年度）"], ["", "", "合志店【1枚】", "", "中央店【1枚】"]];
+const PRIOR_PLAN_GRID = [
+  ["", "年間チラシ計画（2029年度）"],
+  ["", "", "合志店【50000枚】", "", "中央店【1枚】"],
+  ["", "", "ポスティング（按分）", "", "ポスティング"],
+  ["", "", "日付", "部数", "日付", "部数"],
+  ["", "1月", "1/16.17 通常", "4,000"],
+  ["", "", "10/8~10 イベント\n(予定)(店舗別)", "1,500"],
+  ["", "合計", "", "5500"],
+];
+const wbSheets = () => [W.sheetFromGrid("町別反応率", REACTION_GRID), W.sheetFromGrid("個人件数売上", INDIVIDUAL_GRID), W.sheetFromGrid("2030年度チラシ計画", PLAN_GRID), W.sheetFromGrid("2029年度チラシ計画", PRIOR_PLAN_GRID), W.sheetFromGrid("2028年度チラシ計画", OLD_PLAN_GRID), W.sheetFromGrid("合志店町別反応率", [["x"]])];
 {
   const storeOf = W.storeResolver(STORES);
   eq([storeOf("合志店"), storeOf("中央店【40000枚】"), storeOf("西店"), storeOf("西合志"), storeOf("本部")], ["koshi", "chuo", "nishi", undefined, undefined], "店舗の名前 (「西合志」は西店ではない・本部は読まない)");
@@ -181,10 +190,12 @@ const wbSheets = () => [W.sheetFromGrid("町別反応率", REACTION_GRID), W.she
   // 取込 (何度でも同じ・画面で直した行は残す)
   const db = { stores: STORES, settings: [] };
   const plan1 = W.planPromoWorkbook(db, wbSheets());
-  eq(plan1.sheets, ["町別反応率", "個人件数売上", "2030年度チラシ計画"], "読むタブ (一番新しい年度の計画だけ)");
-  ok(plan1.skipped.some((x) => /合志店町別反応率/.test(x)) && plan1.skipped.some((x) => /2029年度チラシ計画/.test(x)), "合志店町別反応率と過去の年度の計画は読まない");
-  eq([plan1.counts.areas, plan1.counts.newAreas, plan1.counts.planLines, plan1.counts.newLines, plan1.counts.individualStores, plan1.review.length], [4, 4, 4, 4, 2, 1], "確認の件数");
+  eq(plan1.sheets, ["町別反応率", "個人件数売上", "2030年度チラシ計画", "2029年度チラシ計画"], "読むタブ (一番新しい年度とその前の年度の計画)");
+  ok(plan1.skipped.some((x) => /合志店町別反応率/.test(x)) && plan1.skipped.some((x) => /2028年度チラシ計画/.test(x)), "合志店町別反応率と 2 年度より前の計画は読まない");
+  eq([plan1.counts.areas, plan1.counts.newAreas, plan1.counts.planLines, plan1.counts.newLines, plan1.counts.individualStores, plan1.review.length, plan1.counts.priorLines, plan1.counts.newPriorLines], [4, 4, 4, 4, 2, 1, 2, 2], "確認の件数 (前の年度の行も)");
+  eq(plan1.prior.lines.map((l) => [l.date, l.dateText, l.content, l.alloc, l.note ?? "", l.copies]), [["2030-01-16", "1/16.17", "通常", "shared", "", 4000], ["2029-10-08", "10/8~10", "イベント", "store", "予定", 1500]], "前の年度の行 (「10/8~10」は日付の書き方・かっこが 2 つ続いても按分 / 店舗別とメモに分ける)");
   W.applyPromoWorkbook(db, plan1, "u_admin", "2031-01-01T00:00:00.000Z");
+  eq(M.readPlan(db, 2029).lines.length, 2, "前の年度の計画の行も登録する");
   const snap = () => JSON.stringify(db.settings.map((s) => ({ id: s.id, v: { ...s.value, importedAt: undefined } })));
   const first = snap();
   const plan2 = W.planPromoWorkbook(db, wbSheets());

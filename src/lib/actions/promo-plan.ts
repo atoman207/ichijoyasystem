@@ -48,6 +48,10 @@ import { pasteGrid, responseAreaRows, townListField, vendorAreaRows } from "@/li
 import { parseAliases, parseTownList, splitAreaLabel, townKey } from "@/lib/promo-plan/towns";
 import { applyPromoWorkbook, planPromoWorkbook, planSummary } from "@/lib/promo-plan/workbook";
 import { readImportFiles } from "@/lib/promo-plan/import-files";
+import { VENDOR_FILE_MAX, isVendorWorkbookName, readVendorBytes } from "@/lib/promo-plan/vendor-read";
+import { VENDOR_FILE_LABEL, roundCopies, type VendorFileRead } from "@/lib/promo-plan/vendor-files";
+import { lineAreasFromFiles, mergeVendorAreas, newVendorOfKind, vendorOfKind } from "@/lib/promo-plan/vendor-apply";
+import { stageLineFile } from "@/lib/promo-plan/line-stage";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
 
 const PAGE = "/promotions";
@@ -213,6 +217,8 @@ export async function savePlanLine(formData: FormData) {
   const alloc: PromoAlloc = str(formData, "alloc") === "store" ? "store" : "shared";
   const content = str(formData, "content").slice(0, 60);
   const note = str(formData, "note").slice(0, 300) || undefined;
+  /** 「部数表のファイルから読み込む」で入れた部数のとき、そのファイルの名前 */
+  const stagedNames = str(formData, "stagedFiles").split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 10);
   if (!isDate(date)) fail(form, "配布日を入力してください。");
   let saved = "";
   await mutate((db) => {
@@ -246,6 +252,7 @@ export async function savePlanLine(formData: FormData) {
       note,
       ordered: old?.ordered,
       distributed: old?.distributed,
+      areaFiles: stagedNames.length && areas.length ? { names: stagedNames, by: user.id, at: now } : old?.areaFiles && JSON.stringify(old.areas) === JSON.stringify(areas) ? old.areaFiles : undefined,
       source: old?.source ?? "screen",
       createdBy: old?.createdBy ?? user.id,
       createdAt: old?.createdAt ?? now,
@@ -603,12 +610,120 @@ export async function saveVendorArea(formData: FormData) {
     const cur = readVendorAreas(db, vendorId);
     const a = cur.find((x) => x.id === id);
     if (!a) fail(back, "発注エリアが見つかりません。");
-    const next = remove ? cur.filter((x) => x.id !== id) : cur.map((x) => (x.id === id ? { ...x, towns: townListField(str(formData, "towns")).map((t) => townKey(t)).filter(Boolean), households: optNumber(str(formData, "households"), "世帯数", back, { int: true }) } : x));
+    const next = remove ? cur.filter((x) => x.id !== id) : cur.map((x) => (x.id === id ? { ...x, towns: townListField(str(formData, "towns")).map((t) => townKey(t)).filter(Boolean), households: optNumber(str(formData, "households"), "世帯数", back, { int: true }), townsAuto: undefined } : x));
     writeSetting(db, vendorAreasId(vendorId), { areas: next }, user.id, nowIso());
     const after = next.find((x) => x.id === id);
     addAudit(db, { userId: user.id, action: remove ? "delete" : "update", entity: "settings", entityId: vendorAreasId(vendorId), entityLabel: "発注エリア", summary: `${remove ? "発注エリアを削除" : "発注エリアを変更"} (${a.name})`, changes: [{ field: "町名", before: a.towns.join("・"), after: after ? after.towns.join("・") : "(削除)" }, { field: "世帯数", before: a.households ?? "", after: after?.households ?? "" }] });
   });
   done(PAGE, back, remove ? "発注エリアを削除しました。" : "発注エリアを保存しました。");
+}
+
+/* ---------------- 業者のファイル (区域表・部数表) ---------------- */
+
+const KINDS_TEXT = "ハイコムポスティングのエリア表・西日本新聞総合オリコミの折込部数表・すぱいすの配布予定表";
+
+async function readUploadedVendorFile(formData: FormData, back: string): Promise<{ name: string; read: VendorFileRead }> {
+  const file = formData.get("file");
+  if (!(file instanceof File) || !file.size) fail(back, "ファイルを選んでください。");
+  const name = (file.name || "業者のファイル.xlsx").slice(0, 120);
+  if (!isVendorWorkbookName(name)) fail(back, `「${name}」は Excel (.xlsx・.xlsm) ではありません。`);
+  if (file.size > VENDOR_FILE_MAX) fail(back, `「${name}」は ${(file.size / 1048576).toFixed(1)} MB あります。4 MB までです。`);
+  let read: VendorFileRead | undefined;
+  try {
+    read = readVendorBytes(Buffer.from(await file.arrayBuffer()));
+  } catch (e) {
+    fail(back, `「${name}」を読めません (${(e as Error).message})。`);
+  }
+  if (!read) fail(back, `「${name}」の様式が分かりません (読めるのは ${KINDS_TEXT})。`);
+  return { name, read };
+}
+
+/** 業者のファイル (区域表・発注の部数表) から業者と区域表 (発注エリア) を登録する (エリア設定。本部スタッフ・管理者)。町名は画面で直したものを変えない */
+export async function importVendorFile(formData: FormData) {
+  const user = await requireActionUser();
+  const back = backOf(formData, `${PAGE}?tab=areas`);
+  requireManager(user, back);
+  const { name, read } = await readUploadedVendorFile(formData, back);
+  if (!read.fromMaster) fail(back, `「${name}」は以前の様式のハイコムのエリア表です (区域表の番号が今と違うことがあります)。今の様式のエリア表 (シート「エリアマスタ」のあるファイル) を読み込んでください。`);
+  if (!read.areas.length) fail(back, `「${name}」に区域表の行がありません。`);
+  let vid = "";
+  let msg = "";
+  await mutate((db) => {
+    const now = nowIso();
+    const vendors = readVendors(db);
+    const chosen = str(formData, "vendorId");
+    let v = chosen ? vendors.find((x) => x.id === chosen) : vendorOfKind(vendors, read.kind);
+    if (chosen && !v) fail(back, "業者が見つかりません。");
+    let created = false;
+    if (!v) {
+      v = newVendorOfKind(read.kind);
+      if (vendors.some((x) => x.id === v!.id)) fail(back, `「${v.name}」と同じ名前の業者があります。`);
+      writeSetting(db, PROMO_VENDORS_ID, { vendors: [...vendors, v] }, user.id, now);
+      addAudit(db, { userId: user.id, action: "create", entity: "settings", entityId: PROMO_VENDORS_ID, entityLabel: "配布の業者", summary: `業者を登録 (${v.name}。${name} から)`, changes: [{ field: "業者", before: "", after: `${v.name} (${PROMO_MEDIUM_LABEL[v.medium]})` }] });
+      created = true;
+    }
+    const before = readVendorAreas(db, v.id);
+    const m = mergeVendorAreas(before, v.id, read.areas, { updateExisting: true, responseAreas: readAreas(db) });
+    vid = v.id;
+    if (m.added || m.updated) {
+      writeSetting(db, vendorAreasId(v.id), { areas: m.areas }, user.id, now);
+      addAudit(db, { userId: user.id, action: "update", entity: "settings", entityId: vendorAreasId(v.id), entityLabel: `発注エリア (${v.name})`, summary: `${v.name} の区域表を「${name}」から読み込み (新しく ${m.added} 件・更新 ${m.updated} 件)`, changes: [{ field: "発注エリア", before: `${before.length} 件`, after: `${m.areas.length} 件` }] });
+    }
+    const noTowns = m.areas.filter((a) => !a.towns.length).length;
+    msg = `${created ? `業者「${v.name}」を登録し、` : `「${v.name}」の`}区域表を読み込みました (新しく ${m.added} 件・更新 ${m.updated} 件・変わらない ${m.unchanged} 件)。${noTowns ? ` 町名のない発注エリアが ${noTowns} 件あります (新聞の販売店など。町名を入れると町別反応率に入ります)。` : ""}`;
+  });
+  done(PAGE, `/promotions?${new URLSearchParams({ tab: "areas", vendor: vid }).toString()}#vendors`, msg);
+}
+
+/** 計画の行の「部数表のファイルから読み込む」。業者の部数表 (発注に使った Excel) のエリアごとの部数を、計画の行の欄に入れる */
+export async function loadPlanLineFile(formData: FormData) {
+  const user = await requireActionUser();
+  const fy = fyOf(formData);
+  const back = backOf(formData, `${PAGE}?tab=plan&pfy=${fy}`);
+  const id = str(formData, "id");
+  const formQs = (extra: Record<string, string>) => `/promotions/plan/line?${new URLSearchParams({ fy: String(fy), ...(id ? { id } : {}), ...(str(formData, "store") ? { store: str(formData, "store") } : {}), returnTo: back, ...extra }).toString()}`;
+  const form = formQs(str(formData, "vendorId") ? { vendor: str(formData, "vendorId") } : {});
+  if (!fy) fail(back, "年度が分かりません。");
+  const { name, read } = await readUploadedVendorFile(formData, form);
+  const db0 = getDb();
+  const line = id ? readPlan(db0, fy).lines.find((l) => l.id === id) : undefined;
+  if (id && !line) fail(back, "計画の行が見つかりません。");
+  if (line && !canEditPromoPlanStore(user, line.storeId)) fail(back, "この行を変える権限がありません。");
+  if (!line && !db0.stores.some((s) => s.kind !== "hq" && canEditPromoPlanStore(user, s.id))) fail(back, "計画の行を変える権限がありません。");
+  // 何回分もあるファイル (すぱいすの月の列) は、行の配布日の月
+  const month = line ? Number(line.date.slice(5, 7)) : Number(str(formData, "month")) || undefined;
+  const round = roundCopies(read, month);
+  if (!round) fail(form, `「${name}」には ${read.rounds!.map((r) => r.label).join("・")} の部数があります。${line ? `この行の配布日 (${line.date.slice(5, 7).replace(/^0/, "")}月) の列がありません。` : "配布日を入れて行を保存してから読み込んでください。"}`);
+  if (!round.total) fail(form, `「${name}」に部数の入ったエリアがありません (業者の部数表の「配布数」「折込部数」の欄)。`);
+  let vendorId = "";
+  let registered = 0;
+  await mutate((db) => {
+    const vendors = readVendors(db);
+    const chosen = str(formData, "vendorId");
+    let v = chosen ? vendors.find((x) => x.id === chosen) : vendorOfKind(vendors, read.kind);
+    if (v && !chosen && line?.vendorId && line.vendorId !== v.id) v = vendors.find((x) => x.id === line.vendorId) ?? v;
+    if (!v) {
+      if (!canManagePromoPlan(user)) fail(form, `業者「${VENDOR_FILE_LABEL[read.kind].vendor}」がまだ登録されていません。本部スタッフ・管理者に、エリア設定で業者のファイルから区域表を登録してもらってください。`);
+      v = newVendorOfKind(read.kind);
+      writeSetting(db, PROMO_VENDORS_ID, { vendors: [...vendors, v] }, user.id, nowIso());
+      addAudit(db, { userId: user.id, action: "create", entity: "settings", entityId: PROMO_VENDORS_ID, entityLabel: "配布の業者", summary: `業者を登録 (${v.name}。${name} から)`, changes: [{ field: "業者", before: "", after: v.name }] });
+    }
+    vendorId = v.id;
+    // 区域表にない番号があれば (本部スタッフ・管理者が今の様式のファイルを読み込んだとき) 区域表に足す
+    const cur = readVendorAreas(db, v.id);
+    if (canManagePromoPlan(user) && read.fromMaster) {
+      const m = mergeVendorAreas(cur, v.id, read.areas, { updateExisting: false, responseAreas: readAreas(db) });
+      if (m.added) {
+        registered = m.added;
+        writeSetting(db, vendorAreasId(v.id), { areas: m.areas }, user.id, nowIso());
+        addAudit(db, { userId: user.id, action: "update", entity: "settings", entityId: vendorAreasId(v.id), entityLabel: `発注エリア (${v.name})`, summary: `${v.name} の区域表に「${name}」のエリアを足しました (${m.added} 件)`, changes: [{ field: "発注エリア", before: `${cur.length} 件`, after: `${m.areas.length} 件` }] });
+      }
+    }
+  });
+  const db = getDb();
+  const got = lineAreasFromFiles([{ copies: round.copies, areas: read.areas }], readVendorAreas(db, vendorId));
+  const key = await stageLineFile({ by: user.id, at: nowIso(), vendorId, names: [name + (round.label && (read.rounds?.length ?? 0) > 1 ? ` (${round.label})` : "")], areas: got.areas, total: got.fileTotal, free: got.free, ...(round.label ? { label: round.label } : {}), warnings: read.warnings });
+  redirect(withMsg(formQs({ vendor: vendorId, staged: key }), `「${name}」の部数 (合計 ${got.fileTotal.toLocaleString("ja-JP")} 部・${got.areas.length} エリア) を欄に入れました。確かめて「${line ? "変更を保存" : "追加する"}」を押すと計画の行に入ります。${registered ? ` 区域表に ${registered} 件のエリアを足しました。` : ""}`));
 }
 
 /* ---------------- スプレッドシートの取込 ---------------- */

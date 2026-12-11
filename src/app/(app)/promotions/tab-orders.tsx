@@ -5,6 +5,7 @@ import { orderSheets } from "@/lib/promo-plan/calc";
 import { PROMO_MEDIUM_LABEL, allVendorAreas, readPlan, readTowns, readVendors } from "@/lib/promo-plan/model";
 import type { PromoPlanScope } from "@/lib/promo-plan/view";
 import { markPlanDistributed, markPlanOrdered } from "@/lib/actions/promo-plan";
+import { ConfirmSubmit } from "@/components/costing/ConfirmSubmit";
 import { Badge, Button, Card, Note } from "@/components/ui";
 import { PlanScopeForm, ToolLink } from "./plan-parts";
 
@@ -24,6 +25,8 @@ export function OrdersTab({ db, realUser, scope, back, today }: { db: Database; 
   const q = new URLSearchParams(base).toString();
   const upcoming = sheets.filter((s) => !s.distributed);
   const past = sheets.filter((s) => s.distributed);
+  // 配布日の過ぎた、配布済みの記録のない行 (町別反応率の実績に入らない)
+  const overdueIds = upcoming.filter((s) => s.date < today).flatMap((s) => s.lineIds).filter((id) => canMarkPromoDistributed(realUser, lineById.get(id)?.storeId ?? ""));
   const card = (s: (typeof sheets)[number]) => {
     const key = `${s.vendorId}|${s.date}|${s.vendorId ? "" : s.medium}`;
     const sq = new URLSearchParams({ ...base, sheet: key }).toString();
@@ -92,6 +95,17 @@ export function OrdersTab({ db, realUser, scope, back, today }: { db: Database; 
         年間チラシ計画の行を 業者 × 配布日 でまとめた部数表です。業者に渡したら「発注済みにする」(本部スタッフ・管理者)。発注エリアごとの部数は計画の行で入れます (入れていない行は「エリアの指定なし」の 1 行)。
         部数の変更はオリコミ日の 3 週前までに業者へ連絡してください。
       </Note>
+      {overdueIds.length > 0 && (
+        <Card>
+          <form action={markPlanDistributed} className="flex flex-wrap items-center gap-3" data-testid="bulk-distributed">
+            <input type="hidden" name="fy" value={scope.fy} />
+            <input type="hidden" name="returnTo" value={back} />
+            {overdueIds.map((id) => <input key={id} type="hidden" name="lineIds" value={id} />)}
+            <p className="min-w-0 flex-1 text-sm text-ink-2">配布日の過ぎた行のうち {overdueIds.length} 行に配布済みの記録がありません。配布済みの行の部数だけが町別反応率の実績に入ります。配れなかった回は計画の行を直すか削除してください。</p>
+            <ConfirmSubmit message={`配布日の過ぎた ${overdueIds.length} 行を配布済みにしますか？`} className="h-9 rounded-lg border border-line px-3 text-sm hover:bg-subtle">過ぎた回をまとめて配布済みにする</ConfirmSubmit>
+          </form>
+        </Card>
+      )}
       {sheets.length === 0 && <Card><p className="text-sm text-ink-3">この年度の計画の行はまだありません。</p></Card>}
       {upcoming.length > 0 && <div className="grid grid-cols-1 gap-4 @5xl:grid-cols-2">{upcoming.map(card)}</div>}
       {past.length > 0 && (

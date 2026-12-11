@@ -4,7 +4,7 @@ import { PROMO_MEDIA, PROMO_MEDIUM_LABEL, readAreas, readImportState, readTowns,
 import { readImportFiles } from "@/lib/promo-plan/import-files";
 import { planPromoWorkbook, planSummary } from "@/lib/promo-plan/workbook";
 import type { PromoPlanScope } from "@/lib/promo-plan/view";
-import { applyPlanImport, cancelPlanImport, deleteResponseArea, deleteVendor, importResponseAreas, importVendorAreas, saveResponseArea, saveTowns, saveVendor, saveVendorArea } from "@/lib/actions/promo-plan";
+import { applyPlanImport, cancelPlanImport, deleteResponseArea, deleteVendor, importResponseAreas, importVendorAreas, importVendorFile, saveResponseArea, saveTowns, saveVendor, saveVendorArea } from "@/lib/actions/promo-plan";
 import { ConfirmSubmit } from "@/components/costing/ConfirmSubmit";
 import { PromoPlanUpload } from "@/components/promotions/PromoPlanUpload";
 import { Badge, Button, Card, CardHeader, Note } from "@/components/ui";
@@ -19,7 +19,13 @@ export async function AreasTab({ db, realUser, scope, back, sp }: { db: Database
   const areas = readAreas(db).filter((a) => scope.storeIds.includes(a.storeId));
   const vendors = readVendors(db);
   const vendorSel = vendors.find((v) => v.id === sp.vendor) ?? vendors[0];
-  const vAreas = vendorSel ? readVendorAreas(db, vendorSel.id) : [];
+  const allVAreas = vendorSel ? readVendorAreas(db, vendorSel.id) : [];
+  // 区域表の絞り込み (番号・エリア名・町名の言葉。西日本新聞の販売店は 1,000 件を超える)
+  const aq = (sp.aq ?? "").trim();
+  const aqKey = aq.normalize("NFKC").toLowerCase();
+  const noTownOnly = sp.notown === "1";
+  const vAreas = allVAreas.filter((a) => (!noTownOnly || !a.towns.length) && (!aqKey || [a.code ?? "", a.name, ...a.towns].join(" ").normalize("NFKC").toLowerCase().includes(aqKey)));
+  const noTownCount = allVAreas.filter((a) => !a.towns.length).length;
   const state = readImportState(db);
   let preview: { summary: string; plan: ReturnType<typeof planPromoWorkbook> } | undefined;
   let previewErr: string[] = [];
@@ -154,6 +160,24 @@ export async function AreasTab({ db, realUser, scope, back, sp }: { db: Database
           {vendors.map((v) => <a key={v.id} href={`${vback(v.id)}#vendors`} className={`rounded-md border px-2 py-0.5 ${v.id === vendorSel?.id ? "border-accent bg-accent-soft text-accent-ink" : "border-line hover:bg-subtle"}`}>{v.name} ({PROMO_MEDIUM_LABEL[v.medium]})</a>)}
           {vendors.length === 0 && <span className="text-ink-3">業者はまだありません。</span>}
         </div>
+        {manage && (
+          <form action={importVendorFile} className="mb-4 flex flex-wrap items-end gap-2 rounded-xl border border-line bg-subtle/40 p-3" data-testid="vendor-file-form">
+            <input type="hidden" name="returnTo" value={`${vback(vendorSel?.id)}#vendors`} />
+            <label className="block">
+              <span className="label">業者のファイルから区域表を読み込む (ハイコムのエリア表 = シート「エリアマスタ」・西日本新聞総合オリコミの折込部数表・すぱいすの配布予定表。Excel のまま)</span>
+              <input type="file" name="file" accept=".xlsx,.xlsm" required className="block text-xs" />
+            </label>
+            <label className="block">
+              <span className="label">読み込む業者</span>
+              <select name="vendorId" defaultValue="" className="field h-9 py-1 text-sm">
+                <option value="">ファイルの業者 (なければ登録)</option>
+                {vendors.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+              </select>
+            </label>
+            <Button type="submit" size="sm" variant="secondary">読み込む</Button>
+            <p className="w-full text-xs text-ink-3">同じ番号のエリアは名前・町名・世帯数を新しくし、ない番号は足します (消しません)。画面で入れた町名は残します。</p>
+          </form>
+        )}
         {vendorSel && (
           <div className="space-y-3">
             {manage && (
@@ -173,11 +197,22 @@ export async function AreasTab({ db, realUser, scope, back, sp }: { db: Database
                 </form>
               </div>
             )}
+            {allVAreas.length > 0 && (
+              <form action="/promotions#vendors" className="flex flex-wrap items-end gap-2 text-xs">
+                <input type="hidden" name="tab" value="areas" />
+                <input type="hidden" name="vendor" value={vendorSel.id} />
+                {scope.store && <input type="hidden" name="store" value={scope.store} />}
+                <label className="block"><span className="label">区域表を絞り込む (番号・エリア名・町名)</span><input name="aq" defaultValue={aq} className="field h-8 py-0 text-xs" /></label>
+                <label className="flex h-8 items-center gap-1"><input type="checkbox" name="notown" value="1" defaultChecked={noTownOnly} /> 町名のないエリアだけ ({noTownCount.toLocaleString("ja-JP")} 件)</label>
+                <Button type="submit" size="sm" variant="ghost">絞り込む</Button>
+                <span className="text-ink-3">{vAreas.length.toLocaleString("ja-JP")} / {allVAreas.length.toLocaleString("ja-JP")} 件</span>
+              </form>
+            )}
             <div className="max-h-[28rem] overflow-auto rounded-xl border border-line">
               <table className="w-full min-w-[560px] text-xs">
                 <thead className="sticky top-0"><tr className="bg-subtle text-ink-2"><th className="px-3 py-1.5 text-left font-medium">番号</th><th className="px-2 py-1.5 text-left font-medium">発注エリア</th><th className="px-2 py-1.5 text-left font-medium">町名</th><th className="px-2 py-1.5 text-right font-medium">世帯数</th>{manage && <th className="px-3 py-1.5" />}</tr></thead>
                 <tbody>
-                  {vAreas.length === 0 && <tr><td colSpan={5} className="px-3 py-4 text-center text-ink-3">区域表はまだありません。下の欄に貼り付けてください。</td></tr>}
+                  {vAreas.length === 0 && <tr><td colSpan={5} className="px-3 py-4 text-center text-ink-3">{allVAreas.length ? "絞り込みに当たるエリアはありません。" : "区域表はまだありません。業者のファイルを読み込むか、下の欄に貼り付けてください。"}</td></tr>}
                   {vAreas.map((a) => (
                     <tr key={a.id} className="border-t border-line align-top">
                       <td className="px-3 py-1 tnum">{a.code ?? ""}</td>
