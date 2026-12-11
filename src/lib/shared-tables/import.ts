@@ -44,6 +44,8 @@ export interface ImportSettings {
   baseYear: number;
   /** 見出しの繰り返し (別の表) で止める (既定 true) */
   stopAtRepeat?: boolean;
+  /** 取り込む最後の行 (表計算の行番号。表の下の合計・別の表を除く。空 = 最後まで) */
+  lastRow?: number;
   /** 列ごとの指定 (キー = ImportColumnPlan.key) */
   columns?: Record<string, ImportColumnSetting>;
 }
@@ -390,7 +392,11 @@ export function planImport(g: SourceGrid, settings: ImportSettings, ctx: ImportC
   // 行を集める (空の行・注記・合計を除く、見出しの繰り返しで止める)
   const kept: { row: number; values: string[]; isos: (string | undefined)[] }[] = [];
   let stoppedAt: ImportPlan["stoppedAt"];
-  for (let r = dataStart; r <= sh.height; r++) {
+  const lastRow = settings.lastRow && settings.lastRow >= dataStart ? Math.min(settings.lastRow, sh.height) : sh.height;
+  if (lastRow < sh.height && [...Array(sh.height - lastRow).keys()].some((i) => rowCells(sh, lastRow + 1 + i, width).some(Boolean))) {
+    stoppedAt = { row: lastRow + 1, reason: `${lastRow} 行目までを取り込みます (${lastRow + 1} 行目から先は取り込みません)` };
+  }
+  for (let r = dataStart; r <= lastRow; r++) {
     const cells = rowCells(sh, r, width);
     const values = rawCols.map((c) => joinedValue(cells, c.sources));
     const filled = values.filter(Boolean);

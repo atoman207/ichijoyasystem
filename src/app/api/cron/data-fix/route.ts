@@ -9,6 +9,7 @@ import { attendanceTrialFix } from "@/lib/data-fix/client-1210";
 import { knowledgePromoteFix } from "@/lib/data-fix/knowledge-1211";
 import { promoPlanWorkbookFix } from "@/lib/data-fix/promo-plan";
 import { stocktakeImportFix } from "@/lib/data-fix/stocktake";
+import { sharedTableImportFix } from "@/lib/data-fix/shared-tables-1211";
 import { timingSafeEqual } from "node:crypto";
 import { addAudit, mutate, newId, nowIso, syncDb } from "@/lib/db/store";
 import { importCompassAr } from "@/lib/ar-opening-import";
@@ -211,6 +212,9 @@ export const maxDuration = 60;
  *     既定は確認だけ (件数・町名に分けきれなかったエリア)、apply=1 で書き込み。何度実行しても同じ (画面で直した内容は残す)
  *   task = stocktake-import: 以前の棚卸表 (スプレッドシートの .xlsx) を棚卸の品目と確定した棚卸として取り込む (src/lib/data-fix/stocktake.ts・src/lib/inventory/import.ts。
  *     画面の 棚卸 →「以前の棚卸表の取込」と同じ)。本文 (JSON) = { file: ".xlsx の base64", fileName?, date?: "YYYY-MM-DD" }。既定は確認だけ、apply=1 で書く。何度送っても同じ
+ *   task = shared-table-import: スプレッドシートの表を「共有の表」に取り込む (画面の 共有の表 →「Excel・CSV から作る」と同じ。src/lib/data-fix/shared-tables-1211.ts)。
+ *     本文 (JSON) = { owner: 社員の ID かログイン ID, files: [{ name, base64 }], tables: [{ name, description?, file, sheets: [{ sheet, settings? }] }] }。
+ *     既定は確認だけ (表ごとの列・行数・読めなかった値)、apply=1 で書く。同じ名前の表に同じファイル・シートの取込があれば取り込まない
  */
 export async function POST(req: Request) {
   const secret = (process.env.CRON_SECRET ?? "").trim();
@@ -274,6 +278,7 @@ export async function POST(req: Request) {
   if (task === "knowledge-promote") return knowledgePromoteFix(url, req);
   if (task === "promo-plan-workbook") return promoPlanWorkbookFix(url, req);
   if (task === "stocktake-import") return stocktakeImportFix(url, req);
+  if (task === "shared-table-import") return sharedTableImportFix(url, req);
   if (task === "payee-master") return payeeMasterFix(url, req);
   if (task === "payables-setup") return payablesSetupFix(url, req);
   if (task === "payables-takeover" || task === "purchase-import" || task === "transfer-statement") return payablesDataFix(task, url, req);

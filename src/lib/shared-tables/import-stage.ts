@@ -115,6 +115,7 @@ export function cleanSettings(raw: unknown, baseYear: number): ImportSettings {
     headerRows: o.headerRows === 2 ? 2 : o.headerRows === 1 ? 1 : undefined,
     baseYear: year && year >= 1990 && year <= 2100 ? year : baseYear,
     stopAtRepeat: o.stopAtRepeat === false ? false : true,
+    lastRow: n(o.lastRow) || undefined,
     columns,
   };
 }

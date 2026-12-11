@@ -116,6 +116,10 @@ const plan = IM.planImport(g, { baseYear: 2026, columns: { c6: { type: "number" 
   eq([p2.rows.map((r) => r.row), p2.skipped.headers], [[4, 5, 7, 12], 1], "「見出しの繰り返しで止める」を外すと、見出しの行を除いて続きも取り込む");
   const p3 = IM.planImport(g, { baseYear: 2026, columns: { c0: { fillDown: false }, c1: { skip: true }, c8: { name: "オイル代" } } }, ctxOf(db0));
   eq([p3.rows.find((r) => r.row === 5).cells.c0, "c1" in p3.rows[0].cells, p3.columns.find((c) => c.key === "c8").name], [null, false, "オイル代"], "列ごとの指定 (空欄は空欄のまま・取り込まない列・列の名前)");
+  const p4 = IM.planImport(g, { baseYear: 2026, stopAtRepeat: false, lastRow: 7 }, ctxOf(db0));
+  eq([p4.rows.map((r) => r.row), p4.stoppedAt?.row], [[4, 5, 7], 8], "取り込む最後の行 (lastRow) から先は取り込まない");
+  const p5 = IM.planImport(g, { baseYear: 2026, stopAtRepeat: false, lastRow: 999 }, ctxOf(db0));
+  eq([p5.rows.map((r) => r.row), p5.stoppedAt], [[4, 5, 7, 12], undefined], "最後の行が表より後なら最後まで");
 }
 
 /* ================================================================== */
