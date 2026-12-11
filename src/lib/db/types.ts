@@ -28,6 +28,8 @@ import type { InspectionCall } from "./types-inspections";
 export type * from "./types-inspections";
 import type { KnowledgeMeeting, KnowledgeOutline, KnowledgeVersion } from "./types-knowledge";
 export type * from "./types-knowledge";
+import type { SharedRow, SharedTable } from "./types-shared";
+export type * from "./types-shared";
 
 export type Role = "admin" | "store_manager" | "store_staff" | "hq_staff";
 
@@ -2283,6 +2285,9 @@ export interface Database {
   inspectionCalls: InspectionCall[];
   /* 社内資料の以前の版 (types-knowledge.ts。src/lib/knowledge-versions.ts) */
   knowledgeVersions: KnowledgeVersion[];
+  /* 共有の表 (types-shared.ts。src/lib/shared-tables・/tables) */
+  sharedTables: SharedTable[];
+  sharedRows: SharedRow[];
 }
 
 export type CollectionName = Exclude<keyof Database, "meta">;

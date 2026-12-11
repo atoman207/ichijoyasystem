@@ -118,3 +118,73 @@ export function areaRowsFromXlsx(buf: Buffer): { sheet: string; rows: { store: s
   }
   return { sheet: sheet.name, rows: out };
 }
+
+/* ---------------- 共有の表の取込 (src/lib/shared-tables/read-sheet.ts) ---------------- */
+
+/** セルの日付の書式 (ymd = 年月日・md = 月日だけ・ym = 年月・time = 時刻だけ。数値のセルだけ) */
+export type XlsxDateFormat = "ymd" | "md" | "ym" | "time";
+
+export interface XlsxDetailedSheet extends XlsxSheet {
+  /** 結合したセル ("A1:C2") */
+  merges: string[];
+  /** 日付の書式の数値のセル (A1 形式 → 書式の種類) */
+  dateCells: Map<string, XlsxDateFormat>;
+}
+
+/** 組み込みの日付の書式 (numFmtId) */
+const BUILTIN_DATE: Record<number, XlsxDateFormat> = { 14: "ymd", 15: "ymd", 16: "md", 17: "ym", 18: "time", 19: "time", 20: "time", 21: "time", 22: "ymd", 27: "ymd", 28: "md", 29: "md", 30: "ymd", 31: "ymd", 32: "time", 33: "time", 34: "time", 35: "time", 36: "ymd", 45: "time", 46: "time", 47: "time", 50: "ymd", 51: "md", 52: "ym", 53: "md", 54: "md", 55: "time", 56: "time", 57: "ymd", 58: "md" };
+
+/** 書式の文字 (yyyy/m/d・m/d・[$-ja-JP]ggge"年"m"月"d"日" など) が日付か */
+function customDateFormat(code: string): XlsxDateFormat | undefined {
+  const c = code.replace(/"[^"]*"/g, "").replace(/\[[^\]]*\]/g, "").replace(/\\./g, "").toLowerCase();
+  const dateLetters = c.replace(/[hs]/g, "").replace(/am\/pm|a\/p/g, "");
+  if (!/[ymdeg]/.test(dateLetters)) return /[hs]/.test(c) ? "time" : undefined;
+  const year = /y|e|g/.test(c);
+  const month = /m/.test(c.replace(/h+:?m+|m+:?s+/g, ""));
+  const day = /d/.test(c);
+  if (year && month && day) return "ymd";
+  if (year && month) return "ym";
+  if (month && day) return "md";
+  if (year || day) return "ymd";
+  return undefined;
+}
+
+/**
+ * .xlsx を読む (結合したセル・日付の書式つき)。値は readXlsx と同じ (日付は 1900 年からの日数のまま)。
+ * 書式・結合は「共有の表」の取込で、見出しのまとまり・結合したセルの値・日付の列を見分けるのに使う
+ */
+export function readXlsxDetailed(buf: Buffer): XlsxDetailedSheet[] {
+  const files = entries(buf);
+  const text = (n: string) => files.get(n)?.toString("utf8") ?? "";
+  const styles = text("xl/styles.xml");
+  const custom = new Map([...styles.matchAll(/<numFmt\b[^>]*?numFmtId="(\d+)"[^>]*?formatCode="([^"]*)"/g)].map((m) => [Number(m[1]), decode(m[2])]));
+  const xfs = /<cellXfs\b[\s\S]*?<\/cellXfs>/.exec(styles)?.[0] ?? "";
+  const xfFormat: (XlsxDateFormat | undefined)[] = [...xfs.matchAll(/<xf\b([^>]*?)\/?>/g)].map((m) => {
+    const id = Number(/numFmtId="(\d+)"/.exec(m[1])?.[1] ?? 0);
+    return BUILTIN_DATE[id] ?? (custom.has(id) ? customDateFormat(custom.get(id)!) : undefined);
+  });
+  const plain = new Map(readXlsx(buf).map((s) => [s.name, s]));
+  const rels = new Map([...text("xl/_rels/workbook.xml.rels").matchAll(/<Relationship\b[^>]*?Id="([^"]+)"[^>]*?Target="([^"]+)"/g)].map((m) => [m[1], m[2]]));
+  const out: XlsxDetailedSheet[] = [];
+  for (const m of text("xl/workbook.xml").matchAll(/<sheet\b[^>]*?name="([^"]*)"[^>]*?r:id="([^"]+)"/g)) {
+    const name = decode(m[1]);
+    const base = plain.get(name);
+    const target = rels.get(m[2]);
+    if (!base || !target) continue;
+    const path = target.startsWith("/") ? target.slice(1) : `xl/${target.replace(/^\.\//, "")}`;
+    const xml = text(path);
+    const merges = [...xml.matchAll(/<mergeCell\b[^>]*?ref="([A-Z]+\d+:[A-Z]+\d+)"/g)].map((x) => x[1]);
+    const dateCells = new Map<string, XlsxDateFormat>();
+    for (const c of xml.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+      const attrs = c[1];
+      if (/\bt="(s|inlineStr|str|b|e)"/.test(attrs)) continue;
+      const ref = /\br="([A-Z]+\d+)"/.exec(attrs)?.[1];
+      const s = /\bs="(\d+)"/.exec(attrs)?.[1];
+      if (!ref || s === undefined || !/<v>/.test(c[2] ?? "")) continue;
+      const f = xfFormat[Number(s)];
+      if (f) dateCells.set(ref, f);
+    }
+    out.push({ name, rows: base.rows, merges, dateCells });
+  }
+  return out;
+}

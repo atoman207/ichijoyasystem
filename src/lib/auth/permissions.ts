@@ -1,5 +1,6 @@
 import type { Approval, ApprovalType, Attachment, AuditLog, CashEntry, DocDraft, Expense, FaxMessage, KnowledgeEntry, KnowledgeVisibility, MapDocument, PurchaseInvoice, PurchaseOrder, Role, ScheduleEvent, StoreId, Thread, User } from "@/lib/db/types";
 import type { CasePost, TidyCheck } from "@/lib/db/types";
+import type { SharedAccess, SharedTable } from "@/lib/db/types";
 import { SCHEDULE_KIND } from "@/lib/constants";
 
 /**
@@ -1595,4 +1596,82 @@ export function canCountStocktake(user: User, storeId: StoreId): boolean {
  */
 export function canManageStocktake(user: User): boolean {
   return Boolean(user.active) && (user.role === "admin" || user.role === "hq_staff");
+}
+
+/* ---- 共有の表 ---- */
+
+/**
+ * 共有の表 (/tables。スプレッドシートの代わりの一覧・確認・管理の表。src/lib/shared-tables)
+ * - 作る: 店長・本部・管理者 (表の担当者は社員から選ぶ)
+ * - 表の設定 (列・入力のきまり・見られる人・編集できる人・期限のお知らせ・取込と取り消し・削除): 表の担当者と管理者
+ * - 見る・編集する: 表ごとの設定 (全員 / 店長以上 / 本部以上 / 管理者のみ / 特定の店舗。特定の店舗の表も本部・管理者は全店舗)。
+ *   「自店舗の行だけ編集」の表は、店舗の列が自店舗 (か空欄) の行だけ (本部・管理者・表の担当者は全部)
+ * - お客様・案件の列のお客様は、閲覧の範囲の設定 (access-policy.ts) どおりに見せる (src/lib/shared-tables/view.ts)
+ */
+type SharedTableRule = Pick<SharedTable, "ownerId" | "viewLevel" | "viewStores" | "editLevel" | "editStores" | "deletedAt">;
+
+/** 見られる人・編集できる人の段階に当たるか */
+export function sharedAccessAllows(user: User, level: SharedAccess, stores: readonly string[]): boolean {
+  if (!user.active) return false;
+  switch (level) {
+    case "all":
+      return true;
+    case "manager":
+      return user.role === "admin" || user.role === "hq_staff" || user.role === "store_manager";
+    case "hq":
+      return user.role === "admin" || user.role === "hq_staff";
+    case "admin":
+      return user.role === "admin";
+    case "stores":
+      return canSeeAllStores(user) || stores.includes(user.storeId);
+  }
+  return false;
+}
+
+/** 共有の表の一覧を開く: 有効な社員 (見られる表だけが出る) */
+export function canUseSharedTables(user: User): boolean {
+  return Boolean(user.active);
+}
+
+/** 表を作る (空の表・取り込んで作る): 店長・本部・管理者 */
+export function canCreateSharedTable(user: User): boolean {
+  return Boolean(user.active) && (user.role === "admin" || user.role === "hq_staff" || user.role === "store_manager");
+}
+
+/** 表の設定 (列・入力のきまり・見られる人・編集できる人・期限のお知らせ・全員の表示・取込と取り消し・削除): 表の担当者と管理者 */
+export function canManageSharedTable(user: User, t: Pick<SharedTable, "ownerId" | "deletedAt">): boolean {
+  if (!user.active) return false;
+  if (user.role === "admin") return true;
+  return !t.deletedAt && t.ownerId === user.id;
+}
+
+/** 表を見る (行・変更の記録・書き出し・印刷・AI アシスタントの検索) */
+export function canViewSharedTable(user: User, t: SharedTableRule): boolean {
+  if (!user.active) return false;
+  if (t.deletedAt) return user.role === "admin";
+  return canManageSharedTable(user, t) || sharedAccessAllows(user, t.viewLevel, t.viewStores ?? []);
+}
+
+/** 表に行を足す・セルを変える・行を削除する・元に戻す */
+export function canEditSharedTable(user: User, t: SharedTableRule): boolean {
+  if (!canViewSharedTable(user, t) || t.deletedAt) return false;
+  return canManageSharedTable(user, t) || sharedAccessAllows(user, t.editLevel, t.editStores ?? []);
+}
+
+/** その行を編集できる (「自店舗の行だけ編集」の表は、行の店舗が自店舗か空欄。本部・管理者・表の担当者は全部) */
+export function canEditSharedRow(user: User, t: SharedTableRule & Pick<SharedTable, "ownStoreRows" | "storeCol">, row: { storeId?: string }): boolean {
+  if (!canEditSharedTable(user, t)) return false;
+  if (!t.ownStoreRows || !t.storeCol || canSeeAllStores(user) || canManageSharedTable(user, t)) return true;
+  return !row.storeId || row.storeId === user.storeId;
+}
+
+/** 行の店舗をその店舗にできる (「自店舗の行だけ編集」の表は自店舗か空欄だけ) */
+export function canSetSharedRowStore(user: User, t: SharedTableRule & Pick<SharedTable, "ownStoreRows" | "storeCol">, storeId: string | undefined): boolean {
+  if (!t.ownStoreRows || !t.storeCol || canSeeAllStores(user) || canManageSharedTable(user, t)) return true;
+  return !storeId || storeId === user.storeId;
+}
+
+/** 削除した表を元に戻す・削除した表を見る: 管理者 */
+export function canRestoreSharedTable(user: User): boolean {
+  return Boolean(user.active) && user.role === "admin";
 }

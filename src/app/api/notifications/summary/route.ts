@@ -5,6 +5,7 @@ import { triggerInquiryFollowups } from "@/lib/inquiry-followup";
 import { triggerInboundMail } from "@/lib/inbound/mail";
 import { triggerAttendanceAuto } from "@/lib/hr/attendance-auto";
 import { triggerTrialReset } from "@/lib/hr/trial-reset-run";
+import { triggerSharedTableReminders } from "@/lib/shared-tables/reminders-run";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -21,5 +22,7 @@ export async function GET() {
   triggerAttendanceAuto();
   // 勤怠の確認の期間の記録の消去 (期間の翌日 0:00 から 1 回だけ。定期処理の予備。src/lib/hr/trial-reset-run.ts)
   triggerTrialReset();
+  // 共有の表の期限のお知らせ (10 分に 1 回まで。1 つの行・1 人に 1 日 1 回。src/lib/shared-tables/reminders-run.ts)
+  triggerSharedTableReminders();
   return NextResponse.json(liveSignature(user), { headers: { "Cache-Control": "private, no-store" } });
 }

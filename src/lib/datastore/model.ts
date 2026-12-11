@@ -584,7 +584,7 @@ const sq = (v: string) => `'${v.replace(/'/g, "''")}'`;
 export function scopeStatements(user: Pick<User, "id" | "role" | "storeId">): string[] {
   // 削除した問い合わせ (誤って登録したもの。src/lib/inquiry-delete.ts) は全員の SQL から外す (集計に入れない)
   const liveInquiries = (extra = "") => `create temp view inquiries as select * from main.inquiries where deleted is null${extra};`;
-  if (canSeeAllStores(user as User)) return [liveInquiries()];
+  if (canSeeAllStores(user as User)) return [liveInquiries(), ...sharedTableScope(user)];
   const store = sq(user.storeId as StoreId);
   const me = sq(user.id);
   const manager = user.role === "store_manager";
@@ -699,6 +699,25 @@ export function scopeStatements(user: Pick<User, "id" | "role" | "storeId">): st
           ),
         ]
       : ["attendance_months", "attendance_lines"].map(none)),
+    ...sharedTableScope(user),
+  ];
+}
+
+/* ---- 共有の表 ---- */
+/**
+ * 共有の表 (permissions.ts の canViewSharedTable と同じ: 表ごとの見られる人の段階・表の担当者。削除した表と行は出さない)。
+ * 管理者はすべて見られるので覆わない。お客様・案件の列の値は ID だけで、お客様の名前は customers (閲覧の範囲で覆った表) から引く
+ */
+function sharedTableScope(user: Pick<User, "id" | "role" | "storeId">): string[] {
+  if (user.role === "admin") return [];
+  const levels = ["'all'"];
+  if (user.role === "hq_staff" || user.role === "store_manager") levels.push("'manager'");
+  if (user.role === "hq_staff") levels.push("'hq'");
+  const stores = canSeeAllStores(user as User) ? "view_level = 'stores'" : `(view_level = 'stores' and view_stores like ${sq(`%"${user.storeId}"%`)})`;
+  const cond = `deleted_at is null and (owner_id = ${sq(user.id)} or view_level in (${levels.join(", ")}) or ${stores})`;
+  return [
+    `create temp view shared_tables as select * from main.shared_tables where ${cond};`,
+    `create temp view shared_rows as select * from main.shared_rows where deleted_at is null and table_id in (select id from main.shared_tables where ${cond});`,
   ];
 }
 

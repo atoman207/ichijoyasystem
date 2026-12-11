@@ -43,6 +43,11 @@ const VIEW_PATHS: Record<string, (id: string) => string[]> = {
   th: (id) => [`/messages/${id}`],
   // 外部から届いたメッセージ (LINE・メール・Slack・Chatwork): 一覧を開くと確認したことになる
   in: () => ["/notices/inbound"],
+  // 共有の表の期限 (id = 表~行): 行の画面か表を開くと確認したことになる
+  stb: (id) => {
+    const [t, r] = id.split("~");
+    return [`/tables/${t}/rows/${r}`, `/tables/${t}`];
+  },
 };
 
 /** キーを作る (stamp: 状態が変わったら改めて知らせるための印) */

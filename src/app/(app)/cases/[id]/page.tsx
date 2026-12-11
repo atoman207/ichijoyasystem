@@ -24,6 +24,7 @@ import { Badge, Card, CardHeader, Flash, PageHeader, StoreTag, buttonClass } fro
 import { PdfLink } from "@/components/features/PdfLink";
 import { CaseRequestsCard } from "@/components/features/CaseRequestsCard";
 import { CaseChangeHistory } from "@/components/features/CaseChangeHistory";
+import { RelatedRowsCard } from "@/components/shared-tables/RelatedRowsCard";
 import { AttachmentsCard } from "@/components/attachments/AttachmentsCard";
 import { CaseScheduleCard } from "@/components/schedule/CaseSchedule";
 import { MaterialOrdersCard } from "@/components/material-orders/MaterialOrdersCard";
@@ -405,6 +406,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
           </Card>
           <CaseRequestsCard db={db} user={user} ids={[...memberIds]} caseId={anchor?.rec.id ?? caseId} storeId={s.storeId} returnTo={returnTo} />
           <CaseChangeHistory db={db} ids={[...memberIds]} />
+          <RelatedRowsCard db={db} user={user} caseIds={[...memberIds]} />
           {delPlan && delRule && delRule.mode !== "denied" && (
             <DeleteCaseCard
               caseId={caseId}
