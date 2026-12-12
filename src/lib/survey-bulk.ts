@@ -131,6 +131,21 @@ export function postcardRow(db: Database, user: User, doc: CapturedDocument): Po
   };
 }
 
+/**
+ * 一覧の中の同じはがき (同じ店舗・同じ はがき No.) を要確認にする。
+ * 同じはがきを 2 回撮った・何枚か並べた写真を 2 回読み取ったときに、二重に登録しないように (どちらかを外してもらう)
+ */
+export function markListDuplicates(rows: PostcardRow[]): PostcardRow[] {
+  const key = (r: PostcardRow) => (r.postcardNo ? `${r.storeId}|${r.postcardNo.normalize("NFKC").replace(/\s+/g, "").toUpperCase()}` : "");
+  const count = new Map<string, number>();
+  for (const r of rows) if ((r.status === "ready" || r.status === "check") && key(r)) count.set(key(r), (count.get(key(r)) ?? 0) + 1);
+  return rows.map((r) => {
+    const n = key(r) && (r.status === "ready" || r.status === "check") ? (count.get(key(r)) ?? 0) : 0;
+    if (n < 2) return r;
+    return { ...r, status: "check", reasons: [`この一覧に同じはがき No.${r.postcardNo} が ${n} 枚あります (同じはがきを 2 回読み取った可能性があります)。写真を見比べて、重なっている分を「選んだはがきを外す」で外してください`, ...r.reasons] };
+  });
+}
+
 /** 読み取り済みでまだ登録していないはがき (見られる店舗だけ・新しい順) */
 export function pendingPostcards(db: Database, user: User, opts: { days?: number; now?: Date } = {}): CapturedDocument[] {
   const since = new Date((opts.now ?? new Date()).getTime() - (opts.days ?? 90) * 86_400_000).toISOString();

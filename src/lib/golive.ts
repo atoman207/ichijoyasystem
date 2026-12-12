@@ -90,7 +90,7 @@ export function goLiveChecks(db: Database, now = new Date()): CheckGroup[] {
   groups.push({
     title: "AI・外部連携",
     items: [
-      ai.enabled ? { label: "AI", status: "ok", detail: `${ai.label} · ${ai.model} (キー: ${ai.source})` } : { label: "AI", status: "warn", detail: "未接続", fix: "OPENAI_API_KEY を設定し、設定 → 外部連携・AI の「接続を確認」で確かめてください" },
+      ai.enabled ? { label: "AI", status: "ok", detail: `${ai.label} · ${ai.model}${ai.visionModel && ai.visionModel !== ai.model ? ` · 画像の読み取り ${ai.visionModel}` : ""} (キー: ${ai.source})` } : { label: "AI", status: "warn", detail: "未接続", fix: "OPENAI_API_KEY を設定し、設定 → 外部連携・AI の「接続を確認」で確かめてください" },
       ...knowledgeChecks(db, sources, now),
       ...integ.map((i): CheckItem => ({ label: i.name, status: i.configured ? "ok" : "info", detail: i.configured ? i.detail : `未設定 (送信は「記録のみ」): ${i.detail}` })),
       { label: "定期実行の鍵 (CRON_SECRET)", status: env("CRON_SECRET") ? "ok" : onVercel ? "info" : "warn", detail: env("CRON_SECRET") ? "設定あり (社内資料の自動同期)" : "未設定", fix: "サーバーの設定ファイルに CRON_SECRET を設定してください" },

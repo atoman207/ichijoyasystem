@@ -25,6 +25,9 @@ export interface AiPrice {
 
 /** 既定の単価 (確かな分だけ。ない・違うときは画面で設定する) */
 export const DEFAULT_PRICES: Record<string, AiPrice> = {
+  // OpenAI の料金表 (2026-12。272K トークンまでの依頼)。画像の読み取りは gpt-6.3-astra、文章は gpt-6.1-terra (provider.ts)
+  "gpt-6.3-astra": { in: 8, cachedIn: 0.4, out: 40 },
+  "gpt-6.1-terra": { in: 1, cachedIn: 0.05, out: 5 },
   "gpt-4.1-mini": { in: 0.4, cachedIn: 0.1, out: 1.6 },
   "gpt-4.1-nano": { in: 0.1, cachedIn: 0.025, out: 0.4 },
   "gpt-4.1": { in: 2, cachedIn: 0.5, out: 8 },

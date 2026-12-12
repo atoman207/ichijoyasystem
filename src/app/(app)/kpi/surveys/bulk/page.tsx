@@ -2,7 +2,7 @@ import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canAccessStore, canSeeAllStores } from "@/lib/auth/permissions";
 import { aiStatus } from "@/lib/ai/provider";
-import { pendingPostcards, postcardRow } from "@/lib/survey-bulk";
+import { markListDuplicates, pendingPostcards, postcardRow } from "@/lib/survey-bulk";
 import { Badge, Card, CardHeader, LinkButton, Note, PageHeader } from "@/components/ui";
 import { KpiTabs } from "@/components/kpi/KpiTabs";
 import { PostcardBulk } from "@/components/kpi/PostcardBulk";
@@ -19,7 +19,7 @@ export default async function PostcardBulkPage({ searchParams }: { searchParams:
   const user = await requireUser();
   const db = getDb();
   const ai = aiStatus();
-  const rows = pendingPostcards(db, user).map((d) => postcardRow(db, user, d));
+  const rows = markListDuplicates(pendingPostcards(db, user).map((d) => postcardRow(db, user, d)));
   const names = Object.fromEntries(db.users.map((u) => [u.id, u.name]));
   const storeNames = Object.fromEntries(db.stores.map((s) => [s.id, s.name]));
   const stores = canSeeAllStores(user) ? db.stores.filter((s) => canAccessStore(user, s.id)).map((s) => ({ id: s.id, name: s.name })) : undefined;
@@ -29,7 +29,7 @@ export default async function PostcardBulkPage({ searchParams }: { searchParams:
     <div>
       <PageHeader
         title="KPI · はがきをまとめて読み取る"
-        description="お客様アンケートのはがきの写真・スキャンした PDF をまとめて読み取り、案件・担当者を確かめてから一度に登録します"
+        description="お客様アンケートのはがきの写真・スキャンした PDF をまとめて読み取り、案件・担当者を確かめてから一度に登録します (何枚か並べて撮った写真・スキャンも 1 枚ずつに分けて読みます)"
         badge={<Badge tone={ai.enabled ? "good" : "neutral"}>{ai.enabled ? `AI 読取: ${ai.label}` : "AI 読取: 未接続"}</Badge>}
         actions={
           <>

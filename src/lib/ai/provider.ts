@@ -13,7 +13,9 @@ import { reportAiCall } from "./usage";
  * - Claude: claude-opus-5-5。安全上の理由で応答が止まったときは、サーバー側で別のモデルに切り替える
  *   (server-side-fallback, fallbacks: "default")。JSON は structured outputs (output_config.format) で受け取る
  * - OpenAI: chat completions の JSON schema (strict)。モデルは OPENAI_MODEL、なければ OPENAI_MODELS を先頭から順に試す
- *   (最新の gpt-6.1-terra。使えないキーでは gpt-4.1)。推論モデルには reasoning_effort (AI_EFFORT、既定 low) を付ける
+ *   (gpt-6.1-terra。使えないキーでは gpt-4.1)。推論モデルには reasoning_effort (AI_EFFORT、既定 low) を付ける
+ * - 画像・PDF の読み取り (書類取込・アンケートはがき・受付メモ・請求書など) は OPENAI_VISION_MODELS (画像の読み取りにいちばん強い
+ *   gpt-6.3-astra が先頭。OPENAI_VISION_MODEL で変えられる)。画像は gpt-6 系なら detail "original" (縮小せずに読む)
  * - Vercel の 1 回の処理は 60 秒まで (画面側で maxDuration = 60)。AI の呼び出しは全体で 50 秒までに収め、
  *   混雑・一時的な障害は時間が残っていれば 1 回だけやり直す。間に合わないときは利用者に「もう一度」を案内する
  */
@@ -27,6 +29,18 @@ export const CLAUDE_MODEL = "claude-opus-5-5";
  * - gpt-4.1: 予備 (最新のモデルが使えないキー・組織のとき)。画像は短い辺 768px に縮小して読むため、細かい ○ 囲みの読み取りは弱い
  */
 const OPENAI_MODELS = ["gpt-6.1-terra", "gpt-4.1"];
+/**
+ * 画像・PDF を読み取るときの OpenAI のモデル (先頭から順に試す。OPENAI_VISION_MODEL → OPENAI_MODEL があれば最優先)
+ * - gpt-6.3-astra: 最新 (2026-12)。OpenAI のいちばん上位のモデルで、画像の理解・物の位置の読み取りにいちばん強い
+ *   (手書きの○囲み・崩した字・何枚か並べたはがきの区切り)。料金は gpt-6.1-terra の約 8 倍 (入力 $8・出力 $40 / 100 万トークン)
+ * - gpt-6.2-astra → gpt-6.1-terra → gpt-4.1: 予備 (最新のモデルが使えないキー・組織・障害のとき)
+ * 文章だけの依頼 (AI アシスタント・要約・文書の作成) は今までどおり OPENAI_MODELS
+ */
+const OPENAI_VISION_MODELS = ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-4.1"];
+/** 画像を縮小せずに読む detail "original" に対応するモデル (gpt-6 以降。gpt-4.1・gpt-5.2 は "high" まで) */
+const supportsOriginalDetail = (model: string) => /^gpt-([6-9]|\d{2,})/.test(model);
+/** 予備のモデルに切り替えたあと、先頭のモデルを試し直すまでの時間 (一時的な障害で、ずっと古いモデルのままにしない) */
+const REMEMBER_MS = 30 * 60_000;
 /** 推論 (reasoning) に対応するモデル: gpt-5 以降・o シリーズ。reasoning_effort を付け、推論の分だけ出力の上限を足す */
 const isReasoningModel = (model: string) => /^(gpt-([5-9]|\d{2,})|o\d)/.test(model);
 const REASONING_HEADROOM = 8000;
@@ -78,12 +92,13 @@ export function aiEnabled(): boolean {
 }
 
 /** 画面に表示する接続状態 (キーの値は出さない) */
-export function aiStatus(): { enabled: boolean; provider: AiProviderName | null; label: string; model: string | null; source: string | null; note?: string } {
+export function aiStatus(): { enabled: boolean; provider: AiProviderName | null; label: string; model: string | null; visionModel: string | null; source: string | null; note?: string } {
   const c = aiConfig();
-  if (!c) return { enabled: false, provider: null, label: "未接続", model: null, source: null };
-  const model = c.provider === "claude" ? CLAUDE_MODEL : (process.env.OPENAI_MODEL?.trim() || workingOpenAiModel || OPENAI_MODELS[0]);
+  if (!c) return { enabled: false, provider: null, label: "未接続", model: null, visionModel: null, source: null };
+  const model = c.provider === "claude" ? CLAUDE_MODEL : openAiModels(false)[0];
+  const visionModel = c.provider === "claude" ? CLAUDE_MODEL : openAiModels(true)[0];
   const note = c.source.startsWith("NEXT_PUBLIC_") ? `環境変数の名前を ${c.source.replace(/^NEXT_PUBLIC_/, "")} に変えてください (NEXT_PUBLIC_ で始まる名前は画面側に公開される設定です)` : undefined;
-  return { enabled: true, provider: c.provider, label: c.provider === "claude" ? "Claude (Anthropic)" : "OpenAI", model, source: c.source, note };
+  return { enabled: true, provider: c.provider, label: c.provider === "claude" ? "Claude (Anthropic)" : "OpenAI", model, visionModel, source: c.source, note };
 }
 
 /** AI の呼び出しの失敗。message は利用者に見せる日本語 */
@@ -158,6 +173,8 @@ export async function generateJson<T>(req: JsonRequest): Promise<AiResult<T>> {
       { role: "system", content: req.system },
       { role: "user", content: req.parts.map(toOpenAiPart) },
     ],
+    // 画像・PDF があれば、画像の読み取りに強いモデル (OPENAI_VISION_MODELS)
+    vision: req.parts.some((p) => p.type !== "text"),
     maxTokens: req.maxTokens ?? 8000,
     effort: effortFromEnv(req.effort ?? "low"),
     responseFormat: { type: "json_schema", json_schema: { name: req.schemaName, strict: true, schema: req.schema } },
@@ -321,6 +338,7 @@ export async function runToolLoop(req: ToolLoopRequest): Promise<ToolLoopResult>
 
 /** 接続の確認 (設定画面の「接続を確認」)。読取と同じ形 (JSON Schema) で短い依頼を 1 回送る */
 export async function testConnection(): Promise<{ ok: true; provider: AiProviderName; model: string; ms: number; reply: string } | { ok: false; message: string; detail?: string }> {
+  forgetOpenAiModels();
   try {
     const r = await generateJson<{ answer: string }>({
       system: "あなたは接続確認用のアシスタントです。指定の JSON だけを返してください。",
@@ -420,8 +438,7 @@ type ResponsesBody = {
 
 async function openAiWebSearch(c: AiConfig, req: WebSearchRequest, domains: string[], t0: number): Promise<WebSearchResult> {
   const base = (process.env.OPENAI_BASE_URL?.trim() || "https://api.openai.com/v1").replace(/\/$/, "");
-  const preferred = process.env.OPENAI_MODEL?.trim();
-  const models = [...new Set([preferred, workingOpenAiModel, ...OPENAI_MODELS].filter(Boolean) as string[])];
+  const models = openAiModels(false);
   let lastError: AiError | undefined;
   for (const toolType of ["web_search", "web_search_preview"]) {
     for (const model of models) {
@@ -585,16 +602,53 @@ function claudeError(err: unknown): AiError {
 /* OpenAI                                                               */
 /* ================================================================== */
 
-type OpenAiContent = string | ({ type: "text"; text: string } | { type: "image_url"; image_url: { url: string; detail: "high" } } | { type: "file"; file: { filename: string; file_data: string } })[];
+type ImageDetail = "high" | "original";
+type OpenAiContent = string | ({ type: "text"; text: string } | { type: "image_url"; image_url: { url: string; detail: ImageDetail } } | { type: "file"; file: { filename: string; file_data: string } })[];
 
 function toOpenAiPart(p: AiPart) {
   if (p.type === "text") return { type: "text" as const, text: p.text };
   if (p.type === "pdf") return { type: "file" as const, file: { filename: p.fileName || "document.pdf", file_data: `data:application/pdf;base64,${p.base64}` } };
-  return { type: "image_url" as const, image_url: { url: `data:${p.mediaType || "image/jpeg"};base64,${p.base64}`, detail: "high" as const } };
+  return { type: "image_url" as const, image_url: { url: `data:${p.mediaType || "image/jpeg"};base64,${p.base64}`, detail: "high" as ImageDetail } };
 }
 
-/** 使えたモデルを覚えておく (次回から最初に使う) */
-let workingOpenAiModel: string | undefined;
+/** 画像の detail を書き換えた依頼 (モデルごとに "original" / "high") */
+function withImageDetail(messages: OpenAiMessage[], detail: ImageDetail): OpenAiMessage[] {
+  return messages.map((m) => (Array.isArray(m.content) ? { ...m, content: m.content.map((part) => (part.type === "image_url" ? { ...part, image_url: { ...part.image_url, detail } } : part)) } : m));
+}
+
+/**
+ * 使えたモデルを覚えておく (次回から最初に使う)。文章と画像の読み取りで別々に覚える
+ * (以前は 1 つだけで、AI アシスタントが予備の gpt-4.1 に切り替わると、そのあとの画像の読み取りも gpt-4.1 になっていた)。
+ * 先頭でないモデル (予備) は REMEMBER_MS のあいだだけ覚え、そのあとは先頭のモデルから試し直す
+ */
+const workingOpenAi: Record<"text" | "vision", { model: string; until: number } | undefined> = { text: undefined, vision: undefined };
+
+/** 環境変数で決めたモデル (OPENAI_VISION_MODEL・OPENAI_MODEL) */
+function pinnedOpenAiModels(vision: boolean): string[] {
+  return [vision ? process.env.OPENAI_VISION_MODEL?.trim() : undefined, process.env.OPENAI_MODEL?.trim()].filter(Boolean) as string[];
+}
+
+/** 試す順のモデル (環境変数の指定 → 覚えたモデル → 既定の一覧) */
+function openAiModels(vision: boolean): string[] {
+  const kind = vision ? "vision" : "text";
+  const w = workingOpenAi[kind];
+  if (w && w.until < Date.now()) workingOpenAi[kind] = undefined;
+  return [...new Set([...pinnedOpenAiModels(vision), workingOpenAi[kind]?.model, ...(vision ? OPENAI_VISION_MODELS : OPENAI_MODELS)].filter(Boolean) as string[])];
+}
+
+/** 使えたモデルを覚える (既定の一覧の先頭・環境変数で決めたモデルは覚えない = いつも先頭から試す) */
+function rememberOpenAiModel(vision: boolean, model: string): void {
+  const kind = vision ? "vision" : "text";
+  const list = vision ? OPENAI_VISION_MODELS : OPENAI_MODELS;
+  if (pinnedOpenAiModels(vision).includes(model)) return;
+  workingOpenAi[kind] = model === list[0] || !list.includes(model) ? undefined : { model, until: Date.now() + REMEMBER_MS };
+}
+
+/** 覚えた予備のモデルを忘れる (設定画面の「接続を確認」で、最新のモデルから試し直す) */
+export function forgetOpenAiModels(): void {
+  workingOpenAi.text = undefined;
+  workingOpenAi.vision = undefined;
+}
 
 type OpenAiUsage = { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } };
 type OpenAiBody = { choices?: { message?: { content?: string | null; refusal?: string | null }; finish_reason?: string }[]; model?: string; usage?: OpenAiUsage; error?: { message?: string; code?: string; type?: string } } | null;
@@ -604,6 +658,8 @@ type OpenAiMessage = { role: "system" | "user" | "assistant" | "tool"; content: 
 
 type OpenAiCallOpts = {
   messages: OpenAiMessage[];
+  /** 画像・PDF の読み取り (OPENAI_VISION_MODELS を使う) */
+  vision?: boolean;
   maxTokens: number;
   effort: AiEffort;
   responseFormat?: Record<string, unknown>;
@@ -623,7 +679,7 @@ async function openAiCall(c: AiConfig, opts: OpenAiCallOpts): Promise<{ text: st
     reportAiCall({ provider: "openai", model: r.model, inputTokens: r.usage?.prompt_tokens ?? 0, outputTokens: r.usage?.completion_tokens ?? 0, cachedTokens: cached, ms: Date.now() - t0, ok: true });
     return { text: r.text, model: r.model, toolCalls: r.toolCalls };
   } catch (err) {
-    const model = process.env.OPENAI_MODEL?.trim() || workingOpenAiModel || OPENAI_MODELS[0];
+    const model = openAiModels(Boolean(opts.vision))[0];
     reportAiCall({ provider: "openai", model, inputTokens: 0, outputTokens: 0, cachedTokens: 0, ms: Date.now() - t0, ok: false, error: err instanceof AiError ? err.code : "api" });
     throw err;
   }
@@ -687,19 +743,23 @@ async function readOpenAiStream(stream: ReadableStream<Uint8Array>, onDelta: (te
 
 async function openAiCallRaw(c: AiConfig, opts: OpenAiCallOpts): Promise<{ text: string; model: string; toolCalls?: OpenAiToolCall[]; usage?: OpenAiUsage }> {
   const base = (process.env.OPENAI_BASE_URL?.trim() || "https://api.openai.com/v1").replace(/\/$/, "");
-  const preferred = process.env.OPENAI_MODEL?.trim();
-  const models = [...new Set([preferred, workingOpenAiModel, ...OPENAI_MODELS].filter(Boolean) as string[])];
+  const vision = Boolean(opts.vision);
+  const models = openAiModels(vision);
   const deadline = Date.now() + (opts.deadlineMs ?? DEADLINE_MS);
   let lastError: AiError | undefined;
   let retried = false;
   /** reasoning_effort を受け付けなかったモデル (同じモデルで付けずにやり直す) */
   const noEffort = new Set<string>();
+  /** 画像の detail "original" を受け付けなかったモデル (大きすぎる画像など。同じモデルで "high" にしてやり直す) */
+  const noOriginal = new Set<string>();
+  const hasImage = opts.messages.some((m) => Array.isArray(m.content) && m.content.some((part) => part.type === "image_url"));
   for (let i = 0; i < models.length; i++) {
     const model = models[i];
     const remaining = deadline - Date.now();
     if (remaining < 5_000) throw lastError ?? new AiError("timeout", MSG.timeout);
     const reasoning = isReasoningModel(model);
     const withEffort = reasoning && !noEffort.has(model);
+    const original = hasImage && supportsOriginalDetail(model) && !noOriginal.has(model);
     let res: Response;
     try {
       res = await fetch(`${base}/chat/completions`, {
@@ -707,7 +767,7 @@ async function openAiCallRaw(c: AiConfig, opts: OpenAiCallOpts): Promise<{ text:
         headers: { Authorization: `Bearer ${c.apiKey}`, "Content-Type": "application/json" },
         body: JSON.stringify({
           model,
-          messages: opts.messages,
+          messages: hasImage ? withImageDetail(opts.messages, original ? "original" : "high") : opts.messages,
           // 推論モデルは推論の分も出力に数えるため、上限に余裕を足す (使った分だけの料金)
           max_completion_tokens: reasoning ? opts.maxTokens + REASONING_HEADROOM : opts.maxTokens,
           ...(opts.responseFormat ? { response_format: opts.responseFormat } : {}),
@@ -731,7 +791,7 @@ async function openAiCallRaw(c: AiConfig, opts: OpenAiCallOpts): Promise<{ text:
     if (res.ok && opts.onDelta && res.body) {
       try {
         const r = await readOpenAiStream(res.body, opts.onDelta);
-        workingOpenAiModel = model;
+        rememberOpenAiModel(vision, model);
         return { ...r, model: r.model || model };
       } catch (err) {
         if (err instanceof AiError) throw err;
@@ -768,6 +828,12 @@ async function openAiCallRaw(c: AiConfig, opts: OpenAiCallOpts): Promise<{ text:
         i--;
         continue;
       }
+      // 画像の detail "original" に対応していない・画像が大きすぎる → 同じモデルで "high" (縮小して読む) にしてもう一度
+      if (res.status === 400 && original && /detail|original|patch|too large|dimension|resolution/i.test(msg)) {
+        noOriginal.add(model);
+        i--;
+        continue;
+      }
       // モデルがない・この使い方に対応していない → 次のモデルを試す
       if (res.status === 404 || /model_not_found/.test(code) || (res.status === 400 && /model|not supported|unsupported|does not support|response_format|json_schema|reasoning_effort|max_completion_tokens/i.test(msg))) {
         lastError = new AiError("unsupported", `モデル ${model} を利用できません。`, msg);
@@ -786,7 +852,7 @@ async function openAiCallRaw(c: AiConfig, opts: OpenAiCallOpts): Promise<{ text:
     if (choice?.message?.refusal) throw new AiError("refusal", MSG.refusal, choice.message.refusal);
     if (choice?.finish_reason === "length") throw new AiError("truncated", MSG.truncated);
     if (choice?.finish_reason === "content_filter") throw new AiError("refusal", MSG.refusal, "content_filter");
-    workingOpenAiModel = model;
+    rememberOpenAiModel(vision, model);
     const raw = choice?.message as { content?: string | null; tool_calls?: OpenAiToolCall[] } | undefined;
     return { text: raw?.content ?? "", model: body?.model ?? model, toolCalls: raw?.tool_calls?.length ? raw.tool_calls : undefined, usage: body?.usage };
   }

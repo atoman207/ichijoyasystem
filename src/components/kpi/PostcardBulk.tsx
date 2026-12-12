@@ -7,19 +7,37 @@ import { prepareFile } from "@/components/attachments/image-prep";
 import { toast } from "@/components/ui/toast";
 import { Badge, buttonClass } from "@/components/ui";
 import Link from "@/components/ui/Link";
-import { cancelPostcardUpload, discardPostcards, readPostcardPage, registerPostcards } from "@/lib/actions/survey-bulk";
+import { cancelPostcardUpload, discardPostcards, readPostcardPage, registerPostcards, splitPostcardPage } from "@/lib/actions/survey-bulk";
 import type { PostcardRow, PostcardStatus } from "@/lib/survey-bulk";
 
 /**
  * アンケートはがきをまとめて読み取る (お客様のご要望 2026-12-10「■9」)。
- * 写真 (何枚でも)・複合機でスキャンした PDF (1 ページ = 1 枚) を選ぶ → 1 枚ずつ AI で読み取る (同時に 2 枚) →
+ * 写真 (何枚でも)・複合機でスキャンした PDF を選ぶ → 写真・ページごとに はがき 1 枚ずつに分ける (何枚か並べて撮影・スキャンしたもの。
+ * お客様のご要望 2026-12-13。splitPostcardPage) → 1 枚ずつ AI で読み取る (同時に 3 枚) →
  * 一覧で 案件・店舗・担当・二重登録 を確かめ → 「登録できる」はがきをまとめて登録。要確認のはがきは「確認・修正」(書類取込の画面) か、選んで登録
  */
 
 const ACCEPT = "application/pdf,.pdf,image/jpeg,image/png,image/webp";
 const OK_TYPE = /^(application\/pdf|image\/(jpeg|png|webp))$/;
 const MAX = Math.floor(9.5 * 1024 * 1024);
-const PARALLEL = 2;
+/** 区切り (写真・ページ) を同時にいくつ */
+const SPLIT_PARALLEL = 2;
+/** はがきの読み取りを同時に何枚 */
+const READ_PARALLEL = 3;
+/**
+ * 写真の縮小の上限: 何枚か並べて撮った写真でも はがき 1 枚ずつを細かく読めるよう、ふつうの書類取込 (375 万画素) より大きいまま送る
+ * (1,600 万画素まで = iPhone の Safari で縮小できる上限より小さく。1 ファイル 9 MB まで)
+ */
+const PHOTO_LIMITS = { maxEdge: 5200, maxPixels: 16_000_000, maxBytes: 9 * 1024 * 1024 };
+
+/** 並べて動かす (同時に n 個まで) */
+async function runPool<T>(items: T[], n: number, fn: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) await fn(items[next++]);
+  };
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker));
+}
 
 const STATUS: Record<PostcardStatus, { label: string; tone: "good" | "warn" | "neutral" | "critical" }> = {
   ready: { label: "登録できます", tone: "good" },
@@ -36,7 +54,7 @@ export function PostcardBulk({ rows, names, storeNames, stores, defaultStoreId }
   const pick = useRef<HTMLInputElement>(null);
   const shoot = useRef<HTMLInputElement>(null);
   const [storeId, setStoreId] = useState(defaultStoreId);
-  const [busy, setBusy] = useState<{ done: number; total: number; file: string } | null>(null);
+  const [busy, setBusy] = useState<{ done: number; total: number; file: string; step: "send" | "split" | "read" } | null>(null);
   const [over, setOver] = useState(false);
   const [notes, setNotes] = useState<string[]>([]);
   const [pending, start] = useTransition();
@@ -66,16 +84,16 @@ export function PostcardBulk({ rows, names, storeNames, stores, defaultStoreId }
     let done = 0;
     let total = files.length;
     let read = 0;
-    setBusy({ done, total, file: files[0].name });
+    setBusy({ done, total, file: files[0].name, step: "send" });
     for (const f of files) {
       let key = "";
       let pages = 0;
       try {
-        const prep = f.type.startsWith("image/") ? (await prepareFile(f)).file : f;
+        const prep = f.type.startsWith("image/") ? (await prepareFile(f, PHOTO_LIMITS)).file : f;
         if (prep.size > MAX) {
           out.push(`${f.name}: ${(prep.size / 1048576).toFixed(1)} MB あります (1 ファイル 9.5 MB まで)`);
           done += 1;
-          setBusy({ done, total, file: f.name });
+          setBusy({ done, total, file: f.name, step: "send" });
           continue;
         }
         const fd = new FormData();
@@ -86,7 +104,7 @@ export function PostcardBulk({ rows, names, storeNames, stores, defaultStoreId }
         if (!res.ok || !j.ok || !j.key) {
           out.push(`${f.name}: ${j.error ?? "送れませんでした"}`);
           done += 1;
-          setBusy({ done, total, file: f.name });
+          setBusy({ done, total, file: f.name, step: "send" });
           continue;
         }
         key = j.key;
@@ -94,30 +112,54 @@ export function PostcardBulk({ rows, names, storeNames, stores, defaultStoreId }
       } catch {
         out.push(`${f.name}: 送れませんでした (通信を確かめてください)`);
         done += 1;
-        setBusy({ done, total, file: f.name });
+        setBusy({ done, total, file: f.name, step: "send" });
         continue;
       }
-      // PDF は 1 ページ = はがき 1 枚。全体の枚数にページ数を足す
-      total += pages - 1;
-      setBusy({ done, total, file: f.name });
-      let next = 1;
-      const worker = async () => {
-        while (next <= pages) {
-          const p = next++;
+      try {
+        // 1. 写真・ページを はがき 1 枚ずつに分ける (何枚か並べて撮影・スキャンしたもの)。分けられなければ全体を 1 枚として読む
+        setBusy({ done, total, file: f.name, step: "split" });
+        const tasks: { page: number; card?: number }[] = [];
+        await runPool(
+          Array.from({ length: pages }, (_, i) => i + 1),
+          SPLIT_PARALLEL,
+          async (p) => {
+            try {
+              const r = await splitPostcardPage(key, p);
+              if (!r.ok) {
+                out.push(r.message);
+                return;
+              }
+              // 分けられなかった (全体を 1 枚として読む) ときだけ知らせる
+              if (r.message && r.cards === 0) out.push(r.message);
+              if (r.cards > 0) for (let c = 1; c <= r.cards; c++) tasks.push({ page: p, card: c });
+              else tasks.push({ page: p });
+            } catch {
+              tasks.push({ page: p });
+            }
+          },
+        );
+        tasks.sort((a, b) => a.page - b.page || (a.card ?? 0) - (b.card ?? 0));
+        // 全体の枚数を、分けた はがきの枚数にする
+        total += tasks.length - 1;
+        if (!tasks.length) done += 1;
+        setBusy({ done, total, file: f.name, step: "read" });
+        // 2. 1 枚ずつ読み取る
+        await runPool(tasks, READ_PARALLEL, async (t) => {
           try {
-            const r = await readPostcardPage(key, p);
+            const r = await readPostcardPage(key, t.page, t.card);
             if (!r.ok || r.failed) out.push(r.message);
             if (r.ok && !r.failed) read += 1;
           } catch {
-            out.push(`${f.name}${pages > 1 ? ` (${p} ページ目)` : ""}: 読み取りの途中で止まりました。もう一度選んでください`);
+            out.push(`${f.name}${pages > 1 ? ` (${t.page} ページ目)` : ""}${t.card ? ` の ${t.card} 枚目` : ""}: 読み取りの途中で止まりました。もう一度選んでください`);
           }
           done += 1;
-          setBusy({ done, total, file: f.name });
+          setBusy({ done, total, file: f.name, step: "read" });
           if (done % 4 === 0) router.refresh();
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(PARALLEL, pages) }, worker));
-      if (next <= pages) await cancelPostcardUpload(key);
+        });
+      } finally {
+        // 一時保存 (預けたファイル・分けた はがきの画像) を消す
+        await cancelPostcardUpload(key).catch(() => undefined);
+      }
     }
     setBusy(null);
     setNotes(out);
@@ -204,17 +246,23 @@ export function PostcardBulk({ rows, names, storeNames, stores, defaultStoreId }
           <div className="mt-3" data-testid="postcard-bulk-progress">
             <p className="text-sm text-ink-2">
               <Upload className="mr-1 inline h-4 w-4" aria-hidden />
-              読み取っています… {busy.done} / {busy.total} 枚 <span className="text-ink-3">({busy.file})</span>
+              {busy.step === "split" ? "写っているはがきを 1 枚ずつに分けています…" : busy.step === "send" ? "写真・PDF を送っています…" : "読み取っています…"} {busy.done} / {busy.total} 枚 <span className="text-ink-3">({busy.file})</span>
             </p>
             <div className="mt-1 h-2 rounded-full bg-subtle">
               <div className="h-2 rounded-full bg-accent transition-[width]" style={{ width: `${busy.total ? Math.round((busy.done / busy.total) * 100) : 0}%` }} />
             </div>
-            <p className="mt-1 text-xs text-ink-3">1 枚 10〜20 秒ほどかかります。読み取ったはがきから下の一覧に並びます (画面を閉じると、それより後のはがきは読み取りません)。</p>
+            <p className="mt-1 text-xs text-ink-3">はがき 1 枚 5〜10 秒ほど (3 枚ずつ同時に読みます)。読み取ったはがきから下の一覧に並びます (画面を閉じると、それより後のはがきは読み取りません)。</p>
           </div>
         ) : (
-          <p className="mt-2 text-xs text-ink-3">
-            ここにファイルを落としても読み取れます。複合機でまとめてスキャンした PDF は 1 ページを 1 枚のはがきとして読みます (1 つの PDF は 60 ページまで)。案件ははがきに書いた受注番号 → はがき No. で、担当は確定した作業の担当 → はがきの手書きの名前 (略字・名字だけも) → 予定の担当者 の順に決めます。
-          </p>
+          <div className="mt-2 space-y-1 text-xs text-ink-3" data-testid="postcard-bulk-help">
+            <p>
+              はがきを何枚か並べて 1 枚の写真に撮っても、複合機で 1 ページに何枚か並べてスキャンしても、はがき 1 枚ずつに分けて読み取ります (1 枚ずつ撮った写真・1 ページに 1 枚の PDF もそのまま読めます。1 つの PDF は 60 ページまで)。ここにファイルを落としても読み取れます。
+            </p>
+            <p>
+              きれいに読み取るこつ: 真上から、影が入らないように明るい場所で撮る・はがきどうしを少し離して重ねない・はがきの四隅がすべて写るようにする・1 枚の写真は 12 枚くらいまで (字が小さくなりすぎないように)。
+            </p>
+            <p>案件ははがきに書いた受注番号 → はがき No. で、担当は確定した作業の担当 → はがきの手書きの名前 (略字・名字だけも) → 予定の担当者 の順に決めます。</p>
+          </div>
         )}
       </div>
 

@@ -38,7 +38,20 @@ export interface PreparedFile {
 
 const RESIZABLE = ["image/jpeg", "image/png", "image/webp"];
 
-export async function prepareFile(file: File): Promise<PreparedFile> {
+/**
+ * 縮小の上限を変えるとき (アンケートはがきをまとめて読み取る画面: 何枚か並べて撮った写真を、はがき 1 枚ずつ細かく読めるように大きいまま送る)。
+ * 画素数は iPhone の Safari の canvas の上限 (1,677 万画素) より小さく
+ */
+export interface PrepareLimits {
+  maxEdge?: number;
+  maxPixels?: number;
+  maxBytes?: number;
+}
+
+export async function prepareFile(file: File, limits: PrepareLimits = {}): Promise<PreparedFile> {
+  const maxEdge = limits.maxEdge ?? MAX_EDGE;
+  const maxPixels = limits.maxPixels ?? MAX_PIXELS;
+  const maxBytes = limits.maxBytes ?? MAX_OUT_BYTES;
   const takenAt = (await readExifDate(file)) ?? (file.lastModified ? new Date(file.lastModified).toISOString() : undefined);
   if (!file.type.startsWith("image/") || file.type === "image/svg+xml") return { file, takenAt };
   let bmp: ImageBitmap;
@@ -51,15 +64,15 @@ export async function prepareFile(file: File): Promise<PreparedFile> {
   const { width, height } = bmp;
   try {
     const thumb = await draw(bmp, fitSize(width, height, THUMB_EDGE, Infinity), 0.72);
-    const size = fitSize(width, height);
+    const size = fitSize(width, height, maxEdge, maxPixels);
     if (!RESIZABLE.includes(file.type) || (file.size <= KEEP_BYTES && size.scale === 1)) {
       return { file, thumb, width, height, takenAt };
     }
     // 大きすぎたら画質を下げ、それでも大きければ 8 割の大きさにして作り直す
     let target = size;
     let blob = await draw(bmp, target, QUALITIES[0]);
-    for (let i = 1; blob.size > MAX_OUT_BYTES && i < QUALITIES.length; i++) blob = await draw(bmp, target, QUALITIES[i]);
-    for (let n = 0; blob.size > MAX_OUT_BYTES && n < 3; n++) {
+    for (let i = 1; blob.size > maxBytes && i < QUALITIES.length; i++) blob = await draw(bmp, target, QUALITIES[i]);
+    for (let n = 0; blob.size > maxBytes && n < 3; n++) {
       target = fitSize(target.width * 0.8, target.height * 0.8, Infinity, Infinity);
       blob = await draw(bmp, target, QUALITIES[QUALITIES.length - 1]);
     }
