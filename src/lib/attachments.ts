@@ -7,6 +7,7 @@ import { newId, nowIso } from "@/lib/db/store";
 import { putObject, removeObjects } from "@/lib/storage";
 import { fmtDateTime } from "@/lib/format";
 import { ROTATABLE_TYPES, originalKeys, rotationCount } from "@/lib/attachment-rotate";
+import { usesFolders } from "@/lib/attachment-folders";
 
 /**
  * 添付ファイル (資料・写真)
@@ -221,6 +222,10 @@ export interface AttachmentView {
   canRotate: boolean;
   /** 画像の版 (向きを回して保存するたびに変わる。URL の ?v= に付けて、前の向きの画像をブラウザに残さない) */
   rev: number;
+  /** フォルダの名前 (空 = 未分類。お客様のご要望 2026-12-13「■6」) */
+  folder?: string;
+  /** フォルダへ移せる (顧客・問い合わせ・見積・受注の写真・資料で、名前を変更できる人) */
+  canMove: boolean;
 }
 
 export function toView(db: Database, user: User, a: Attachment): AttachmentView {
@@ -247,6 +252,8 @@ export function toView(db: Database, user: User, a: Attachment): AttachmentView 
     canAnnotate: a.kind === "photo" && Boolean(p && canAddToParent(user, db, p)),
     canRotate: canRotateAttachment(user, db, a, p),
     rev: rotationCount(a.storageKey),
+    ...(a.folder ? { folder: a.folder } : {}),
+    canMove: usesFolders(a.parentType) && canEditAttachmentInfo(user, db, a, p),
   };
 }
 
@@ -273,6 +280,8 @@ export async function storeFile(opts: {
   category?: AttachmentCategory;
   /** 書き込みをした写真の元の写真 */
   derivedFrom?: string;
+  /** フォルダの名前 (整えた名前。src/lib/attachment-folder-name.ts) */
+  folder?: string;
 }): Promise<Attachment> {
   const { parent, file } = opts;
   const t = detectType(file.name, file.type);
@@ -311,6 +320,7 @@ export async function storeFile(opts: {
     caption: opts.caption?.trim().slice(0, 200) || undefined,
     ...(opts.category ? { category: opts.category } : {}),
     ...(opts.derivedFrom ? { derivedFrom: opts.derivedFrom } : {}),
+    ...(opts.folder ? { folder: opts.folder } : {}),
     takenAt,
     uploadedBy: opts.user.id,
     uploadedAt: nowIso(),

@@ -26,7 +26,7 @@
     "test:hr": "node scripts/tests/hr/leave.test.mjs && node scripts/tests/hr/attendance.test.mjs && node scripts/tests/hr/timecard.test.mjs && node scripts/tests/hr/rules-1201.test.mjs && node scripts/tests/hr/review-1202.test.mjs && node scripts/tests/hr/trial-1210.test.mjs && node scripts/tests/hr/punch-api.test.mjs && node scripts/tests/hr/requests-1211.test.mjs",
     "test:office": "node scripts/tests/office/office.test.mjs && node scripts/tests/office/office-import-fix.test.mjs",
     "test:inventory": "node scripts/tests/inventory/inventory.test.mjs && node scripts/tests/inventory/workbook.test.mjs",
-    "test:cases": "node scripts/tests/cases/case-group.test.mjs && node scripts/tests/cases/customer-delete.test.mjs && node scripts/tests/cases/corporate-merge.test.mjs && node scripts/tests/cases/customer-persons.test.mjs && node scripts/tests/cases/customer-phones.test.mjs && node scripts/tests/cases/attachments.test.mjs",
+    "test:cases": "node scripts/tests/cases/case-group.test.mjs && node scripts/tests/cases/customer-delete.test.mjs && node scripts/tests/cases/corporate-merge.test.mjs && node scripts/tests/cases/customer-persons.test.mjs && node scripts/tests/cases/customer-phones.test.mjs && node scripts/tests/cases/attachments.test.mjs && node scripts/tests/cases/attachment-folders.test.mjs",
     "test:notify": "node scripts/tests/notify/seen.test.mjs && node scripts/tests/notify/toast.test.mjs",
     "test:accounts": "node scripts/tests/accounts/accounts.test.mjs && node scripts/tests/accounts/golive-route.test.mjs && node scripts/tests/accounts/landing.test.mjs",
     "test:inbound": "node scripts/tests/inbound/inbound.test.mjs && node scripts/tests/inbound/mail-compose.test.mjs",

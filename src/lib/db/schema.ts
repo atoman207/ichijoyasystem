@@ -950,6 +950,8 @@ export const TABLES: TableDef[] = [
       // 社員の ID か "system" (LINE で届いた写真など)。外部キーは付けない (DROPPED_FOREIGN_KEYS)
       ["uploadedBy", "text not null"],
       ["uploadedAt", `${ts} not null`],
+      // 2026-12-13: 資料・写真のフォルダ (フォルダの名前。空 = 未分類)
+      ["folder", "text"],
     ],
     orderBy: ["uploaded_at", "id"],
     indexes: [["parent_type", "parent_id"], ["customer_id"]],

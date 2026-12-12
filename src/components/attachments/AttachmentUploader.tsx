@@ -37,6 +37,7 @@ export function AttachmentUploader({
   endpoint = "/api/attachments",
   note,
   categories = false,
+  folder,
   onDone,
 }: {
   parentType: string;
@@ -48,6 +49,8 @@ export function AttachmentUploader({
   categories?: boolean;
   /** 登録が終わったとき (予定表の小さな画面は画面の更新の代わりに読み直す) */
   onDone?: (count: number) => void;
+  /** このフォルダに登録する (資料・写真のフォルダ。お客様のご要望 2026-12-13「■6」) */
+  folder?: string;
 }) {
   const [category, setCategory] = useState<AttachmentCategory | "">("");
   const router = useRouter();
@@ -126,6 +129,7 @@ export function AttachmentUploader({
         if (p.takenAt) fd.set("takenAt", p.takenAt);
         if (caption.trim()) fd.set("caption", caption.trim());
         if (category) fd.set("category", category);
+        if (folder) fd.set("folder", folder);
         const res = await fetch(endpoint, { method: "POST", body: fd });
         const body = res.headers.get("content-type")?.includes("application/json") ? ((await res.json()) as { ok: boolean; error?: string }) : null;
         if (!body) throw new Error(res.status === 413 ? "ファイルが大きすぎます (1 ファイル 4 MB まで)。" : "ログインの有効期限が切れた可能性があります。ログインし直してください。");
@@ -250,6 +254,11 @@ export function AttachmentUploader({
         <p className="mt-2 flex items-center gap-1 text-xs text-ink-2">
           <Upload className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden />
           パソコンのファイルは、この枠にドラッグ＆ドロップしても登録できます (複数可)
+        </p>
+      )}
+      {folder && (
+        <p className="mt-2 text-[11px] font-medium text-accent-ink" data-testid="upload-folder">
+          📁 フォルダ「{folder}」に登録します
         </p>
       )}
       <p className="mt-2 text-[11px] leading-relaxed text-ink-3">{note ?? `写真は自動で縮小して送ります (撮影日時・登録者を記録)。PDF・Excel・Word などは 1 ファイル 4 MB まで。1 回に ${MAX_FILES} 件まで選べます。`}</p>

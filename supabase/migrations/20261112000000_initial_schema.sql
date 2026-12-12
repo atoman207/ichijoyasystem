@@ -771,7 +771,8 @@ create table if not exists attachments (
   derived_from text,
   taken_at timestamptz,
   uploaded_by text not null,
-  uploaded_at timestamptz not null
+  uploaded_at timestamptz not null,
+  folder text
 );
 comment on table attachments is '添付ファイル (資料・写真。本体は VPS のディスク。ここにはパスだけ)';
 
@@ -2571,6 +2572,7 @@ alter table attachments add column if not exists derived_from text;
 alter table attachments add column if not exists taken_at timestamptz;
 alter table attachments add column if not exists uploaded_by text not null;
 alter table attachments add column if not exists uploaded_at timestamptz not null;
+alter table attachments add column if not exists folder text;
 alter table cash_entries add column if not exists number text not null unique;
 alter table cash_entries add column if not exists store_id text not null references stores(id);
 alter table cash_entries add column if not exists date date not null;

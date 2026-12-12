@@ -9,8 +9,7 @@ import { captureCaseQuote } from "@/lib/actions/capture";
 import { setReceiptWanted } from "@/lib/actions/receipts";
 import { deleteAttachment } from "@/lib/actions/attachments";
 import { prepareFile } from "@/components/attachments/image-prep";
-import { AttachmentUploader } from "@/components/attachments/AttachmentUploader";
-import { AttachmentGallery } from "@/components/attachments/AttachmentGallery";
+import { AttachmentsPanel } from "@/components/attachments/AttachmentsPanel";
 import { ReceiptForm } from "@/components/finance/ReceiptForm";
 import { QuoteToOrderForm } from "./QuoteToOrderForm";
 import { PdfLink } from "@/components/features/PdfLink";
@@ -380,15 +379,16 @@ export function CaseWorkSection({ work, order, eventId, returnTo: listReturn, on
 
       {files && (
         <Block title={`資料・写真 (図面・採寸図・施工前後)${files.items.length ? ` ${files.items.length + files.more} 件` : ""}`} icon={<ImagePlus className="h-3.5 w-3.5 text-accent" aria-hidden />} testId="case-files" defaultOpen>
-          {files.canAdd && <AttachmentUploader parentType={files.parentType} parentId={files.parentId} accept={files.accept} categories onDone={onReload} note={`${files.parentLabel}に登録します。写真は自動で縮小します。登録済みの図面は写真を押して「書き込む」で番号・線を書けます。`} />}
-          {files.items.length > 0 ? (
-            <div className="mt-2">
-              <AttachmentGallery items={files.items} deleteAction={deleteAttachment} returnTo={returnTo} onChanged={onReload} />
-              {files.more > 0 && <p className="mt-1 text-[11px] text-ink-3">ほか {files.more} 件は案件の画面で見られます。</p>}
-            </div>
-          ) : (
-            <p className="mt-2 text-[11px] text-ink-3">まだ登録されていません。</p>
-          )}
+          {/* フォルダを作って整理できる (お客様のご要望 2026-12-13「■6」) */}
+          <AttachmentsPanel
+            items={files.items}
+            folders={files.folders}
+            uploader={files.canAdd ? { parentType: files.parentType, parentId: files.parentId, accept: files.accept, categories: true, note: `${files.parentLabel}に登録します。写真は自動で縮小します。登録済みの図面は写真を押して「書き込む」で番号・線を書けます。` } : undefined}
+            deleteAction={deleteAttachment}
+            returnTo={returnTo}
+            onChanged={onReload}
+          />
+          {files.more > 0 && <p className="mt-1 text-[11px] text-ink-3">ほか {files.more} 件は案件の画面で見られます。</p>}
         </Block>
       )}
 

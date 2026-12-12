@@ -229,7 +229,8 @@ export interface QuickWork {
   orderBlocked?: string;
   order?: { id: string; number: string; status: string; href: string };
   /** ⑤ 資料・写真 (案件の問い合わせ・見積・受注に登録したもの。登録先は一番進んだ記録) */
-  files?: { parentType: "inquiry" | "quote" | "order"; parentId: string; parentLabel: string; canAdd: boolean; accept: string; items: AttachmentView[]; more: number };
+  /** folders = 資料・写真のフォルダ (お客様のご要望 2026-12-13「■6」。src/components/attachments/AttachmentsPanel.tsx) */
+  files?: { parentType: "inquiry" | "quote" | "order"; parentId: string; parentLabel: string; canAdd: boolean; accept: string; items: AttachmentView[]; more: number; folders?: { names: string[]; scope: string[]; home: string; canManage: boolean } };
   /** ⑥⑦⑧ 帳票 */
   docs?: QuickDocs;
   /** ポスティングの枚数 (現場の担当者がその場で入れる。個人のお客様の受注だけ。お客様のご要望 2026-12-01「■2」) */

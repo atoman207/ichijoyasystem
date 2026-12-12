@@ -1597,6 +1597,8 @@ export interface Attachment {
   takenAt?: string;
   uploadedBy: string;
   uploadedAt: string;
+  /** フォルダの名前 (空 = 未分類。お客様のご要望 2026-12-13「■6」。src/lib/attachment-folders.ts) */
+  folder?: string;
 }
 
 /** 会社の休業日 (休日カレンダー) */

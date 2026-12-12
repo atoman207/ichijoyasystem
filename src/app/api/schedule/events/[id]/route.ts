@@ -49,6 +49,7 @@ import { caseChangeRule } from "@/lib/case-delete";
 import { casePersonOf } from "@/lib/case-person";
 import { otherPhonesOf, personName } from "@/lib/customer-contacts";
 import { buildCaseMap } from "@/lib/case-group";
+import { folderSummary, parentRefText, type ParentRef } from "@/lib/attachment-folders";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -340,7 +341,22 @@ function quickWork(db: Database, user: User, e: ScheduleEvent): QuickWork | unde
     if (parent) {
       const ids = new Set([chain?.inquiry?.id, q?.id, o?.id].filter(Boolean));
       const all = db.attachments.filter((a) => (a.parentType === "inquiry" || a.parentType === "quote" || a.parentType === "order") && ids.has(a.parentId) && canViewAttachment(user, db, a)).sort((a, b) => (b.takenAt ?? b.uploadedAt).localeCompare(a.takenAt ?? a.uploadedAt));
-      out.files = { parentType: headType, parentId: headId, parentLabel: parent.label, canAdd: canAddToParent(user, db, parent), accept: ATTACHMENT_ACCEPT, items: all.slice(0, 24).map((a) => toView(db, user, a)), more: Math.max(0, all.length - 24) };
+      // フォルダ (お客様のご要望 2026-12-13「■6」): 案件の問い合わせ・見積・受注のフォルダを名前でまとめる。フォルダで分けて見るため 60 件まで
+      const scope: ParentRef[] = [];
+      if (chain?.inquiry) scope.push({ type: "inquiry", id: chain.inquiry.id });
+      if (q) scope.push({ type: "quote", id: q.id });
+      if (o) scope.push({ type: "order", id: o.id });
+      const canAdd = canAddToParent(user, db, parent);
+      out.files = {
+        parentType: headType,
+        parentId: headId,
+        parentLabel: parent.label,
+        canAdd,
+        accept: ATTACHMENT_ACCEPT,
+        items: all.slice(0, 60).map((a) => toView(db, user, a)),
+        more: Math.max(0, all.length - 60),
+        folders: { names: folderSummary(db, scope, all).map((f) => f.name), scope: scope.map(parentRefText), home: parentRefText({ type: headType, id: headId }), canManage: canAdd },
+      };
     }
   }
   // ⑥⑦⑧ 帳票

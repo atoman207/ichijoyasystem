@@ -5,6 +5,8 @@ import { BACKEND, addAudit, mutate, syncDb } from "@/lib/db/store";
 import { missingTables, recheckMissingTables } from "@/lib/db/supabase";
 import { canAddToParent, discardStored, resolveParent, storeFile, UserError, type IncomingFile } from "@/lib/attachments";
 import { ATTACHMENT_CATEGORY, isAttachmentCategory } from "@/lib/attachment-category";
+import { cleanFolderName } from "@/lib/attachment-folder-name";
+import { usesFolders } from "@/lib/attachment-folders";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -13,7 +15,8 @@ export const maxDuration = 60;
  * 添付ファイルの登録 (1 回の送信で 1 ファイル。複数枚は画面側で順に送る)
  * multipart/form-data: parentType, parentId, file, thumb (写真の縮小画像・任意), width, height, takenAt, caption,
  *   category (資料の種類: 現場図面・採寸図・現場の写真・施工前・施工後・資料。お客様のご要望 2026-11-25「⑤」),
- *   derivedFrom (書き込みをして保存した写真の元の写真の ID。元の写真は残す)
+ *   derivedFrom (書き込みをして保存した写真の元の写真の ID。元の写真は残す)、
+ *   folder (フォルダの名前。空 = 未分類。書き込みの写真は元の写真のフォルダ。お客様のご要望 2026-12-13「■6」)
  */
 export async function POST(req: Request) {
   // 他のサイトからの送信を拒否する (Cookie は SameSite=Lax だが念のため)
@@ -43,6 +46,11 @@ export async function POST(req: Request) {
   const fromId = String(form.get("derivedFrom") ?? "");
   const from = fromId ? db.attachments.find((a) => a.id === fromId && a.parentType === parent.type && a.parentId === parent.id) : undefined;
   if (fromId && !from) return json(400, "書き込みの元の写真が見つかりません。");
+  // フォルダ (顧客・問い合わせ・見積・受注だけ)
+  const folderRaw = String(form.get("folder") ?? "").trim();
+  const folderIn = folderRaw && usesFolders(parent.type) ? cleanFolderName(folderRaw) : {};
+  if (folderIn.error) return json(400, folderIn.error);
+  const folder = folderIn.name ?? (from?.folder && usesFolders(parent.type) ? from.folder : undefined);
 
   let stored;
   try {
@@ -57,6 +65,7 @@ export async function POST(req: Request) {
       caption: String(form.get("caption") ?? "") || (from ? `${from.caption ?? from.fileName} (書き込み)` : ""),
       category: category ?? from?.category,
       derivedFrom: from?.id,
+      folder,
     });
   } catch (err) {
     if (err instanceof UserError) return json(400, err.message);
@@ -73,7 +82,7 @@ export async function POST(req: Request) {
         entity: parent.entity,
         entityId: parent.id,
         entityLabel: parent.label,
-        summary: from ? `写真に書き込みをして保存 (${stored.fileName}。元の写真 ${from.fileName} は残す)` : `${stored.category ? ATTACHMENT_CATEGORY[stored.category].short : stored.kind === "photo" ? "写真" : "資料"}を添付 (${stored.fileName})`,
+        summary: (from ? `写真に書き込みをして保存 (${stored.fileName}。元の写真 ${from.fileName} は残す)` : `${stored.category ? ATTACHMENT_CATEGORY[stored.category].short : stored.kind === "photo" ? "写真" : "資料"}を添付 (${stored.fileName})`) + (stored.folder ? ` · フォルダ「${stored.folder}」` : ""),
         storeId: parent.storeId,
       });
     });

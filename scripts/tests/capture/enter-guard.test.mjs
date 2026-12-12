@@ -141,6 +141,7 @@ for (const [file, label] of [
   ["src/components/features/CaseCommsCard.tsx", "案件のやりとりの記録"],
   ["src/app/(app)/docs/send/page.tsx", "帳票の送信 (メール・LINE)"],
   ["src/components/fax/FaxSendForm.tsx", "FAX の送信"],
+  ["src/components/attachments/AttachmentsPanel.tsx", "資料・写真のフォルダの作成・名前の変更・移動"],
 ]) {
   const src = fs.readFileSync(path.join(root, file), "utf8");
   ok(src.includes("<NoEnterSubmit />"), `${label}: Enter キーでは送らない (NoEnterSubmit)`);

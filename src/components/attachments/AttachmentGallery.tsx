@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import clsx from "clsx";
 import Link from "@/components/ui/Link";
-import { ChevronLeft, ChevronRight, Download, FileText, PenLine, Pencil, Trash2, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, FileText, Folder, FolderInput, PenLine, Pencil, Trash2, X } from "lucide-react";
 import type { AttachmentView } from "@/lib/attachments";
 import { ATTACHMENT_CAPTION_MAX, ATTACHMENT_NAME_MAX, extOf, stemOf } from "@/lib/attachment-name";
 import { updateAttachmentInfo } from "@/lib/actions/attachments";
@@ -162,11 +162,63 @@ function RenameButton({ item, onOpen, look }: { item: AttachmentView; onOpen: (i
   );
 }
 
+/** フォルダへ移動 (お客様のご要望 2026-12-13「■6」。移す先は AttachmentsPanel の MoveDialog で選ぶ) */
+function MoveButton({ item, onMove, look }: { item: AttachmentView; onMove?: (item: AttachmentView) => void; look: "dark" | "compact" | "tile" }) {
+  if (!onMove || !item.canMove) return null;
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onMove(item);
+      }}
+      title="フォルダへ移動"
+      className={
+        look === "compact"
+          ? "rounded-md p-1.5 text-ink-3 hover:bg-subtle hover:text-ink"
+          : look === "tile"
+            ? "inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/95 text-ink-2 shadow-sm ring-1 ring-black/10 hover:bg-accent hover:text-white"
+            : "inline-flex h-9 items-center gap-1 rounded-lg bg-white/10 px-3 hover:bg-white/20"
+      }
+      aria-label={`${item.fileName} をフォルダへ移動`}
+      data-testid="attachment-move"
+    >
+      <FolderInput className="h-4 w-4" aria-hidden />
+      {look === "dark" && "フォルダへ移動"}
+    </button>
+  );
+}
+
 /**
  * 写真 (サムネイル + 拡大表示) と資料 (一覧)。資料の種類 (現場図面・採寸図など) で絞り込み、
  * 写真は「書き込む」で番号・線を書いて新しい写真として保存できる (お客様のご要望 2026-11-25「⑤」)
  */
-export function AttachmentGallery({ items, deleteAction, returnTo, showParent = false, onChanged }: { items: AttachmentView[]; deleteAction?: DeleteAction; returnTo: string; showParent?: boolean; onChanged?: () => void }) {
+export function AttachmentGallery({
+  items,
+  deleteAction,
+  returnTo,
+  showParent = false,
+  onChanged,
+  onMove,
+  selecting = false,
+  selected,
+  onToggle,
+  showFolder = false,
+}: {
+  items: AttachmentView[];
+  deleteAction?: DeleteAction;
+  returnTo: string;
+  showParent?: boolean;
+  onChanged?: () => void;
+  /** フォルダへ移動のボタンを出す (資料・写真のフォルダ。お客様のご要望 2026-12-13「■6」) */
+  onMove?: (item: AttachmentView) => void;
+  /** まとめて移すファイルを選んでいるとき (写真・資料を押すと選ぶ) */
+  selecting?: boolean;
+  selected?: ReadonlySet<string>;
+  onToggle?: (id: string) => void;
+  /** 写真・資料の下にフォルダの名前を出す (「すべて」を見ているとき) */
+  showFolder?: boolean;
+}) {
   const router = useRouter();
   const cats = [...new Map(items.filter((i) => i.category).map((i) => [i.category!, i.categoryLabel ?? i.category!])).entries()];
   const [filter, setFilter] = useState<string>("");
@@ -247,20 +299,40 @@ export function AttachmentGallery({ items, deleteAction, returnTo, showParent = 
         <ul className="grid grid-cols-2 gap-2 @xl:grid-cols-3 @3xl:grid-cols-4" aria-label="写真">
           {photos.map((p, i) => (
             <li key={p.id} className="group relative overflow-hidden rounded-xl border border-line bg-subtle">
-              <button type="button" onClick={() => setOpen(i)} className="block w-full text-left focus:outline-none focus-visible:ring-4 focus-visible:ring-accent/25" aria-label={`${p.fileName} を拡大表示`}>
+              <button
+                type="button"
+                onClick={() => (selecting ? p.canMove && onToggle?.(p.id) : setOpen(i))}
+                className={clsx("block w-full text-left focus:outline-none focus-visible:ring-4 focus-visible:ring-accent/25", selecting && selected?.has(p.id) && "ring-4 ring-accent ring-inset")}
+                aria-label={selecting ? `${p.fileName} を${selected?.has(p.id) ? "選ぶのをやめる" : "選ぶ"}` : `${p.fileName} を拡大表示`}
+                aria-pressed={selecting ? Boolean(selected?.has(p.id)) : undefined}
+                data-testid={selecting ? "attachment-select" : undefined}
+              >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={ver(p, "thumb")} alt={p.caption || p.fileName} loading="lazy" className="aspect-[4/3] w-full object-cover transition group-hover:scale-[1.02]" />
-                {p.categoryLabel && <span className="absolute top-1.5 left-1.5 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{p.categoryLabel}{p.derived ? "・書き込み" : ""}</span>}
+                {selecting ? (
+                  <span className={clsx("absolute top-1.5 left-1.5 inline-flex h-6 w-6 items-center justify-center rounded-md border-2 text-xs font-bold", !p.canMove ? "border-white/60 bg-black/30 text-white/60" : selected?.has(p.id) ? "border-accent bg-accent text-white" : "border-white bg-black/30 text-transparent")} aria-hidden>
+                    ✓
+                  </span>
+                ) : (
+                  p.categoryLabel && <span className="absolute top-1.5 left-1.5 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{p.categoryLabel}{p.derived ? "・書き込み" : ""}</span>
+                )}
                 <span className="block px-2 py-1.5 text-[11px] leading-snug">
                   <span className="block truncate font-medium text-ink" data-testid="attachment-name">{p.fileName}</span>
                   {p.caption && <span className="block truncate text-ink-2">{p.caption}</span>}
                   <span className="block truncate text-ink-3">撮影 {p.takenLabel ?? "-"} · {p.uploaderName}</span>
+                  {showFolder && p.folder && (
+                    <span className="flex items-center gap-1 truncate text-ink-3" data-testid="attachment-folder">
+                      <Folder className="h-3 w-3 shrink-0" aria-hidden />
+                      {p.folder}
+                    </span>
+                  )}
                   {showParent && <span className="block truncate text-ink-3">{p.parentLabel}</span>}
                 </span>
               </button>
               {/* 名前の変更・削除はタッチの端末でも押せるように、写真の右上にいつも出す (お客様のご要望 2026-11-30) */}
-              {(p.canEdit || (deleteAction && p.canDelete)) && (
+              {!selecting && (p.canEdit || (deleteAction && p.canDelete)) && (
                 <div className="absolute top-1.5 right-1.5 flex gap-1">
+                  <MoveButton item={p} onMove={onMove} look="tile" />
                   <RenameButton item={p} onOpen={setEditing} look="tile" />
                   {deleteAction && <DeleteButton item={p} action={deleteAction} returnTo={returnTo} look="tile" />}
                 </div>
@@ -273,15 +345,19 @@ export function AttachmentGallery({ items, deleteAction, returnTo, showParent = 
       {files.length > 0 && (
         <ul className="divide-y divide-line rounded-xl border border-line" aria-label="資料">
           {files.map((f) => (
-            <li key={f.id} className="flex items-center gap-3 px-3 py-2">
+            <li key={f.id} className={clsx("flex items-center gap-3 px-3 py-2", selecting && selected?.has(f.id) && "bg-accent-soft")}>
+              {selecting && (
+                <input type="checkbox" checked={Boolean(selected?.has(f.id))} disabled={!f.canMove} onChange={() => onToggle?.(f.id)} className="h-4 w-4 shrink-0" aria-label={`${f.fileName} を選ぶ`} data-testid="attachment-select-file" />
+              )}
               <FileText className="h-5 w-5 shrink-0 text-accent" aria-hidden />
               <div className="min-w-0 flex-1 text-xs">
                 <a href={`/api/attachments/${f.id}`} target="_blank" rel="noreferrer" className="block truncate text-sm font-medium text-accent hover:underline">{f.fileName}</a>
                 <span className="block truncate text-ink-3">
-                  {f.categoryLabel ? `${f.categoryLabel} · ` : ""}{size(f.size)} · 登録 {f.uploadedLabel} · {f.uploaderName}{f.caption ? ` · ${f.caption}` : ""}
+                  {showFolder && f.folder ? `📁 ${f.folder} · ` : ""}{f.categoryLabel ? `${f.categoryLabel} · ` : ""}{size(f.size)} · 登録 {f.uploadedLabel} · {f.uploaderName}{f.caption ? ` · ${f.caption}` : ""}
                   {showParent && <> · <Link href={f.parentHref} className="hover:underline">{f.parentLabel}</Link></>}
                 </span>
               </div>
+              {!selecting && <MoveButton item={f} onMove={onMove} look="compact" />}
               <RenameButton item={f} onOpen={setEditing} look="compact" />
               <a href={`/api/attachments/${f.id}?download=1`} className="rounded-md p-1.5 text-ink-3 hover:bg-subtle hover:text-ink" aria-label={`${f.fileName} を保存`} title="保存"><Download className="h-4 w-4" aria-hidden /></a>
               {deleteAction && <DeleteButton item={f} action={deleteAction} returnTo={returnTo} look="compact" />}
@@ -322,6 +398,17 @@ export function AttachmentGallery({ items, deleteAction, returnTo, showParent = 
                 }}
               />
             )}
+            <MoveButton
+              item={current}
+              onMove={
+                onMove &&
+                ((it) => {
+                  close();
+                  onMove(it);
+                })
+              }
+              look="dark"
+            />
             <RenameButton item={current} onOpen={setEditing} look="dark" />
             <a href={`/api/attachments/${current.id}?download=1`} className="inline-flex h-9 items-center gap-1 rounded-lg bg-white/10 px-3 hover:bg-white/20"><Download className="h-4 w-4" aria-hidden />保存</a>
             {deleteAction && <DeleteButton item={current} action={deleteAction} returnTo={returnTo} />}

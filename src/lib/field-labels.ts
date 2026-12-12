@@ -40,6 +40,7 @@ const COMMON: Record<string, string> = {
   fileName: "写真・資料のファイル名",
   caption: "写真・資料のメモ",
   rotation: "写真の向き (大きさ)",
+  attachmentFolder: "写真・資料のフォルダ",
 };
 
 const BY_ENTITY: Record<string, Record<string, string>> = {
