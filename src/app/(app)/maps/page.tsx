@@ -81,10 +81,12 @@ export default async function MapsPage({ searchParams }: { searchParams: Promise
           <div className="mb-4 rounded-xl border border-accent/20 bg-accent-soft/40 p-3 text-xs text-ink-2">
             <p className="font-semibold text-ink">既存のお客様の住宅地図をまとめて登録するとき</p>
             <p className="mt-1 leading-relaxed">
-              ゼンリン GIS には自動取得の仕組み (API) がないため、地図はご契約部署の方がゼンリン GIS で出力します。下の一覧 (CSV) は住宅地図のないお客様の住所・施工場所を、今後の予定 → 進行中の案件 → 最近の取引 の順に並べたものです (同じ番地は 1 行)。
-              住所をゼンリン GIS の地点検索に貼り付けて「印刷」(PDF) か「画像出力」(画像) で保存し、ファイル名を一覧の「登録用のファイル名」(C-01234.pdf など) にして取込フォルダーに置くと、下の一括取込でまとめて登録できます。
+              ゼンリン GIS には自動取得の仕組み (API) がないため、地図はご契約部署の方がゼンリン GIS で 1 件ずつ出力します。「住宅地図のまとめて登録」の画面に、住宅地図のないお客様の住所・施工場所が 今後の予定 → 進行中の案件 → 最近の取引 の順に並びます (同じ番地は 1 行)。
+              行の「住所をコピー」→ ゼンリン GIS の地点検索に貼り付け →「印刷」で PDF を保存 → その行に PDF を落とすと、そのお客様に登録されます (ファイル名を付け直す必要はありません)。
+              出力済みのファイルがたくさんあるときは、CSV の「登録用のファイル名」(C-01234.pdf など) にして取込フォルダーに置き、下の一括取込でまとめて登録することもできます。
             </p>
             <div className="mt-2 flex flex-wrap gap-2">
+              <Link href="/maps/register" className={buttonClass("primary", "sm")}>住宅地図のまとめて登録 (1 行ずつ登録する画面)</Link>
               <a href="/api/maps/missing?scope=priority" className={buttonClass("secondary", "sm")}>未登録の一覧 (今後の予定・進行中の案件) CSV</a>
               <a href="/api/maps/missing?scope=all" className={buttonClass("ghost", "sm")}>未登録の一覧 (すべて) CSV</a>
             </div>

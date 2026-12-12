@@ -31,6 +31,7 @@ import { DaySheetView } from "@/components/schedule/DaySheet";
 import { buildStoreSheet, carrySeries, carryStart, readDayLoadSettings, storeLoadOf, type CarryIn, type DayLoad, type StoreSheet } from "@/lib/day-sheet";
 import { isClosedDay } from "@/lib/schedule-capacity";
 import { scheduleCaseIndex, unorderedHandovers } from "@/lib/case-panel";
+import { openMigratedCount } from "@/lib/schedule-sheet/migrated-check";
 import { paymentShort } from "@/lib/site-info";
 import { scheduleHref } from "@/lib/schedule-find";
 import { caseCashlessIndex } from "@/lib/cashless/match";
@@ -201,6 +202,8 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
   // カード・PayPay の決済を決済会社の明細・お知らせで確かめた受注 (チップの「決済✓」)
   const cashlessIx = caseCashlessIndex(db);
   const unordered = unorderedHandovers(db, { from: today, to: toDateKey(new Date(Date.parse(`${today}T00:00:00Z`) + 60 * 86400000)), storeId: storeFilter, index: caseIx });
+  // スプレッドシートから移行した予定のうち、お客様を確かめていないもの (src/lib/schedule-sheet/migrated-check.ts)
+  const migratedOpen = openMigratedCount(db, today, storeFilter);
   const ctx: CalendarContext = {
     paymentOf: (e) => {
       const p = caseIx(e)?.payments;
@@ -369,6 +372,15 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
           </ul>
           {unordered.length > 60 && <p className="mt-1 text-ink-2">ほか {unordered.length - 60} 件</p>}
         </details>
+      )}
+
+      {migratedOpen > 0 && (
+        <p className="mb-3 rounded-lg border border-warn/40 bg-warn-soft/50 px-3 py-2 text-xs text-warn-ink" data-testid="migrated-notice">
+          スプレッドシートから移行した予定のうち、お客様を確かめていないものが {migratedOpen} 件あります。
+          <Link href={`/schedule/migrated${storeFilter ? `?store=${storeFilter}` : "?store=all"}`} className="ml-1 font-semibold underline">
+            移行した予定の確認を開く
+          </Link>
+        </p>
       )}
 
       {legacyOrders.length > 0 && (

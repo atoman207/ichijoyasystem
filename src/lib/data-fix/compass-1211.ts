@@ -8,8 +8,9 @@ import { COMPASS_STOP_AUDIT_PREFIX, COMPASS_STOP_NOTE, applyCompassStops, applyS
 /**
  * 開発担当用の手直し (/api/cron/data-fix。お客様のご要望 2026-12-11「■17 コンパスの最新データ・CTI の履歴」。src/lib/compass-history.ts)
  * どれも既定は確認だけ → apply=1 で書き込み。何度実行しても同じ。お客様の名前・番号はコードに書かず、本文で受け取る
- * - compass-stops: 本文 { stopped: [得意先コード], active?: [取引中の得意先コード] }。取引停止の顧客にする (理由が空なら「販売管理ソフト (コンパス) で取引停止」)。
- *   統合したお客様に取引中の得意先コードもあれば決めない (mixed)。以前の取込で取引停止にしたあと人が外したお客様は戻さない (released)。csv=1 で一覧。お客様ごとに変更履歴
+ * - compass-stops: 本文 { stopped: [得意先コード], active?: [取引中の得意先コード], confirmed?: [得意先コード] }。取引停止の顧客にする (理由が空なら「販売管理ソフト (コンパス) で取引停止」)。
+ *   統合したお客様に取引中の得意先コードもあれば決めない (mixed)。ただし confirmed (お客様に確かめて取引停止にすると決めたお客様の、どれかの得意先コード) は取引停止にする。
+ *   以前の取込で取引停止にしたあと人が外したお客様は戻さない (released)。csv=1 で一覧。お客様ごとに変更履歴
  * - slip-media: 本文 { slips: [{ no (伝票№), date, media (売上媒体名) }] }。受注の案件ごとの媒体 (Order.slipMedia)。変更履歴はまとめて 1 件
  * - cti-history: 本文 { rows: [{ no, at, phone, code, supplierCode, memo, comment, receiver, staff }] } (1 回 6,000 行まで。分けて送る)。
  *   お客様のやりとり履歴 (電話・受信) にする。変更履歴は送った回ごとに 1 件
@@ -22,20 +23,26 @@ export async function compassStopsFix(url: URL, req: Request) {
   const plan = planCompassStops(db0, body);
   if (url.searchParams.get("csv") === "1") {
     const label = { set: "取引停止にする", same: "取引停止 (登録済み)", mixed: "決めない (取引中の得意先コードもある)", released: "戻さない (取込のあとに取引停止を外した)" } as const;
-    const csv = toCsv([["状態", "顧客コード", "お名前", "取引停止の得意先コード", "取引中の得意先コード"], ...plan.rows.map((r) => [label[r.status], r.code, r.name, r.stopCodes.join(" "), r.activeCodes.join(" ")]), ...plan.unresolved.map((c) => ["お客様が見つからない", "", "", c, ""])]);
+    const csv = toCsv([["状態", "顧客コード", "お名前", "取引停止の得意先コード", "取引中の得意先コード", "お客様の確認"], ...plan.rows.map((r) => [label[r.status], r.code, r.name, r.stopCodes.join(" "), r.activeCodes.join(" "), r.confirmed ? "取引停止にする" : ""]), ...plan.unresolved.map((c) => ["お客様が見つからない", "", "", c, "", ""])]);
     return new NextResponse(csv, { headers: { "content-type": "text/csv; charset=utf-8" } });
   }
-  const view = { summary: plan.summary, mixed: plan.rows.filter((r) => r.status === "mixed"), released: plan.rows.filter((r) => r.status === "released"), unresolved: plan.unresolved.slice(0, 50), sample: plan.rows.filter((r) => r.status === "set").slice(0, 20) };
+  const view = { summary: plan.summary, confirmed: plan.rows.filter((r) => r.confirmed), mixed: plan.rows.filter((r) => r.status === "mixed"), released: plan.rows.filter((r) => r.status === "released"), unresolved: plan.unresolved.slice(0, 50), sample: plan.rows.filter((r) => r.status === "set").slice(0, 20) };
   if (url.searchParams.get("apply") !== "1" || !plan.summary.set) return NextResponse.json({ ok: true, applied: false, ...view });
   const written = await mutate((db) => {
     const p = planCompassStops(db, body);
     const at = nowIso();
     const changed = applyCompassStops(db, p, at);
     for (const c of changed)
-      addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "customer", entityId: c.id, entityLabel: c.name, summary: `${COMPASS_STOP_AUDIT_PREFIX} ${p.rows.find((r) => r.customerId === c.id)?.stopCodes.join("・") ?? ""} が取引停止)`, changes: [{ field: "tradeStopped", before: null, after: true }, ...(c.tradeStopNote === COMPASS_STOP_NOTE ? [{ field: "tradeStopNote", before: null, after: COMPASS_STOP_NOTE }] : [])] });
+      addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "customer", entityId: c.id, entityLabel: c.name, summary: compassStopSummary(p.rows.find((r) => r.customerId === c.id)), changes: [{ field: "tradeStopped", before: null, after: true }, ...(c.tradeStopNote === COMPASS_STOP_NOTE ? [{ field: "tradeStopNote", before: null, after: COMPASS_STOP_NOTE }] : [])] });
     return changed.length;
   });
   return NextResponse.json({ ok: true, applied: true, written, ...view, at: nowIso() });
+}
+
+/** 変更履歴の要約 (書き出しは COMPASS_STOP_AUDIT_PREFIX = 取込で取引停止にした印)。取引中のコードもあるお客様は、確認して決めたことを残す */
+function compassStopSummary(r: { stopCodes: string[]; activeCodes: string[]; confirmed?: boolean } | undefined): string {
+  const base = `${COMPASS_STOP_AUDIT_PREFIX} ${r?.stopCodes.join("・") ?? ""} が取引停止)`;
+  return r?.confirmed ? `${base}。取引中の得意先コード ${r.activeCodes.join("・")} も同じお客様にまとめていますが、確認のうえ取引停止にしました` : base;
 }
 
 const SLIP_MEDIA_PER_RUN = 4000;

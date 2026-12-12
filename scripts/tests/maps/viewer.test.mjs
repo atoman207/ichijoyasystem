@@ -124,6 +124,8 @@ ok(!byCode.has("C-30007"), "customers with 取引停止 are not listed");
 eq(byCode.get("C-30008")?.priority, 1, "upcoming schedule → priority 1");
 eq(byCode.get("C-30008")?.nextDate, "2026-11-27", "next schedule date shown");
 eq(byCode.get("C-30008")?.fileName, "C-30008.pdf", "file name for the bulk import = customer code");
+eq([byCode.get("C-30008")?.kind, byCode.get("C-30008")?.targetId], ["customer", "cust_v8"], "row carries the record to register the map on (まとめて登録の画面)");
+ok(/^熊本県/.test(byCode.get("C-30008")?.searchText ?? "") && byCode.get("C-30008").searchText.length >= byCode.get("C-30008").address.replace(/^熊本県/, "").length - 2, "row carries the ZENRIN search text (県 + 市区町村 + 町名 + 番地)");
 ok(byCode.has("C-30003") !== byCode.has("C-30004"), "same house (two customers) is listed once");
 eq((byCode.get("C-30003") ?? byCode.get("C-30004"))?.priority, 3, "past schedule only → priority 3");
 const firstIdx = rows.findIndex((r) => r.customerCode === "C-30008");

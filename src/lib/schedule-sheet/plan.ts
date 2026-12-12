@@ -40,9 +40,17 @@ export interface SheetImportSettings {
  * 予定表の取込の予定 (sheet:・以前の移行の .xlsx#) と、取込のあと受注の引取・納品の予定にまとめた予定 (ID が取込の印 written に残る)
  */
 export function isSheetMigratedEvent(db: Pick<Database, "settings">, e: Pick<ScheduleEvent, "id" | "sourceRef">): boolean {
-  const ref = e.sourceRef ?? "";
-  if ((ref.startsWith(SHEET_REF_PREFIX) && !ref.startsWith(`${SHEET_REF_PREFIX}case:`)) || LEGACY_REF_RE.test(ref)) return true;
-  return Boolean(sheetSettings(db).written?.[e.id]);
+  return sheetMigratedTester(db)(e);
+}
+
+/** isSheetMigratedEvent を多くの予定に使うとき (取込の印の設定を 1 回だけ読む) */
+export function sheetMigratedTester(db: Pick<Database, "settings">): (e: Pick<ScheduleEvent, "id" | "sourceRef">) => boolean {
+  const written = sheetSettings(db).written ?? {};
+  return (e) => {
+    const ref = e.sourceRef ?? "";
+    if ((ref.startsWith(SHEET_REF_PREFIX) && !ref.startsWith(`${SHEET_REF_PREFIX}case:`)) || LEGACY_REF_RE.test(ref)) return true;
+    return Boolean(written[e.id]);
+  };
 }
 
 export function sheetSettings(db: Pick<Database, "settings">): SheetImportSettings {
@@ -142,7 +150,7 @@ const family = (k: ScheduleKind) => (k === "pickup" ? "pickup" : k === "delivery
 
 /** 地区の比べ方 (空白・市町村郡の字を除く) */
 const foldArea = (s: string | undefined) => fold(s).replace(/大字/g, "").replace(/[市町村郡区]/g, "");
-function areaMatches(area: string, c: Pick<Customer, "area" | "address">): boolean {
+export function areaMatches(area: string, c: Pick<Customer, "area" | "address">): boolean {
   const a = foldArea(area);
   if (!a) return false;
   const ca = foldArea(c.area);
@@ -152,7 +160,7 @@ function areaMatches(area: string, c: Pick<Customer, "area" | "address">): boole
 }
 
 /** 顧客の名前の姓 (空白の前。空白がなければ全体) */
-const surnameOf = (name: string) => foldName(nk(name).split(" ")[0] ?? "");
+export const surnameOf = (name: string) => foldName(nk(name).split(" ")[0] ?? "");
 
 function customerIndex(db: Database) {
   const bySurname = new Map<string, Customer[]>();

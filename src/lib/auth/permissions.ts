@@ -1519,6 +1519,14 @@ export function canImportScheduleSheet(user: User): boolean {
   return Boolean(user.active) && canImportData(user);
 }
 
+/**
+ * スプレッドシートから移行した予定のお客様の確認 (予定表 →「移行した予定の確認」/schedule/migrated): 有効な社員全員。
+ * 確かめた印を付けるだけで、予定・お客様は変えない (お客様の付け替えは予定表の小さな画面の「お客様の付け替え」= 案件を変更できる人)
+ */
+export function canCheckMigratedEvents(user: User): boolean {
+  return Boolean(user.active);
+}
+
 /* ---- 点検電話 ---- */
 /*
  * 点検電話 (/inspections。src/lib/inspections): 以前に施工したお客様へ点検のご案内の電話をかける。

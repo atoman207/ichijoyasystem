@@ -21,9 +21,13 @@ export interface MissingMapRow {
   priority: 1 | 2 | 3;
   fileName: string;
   kind: "customer" | "order";
+  /** 登録先の記録 (kind = customer → 顧客の ID / order → 受注の ID) */
+  targetId: string;
   customerCode: string;
   customerName: string;
   address: string;
+  /** ゼンリン GIS の地点検索に貼り付ける住所 (都道府県 + 市区町村 + 町名 + 番地。resolve.ts の searchText) */
+  searchText: string;
   storeId: string;
   nextDate?: string;
   nextTitle?: string;
@@ -72,7 +76,7 @@ export function missingMapRows(db: Database, today: string, opts: { scope?: "pri
     const open = openByCustomer.get(c.id);
     const priority = next ? 1 : open ? 2 : 3;
     if (opts.scope === "priority" && priority === 3) continue;
-    rows.push({ key: place.norm.key, priority, fileName: `${c.code}.pdf`, kind: "customer", customerCode: c.code, customerName: c.name, address: place.addressText, storeId: c.storeId, nextDate: next?.date, nextTitle: next?.title, openCase: open, lastTrade: lastByCustomer.get(c.id) });
+    rows.push({ key: place.norm.key, priority, fileName: `${c.code}.pdf`, kind: "customer", targetId: c.id, customerCode: c.code, customerName: c.name, address: place.addressText, searchText: place.searchText, storeId: c.storeId, nextDate: next?.date, nextTitle: next?.title, openCase: open, lastTrade: lastByCustomer.get(c.id) });
   }
   // 施工場所がお客様の住所と別の、進行中の受注
   const customers = new Map(db.customers.map((c) => [c.id, c]));
@@ -82,7 +86,7 @@ export function missingMapRows(db: Database, today: string, opts: { scope?: "pri
     if (place.sameAsCustomer !== false || place.norm.precision !== "house" || place.documents.length) continue;
     const c = customers.get(o.customerId);
     const next = nextByOrder.get(o.id);
-    rows.push({ key: place.norm.key, priority: next ? 1 : 2, fileName: `${o.number}.pdf`, kind: "order", customerCode: c?.code ?? "", customerName: c?.name ?? "", address: place.addressText, storeId: o.storeId, nextDate: next?.date, nextTitle: next?.title, openCase: o.number, lastTrade: lastByCustomer.get(o.customerId) });
+    rows.push({ key: place.norm.key, priority: next ? 1 : 2, fileName: `${o.number}.pdf`, kind: "order", targetId: o.id, customerCode: c?.code ?? "", customerName: c?.name ?? "", address: place.addressText, searchText: place.searchText, storeId: o.storeId, nextDate: next?.date, nextTitle: next?.title, openCase: o.number, lastTrade: lastByCustomer.get(o.customerId) });
   }
   rows.sort((a, b) => a.priority - b.priority || (a.nextDate ?? "9999").localeCompare(b.nextDate ?? "9999") || (b.lastTrade ?? "").localeCompare(a.lastTrade ?? "") || a.fileName.localeCompare(b.fileName));
   // 同じ番地 (同じ家のご家族・同じ現場) は 1 枚の地図で足りる (場所は番地で共有する): 並べたあとで優先度の高い行だけを残す
@@ -96,6 +100,6 @@ export function missingMapCsv(db: Database, rows: MissingMapRow[]): string {
   const stores = new Map(db.stores.map((s) => [s.id, s.shortName || s.name]));
   return toCsv([
     ["優先度", "登録用のファイル名", "種類", "顧客コード", "お客様", "住所 (ゼンリン GIS の地点検索に貼り付け)", "店舗", "次の予定日", "次の予定", "進行中の案件", "最後の取引日"],
-    ...rows.map((r) => [PRIORITY_LABEL[r.priority], r.fileName, r.kind === "order" ? "施工場所 (受注)" : "お客様の住所", r.customerCode, r.customerName, r.address, stores.get(r.storeId) ?? r.storeId, r.nextDate ?? "", r.nextTitle ?? "", r.openCase ?? "", r.lastTrade ?? ""]),
+    ...rows.map((r) => [PRIORITY_LABEL[r.priority], r.fileName, r.kind === "order" ? "施工場所 (受注)" : "お客様の住所", r.customerCode, r.customerName, r.searchText || r.address, stores.get(r.storeId) ?? r.storeId, r.nextDate ?? "", r.nextTitle ?? "", r.openCase ?? "", r.lastTrade ?? ""]),
   ]);
 }

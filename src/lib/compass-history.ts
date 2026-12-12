@@ -27,6 +27,11 @@ export interface CompassStopInput {
   stopped: string[];
   /** 取引停止でない得意先コード (統合したお客様に取引中のコードが混ざっていないかを確かめる) */
   active?: string[];
+  /**
+   * お客様に確かめて取引停止にすると決めた得意先コード (取引中のコードが混ざっていても取引停止にする)。
+   * そのお客様のどの得意先コード (取引停止・取引中) を書いてもよい
+   */
+  confirmed?: string[];
 }
 
 export interface CompassStopRow {
@@ -39,13 +44,15 @@ export interface CompassStopRow {
   activeCodes: string[];
   /** set = 取引停止にする / same = 登録済み / mixed = 取引中のコードもある / released = 以前の取込で取引停止にしたあと、人が外した (戻さない) */
   status: "set" | "same" | "mixed" | "released";
+  /** 取引中のコードもあるが、お客様の確認で取引停止にすると決めた (confirmed) */
+  confirmed?: boolean;
 }
 
 export interface CompassStopPlan {
   rows: CompassStopRow[];
   /** お客様の決まらない得意先コード */
   unresolved: string[];
-  summary: { stopCodes: number; set: number; same: number; mixed: number; released: number; unresolved: number };
+  summary: { stopCodes: number; set: number; same: number; mixed: number; released: number; unresolved: number; confirmed: number };
 }
 
 const cleanCode = (v: unknown) => String(v ?? "").replace(/\D/g, "").replace(/^0+(?=\d)/, "");
@@ -73,15 +80,18 @@ export function planCompassStops(db: Db, input: CompassStopInput): CompassStopPl
   }
   // 以前の取込で取引停止にしたお客様 (変更履歴)。いま取引停止でなければ、人が外した = 取込で戻さない
   const importedStop = new Set((db.auditLogs ?? []).filter((a) => a.entity === "customer" && a.action === "update" && typeof a.summary === "string" && a.summary.startsWith(COMPASS_STOP_AUDIT_PREFIX)).map((a) => a.entityId));
+  // お客様が取引停止にすると決めたお客様 (取引中のコードが混ざっていても決める。人が外した取引停止もこの確認を優先する)
+  const confirmedIds = new Set([...new Set((input.confirmed ?? []).map(cleanCode).filter(Boolean))].map((code) => resolve(code)).filter((id): id is string => Boolean(id)));
   const rows: CompassStopRow[] = [];
   for (const [id, e] of per) {
     const c = byId.get(id)!;
-    const status: CompassStopRow["status"] = e.active.length ? "mixed" : c.tradeStopped ? "same" : importedStop.has(id) ? "released" : "set";
-    rows.push({ customerId: id, code: c.code, name: c.name, stopCodes: e.stop, activeCodes: e.active, status });
+    const confirmed = e.active.length > 0 && confirmedIds.has(id);
+    const status: CompassStopRow["status"] = e.active.length && !confirmed ? "mixed" : c.tradeStopped ? "same" : importedStop.has(id) && !confirmed ? "released" : "set";
+    rows.push({ customerId: id, code: c.code, name: c.name, stopCodes: e.stop, activeCodes: e.active, status, ...(confirmed ? { confirmed: true } : {}) });
   }
   rows.sort((a, b) => (a.status === b.status ? a.code.localeCompare(b.code) : a.status === "mixed" ? -1 : b.status === "mixed" ? 1 : a.status.localeCompare(b.status)));
   const count = (s: CompassStopRow["status"]) => rows.filter((r) => r.status === s).length;
-  return { rows, unresolved, summary: { stopCodes: stopCodes.length, set: count("set"), same: count("same"), mixed: count("mixed"), released: count("released"), unresolved: unresolved.length } };
+  return { rows, unresolved, summary: { stopCodes: stopCodes.length, set: count("set"), same: count("same"), mixed: count("mixed"), released: count("released"), unresolved: unresolved.length, confirmed: rows.filter((r) => r.confirmed).length } };
 }
 
 /** 取引停止にする (理由が空なら「販売管理ソフト (コンパス) で取引停止」)。戻り値 = 変えたお客様 */

@@ -75,7 +75,7 @@ section("1. 取引停止");
     auditLogs: [mergeLog("c_s50", "c_m"), mergeLog("c_s51", "c_m")],
   };
   const plan = H.planCompassStops(db, { stopped: ["10", "020", "40", "50", "70", "99"], active: ["51", "60"] });
-  eq(plan.summary, { stopCodes: 6, set: 3, same: 1, mixed: 1, released: 0, unresolved: 1 }, "得意先コード → お客様 (c_s<コード>・旧コードのタグ・統合先)");
+  eq(plan.summary, { stopCodes: 6, set: 3, same: 1, mixed: 1, released: 0, unresolved: 1, confirmed: 0 }, "得意先コード → お客様 (c_s<コード>・旧コードのタグ・統合先)");
   eq(plan.rows.find((r) => r.status === "mixed")?.customerId, "c_m", "統合したお客様に取引中の得意先コードもあれば決めない");
   eq(plan.unresolved, ["99"], "お客様の見つからない得意先コード");
   const changed = H.applyCompassStops(db, plan, "2030-02-01T00:00:00.000Z");
@@ -90,6 +90,20 @@ section("1. 取引停止");
   eq([again.summary.set, again.summary.released, again.rows.find((r) => r.customerId === "c_s10")?.status], [0, 1, "released"], "人が外した取引停止は戻さない (released)");
   eq(H.applyCompassStops(db, again, "2030-03-01T00:00:00.000Z").length, 0, "書き込まない");
   ok(!db.customers[0].tradeStopped, "取引停止を外したまま");
+
+  // 取引中のコードも混ざるお客様 (c_m = 50 停止 + 51 取引中) を、確認のうえ取引停止にする (どちらのコードを書いてもよい)
+  for (const code of ["50", "051", "51"]) {
+    const p = H.planCompassStops(db, { stopped: ["10", "020", "40", "50"], active: ["51", "60"], confirmed: [code, "99"] });
+    const r = p.rows.find((x) => x.customerId === "c_m");
+    eq([r?.status, r?.confirmed, p.summary.mixed, p.summary.confirmed], ["set", true, 0, 1], `確認したお客様は取引中のコードがあっても取引停止にする (${code})`);
+  }
+  const conf = H.planCompassStops(db, { stopped: ["10", "020", "40", "50"], active: ["51", "60"], confirmed: ["51"] });
+  eq(conf.rows.find((r) => r.customerId === "c_s10")?.status, "released", "確認していないお客様の人が外した取引停止は戻さない");
+  eq(H.applyCompassStops(db, conf, "2030-04-01T00:00:00.000Z").map((c) => c.id), ["c_m"], "確認したお客様だけを書く");
+  eq([db.customers.find((c) => c.id === "c_m").tradeStopped, db.customers.find((c) => c.id === "c_m").tradeStopNote], [true, H.COMPASS_STOP_NOTE], "取引停止の理由");
+  const conf2 = H.planCompassStops(db, { stopped: ["50"], active: ["51"], confirmed: ["51"] });
+  eq([conf2.rows[0].status, conf2.summary.set], ["same", 0], "2 回目は登録済み (same)");
+  eq(H.planCompassStops(db, { stopped: ["50"], active: ["51"] }).rows[0].status, "mixed", "確認の指定がなければ今までどおり決めない");
 }
 
 /* ================================================================== */
