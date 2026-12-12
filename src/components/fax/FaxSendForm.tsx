@@ -6,7 +6,7 @@ import { prepareFile } from "@/components/attachments/image-prep";
 import { sendFaxDocument } from "@/lib/actions/fax";
 import { toast } from "@/components/ui/toast";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
-import { Button, Field, Input, Select, buttonClass } from "@/components/ui";
+import { Button, Field, Input, Select, Textarea, buttonClass } from "@/components/ui";
 
 /**
  * 発注書以外の FAX の送信の入力 (src/app/(app)/fax/send)。PDF・写真は選んだときに 1 つずつ /api/fax/stage に預け
@@ -41,6 +41,8 @@ export function FaxSendForm({
   customerLabel,
   orderLabel,
   stores,
+  cover,
+  hideSuppliers,
 }: {
   sendKey: string;
   live: boolean;
@@ -51,6 +53,10 @@ export function FaxSendForm({
   customerLabel?: string;
   orderLabel?: string;
   stores?: { id: string; name: string }[];
+  /** FAX 送付状 (頭紙) の初期値 (送る帳票の種類から。お客様のご要望 2026-12-13「■3」)。on = 初めから付ける */
+  cover?: { on: boolean; subject: string; body: string };
+  /** 仕入先・協力業者から選ぶ欄を出さない (お客様へ帳票を送る画面 /docs/send) */
+  hideSuppliers?: boolean;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [to, setTo] = useState(initial.to);
@@ -60,6 +66,10 @@ export function FaxSendForm({
   const [files, setFiles] = useState<Staged[]>([]);
   const [busy, setBusy] = useState<{ done: number; total: number } | null>(null);
   const [over, setOver] = useState(false);
+  const [storeId, setStoreId] = useState(initial.storeId);
+  const [coverOn, setCoverOn] = useState(cover?.on ?? false);
+  const [coverSubject, setCoverSubject] = useState(cover?.subject ?? "資料送付のご案内");
+  const [coverBody, setCoverBody] = useState(cover?.body ?? "");
 
   async function add(list: File[]) {
     const ok = list.filter((f) => OK_TYPE.test(f.type) || /\.(pdf|jpe?g|png)$/i.test(f.name));
@@ -103,7 +113,7 @@ export function FaxSendForm({
   const docsText = picked.join(",");
   const pages = files.reduce((a, f) => a + f.pages, 0);
   const nothing = !files.length && !picked.length;
-  const previewHref = `/api/fax/preview?${new URLSearchParams({ files: filesText, docs: docsText }).toString()}`;
+  const previewHref = `/api/fax/preview?${new URLSearchParams({ files: filesText, docs: docsText, ...(coverOn ? { cover: "1", coverSubject, coverBody, to, toName, store: storeId } : {}) }).toString()}`;
 
   return (
     <form action={sendFaxDocument} className="space-y-4" data-testid="fax-send-form">
@@ -116,27 +126,31 @@ export function FaxSendForm({
       <input type="hidden" name="orderIds" value={initial.orderId} />
 
       <div className="grid grid-cols-1 gap-3 @3xl:grid-cols-3">
-        <Field label="仕入先・協力業者から選ぶ" hint="選ぶと FAX 番号と宛名を入れます (FAX 番号の登録がある先だけ)">
-          <Select
-            name="supplierId"
-            value={supplierId}
-            onChange={(e) => {
-              const s = suppliers.find((x) => x.id === e.target.value);
-              setSupplierId(e.target.value);
-              if (s) {
-                setTo(s.fax);
-                setToName(`${s.name} 御中`);
-              }
-            }}
-          >
-            <option value="">選ばない (番号を直接入れる)</option>
-            {suppliers.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name} ({s.fax})
-              </option>
-            ))}
-          </Select>
-        </Field>
+        {hideSuppliers ? (
+          <input type="hidden" name="supplierId" value="" />
+        ) : (
+          <Field label="仕入先・協力業者から選ぶ" hint="選ぶと FAX 番号と宛名を入れます (FAX 番号の登録がある先だけ)">
+            <Select
+              name="supplierId"
+              value={supplierId}
+              onChange={(e) => {
+                const s = suppliers.find((x) => x.id === e.target.value);
+                setSupplierId(e.target.value);
+                if (s) {
+                  setTo(s.fax);
+                  setToName(`${s.name} 御中`);
+                }
+              }}
+            >
+              <option value="">選ばない (番号を直接入れる)</option>
+              {suppliers.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({s.fax})
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
         <Field label="送信先の FAX 番号" required>
           <Input name="to" value={to} onChange={(e) => setTo(e.target.value)} inputMode="tel" placeholder="例: 096-123-4567" required data-testid="fax-to" />
         </Field>
@@ -150,7 +164,7 @@ export function FaxSendForm({
         </Field>
         {stores ? (
           <Field label="送信元の店舗">
-            <Select name="storeId" defaultValue={initial.storeId}>
+            <Select name="storeId" value={storeId} onChange={(e) => setStoreId(e.target.value)}>
               {stores.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
@@ -167,6 +181,25 @@ export function FaxSendForm({
           ひも付け: {customerLabel && <>お客様 {customerLabel}</>} {orderLabel && <>· 案件 {orderLabel}</>}
         </p>
       )}
+
+      <div className="rounded-xl border border-line bg-subtle/40 p-3" data-testid="fax-cover">
+        <label className="flex items-center gap-2 text-sm font-medium text-ink">
+          <input type="checkbox" checked={coverOn} onChange={(e) => setCoverOn(e.target.checked)} data-testid="fax-cover-on" />
+          FAX 送付状 (頭紙) を 1 枚目に付ける
+        </label>
+        {coverOn && <input type="hidden" name="cover" value="1" />}
+        {coverOn && (
+          <div className="mt-3 grid grid-cols-1 gap-3">
+            <p className="text-xs text-ink-3">宛先・送信元 (会社・店舗・TEL・FAX・担当)・日付・送信枚数 (本状を含む)・送付内容 (帳票の番号と金額) は自動で入ります。件名と本文は直せます。</p>
+            <Field label="送付状の件名">
+              <Input name="coverSubject" value={coverSubject} onChange={(e) => setCoverSubject(e.target.value)} maxLength={60} data-testid="fax-cover-subject" />
+            </Field>
+            <Field label="送付状の本文">
+              <Textarea name="coverBody" value={coverBody} onChange={(e) => setCoverBody(e.target.value)} rows={5} maxLength={1200} data-testid="fax-cover-body" />
+            </Field>
+          </div>
+        )}
+      </div>
 
       {docs.length > 0 && (
         <div>

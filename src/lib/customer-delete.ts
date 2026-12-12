@@ -232,6 +232,8 @@ export function carryCustomerInfo(from: Customer, to: Customer, newId: (prefix: 
   };
   add(from.phone, "統合した顧客の電話");
   for (const c of from.contacts ?? []) if (!c.person) add(c.phone, c.relation || "統合した顧客の電話");
+  // FAX 番号: 残すほうになければ引き継ぐ (お客様のご要望 2026-12-13「■5」)
+  if (from.fax && !to.fax) to.fax = from.fax;
   for (const t of from.tags ?? []) if (t && t !== "予定表から登録" && !to.tags.includes(t)) tags.push(t);
   if (tags.length) to.tags = [...to.tags, ...tags];
   const memo = (from.notes ?? "").trim();

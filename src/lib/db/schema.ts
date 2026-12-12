@@ -122,6 +122,8 @@ export const TABLES: TableDef[] = [
       ["representative", "text"],
       // 2026-11-23: 請求の締め (法人のまとめ請求)
       ["billingTerms", "jsonb"],
+      // 2026-12-13: FAX 番号 (帳票の FAX の送信先・受信 FAX の照合)
+      ["fax", "text"],
     ],
     orderBy: ["code"],
     indexes: [["store_id"], ["name"], ["area"]],

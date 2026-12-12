@@ -5,6 +5,7 @@ import { Camera, FileAudio, Mic, PenLine, Square } from "lucide-react";
 import type { Channel, StoreId } from "@/lib/db/types";
 import { CaptureUploader } from "@/components/features/CaptureUploader";
 import { browserCanListen, canRecord, useRecorder, type VoiceMode } from "@/components/chatbot/voice";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 
 type Tab = "photo" | "text" | "audio";
 
@@ -138,6 +139,7 @@ function TextInput({ action, preset, voice }: { action: (formData: FormData) => 
   }
   return (
     <form onSubmit={onSubmit} className="space-y-3">
+      <NoEnterSubmit />
       <input type="hidden" name="source" value={spoken ? "voice" : "text"} />
       {Object.entries(preset).map(([k, v]) => (v ? <input key={k} type="hidden" name={k} value={v} /> : null))}
       {mode !== "none" && (

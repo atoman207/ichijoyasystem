@@ -3,7 +3,7 @@
 import { useRef, useState, useTransition, type ReactNode } from "react";
 import clsx from "clsx";
 import Link from "@/components/ui/Link";
-import { Camera, CircleAlert, CircleCheck, ClipboardCheck, CreditCard, FileImage, FileText, ImagePlus, Keyboard, LoaderCircle, Newspaper, PenLine, Printer, Receipt as ReceiptIcon } from "lucide-react";
+import { Camera, CircleAlert, CircleCheck, ClipboardCheck, CreditCard, FileImage, FileText, ImagePlus, Keyboard, LoaderCircle, Newspaper, PenLine, Printer, Receipt as ReceiptIcon, Send } from "lucide-react";
 import { buttonClass } from "@/components/ui";
 import { captureCaseQuote } from "@/lib/actions/capture";
 import { setReceiptWanted } from "@/lib/actions/receipts";
@@ -272,6 +272,30 @@ export function CaseWorkSection({ work, order, eventId, returnTo: listReturn, on
               </Link>
             )}
           </div>
+          {/* お客様へ送る (FAX・メール・LINE。送信先は顧客情報から・FAX の送付状とメールの文面は自動。お客様のご要望 2026-12-13「■3」) */}
+          {((docs.quote && docs.quote.canPrint && !docs.quote.draft) || (docs.invoice && docs.invoice.canPrint) || (docs.delivery && docs.delivery.canPrint)) && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5" data-testid="case-docs-send">
+              <span className="flex items-center gap-1 text-[11px] font-semibold text-ink-2">
+                <Send className="h-3.5 w-3.5 text-accent" aria-hidden />
+                FAX・メール・LINE で送る:
+              </span>
+              {docs.quote && docs.quote.canPrint && !docs.quote.draft && (
+                <Link href={`/docs/send?doc=q:${docs.quote.id}&back=${encodeURIComponent(returnTo)}`} className={buttonClass("secondary", "sm")} data-testid="case-send-quote">
+                  見積書
+                </Link>
+              )}
+              {docs.invoice && docs.invoice.canPrint && (
+                <Link href={`/docs/send?doc=i:${docs.invoice.id}&back=${encodeURIComponent(returnTo)}`} className={buttonClass("secondary", "sm")} data-testid="case-send-invoice">
+                  請求書
+                </Link>
+              )}
+              {docs.delivery && docs.delivery.canPrint && (
+                <Link href={`/docs/send?doc=d:${docs.delivery.orderId}&back=${encodeURIComponent(returnTo)}`} className={buttonClass("secondary", "sm")} data-testid="case-send-delivery">
+                  納品書
+                </Link>
+              )}
+            </div>
+          )}
           {docs.sales && !docs.sales.canUse && docs.sales.reason && <p className="mt-1 text-[11px] text-ink-3">{docs.sales.reason}</p>}
           {docs.sales?.confirmed && docs.sales.batch && !docs.invoice && <p className="mt-1 text-[11px] text-ink-3">売上確定済み。まとめ請求のお客様のため、請求書は締め日にまとめて発行します。</p>}
           {(docs.quote?.outputs || docs.invoice?.outputs || docs.delivery?.outputs) ? (

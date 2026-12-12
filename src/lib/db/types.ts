@@ -107,6 +107,8 @@ export type Channel =
   | "email"
   | "line"
   | "chatwork"
+  /** FAX (やりとりの記録・帳票の FAX 送信。お客様のご要望 2026-12-13) */
+  | "fax"
   | "visit"
   /** 担当者・店舗の携帯電話に直接かかってきた電話 */
   | "mobile"
@@ -154,6 +156,11 @@ export interface Customer {
   phone: string;
   email?: string;
   lineId?: string;
+  /**
+   * FAX 番号 (お客様のご要望 2026-12-13「■5」: 以前は固定電話の欄に「FAX」と書いて登録していた)。
+   * 帳票を FAX で送るときの送信先の初期値・受信した FAX の送信元の照合に使う。0 から始まる 10〜11 桁を「096-123-4567」の形で持つ
+   */
+  fax?: string;
   postalCode: string;
   address: string;
   /** 地区 (売上台帳・予定表の「地区」欄) */

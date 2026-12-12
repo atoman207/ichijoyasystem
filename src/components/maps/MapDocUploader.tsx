@@ -6,6 +6,7 @@ import { CircleAlert, CircleCheck, FileUp, LoaderCircle } from "lucide-react";
 import { buttonClass } from "@/components/ui";
 import { MAP_USE_PURPOSES, MAP_USE_PURPOSE_LABEL, MAP_USE_PURPOSE_NOTE } from "@/lib/maps/purpose";
 import type { MapUsePurpose } from "@/lib/db/types";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 
 /**
  * 住宅地図の登録・差し替え (1 ファイルずつ)。利用許諾の確認のチェックがないと送れない。
@@ -209,6 +210,7 @@ export function MapDocUploader({
       }}
       onDrop={onDrop}
     >
+      <NoEnterSubmit />
       <div className="font-semibold text-ink">{replaceId ? `「${replaceLabel ?? "住宅地図"}」を差し替える` : "住宅地図を登録"}</div>
       <label className="block">
         <span className="label">PDF か画像 (PNG・JPEG。9 MB まで)</span>

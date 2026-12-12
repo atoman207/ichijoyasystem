@@ -1,6 +1,6 @@
 import Link from "@/components/ui/Link";
 import { notFound, redirect } from "next/navigation";
-import { Calculator, CalendarDays, CalendarRange, ClipboardList, FileText, FolderOpen, Inbox, MapPin, Megaphone, MessageSquarePlus, Phone, Receipt, Wrench } from "lucide-react";
+import { Calculator, CalendarDays, CalendarRange, ClipboardList, FileText, FolderOpen, Inbox, MapPin, Megaphone, MessageSquarePlus, Phone, Receipt, Send, Wrench } from "lucide-react";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import type { Inquiry, Order, Quote, ScheduleKind } from "@/lib/db/types";
@@ -24,6 +24,8 @@ import { Badge, Card, CardHeader, Flash, PageHeader, StoreTag, buttonClass } fro
 import { PdfLink } from "@/components/features/PdfLink";
 import { CaseRequestsCard } from "@/components/features/CaseRequestsCard";
 import { CaseChangeHistory } from "@/components/features/CaseChangeHistory";
+import { CaseCommsCard } from "@/components/features/CaseCommsCard";
+import { DocSendCard } from "@/components/features/DocSendCard";
 import { RelatedRowsCard } from "@/components/shared-tables/RelatedRowsCard";
 import { AttachmentsCard } from "@/components/attachments/AttachmentsCard";
 import { CaseScheduleCard } from "@/components/schedule/CaseSchedule";
@@ -110,7 +112,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
   const logs = db.commLogs
     .filter((c) => c.relatedId && (memberIds.has(c.relatedId) || invoices.some((inv) => inv.id === c.relatedId)))
     .sort((a, b) => b.at.localeCompare(a.at))
-    .slice(0, 30);
+    .slice(0, 60);
 
   // 新しい記録 (予定・資料・依頼) を付ける先: 進行中の受注 → 受注になっていない最新の見積 → 最新の問い合わせ
   const openOrder = [...liveOrders].reverse().find((o) => ["pending_approval", "returned", "confirmed", "scheduled", "in_progress"].includes(o.status));
@@ -163,6 +165,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
   }
   if (weekLink) actions.push({ href: weekLink.href, label: "予定表で確認", icon: CalendarDays, note: "施工店舗の週の予定表" });
   actions.push({ href: "#docs", label: "帳票を出力", icon: FileText });
+  if (quotes.length || liveOrders.length) actions.push({ href: "#send-docs", label: "帳票を送る (FAX・メール・LINE)", icon: Send });
   // 近隣挨拶文 (お客様のご要望 2026-11-27「■3」。顧客名・担当者名・工事日程を入れて印刷。リフォームの案件を先に)
   const greetOrder = liveOrders.find((o) => o.category === "reform") ?? liveOrders.find((o) => ["confirmed", "scheduled", "in_progress"].includes(o.status)) ?? liveOrders[0];
   if (greetOrder) actions.push({ href: `/print/greeting/${greetOrder.id}?returnTo=${encodeURIComponent(returnTo)}`, label: "近隣挨拶文を作成・印刷", icon: Megaphone, note: "顧客名・担当者名・工事日程を自動で入れます" });
@@ -391,23 +394,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
             />
           )}
 
-          <Card id="history">
-            <CardHeader title="やりとり (この案件)" description="お客様とのやりとり・対応の記録 (新しい順に 30 件まで)。受注の経過メモは受注の画面にあります" />
-            {logs.length === 0 ? (
-              <p className="text-sm text-ink-3">まだやりとりの記録はありません。</p>
-            ) : (
-              <ul className="space-y-2">
-                {logs.map((c) => (
-                  <li key={c.id} className="rounded-lg bg-subtle/60 px-3 py-2 text-sm">
-                    <div className="text-[11px] text-ink-3">
-                      {fmtDate(c.at)} · {CHANNEL_LABEL[c.channel as keyof typeof CHANNEL_LABEL] ?? c.channel} · {userName(c.userId)}
-                    </div>
-                    <div className="whitespace-pre-line text-ink">{c.body}</div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Card>
+          <CaseCommsCard recordId={caseId} logs={logs} user={user} userName={userName} canEdit={canEdit} today={today} returnTo={`${returnTo}#history`} />
           <CaseRequestsCard db={db} user={user} ids={[...memberIds]} caseId={anchor?.rec.id ?? caseId} storeId={s.storeId} returnTo={returnTo} />
           <CaseChangeHistory db={db} ids={[...memberIds]} />
           <RelatedRowsCard db={db} user={user} caseIds={[...memberIds]} />
@@ -519,6 +506,18 @@ export default async function CasePage({ params, searchParams }: { params: Promi
               {!quotes.length && !liveOrders.length && <p className="text-ink-3">見積・受注ができると出力できます。</p>}
             </div>
           </Card>
+          {/* 帳票をお客様へ送る (FAX・メール・LINE。お客様のご要望 2026-12-13「■3」) */}
+          <DocSendCard
+            db={db}
+            user={user}
+            returnTo={returnTo}
+            docs={[
+              ...quotes.filter((q) => ["approved", "sent", "accepted"].includes(q.status)).map((q) => ({ kind: "quote" as const, id: q.id })),
+              ...liveOrders.map((o) => ({ kind: "delivery" as const, id: o.id })),
+              ...invoices.filter((inv) => inv.status !== "void").map((inv) => ({ kind: "invoice" as const, id: inv.id })),
+              ...invoices.flatMap((inv) => activeReceipts(db, inv.id)).map((r) => ({ kind: "receipt" as const, id: r.id })),
+            ]}
+          />
 
           {/* アンケート・クレーム・手直し */}
           <Card>

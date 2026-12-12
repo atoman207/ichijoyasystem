@@ -7,6 +7,7 @@ import { toast } from "@/components/ui/toast";
 import { buttonClass } from "@/components/ui";
 import { sendOrdinaryMail } from "@/lib/actions/mail";
 import { MAIL_FILES_BYTES, MAIL_FILES_MAX, MAIL_TO_MAX, mailFilesProblem, parseMailRecipients } from "@/lib/mail-compose";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 
 /** 送信の途中で画面が切り替わった・通信が切れたときに入力を戻すための下書き (同じタブの sessionStorage。添付のファイルは残らない) */
 const DRAFT_PREFIX = "ichijoya:mail-draft:";
@@ -126,6 +127,7 @@ export function MailComposeForm(props: { from: string; to?: string; subject?: st
   const total = files.reduce((a, f) => a + f.size, 0);
   return (
     <form ref={formRef} onSubmit={submit} className="space-y-3" data-testid="mail-compose">
+      <NoEnterSubmit />
       {props.replyId && <input type="hidden" name="replyId" value={props.replyId} />}
       <div className="text-xs text-ink-3">
         送信元: <span className="font-medium text-ink-2">{props.from}</span>

@@ -334,6 +334,8 @@ export async function sendFaxDocument(formData: FormData) {
       docs: parseDocTargets(str(formData, "docs")),
       key: str(formData, "key"),
       mode,
+      // FAX 送付状 (頭紙)。お客様のご要望 2026-12-13「■3」
+      cover: str(formData, "cover") === "1" ? { subject: str(formData, "coverSubject"), body: str(formData, "coverBody") } : undefined,
     });
   } catch (err) {
     if (err instanceof FaxError) fail(back, err.message);

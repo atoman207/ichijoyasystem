@@ -34,3 +34,23 @@ export function blocksImplicitSubmit(e: EnterKeyLike, target: TargetLike | null 
   if (!target || String(target.tagName ?? "").toUpperCase() !== "INPUT") return false;
   return !BUTTON_TYPES.has(String(target.type ?? "text").toLowerCase());
 }
+
+export interface FormLike {
+  getAttribute(name: string): string | null;
+  hasAttribute(name: string): boolean;
+}
+
+/**
+ * 画面全体での Enter キーの扱い (AppShell。お客様のご要望 2026-12-13「■1」: 顧客情報の編集・メールの作成・そのほかの入力画面で、
+ * Enter キーで登録・保存・送信が確定しないように)。止めるのは保存・登録・送信のフォームだけ:
+ *  - Server Action のフォーム (サーバーで作った画面は method="POST")
+ *  - React の action 関数のフォーム (画面で作ったフォームは action が javascript: になる)
+ * 検索・絞り込みのフォーム (GET。例: ヘッダーの検索・一覧の絞り込み) と、Enter で検索するフォーム (data-enter-submit) はそのまま。
+ * action のない画面のフォーム (onSubmit で送るもの) は、保存のフォームなら <NoEnterSubmit /> を置く
+ */
+export function guardsFormSubmit(form: FormLike | null | undefined): boolean {
+  if (!form) return false;
+  if (form.hasAttribute("data-enter-submit")) return false;
+  if ((form.getAttribute("method") ?? "").trim().toLowerCase() === "post") return true;
+  return /^\s*javascript:/i.test(form.getAttribute("action") ?? "");
+}

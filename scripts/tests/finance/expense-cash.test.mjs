@@ -134,7 +134,8 @@ const user = (id) => db().users.find((x) => x.id === id);
       e.approvedAt = now;
     }
   });
-  eq(X.cashExpensesFor(db(), B_ID).ready.map((e) => e.id), [e1.id], "承認のあとは B 店の「現金で精算する経費」に精算待ちとして出る (カードの経費は出ない)");
+  // サンプルデータにも B 店の承認済みの現金の経費があるので、このテストで登録した経費だけを見る (日付によってサンプルの経費が並ぶため)
+  eq(X.cashExpensesFor(db(), B_ID).ready.filter((e) => e.submittedBy === "u_xc_staff_a").map((e) => e.id), [e1.id], "承認のあとは B 店の「現金で精算する経費」に精算待ちとして出る (カードの経費は出ない)");
 
   // 権限: B 店の社員・本部・管理者は精算できる / A 店のスタッフ (B 店にアクセスできない) はできない / カードは本部・管理者だけ
   eq([PERM.canSettleExpense(user("u_xc_staff_b"), e1), PERM.canSettleExpense(user("u_xc_staff_a"), e1), PERM.canSettleExpense(user("u_xc_admin"), e1)], [true, false, true], "現金の経費の精算: 精算する店舗の社員・管理者");

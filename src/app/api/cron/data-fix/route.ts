@@ -65,6 +65,7 @@ import { applyCorporateMerge, corporateMergeCsv, planCorporateMerge, type Corpor
 import { applyCutover, cutoverCsv, planCutover, type CutoverInput } from "@/lib/sales-cutover";
 import { applySlipTax, planSlipTax, slipTaxCsv } from "@/lib/slip-tax";
 import { applyFaxMobile, planFaxMobile, type FaxMobileHint } from "@/lib/fax-mobile";
+import { applyCustomerFax, planCustomerFax } from "@/lib/customer-fax";
 import { applyCashLink, planCashLink, type CashLinkInput } from "@/lib/cash-link";
 import { applyLedgerCorrections, planLedgerCorrections, type LedgerCorrectionSpec } from "@/lib/ledger-corrections";
 import { applyPersonMigrate, personMigrateCsv, type PersonMigrateSpec } from "@/lib/person-migrate";
@@ -159,6 +160,8 @@ export const maxDuration = 60;
  *   task = slip-tax: 移行した過去の売上の消費税の直し (お客様のご連絡 2026-12-03「■9」。税込の金額にさらに消費税を加えていた売上。src/lib/slip-tax.ts)。
  *     本文 (JSON) = { slips } (最終の CSV の伝票。scripts/ops/slip-tax.mjs が分けて送る)。既定は確認だけ (件数と差額・年ごと)、csv=1 で一覧、apply=1 で書き込み
  *     (limit = 1 回に書く件数。続きはもう一度。受注ごとに変更履歴)。何度実行しても同じ
+ *   task = customer-fax: 顧客の FAX 番号の欄 (お客様のご要望 2026-12-13「■5」) に、ほかの電話番号に「FAX」として登録していた番号を移す (src/lib/customer-fax.ts)。
+ *     &compass=1 のときだけ、販売管理ソフト (コンパス) の備考の「FAX:」の番号も入れる (携帯は除く)。確認 → apply=1、何度でも同じ (FAX の欄が埋まったお客様は飛ばす)
  *   task = fax-mobile: コンパスの FAX 番号の欄に入っていた携帯電話番号を携帯電話として登録し直す (「■3」。src/lib/fax-mobile.ts)。誰の携帯か (続柄・名前) はコードに書かず、
  *     本文 (JSON) = { hints?: { 顧客コード: { relation?, name?, note? } } } で受け取る。既定は確認だけ、apply=1 で書き込み、お客様ごとに変更履歴
  *   task = cash-link: 手で記帳した現金の入金の行を、入金の記録につなぐ (「■1」。src/lib/cash-link.ts)。invoice = 請求書の番号・cash = 現金出納帳の行の番号。
@@ -261,6 +264,7 @@ export async function POST(req: Request) {
   if (task === "sales-cutover") return salesCutoverFix(url, req);
   if (task === "slip-tax") return slipTaxFix(url, req);
   if (task === "fax-mobile") return faxMobileFix(url, req);
+  if (task === "customer-fax") return customerFaxFix(url);
   if (task === "cash-link") return cashLinkFix(url);
   if (task === "ledger-corrections") return ledgerCorrectionsFix(url, req);
   if (task === "customer-persons") return customerPersonsFix(url, req);
@@ -1539,6 +1543,17 @@ async function faxMobileFix(url: URL, req: Request) {
   if (url.searchParams.get("apply") !== "1" || !plan.length) return NextResponse.json({ ok: true, applied: false, count: plan.length, list });
   const count = await mutate((db) => applyFaxMobile(db, planFaxMobile(db, hints), { now: nowIso(), newId, audit: (e) => addAudit(db, { userId: SYSTEM_USER, ...e }) }));
   return NextResponse.json({ ok: true, applied: true, count, list, at: nowIso() });
+}
+
+/** 顧客の FAX 番号の欄への移し替え (お客様のご要望 2026-12-13「■5」) */
+async function customerFaxFix(url: URL) {
+  const compass = url.searchParams.get("compass") === "1";
+  const plan = planCustomerFax((await syncDb()).customers, { compass });
+  const list = plan.map((f) => ({ code: f.code, name: f.name, fax: f.fax, from: f.from, samePhone: f.samePhone ?? false }));
+  const summary = { total: plan.length, contact: plan.filter((f) => f.from === "contact").length, compass: plan.filter((f) => f.from === "compass").length, samePhone: plan.filter((f) => f.samePhone).length };
+  if (url.searchParams.get("apply") !== "1" || !plan.length) return NextResponse.json({ ok: true, applied: false, ...summary, list });
+  const count = await mutate((db) => applyCustomerFax(db.customers, planCustomerFax(db.customers, { compass }), { now: nowIso(), audit: (e) => addAudit(db, { userId: SYSTEM_USER, ...e }) }));
+  return NextResponse.json({ ok: true, applied: true, count, ...summary, at: nowIso() });
 }
 
 /** 手で記帳した現金の入金の行を、入金の記録につなぐ (お客様のご連絡 2026-12-03「■1」) */

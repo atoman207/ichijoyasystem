@@ -8,6 +8,7 @@ import { ContactsEditor } from "./ContactsEditor";
 import { PostalAddressFields } from "./PostalAddressFields";
 import { PersonsEditor } from "@/components/customers/PersonsEditor";
 import { otherPhonesOf, personsOf } from "@/lib/customer-contacts";
+import { customerFaxOf } from "@/lib/customer-fax";
 
 export function CustomerForm({
   action,
@@ -63,6 +64,10 @@ export function CustomerForm({
         <Field label="電話番号 (主な番号)" hint="携帯と自宅など 2 つ目からは下の「ほかの電話番号」に">
           <Input name="phone" defaultValue={customer?.phone} placeholder="090-0000-0000" type="tel" />
         </Field>
+        {/* FAX 番号 (お客様のご要望 2026-12-13「■5」)。帳票を FAX で送るときの送信先に自動で入る */}
+        <Field label="FAX 番号" hint="帳票を FAX で送るときの送信先に自動で入ります (携帯電話の番号は登録できません)">
+          <Input name="fax" defaultValue={customer?.fax ?? customerFaxOf(customer)?.fax ?? ""} placeholder="096-000-0000" type="tel" data-testid="customer-fax" />
+        </Field>
         {/* 電話番号の複数登録 (お客様のご要望 2026-11-24「②」): 本人の携帯・自宅 (固定)・ご家族・勤務先など。どの番号からでも検索・紐付け・着信の照合ができる */}
         <Field label="ほかの電話番号 (携帯・自宅の固定電話・ご家族・勤務先など)" hint="何件でも登録できます。登録したどの番号からでも、顧客の検索・問い合わせの紐付け・着信の照合ができます" className="@xl:col-span-2">
           <ContactsEditor initial={otherPhonesOf(customer)} />
@@ -79,7 +84,7 @@ export function CustomerForm({
         </Field>
         <Field label="希望する連絡手段">
           <Select name="preferredChannel" defaultValue={customer?.preferredChannel ?? "phone"}>
-            {(["phone", "line", "email", "chatwork", "mail", "visit"] as const).map((c) => (
+            {(["phone", "line", "email", "fax", "chatwork", "mail", "visit"] as const).map((c) => (
               <option key={c} value={c}>{CHANNEL_LABEL[c]}</option>
             ))}
           </Select>

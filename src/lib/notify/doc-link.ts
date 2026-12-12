@@ -12,8 +12,9 @@ import { appBaseUrl, linkSecret } from "./config";
  */
 
 /** proposal = 提案資料 (見積書 + 工程表 + 商品資料。ID は src/lib/proposal.ts の proposalKey) / purchase_order = 仕入先に LINE で送る発注書 (ID は src/lib/po-line.ts の poDocId = 発注書 + 版) */
-export type DocKind = "quote" | "invoice" | "receipt" | "proposal" | "purchase_order";
-export const DOC_KINDS: DocKind[] = ["quote", "invoice", "receipt", "proposal", "purchase_order"];
+/** delivery = 納品書 (id = 受注の ID)。receipt = 領収書 (領収書の台帳の ID。以前のリンクは請求書の ID) */
+export type DocKind = "quote" | "invoice" | "receipt" | "delivery" | "proposal" | "purchase_order";
+export const DOC_KINDS: DocKind[] = ["quote", "invoice", "receipt", "delivery", "proposal", "purchase_order"];
 
 const DAY = 86400;
 

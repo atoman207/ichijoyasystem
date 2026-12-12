@@ -39,6 +39,7 @@ import { RelatedRowsCard } from "@/components/shared-tables/RelatedRowsCard";
 import { CustomerBrandsCard } from "@/components/customers/CustomerBrandsCard";
 import { CustomerPersonsCard } from "@/components/customers/CustomerPersonsCard";
 import { otherPhonesOf } from "@/lib/customer-contacts";
+import { customerFaxOf } from "@/lib/customer-fax";
 
 export default async function CustomerDetailPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ msg?: string; err?: string; cases?: string }> }) {
   const { id } = await params;
@@ -58,6 +59,7 @@ export default async function CustomerDetailPage({ params, searchParams }: { par
   // ほかの店舗の顧客は閲覧のみ。見られる範囲は閲覧の範囲の設定 (src/lib/access-policy.ts) と案件の進み具合で決まる (src/lib/case-access.ts)
   const info = customerAccessInfo(db, user, c);
   const store = db.stores.find((s) => s.id === c.storeId);
+  const custFax = customerFaxOf(c);
   if (info.access === "none") {
     if (!info.canRequest) redirect("/customers?err=" + encodeURIComponent("この顧客を閲覧する権限がありません (ほかの店舗の案件は、入金が完了するまでの間だけ閲覧できます)。"));
     // 承認制: ほかの店舗の完了した案件のお客様は、上司の承認を受けてから見る
@@ -176,6 +178,7 @@ export default async function CustomerDetailPage({ params, searchParams }: { par
                     ] as [string, React.ReactNode][])
                   : []),
                 ...(c.representative || c.type === "corporate" ? ([["代表者", c.representative ?? "未登録"]] as [string, React.ReactNode][]) : []),
+                ["FAX", custFax ? <span key="fax" className="tnum">{custFax.fax}{custFax.from === "contact" && <span className="ml-1 text-xs text-ink-3">(ほかの電話番号に「FAX」として登録。顧客情報の編集で FAX 番号の欄に移せます)</span>}</span> : "未登録"],
                 ["メール", c.email],
                 ["LINE", c.lineId ?? "未登録"],
                 ["希望する連絡手段", CHANNEL_LABEL[c.preferredChannel]],

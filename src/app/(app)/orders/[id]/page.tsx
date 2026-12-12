@@ -73,6 +73,9 @@ import { DocTitleInput } from "@/components/features/DocTitleInput";
 import { invoiceTitleOf } from "@/lib/doc-title-sync";
 import { CaseBrandCard } from "@/components/features/CaseBrandCard";
 import { CasePersonCard } from "@/components/features/CasePersonCard";
+import { DocSendCard } from "@/components/features/DocSendCard";
+import { liveInvoicesOfOrder } from "@/lib/billing";
+import { activeReceipts } from "@/lib/receipts";
 
 const STEPS = ["pending_approval", "confirmed", "scheduled", "in_progress", "completed", "invoiced", "paid"] as const;
 
@@ -218,6 +221,7 @@ export default async function OrderDetailPage({ params, searchParams }: { params
             {/* 帳票の出力は閲覧のみの社員もできる (お客様のご要望 2026-11-25「⑥」。出力の記録が残る) */}
             {chain.quote && <PdfLink href={`/api/pdf/quotes/${chain.quote.id}`} className={buttonClass("ghost", "sm")}>見積書 PDF</PdfLink>}
             {o.status !== "cancelled" && <PdfLink href={`/api/pdf/delivery/${o.id}`} className={buttonClass("ghost", "sm")}>納品書 PDF</PdfLink>}
+            {o.status !== "cancelled" && <Link href="#send-docs" className={buttonClass("ghost", "sm")}>帳票を送る (FAX・メール・LINE)</Link>}
             {/* 近隣挨拶文 (お客様のご要望 2026-11-27「■3」) */}
             {o.status !== "cancelled" && <Link href={`/print/greeting/${o.id}?returnTo=${encodeURIComponent(`/orders/${o.id}`)}`} className={buttonClass("ghost", "sm")}>近隣挨拶文</Link>}
             {chain.invoice && chain.invoice.status !== "void" && <PdfLink href={`/api/pdf/invoices/${chain.invoice.id}`} className={buttonClass("secondary", "sm")}>請求書 PDF</PdfLink>}
@@ -372,6 +376,21 @@ export default async function OrderDetailPage({ params, searchParams }: { params
 
           {/* 支払予定方法・実際の支払方法・方法ごとの金額・入金の状況 (お客様のご要望 2026-11-29「■1」) */}
           <CasePaymentCard db={db} order={o} editHref={!viewOnly && !lock.locked && o.status !== "cancelled" ? "#site-info" : undefined} />
+
+          {/* 帳票をお客様へ送る (FAX・メール・LINE。お客様のご要望 2026-12-13「■3」) */}
+          {o.status !== "cancelled" && (
+            <DocSendCard
+              db={db}
+              user={user}
+              returnTo={returnTo}
+              docs={[
+                ...(chain.quote && ["approved", "sent", "accepted"].includes(chain.quote.status) ? [{ kind: "quote" as const, id: chain.quote.id }] : []),
+                { kind: "delivery" as const, id: o.id },
+                ...liveInvoicesOfOrder(db.invoices, o).filter((inv) => inv.status !== "void").map((inv) => ({ kind: "invoice" as const, id: inv.id })),
+                ...liveInvoicesOfOrder(db.invoices, o).flatMap((inv) => activeReceipts(db, inv.id)).map((r) => ({ kind: "receipt" as const, id: r.id })),
+              ]}
+            />
+          )}
 
           <SiteInfoCard info={o.siteInfo} action={updateSiteInfo.bind(null, "order", o.id)} returnTo={returnTo} canEdit={o.status !== "cancelled" && !lock.locked && !viewOnly} description={chain.quote?.siteInfo ? `見積 ${chain.quote.number} (手書き見積書の備考欄以下など) から引き継ぎ。施工担当者と共有し、予定表の施工のメモにも載ります` : undefined} />
 

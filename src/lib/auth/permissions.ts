@@ -1,5 +1,5 @@
 import type { Approval, ApprovalType, Attachment, AuditLog, CashEntry, DocDraft, Expense, FaxMessage, KnowledgeEntry, KnowledgeVisibility, MapDocument, PurchaseInvoice, PurchaseOrder, Role, ScheduleEvent, StoreId, Thread, User } from "@/lib/db/types";
-import type { CasePost, TidyCheck } from "@/lib/db/types";
+import type { CasePost, CommLog, TidyCheck } from "@/lib/db/types";
 import type { SharedAccess, SharedTable } from "@/lib/db/types";
 import { SCHEDULE_KIND } from "@/lib/constants";
 
@@ -455,6 +455,15 @@ export function canEditEventStaff(user: User, e: Pick<ScheduleEvent, "storeId" |
  */
 export function canDeleteAttachment(user: User, a: Pick<Attachment, "uploadedBy" | "storeId">): boolean {
   return a.uploadedBy === user.id || user.role === "admin" || (user.role === "store_manager" && user.storeId === a.storeId);
+}
+
+/**
+ * 案件・お客様のやりとりの記録 (手で書いたもの) を削除できる人: 書いた本人・管理者・その店舗の店長 (お客様のご要望 2026-12-13「■2」)。
+ * 帳票の送信などシステムが残した記録は削除しない (src/lib/case-comms.ts の isHandWrittenComm)
+ */
+export function canDeleteCommLog(user: User, c: Pick<CommLog, "userId" | "storeId">): boolean {
+  if (!user.active) return false;
+  return c.userId === user.id || user.role === "admin" || (user.role === "store_manager" && Boolean(c.storeId) && user.storeId === c.storeId);
 }
 
 /** データの取込 (CSV・Google スプレッドシート): 書き出しと同じく全店舗を扱うロール (管理者・本部スタッフ) */

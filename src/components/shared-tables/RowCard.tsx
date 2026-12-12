@@ -7,6 +7,7 @@ import type { ClientRow } from "@/lib/shared-tables/view";
 import { AttachmentUploader } from "@/components/attachments/AttachmentUploader";
 import Link from "@/components/ui/Link";
 import { CellInput, CellView, draftOf, type PickOptions } from "./cells";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 
 /**
  * 共有の表の 1 行のカード (スマートフォン) と、行の入力の欄 (新しい行・カードの編集・行の画面で共通)。
@@ -127,6 +128,7 @@ export function RowEditor({
           void onSave(changed());
         }}
       >
+        <NoEnterSubmit />
         <p className="mb-2 text-sm font-medium">{title}</p>
         <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
           {columns

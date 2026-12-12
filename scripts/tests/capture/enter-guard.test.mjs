@@ -7,6 +7,8 @@
  * 2. 見積の作成・編集・売上確定・予定表の小さな画面の明細の修正のフォームに <NoEnterSubmit /> がある
  * 3. 現金出納帳の記帳・入金の登録 (お客様のご要望 2026-12-03「金額等の数値を入力する際に Enter キーを押すと記帳されてしまう。
  *    Enter キーでは記帳されないように」): 現金出納帳に記帳する・入金を記録するフォームに <NoEnterSubmit /> がある・金種表も Enter では記録しない
+ * 5. 画面全体 (お客様のご要望 2026-12-13「■1」: 顧客情報の編集・メールの作成・そのほかの入力画面で Enter キーで確定しない):
+ *    AppShell がどの保存のフォーム (method POST / action 関数) の Enter も止める。検索・絞り込み (GET) はそのまま。action のない保存のフォームには NoEnterSubmit
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -15,7 +17,7 @@ import { createJiti } from "jiti";
 const here = path.dirname(new URL(import.meta.url).pathname);
 const root = path.resolve(here, "../../..");
 const jiti = createJiti(import.meta.url, { alias: { "@": path.join(root, "src") } });
-const { blocksImplicitSubmit } = await jiti.import(path.join(root, "src/components/ui/enter-guard.ts"));
+const { blocksImplicitSubmit, guardsFormSubmit } = await jiti.import(path.join(root, "src/components/ui/enter-guard.ts"));
 
 let pass = 0;
 const fails = [];
@@ -116,6 +118,33 @@ ok(comp.startsWith('"use client"'), "NoEnterSubmit はブラウザーで動く�
 ok(comp.includes('closest("form")') && comp.includes("preventDefault") && comp.includes("removeEventListener"), "置いたフォームの Enter を止め、画面を閉じたら外す");
 
 ok(/<button type="submit" disabled tabIndex=\{-1\} \/>/.test(comp) && /<span ref=\{ref\} hidden aria-hidden/.test(comp), "スクリプトが動く前も送信しない (先頭の押せない送信ボタン。画面には出ない・Tab でも移らない)");
+
+console.log("\n5. 画面全体の保存のフォーム (お客様のご要望 2026-12-13「■1」)");
+const form = (attrs) => ({ getAttribute: (k) => (k in attrs ? attrs[k] : null), hasAttribute: (k) => k in attrs });
+ok(guardsFormSubmit(form({ method: "POST", action: "", enctype: "multipart/form-data" })), "サーバーの画面の保存のフォーム (Server Action = method POST) は Enter で送らない (顧客情報の編集など)");
+ok(guardsFormSubmit(form({ action: "javascript:throw new Error('A React form was unexpectedly submitted.')" })), "画面で作った保存のフォーム (React の action 関数 = javascript:) も Enter で送らない");
+ok(guardsFormSubmit(form({ method: "post", action: "/api/x" })), "method post (小文字) のフォームも止める");
+ok(!guardsFormSubmit(form({ action: "/customers", method: "get", role: "search" })), "ヘッダーの検索 (GET) は Enter で検索できる");
+ok(!guardsFormSubmit(form({ action: "/schedule" })), "一覧の絞り込み (method なし = GET) は Enter のまま");
+ok(!guardsFormSubmit(form({})), "action のない画面のフォーム (onSubmit で動く検索など) は対象外 (保存のフォームは NoEnterSubmit を置く)");
+ok(!guardsFormSubmit(form({ method: "POST", "data-enter-submit": "" })), "data-enter-submit を付けたフォームは Enter で送れる");
+ok(!guardsFormSubmit(null), "フォームの外の入力欄は対象外");
+const shell = fs.readFileSync(path.join(root, "src/components/layout/AppShell.tsx"), "utf8");
+ok(/addEventListener\("keydown", onKey, true\)/.test(shell) && shell.includes("guardsFormSubmit(t?.form)") && shell.includes("blocksImplicitSubmit(e, t)"), "AppShell が画面全体で Enter の送信を止める (変換中・textarea・ボタンは今までどおり)");
+ok(!/stopPropagation/.test(shell.slice(shell.indexOf("guardsFormSubmit(t?.form)") - 400, shell.indexOf("guardsFormSubmit(t?.form)") + 200)), "イベントそのものは止めない (部品の Enter の操作を邪魔しない)");
+for (const [file, label] of [
+  ["src/components/features/MailComposeForm.tsx", "メールの作成"],
+  ["src/components/reception/ReceptionInput.tsx", "問合せ登録の文章の入力"],
+  ["src/components/attachments/AttachmentGallery.tsx", "写真・資料のファイル名・メモの変更"],
+  ["src/components/maps/MapDocUploader.tsx", "住宅地図の登録"],
+  ["src/components/shared-tables/RowCard.tsx", "共有の表の行の編集 (スマートフォン)"],
+  ["src/components/features/CaseCommsCard.tsx", "案件のやりとりの記録"],
+  ["src/app/(app)/docs/send/page.tsx", "帳票の送信 (メール・LINE)"],
+  ["src/components/fax/FaxSendForm.tsx", "FAX の送信"],
+]) {
+  const src = fs.readFileSync(path.join(root, file), "utf8");
+  ok(src.includes("<NoEnterSubmit />"), `${label}: Enter キーでは送らない (NoEnterSubmit)`);
+}
 
 console.log(`\n${pass} passed, ${fails.length} failed`);
 if (fails.length) {

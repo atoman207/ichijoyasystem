@@ -27,6 +27,8 @@ import { addressForSave } from "@/lib/address-save";
 import { kanaForSave } from "@/lib/kana";
 import { hasLegalForm } from "@/lib/company-name";
 import { syncCustomerRequests } from "@/lib/inquiry-request-sync";
+import { customerFaxForSave, isFaxContact } from "@/lib/customer-fax";
+import { normFax } from "@/lib/fax/numbers";
 
 function parseTags(s: string): string[] {
   return s.split(/[,、\s]+/).map((t) => t.trim()).filter(Boolean);
@@ -112,6 +114,8 @@ export async function createCustomer(formData: FormData) {
   const id = newId("cust");
   const confirmed = str(formData, "confirmDuplicate") === "1";
   const persons = personsFromForm(formData, "/customers/new") ?? [];
+  const faxIn = customerFaxForSave(str(formData, "fax"));
+  if (faxIn.error) fail("/customers/new", faxIn.error);
   await mutate((db) => {
     // 既存顧客との重複確認 (画面で確認済みでなければ登録しない)
     const dup = findDuplicateCustomers(db, duplicateInput(formData));
@@ -133,6 +137,7 @@ export async function createCustomer(formData: FormData) {
       phone: str(formData, "phone"),
       email: str(formData, "email") || undefined,
       lineId: str(formData, "lineId") || undefined,
+      fax: faxIn.fax,
       // 郵便番号が空なら住所から (お客様のご要望 2026-11-24「①」。src/lib/postal/lookup.ts)
       postalCode: postalForSave(address, str(formData, "postalCode")),
       address,
@@ -151,9 +156,10 @@ export async function createCustomer(formData: FormData) {
     };
     if (!c.contacts?.length) delete c.contacts;
     if (!c.representative) delete c.representative;
+    if (!c.fax) delete c.fax;
     db.customers.push(c);
     // 登録した内容も変更履歴に残す (お客様のご要望 2026-12-01「■4」: いつ・誰が・何を登録したか)。顧客の登録は承認・お知らせなし
-    const registered = diffChanges({} as Customer, c, ["name", "kana", "type", "phone", "email", "postalCode", "address", "representative"])
+    const registered = diffChanges({} as Customer, c, ["name", "kana", "type", "phone", "fax", "email", "postalCode", "address", "representative"])
       .filter((x) => x.after !== undefined && x.after !== null && x.after !== "")
       .map((x) => ({ ...x, before: null }));
     if (otherPhonesOf(c).length) registered.push({ field: "contacts", before: null, after: contactLines(c) });
@@ -177,6 +183,9 @@ export async function updateCustomer(id: string, formData: FormData) {
   const user = await requireActionUser();
   const back = `/customers/${id}/edit`;
   const persons = personsFromForm(formData, back);
+  // FAX 番号 (欄のないフォームでは今の値を残す。お客様のご要望 2026-12-13「■5」)
+  const faxIn = formData.has("fax") ? customerFaxForSave(str(formData, "fax")) : undefined;
+  if (faxIn?.error) fail(back, faxIn.error);
   let message = "顧客情報を更新しました。関連する問い合わせ・見積・案件にも反映されます。";
   let approvalId = "";
   let propagated = { orders: 0, events: 0 };
@@ -199,6 +208,7 @@ export async function updateCustomer(id: string, formData: FormData) {
       phone: str(formData, "phone"),
       email: str(formData, "email") || undefined,
       lineId: str(formData, "lineId") || undefined,
+      fax: faxIn ? faxIn.fax : c.fax,
       // 郵便番号が空なら住所から。住所を変えたら、前の住所から自動で入れた郵便番号も入れ直す
       postalCode: postalForSave(address, str(formData, "postalCode"), c),
       address,
@@ -215,6 +225,8 @@ export async function updateCustomer(id: string, formData: FormData) {
       // 画面に欄がないフォーム (受付・問い合わせからの登録など) では今の値を残す
       representative: formData.has("representative") ? str(formData, "representative").slice(0, 100) || undefined : c.representative,
     };
+    // 「ほかの電話番号」に「FAX」として登録していた番号を FAX 番号の欄に入れたら、ほかの電話番号からは外す (二重にしない)
+    if (next.fax && next.contacts) next.contacts = next.contacts.filter((x) => !(isFaxContact(x) && normFax(x.phone) === normFax(next.fax)));
     if (!next.contacts?.length) next.contacts = undefined;
     // 空だった基本情報に入れる (お名前未確認 → お名前を含む) のは追記なので承認を通さない (お客様のご確認 2026-11-29。src/lib/customer-basics.ts)
     const important = diffChanges(before, next, [...CUSTOMER_IMPORTANT_FIELDS]).filter((x) => !isFillingBlank(x.field, x.before));
@@ -229,7 +241,7 @@ export async function updateCustomer(id: string, formData: FormData) {
     if (before.address !== c.address) propagated = propagateCustomerAddress(db, user, c, before.address);
     // お名前を直したら、このお客様の問い合わせの依頼 (チャットの「要対応」の太文字の件名) のお名前もそろえる (お客様のご要望 2026-12-07「■1」)
     if (before.name !== c.name) syncCustomerRequests(db, c.id, before.name, user.id, nowIso());
-    const changes = diffChanges(before, c, ["name", "kana", "type", "phone", "email", "lineId", "postalCode", "address", "storeId", "assignedUserId", "preferredChannel", "tags", "notes", "tradeStopped", "tradeStopNote", "representative"]);
+    const changes = diffChanges(before, c, ["name", "kana", "type", "phone", "fax", "email", "lineId", "postalCode", "address", "storeId", "assignedUserId", "preferredChannel", "tags", "notes", "tradeStopped", "tradeStopNote", "representative"]);
     const contactsBefore = contactLines(before);
     const contactsAfter = contactLines(c);
     if (JSON.stringify(contactsBefore) !== JSON.stringify(contactsAfter)) changes.push({ field: "contacts", before: contactsBefore, after: contactsAfter });

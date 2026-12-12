@@ -35,7 +35,7 @@ import { customerPhonesText } from "@/lib/customer-contacts";
 import { Badge, Button, Card, CardHeader, Dl, Field, Flash, LinkButton, Note, PageHeader, Select, StatusBadge, StoreTag, buttonClass } from "@/components/ui";
 import { ApprovalDecision, ApprovalHistoryCard, HistoryCard, RecordStamp } from "@/components/features/History";
 import { ContactList, ContactLogForm } from "@/components/features/Contacts";
-import { SendDocumentCard } from "@/components/features/SendDocument";
+import { DocSendCard } from "@/components/features/DocSendCard";
 import { ProposalSendCard } from "@/components/costing/ProposalSend";
 import { proposalOptions } from "@/lib/proposal";
 import { DOC_KIND_LABEL, PRESENT_SHORT } from "@/lib/maker-docs/partno";
@@ -366,14 +366,7 @@ export default async function QuoteDetailPage({ params, searchParams }: { params
           )}
           {!orderPlan && planOrBlocked && "blocked" in planOrBlocked && <Note tone="warn">{planOrBlocked.blocked}</Note>}
           {(q.status === "approved" || q.status === "sent" || q.status === "accepted") && (
-            <SendDocumentCard
-              kind="quote"
-              id={q.id}
-              number={q.number}
-              customer={customer}
-              personEmail={casePersonOf(db, q.id).person?.email}
-              defaultMessage={`${customer?.name ?? ""} 様\n\nいつもお世話になっております。株式会社一畳屋です。\nお見積書 (${q.number}${q.version > 1 ? ` 第${q.version}版` : ""} / ${q.title} / 合計 ${yen(q.total)}) をお送りいたします。\n有効期限: ${fmtDate(q.validUntil)}\n\nご不明な点がございましたら、お気軽にお問い合わせください。`}
-            />
+            <DocSendCard db={db} user={user} docs={[{ kind: "quote", id: q.id }]} returnTo={`/quotes/${q.id}`} />
           )}
           {/* 提案資料 (見積書 + 工程表 + 商品資料) をまとめて送る。工程表か商品資料のある見積だけ */}
           {(q.status === "approved" || q.status === "sent" || q.status === "accepted") && !viewOnly && canUseCosting(user, q.storeId) && (() => {

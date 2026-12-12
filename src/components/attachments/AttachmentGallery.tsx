@@ -12,6 +12,7 @@ import { updateAttachmentInfo } from "@/lib/actions/attachments";
 import { toast } from "@/components/ui/toast";
 import { AnnotateDialog } from "./AnnotateDialog";
 import { RotateTools, rotateStyle } from "./RotateTools";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 
 type DeleteAction = (id: string, formData: FormData) => Promise<void>;
 
@@ -104,6 +105,7 @@ function EditInfoDialog({ item, onClose, onSaved }: { item: AttachmentView; onCl
           save();
         }}
       >
+        <NoEnterSubmit />
         <div className="mb-3 flex items-start gap-2">
           <div className="min-w-0 flex-1">
             <div className="text-sm font-semibold">ファイル名・メモを変更</div>

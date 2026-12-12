@@ -12,6 +12,8 @@ import { isSitePath } from "@/lib/site-path";
 import { Card, CardHeader, Flash, Note, PageHeader } from "@/components/ui";
 import { FaxConnectionNote } from "@/components/fax/FaxParts";
 import { FaxSendForm, type FaxSendDoc } from "@/components/fax/FaxSendForm";
+import { customerFaxOf } from "@/lib/customer-fax";
+import { coverDefaults } from "@/lib/doc-send-text";
 
 export const metadata: Metadata = { title: "FAX を送る" };
 
@@ -53,8 +55,8 @@ export default async function FaxSendPage({ searchParams }: { searchParams: Prom
   }
   const supplier = sp.supplier ? db.suppliers.find((s) => s.id === sp.supplier) : undefined;
   const customer = customerId ? db.customers.find((c) => c.id === customerId) : undefined;
-  // 宛先の初期値: 仕入先の FAX 番号 / お客様の FAX 番号 (FAX 番号の台帳)
-  const customerFax = customer ? db.faxNumbers.find((n) => n.kind === "customer" && n.customerId === customer.id)?.number : undefined;
+  // 宛先の初期値: 仕入先の FAX 番号 / お客様の FAX 番号 (顧客情報の FAX 番号 → FAX 番号の台帳)
+  const customerFax = customer ? customerFaxOf(customer)?.fax ?? db.faxNumbers.find((n) => n.kind === "customer" && n.customerId === customer.id)?.number : undefined;
   const to = supplier?.fax ? fmtFax(supplier.fax) : customerFax ? fmtFax(customerFax) : "";
   const toName = supplier ? `${supplier.name} 御中` : customer ? `${customer.name} ${customer.type === "corporate" ? "御中" : "様"}` : "";
   const suppliers = db.suppliers
@@ -91,6 +93,7 @@ export default async function FaxSendPage({ searchParams }: { searchParams: Prom
           customerLabel={customer ? `${customer.code} ${customer.name}` : undefined}
           orderLabel={order?.number}
           stores={canSeeAllStores(user) ? db.stores.map((s) => ({ id: s.id, name: s.name })) : undefined}
+          cover={{ on: docs.length > 0, ...coverDefaults(docs.map((d) => (d.ref.startsWith("q:") ? "quote" : d.ref.startsWith("i:") ? "invoice" : d.ref.startsWith("d:") ? "delivery" : "receipt"))) }}
         />
       </Card>
     </div>

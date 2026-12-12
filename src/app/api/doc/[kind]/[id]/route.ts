@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { syncDb } from "@/lib/db/store";
-import { invoicePdfData, pdfHeaders, quotePdfData, receiptPdfData } from "@/lib/pdf/data";
+import { deliveryPdfData, invoicePdfData, pdfHeaders, quotePdfData, receiptPdfData, receiptRecordPdfData } from "@/lib/pdf/data";
+import { toDateKey } from "@/lib/format";
 import { renderInvoicePdf, renderQuotePdf, renderReceiptPdf } from "@/lib/pdf/render";
 import { DOC_KINDS, verifyDocLink, type DocKind } from "@/lib/notify/doc-link";
 import { buildProposalPdf, parseProposalKey } from "@/lib/proposal";
@@ -14,7 +15,8 @@ export const maxDuration = 60;
 
 /**
  * お客様に送った見積書・請求書・領収書の PDF と、仕入先に LINE で送った発注書 (ログインなし・期限つきの署名リンク)
- * /api/doc/<quote|invoice|receipt|proposal|purchase_order>/<ID>?exp=<期限>&sig=<署名>
+ * /api/doc/<quote|invoice|receipt|delivery|proposal|purchase_order>/<ID>?exp=<期限>&sig=<署名>
+ * (delivery = 納品書 (受注の ID)・receipt = 領収書の台帳の ID。以前に送った領収書のリンクは請求書の ID)
  * 署名が合わない・期限切れ・無効化した請求書は開けない。検索エンジンに載らないよう noindex を付ける
  */
 export async function GET(req: Request, { params }: { params: Promise<{ kind: string; id: string }> }) {
@@ -47,6 +49,18 @@ export async function GET(req: Request, { params }: { params: Promise<{ kind: st
       if ("error" in r) return text("資料が見つかりません。", 404);
       bytes = r.bytes;
       name = `ご提案資料_${q.number}.pdf`;
+    } else if (kind === "delivery") {
+      // 納品書 (受注 1 件。お客様のご要望 2026-12-13「■3」: 帳票を LINE で送る)
+      const o = db.orders.find((x) => x.id === id && x.status !== "cancelled" && !x.deleted);
+      if (!o) return text("納品書が見つかりません。", 404);
+      bytes = await renderInvoicePdf(deliveryPdfData(db, o, toDateKey(new Date())));
+      name = `納品書_${o.number}.pdf`;
+    } else if (kind === "receipt" && (db.receipts ?? []).some((r) => r.id === id)) {
+      // 領収書の台帳の領収書 (取り消した領収書は開けない)
+      const r = (db.receipts ?? []).find((x) => x.id === id)!;
+      if (r.status === "void") return text("この領収書は取り消されました。株式会社一畳屋までご連絡ください。", 410);
+      bytes = await renderReceiptPdf(receiptRecordPdfData(db, r, false));
+      name = `領収書_${r.number}.pdf`;
     } else if (kind === "quote") {
       const q = db.quotes.find((x) => x.id === id);
       const data = q ? quotePdfData(db, q) : null;

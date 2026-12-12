@@ -38,6 +38,7 @@ import { noticeStyle, noticeStyleKey, type NoticeChannel, type NoticeKind } from
 import type { ChatSummary } from "@/lib/chat/types";
 import { ScrollTopButton } from "./ScrollTopButton";
 import { isPcDevice } from "@/lib/device";
+import { blocksImplicitSubmit, guardsFormSubmit } from "@/components/ui/enter-guard";
 
 export type NavIcon =
   | "dashboard"
@@ -353,6 +354,19 @@ export function AppShell({
     setMenu(null);
     setDrawer(false);
   }
+
+  // Enter キーでは登録・保存・送信しない (お客様のご要望 2026-12-13「■1」。どの画面の保存のフォームも、ボタンを押したときだけ送る)。
+  // 判定は enter-guard.ts (保存のフォーム = method POST / action 関数。検索・絞り込みのフォームと textarea・ボタン・変換中の Enter はそのまま)。
+  // 部品の Enter の操作 (次の欄へ・候補を選ぶ) を邪魔しないよう、止めるのは送信 (preventDefault) だけで、イベントは止めない
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLInputElement | null;
+      if (!blocksImplicitSubmit(e, t)) return;
+      if (guardsFormSubmit(t?.form)) e.preventDefault();
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, []);
 
   // 開いているメニューは Esc キーまたはヘッダー外のクリックで閉じる
   useEffect(() => {

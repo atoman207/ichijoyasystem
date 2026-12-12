@@ -63,6 +63,10 @@ export function matchSender(db: Database, raw: string): SenderMatch {
   if (entry?.kind === "customer" && entry.customerId && db.customers.some((c) => c.id === entry.customerId)) {
     return { kind: "customer", customerId: entry.customerId, label: db.customers.find((c) => c.id === entry.customerId)!.name };
   }
+  // 顧客の FAX 番号の欄 (お客様のご要望 2026-12-13「■5」)
+  const byFax = db.customers.filter((c) => c.fax && normFax(c.fax) === n);
+  if (byFax.length === 1) return { kind: "customer", customerId: byFax[0].id, label: byFax[0].name };
+  if (byFax.length > 1) return { kind: "ambiguous", customerIds: byFax.map((c) => c.id), label: `同じ FAX 番号の顧客 ${byFax.length} 件` };
   // 顧客の電話番号 (FAX 兼用の家庭が多い)。携帯電話の番号は FAX にならないので見ない
   if (/^0[5789]0/.test(n)) return { kind: "none" };
   const customers = db.customers.filter((c) => normFax(c.phone) === n);

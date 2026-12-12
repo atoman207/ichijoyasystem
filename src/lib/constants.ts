@@ -69,6 +69,7 @@ export const CHANNEL_LABEL: Record<Channel, string> = {
   email: "メール",
   line: "LINE",
   chatwork: "Chatwork",
+  fax: "FAX",
   visit: "来店・対面",
   mobile: "担当者の携帯",
   mail: "郵送",

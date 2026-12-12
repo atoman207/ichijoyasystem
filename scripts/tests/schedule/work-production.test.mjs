@@ -265,6 +265,7 @@ eq(textOf((e) => e.id === "ev_sv"), "タ6 フ1", "見積の予定 (現地調査)
 /* ================================================================== */
 section("5. 畳製造予定");
 const P = await imp("lib/production/plan.ts");
+const CAP = await imp("lib/schedule-capacity.ts");
 const q = { from: d(0), to: d(14), today };
 const rows = () => P.productionRows(db(), q);
 const rowOf = (key) => rows().find((r) => r.key === key);
@@ -337,7 +338,8 @@ eq(rowOf("ho:hv_tat")?.date, d(6), "引取日が変わると、日付を変え�
 ok(rowOf("ev:ev_imp")?.date === d(7) && rowOf("ev:ev_imp")?.warnings.some((w) => w.includes("引取日が変わりました")), "手で決めた製造日は残し、引取日が変わったことを知らせる");
 
 // 繰り越し: 前日までの未完了は今日へ (まとめて)
-eq(P.carryTarget(db(), d(-1), today), db().holidays.some((h) => h.date === today) ? P.nextWorkDay(db(), today) : today, "前日までの未完了の繰り越し先は今日");
+// 今日が休業日 (登録した休業日・登録より先の日曜) なら次の営業日 (日曜にテストを動かしても合うように isClosedDay で判定する)
+eq(P.carryTarget(db(), d(-1), today), CAP.isClosedDay(db(), today) ? P.nextWorkDay(db(), today) : today, "前日までの未完了の繰り越し先は今日 (今日が休業日なら次の営業日)");
 
 // 手で足す・削除
 r = await act(staff, () => actions.addProduction(form({ back, storeId: "koshi", title: "置き畳 (展示用)", spec: "表 さくら", qty: "4", herinashi: "4", date: d(3) })));
