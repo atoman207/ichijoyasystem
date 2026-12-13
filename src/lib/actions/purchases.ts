@@ -258,17 +258,17 @@ export async function createPurchase(formData: FormData) {
       const check = carryoverCheck(db, { supplierId, closeDate: p.invoiceDate, carryover, today: toDateKey(new Date()) });
       if (!check.existing && check.unregistered > 0) {
         const cf: PurchaseInvoice = {
-          id: carryPurchaseId(supplierId, p.invoiceDate),
-          number: nextNumber(db, "AP", db.purchases, p.invoiceDate),
+          id: carryPurchaseId(supplierId, check.closeDate),
+          number: nextNumber(db, "AP", db.purchases, check.closeDate),
           supplierId,
           storeId: p.storeId,
-          invoiceDate: p.invoiceDate,
+          invoiceDate: check.closeDate,
           dueDate: check.dueDate,
           scheduledPayDate: check.dueDate,
           amount: check.unregistered,
           taxAmount: 0,
           account: p.account,
-          supplierInvoiceNo: p.supplierInvoiceNo ? `${p.supplierInvoiceNo}-繰越`.slice(0, 40) : `繰越-${p.invoiceDate.slice(0, 7).replace("-", "")}`,
+          supplierInvoiceNo: p.supplierInvoiceNo ? `${p.supplierInvoiceNo}-繰越`.slice(0, 40) : `繰越-${check.closeDate.slice(0, 7).replace("-", "")}`,
           description: `前月までの繰越 (未払い分) / 請求書 ${p.number} の繰越 ¥${carryover.toLocaleString("ja-JP")} − システムの未払い ¥${check.openTotal.toLocaleString("ja-JP")} − 締め日のあとの支払 ¥${check.paidAfterTotal.toLocaleString("ja-JP")}`.slice(0, 300),
           bookAs: p.bookAs,
           status: "received",

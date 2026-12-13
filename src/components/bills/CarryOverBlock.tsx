@@ -20,6 +20,11 @@ export function CarryOverBlock({ carry, check, supplierName }: { carry: BillCarr
         <div><dt className="inline text-ink-3">うち繰越: </dt><dd className="inline tnum">{yen(carry.carryover)}</dd></div>
         <div><dt className="inline text-ink-3">うち当月分 (登録する金額): </dt><dd className="inline tnum font-medium">{yen(carry.current)}</dd></div>
       </dl>
+      {carry.current <= 0 && (
+        <p className="mt-1 text-xs font-medium text-warn-ink" data-testid="carry-only">
+          当月の御買上はありません (繰越だけの請求書です)。下の照合で繰越がすべて支払済み・システムで管理済みなら、仕入請求書には登録せず、請求書の受信箱で「破棄」(理由: 繰越だけで支払済み) にしてください。
+        </p>
+      )}
       {carry.warnings.length > 0 && <ul className="mt-1 list-disc pl-5 text-xs text-warn-ink">{carry.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
       <p className="mt-2 text-xs text-ink-2">
         仕入請求書は当月分で登録します (当月分の支払日は仕入先の支払サイトで決まります)。繰越は、システムの未払いの請求書と、締め日のあとの実際の支払 (総合振込・個別の振込・前払金) と照らし合わせ、まだ払っていない分だけを支払予定に入れます。

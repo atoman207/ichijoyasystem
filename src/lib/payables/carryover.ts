@@ -61,6 +61,15 @@ export interface CarryCheck {
 const BULK_WORDS = /総合振込|ソウゴウフリコミ|フリコミブン|振込分/;
 const FEE_LINE = /手数料|テスウリヨウ|テスウリョウ/;
 
+/** 請求日の時点の締め日 (請求日以前でいちばん近い締め日。発行日が締め日の翌日以降の請求書 (11/30 締め・12/1 発行) は 11/30) */
+export function closeOnOrBefore(date: string, closingDay: number): string {
+  const [y, m, d] = date.split("-").map(Number);
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const close = Math.min(closingDay >= 28 ? last : closingDay, last);
+  if (d >= close) return `${y}-${String(m).padStart(2, "0")}-${String(close).padStart(2, "0")}`;
+  return prevCloseOf(date, closingDay);
+}
+
 /** 前回の締め日 (締め日の 1 か月前の同じ日。月末締めは前月末) */
 export function prevCloseOf(closeDate: string, closingDay: number): string {
   const [y, m] = closeDate.split("-").map(Number);
@@ -87,7 +96,8 @@ type CarryDb = Pick<Database, "purchases" | "suppliers" | "settings">;
 export function carryoverCheck(db: CarryDb, input: { supplierId: string; closeDate: string; carryover: number; today: string }): CarryCheck {
   const s = db.suppliers.find((x) => x.id === input.supplierId);
   const terms = supplierTermsOrDefault(s);
-  const close = input.closeDate;
+  // 締め日 = 請求日以前でいちばん近い締め日 (発行日が締め日より後の請求書でも、締め日のあとの支払を正しく数える)
+  const close = closeOnOrBefore(input.closeDate, terms.closingDay);
   const prevClose = prevCloseOf(close, terms.closingDay);
   const notes: string[] = [];
   const existing = db.purchases.find((p) => p.id === carryPurchaseId(input.supplierId, close) && p.status !== "rejected");

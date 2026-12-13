@@ -140,6 +140,9 @@ section("2. 繰越の照合 (carryover.ts)");
   db.settings.push(batch("b1", "2026-12-01", [row("s1", 300000)]));
   let ch = CO.carryoverCheck(db, { supplierId: "s1", closeDate: "2026-11-30", carryover: 1000000, today: "2026-12-13" });
   eq([ch.openTotal, ch.paidAfterTotal, ch.unregistered, ch.status, ch.dueDate], [400000, 300000, 300000, "open", "2026-12-31"], "繰越 − システムの未払い − 締め日のあとの支払 = 残り (支払日は前回の締めの支払サイト)");
+  eq([CO.closeOnOrBefore("2026-12-01", 31), CO.closeOnOrBefore("2026-11-30", 31), CO.closeOnOrBefore("2026-12-05", 20), CO.closeOnOrBefore("2026-12-20", 20)], ["2026-11-30", "2026-11-30", "2026-11-20", "2026-12-20"], "請求日以前でいちばん近い締め日");
+  const issued = CO.carryoverCheck(db, { supplierId: "s1", closeDate: "2026-12-01", carryover: 1000000, today: "2026-12-13" });
+  eq([issued.closeDate, issued.paidAfterTotal, issued.unregistered], ["2026-11-30", 300000, 300000], "発行日が締め日の翌日 (12/1) の請求書も、12/1 の支払を締め日のあとの支払として数える");
   // 支払に結び付いた仕入請求書の分は数えない
   db.settings = [batch("b1", "2026-12-01", [row("s1", 700000, ["p9"])])];
   db.purchases[0] = { ...db.purchases[0], status: "paid", paidAt: "2026-12-01" };
@@ -187,6 +190,7 @@ section("4. 仕入請求書の登録で繰越の未払いを支払予定に入�
   ok(main && main.amount === 250000, `当月分で登録 (${r.msg ?? r.err})`);
   ok(cf && cf.amount === 300000 && cf.dueDate === "2026-12-31" && OPEN.isOpeningPurchase(cf) && cf.status === "received", "繰越のうち未払いの分を「前月までの繰越」として支払予定に (仕入の計上には数えない)");
   ok(/前月までの繰越/.test(r.msg ?? ""), "登録の知らせに書く");
+  ok(cf?.invoiceDate === "2026-11-30", "繰越の請求日は締め日");
   ok(db.auditLogs.some((a) => a.entityId === cf?.id && /前月までの繰越/.test(a.summary)), "変更履歴");
   // 同じ請求書をもう一度 (番号違い) 登録しても繰越は 2 つにならない
   r = await act(admin, () => A_PUR.createPurchase(form({ ...base, supplierInvoiceNo: "INV-11b", confirmSame: "1", carryReg: "1" })));
