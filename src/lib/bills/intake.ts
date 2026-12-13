@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { PDFDocument } from "pdf-lib";
+import { PDFDocument, degrees } from "pdf-lib";
 import { after } from "next/server";
 import { addAudit, getDb, mutate, newId, nowIso, syncDb } from "@/lib/db/store";
 import type { Attachment, CapturedDocument, Database, StoreId } from "@/lib/db/types";
@@ -16,19 +16,23 @@ import { aiEnabled } from "@/lib/ai/provider";
 import { withAiContext } from "@/lib/ai/usage";
 import { extractDocument, type OcrResult } from "@/lib/ai/ocr";
 import { splitPages } from "./split";
-import { aiSplitPdf } from "./ai-split";
-import { billService, noticeIssuer, noticeLinks } from "./mail-kind";
+import { classifyPages, renderPdfPages } from "./ai-pages";
+import { groupPages } from "./page-split";
+import { fixBillDate } from "./date-fix";
+import { billService, noticeDocKeys, noticeIssuer, noticeLinks } from "./mail-kind";
 import { suggestFor } from "./learn";
 import { HABIT_TRUSTED_BY, habitPrompt, readingHabits } from "./reading-habits";
 import {
   addNotice,
+  addNoticeReminder,
   billDocs,
   billFields,
   billMeta,
-  billNotices,
   guessNoticeSupplier,
   jstDay,
   matchSupplier,
+  noticeOfSource,
+  sameDocNotice,
   senderKeyOf,
   setNoticeStatus,
   type BillInboxMeta,
@@ -41,19 +45,30 @@ import {
 /**
  * 請求書の受信箱への取り込みと AI の読み取り (サーバーだけ。src/lib/bills/inbox.ts)
  * ------------------------------------------------------------
- * - 取り込み (intakeBill): メール・FAX・画面から。PDF・JPEG・PNG・WebP、1 ファイル 15 MB まで。PDF はスクリプト・埋め込みファイルがないかを確かめる (maps/pdf.ts)。
+ * - 取り込み (intakeBill): メール・FAX・画面から。PDF・JPEG・PNG・WebP、1 ファイル 15 MB まで (画面からは 150 MB・300 ページまで。
+ *   まとめてスキャンした 50 通ほどの PDF を 1 回で取り込む。お客様のご要望 2026-12-13)。PDF はスクリプト・埋め込みファイルがないかを確かめる (maps/pdf.ts)。
  *   元のファイルのまま証憑に保存する (evidence。消さない)。1 つの PDF に何通もの請求書があれば、ページの文字 (pdftotext) で請求書ごとに分ける (split.ts)。
- *   分けられないとき (文字のないスキャンなど) は 1 通のまま「分け方の確認が必要」にし、AI の読み取りのときに AI にページの範囲を聞く (ai-split.ts)。人も直せる (resplitBill)。
+ *   分けられないとき (文字のないスキャンなど) は 1 通のまま「分け方の確認が必要」にし、AI の読み取りのときにページごとの向き・種類・請求元を
+ *   AI に聞いて (ai-pages.ts) 請求書ごとに分ける (page-split.ts の決まり)。横向き・逆さまのページは正しい向きに回した PDF にする (証憑の元のファイルはそのまま)。
+ *   人も直せる (resplitBill)。
  *   同じ元 (メール・FAX) と同じファイル (sha256) は 2 回取り込まない
- * - 読み取り (readBillDoc): AI の書類の読取 (ocr.ts の supplier_invoice) を 1 通ずつ順に。AI のキーがなければ読み取らずに「読み取れません」とし、
+ * - 読み取り (readBillDoc): AI の書類の読取 (ocr.ts の supplier_invoice) を 3 通ずつ並べて。文字のない PDF (スキャン) はページを 200 dpi の画像にして渡す
+ *   (PDF のまま渡すと AI のサービスが小さな画像にして読み、金額・日付の読み違いが多かった。2026-12-12)。和暦の年の読み違いは date-fix.ts で直す。
+ *   AI のキーがなければ読み取らずに「読み取れません」とし、
  *   値を作らない (手入力で登録する)。読み取ったら仕入先を照合し (登録番号 → メールアドレス → 前回と同じ差出人 → ドメイン → 会社名)、
  *   店舗を自動で決めた請求書はその仕入先のいつもの店舗にする
  * - Web で受け取る請求書のお知らせ (intakeBillNotice): お知らせ 1 通 = 1 件。本文を証憑 (bill_notice) にし、取得が必要な一覧に出す
  */
 
 export const BILL_FILE_MAX = 15 * 1024 * 1024;
+/** 画面から取り込むファイルの上限 (まとめてスキャンした PDF。画面は 8 MB ずつに分けて送る = /api/bills/upload-part) */
+export const BILL_UPLOAD_MAX = 150 * 1024 * 1024;
+/** 1 つの PDF のページの上限 (50 通 × 数ページ) */
+export const BILL_MAX_PAGES = 300;
 const MAX_FILES = 10;
-const MAX_SPLIT_PAGES = 40;
+const MAX_SPLIT_PAGES = BILL_MAX_PAGES;
+/** 読み取りで AI に渡す 1 通のページの上限 (文字のない PDF を画像にして渡すとき) */
+const READ_PAGES = 8;
 const TEXT_MAX = 3000;
 
 const TYPES: Record<string, { ext: string; type: string; photo: boolean }> = {
@@ -88,14 +103,19 @@ export function pdfPageTexts(bytes: Buffer, pages: number): Promise<string[]> {
   });
 }
 
-/** PDF をページの範囲ごとの PDF にする */
-export async function splitPdf(bytes: Buffer, ranges: [number, number][]): Promise<Buffer[]> {
+/** PDF をページの範囲ごとの PDF にする。rotations = 元の PDF のページごとに時計回りに足す回転 (横向き・逆さまにスキャンしたページを正しい向きに) */
+export async function splitPdf(bytes: Buffer, ranges: [number, number][], rotations?: number[]): Promise<Buffer[]> {
   const src = await PDFDocument.load(bytes, { updateMetadata: false });
   const out: Buffer[] = [];
   for (const [a, b] of ranges) {
     const doc = await PDFDocument.create();
-    const pages = await doc.copyPages(src, Array.from({ length: b - a + 1 }, (_, i) => a - 1 + i));
-    for (const p of pages) doc.addPage(p);
+    const idx = Array.from({ length: b - a + 1 }, (_, i) => a - 1 + i);
+    const pages = await doc.copyPages(src, idx);
+    pages.forEach((p, i) => {
+      const add = rotations?.[idx[i]] ?? 0;
+      if (add) p.setRotation(degrees((((p.getRotation().angle + add) % 360) + 360) % 360));
+      doc.addPage(p);
+    });
     out.push(Buffer.from(await doc.save()));
   }
   return out;
@@ -141,25 +161,29 @@ interface PreparedPart {
 const baseName = (n: string) => n.replace(/\.[a-z0-9]{2,5}$/i, "");
 
 /** 1 つのファイルを請求書ごとの部分にする (PDF の文字で分ける) */
-async function prepareFile(name: string, bytes: Buffer, skipped: string[]): Promise<PreparedPart[] | null> {
+async function prepareFile(name: string, bytes: Buffer, skipped: string[], maxBytes: number): Promise<PreparedPart[] | null> {
   const type = sniffBill(bytes);
   if (!type) {
     skipped.push(`${name}: PDF・写真 (JPEG・PNG・WebP) ではないため取り込んでいません`);
     return null;
   }
-  if (bytes.length > BILL_FILE_MAX) {
-    skipped.push(`${name}: ${(bytes.length / 1048576).toFixed(1)} MB あります (1 ファイル 15 MB まで)`);
+  if (bytes.length > maxBytes) {
+    skipped.push(`${name}: ${(bytes.length / 1048576).toFixed(1)} MB あります (1 ファイル ${Math.round(maxBytes / 1048576)} MB まで)`);
     return null;
   }
   const origSha = sha256(bytes);
   const fileName = name.normalize("NFKC").replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").slice(-120) || `請求書.${type.ext}`;
   if (type.ext !== "pdf") return [{ file: { name: fileName, bytes, type }, meta: { origName: fileName, origSha, part: 1, parts: 1, split: "single" } }];
-  const ins = await inspectPdf(bytes, BILL_FILE_MAX);
+  const ins = await inspectPdf(bytes, maxBytes);
   if (!ins.ok) {
     skipped.push(`${name}: ${ins.error}`);
     return null;
   }
   const total = ins.pages ?? 1;
+  if (total > BILL_MAX_PAGES) {
+    skipped.push(`${name}: ${total} ページあります (1 つの PDF は ${BILL_MAX_PAGES} ページまで。いくつかの PDF に分けてください)`);
+    return null;
+  }
   const texts = await pdfPageTexts(bytes, total);
   const plan = total > MAX_SPLIT_PAGES ? { ranges: [[1, total]] as [number, number][], method: "unclear" as const } : splitPages(texts.length === Math.min(total, MAX_SPLIT_PAGES) ? texts : Array.from({ length: total }, () => ""));
   const textOf = ([a, b]: [number, number]) => texts.slice(a - 1, b).join("\n").replace(/[ \t]+/g, " ").trim().slice(0, TEXT_MAX) || undefined;
@@ -194,7 +218,7 @@ export async function intakeBill(input: IncomingBill): Promise<IntakeResult> {
   if (input.files.length > MAX_FILES) result.skipped.push(`ファイルは 1 回 ${MAX_FILES} 個までです (${input.files.length - MAX_FILES} 個は取り込んでいません)`);
   const prepared: { name: string; bytes: Buffer; parts: PreparedPart[] }[] = [];
   for (const f of files) {
-    const parts = await prepareFile(f.name, f.bytes, result.skipped);
+    const parts = await prepareFile(f.name, f.bytes, result.skipped, input.via === "upload" ? BILL_UPLOAD_MAX : BILL_FILE_MAX);
     if (!parts) continue;
     const sha = parts[0].meta.origSha;
     const known = billDocs(db0).filter((d) => billMeta(d)!.origSha === sha);
@@ -218,7 +242,7 @@ export async function intakeBill(input: IncomingBill): Promise<IntakeResult> {
   if (!evidenceId) {
     evidenceId = newId("ev");
     const body = input.via === "mail" ? [textFile("メールの本文.txt", [`件名: ${input.subject ?? ""}`, `差出人: ${input.from ?? ""} <${input.fromAddress ?? ""}>`, `受信: ${receivedAt}`, "", input.body ?? "", ...(input.links?.length ? ["", "リンク:", ...input.links] : [])].join("\n"))] : [];
-    const put = await putEvidenceFiles(evidenceId, month, [...prepared.map((p) => ({ name: p.parts[0].meta.origName, bytes: p.bytes })), ...body]);
+    const put = await putEvidenceFiles(evidenceId, month, [...prepared.map((p) => ({ name: p.parts[0].meta.origName, bytes: p.bytes })), ...body], { maxBytes: input.via === "upload" ? BILL_UPLOAD_MAX : undefined });
     evFiles = put.files;
     result.skipped.push(...put.skipped);
   }
@@ -283,8 +307,12 @@ function toExtracted(result: OcrResult): Record<string, unknown> {
   };
 }
 
-/** ページの範囲で分け直す (分ける前の元のファイルは証憑から読む)。登録済みの請求書のある元は分け直さない。戻り値 = 新しい請求書の ID */
-export async function resplitBill(docId: string, ranges: [number, number][], method: "ai" | "manual", userId: string): Promise<{ ids?: string[]; error?: string }> {
+/**
+ * ページの範囲で分け直す (分ける前の元のファイルは証憑から読む)。登録済みの請求書のある元は分け直さない。戻り値 = 新しい請求書の ID。
+ * rotations = 元の PDF のページごとに時計回りに回す角度 (AI がページを見分けたとき。分けた PDF だけを回し、証憑の元のファイルは変えない)。
+ * unclear = 分け方を決め直すために 1 通に戻す (AI にページを見分け直させる。src/lib/bills/reread.ts)
+ */
+export async function resplitBill(docId: string, ranges: [number, number][], method: "ai" | "manual" | "unclear", userId: string, opts: { rotations?: number[] } = {}): Promise<{ ids?: string[]; error?: string }> {
   await syncDb();
   const db0 = getDb();
   const doc = db0.documents.find((d) => d.id === docId);
@@ -298,9 +326,10 @@ export async function resplitBill(docId: string, ranges: [number, number][], met
   const idx = ev ? ev.files.findIndex((f) => f.sha256 === m.origSha) : -1;
   const orig = ev && idx >= 0 ? await readEvidenceFile(ev, idx) : null;
   if (!orig) return { error: "元の PDF が見つかりません。" };
+  const rotations = opts.rotations?.some((r) => r % 360 !== 0) ? opts.rotations : undefined;
   let parts: Buffer[];
   try {
-    parts = ranges.length === 1 ? [orig.bytes] : await splitPdf(orig.bytes, ranges);
+    parts = ranges.length === 1 && !rotations ? [orig.bytes] : await splitPdf(orig.bytes, ranges, rotations);
   } catch (err) {
     return { error: `PDF を分けられませんでした (${(err as Error).message.slice(0, 80)})。` };
   }
@@ -330,10 +359,16 @@ export async function resplitBill(docId: string, ranges: [number, number][], met
       if (evDoc) evDoc.refs = evDoc.refs.filter((r) => !(r.type === "document" && oldIds.includes(r.id)));
       for (const [i, f] of fresh.entries()) {
         const text = texts.slice(f.range[0] - 1, f.range[1]).join("\n").replace(/[ \t]+/g, " ").trim().slice(0, TEXT_MAX) || undefined;
+        const turned = rotations ? rotations.slice(f.range[0] - 1, f.range[1]).filter((r) => r % 360 !== 0).length : 0;
         const meta: BillInboxMeta = { ...base, part: i + 1, parts: fresh.length, pages: f.range, totalPages: total, split: method, text, attachmentId: f.att.id, readAttempts: 0 };
         delete meta.readError;
         delete meta.readAt;
         delete meta.discarded;
+        delete meta.habitsApplied;
+        if (method === "ai") meta.pagesChecked = true;
+        else delete meta.pagesChecked;
+        if (turned) meta.rotatedPages = turned;
+        else delete meta.rotatedPages;
         if (base.supplierBy !== "manual") {
           delete meta.supplierId;
           delete meta.supplierBy;
@@ -344,7 +379,8 @@ export async function resplitBill(docId: string, ranges: [number, number][], met
         db.attachments.push({ ...f.att, parentId: f.docId, storeId: keep.storeId });
         if (base.evidenceId) linkEvidence(db, base.evidenceId, { type: "document", id: f.docId, label: f.att.fileName }, userId, now);
       }
-      addAudit(db, { userId, action: "update", entity: "document", entityId: fresh[0].docId, entityLabel: m.origName, summary: `請求書の受信箱の PDF を${method === "ai" ? " AI で" : ""}分け直しました (${total} ページ → ${fresh.length} 通: ${ranges.map(([a, b]) => (a === b ? `${a}` : `${a}-${b}`)).join(" / ")})`, storeId: keep.storeId });
+      const turnedAll = rotations ? rotations.filter((r) => r % 360 !== 0).length : 0;
+      addAudit(db, { userId, action: "update", entity: "document", entityId: fresh[0].docId, entityLabel: m.origName, summary: method === "unclear" ? `請求書の受信箱の PDF を分け直すため 1 通に戻しました (${total} ページ。AI がページを見分け直します)` : `請求書の受信箱の PDF を${method === "ai" ? " AI で" : ""}分け直しました (${total} ページ → ${fresh.length} 通: ${ranges.map(([a, b]) => (a === b ? `${a}` : `${a}-${b}`)).join(" / ")}${turnedAll ? `・${turnedAll} ページを正しい向きに回しました` : ""})`, storeId: keep.storeId });
     });
   } catch (err) {
     await removeObjects(fresh.map((f) => f.att.storageKey)).catch(() => undefined);
@@ -356,7 +392,7 @@ export async function resplitBill(docId: string, ranges: [number, number][], met
 }
 
 /** 1 通を AI で読み取る (読み取り待ち・確認待ち・読み取れなかった請求書)。戻り値 = 読み取った (分け直したときは新しい) 請求書の ID */
-export async function readBillDoc(id: string, userId = "system"): Promise<{ ids: string[]; error?: string }> {
+export async function readBillDoc(id: string, userId = "system"): Promise<{ ids: string[]; error?: string; queued?: boolean }> {
   await syncDb();
   const db0 = getDb();
   const doc = db0.documents.find((d) => d.id === id);
@@ -377,29 +413,68 @@ export async function readBillDoc(id: string, userId = "system"): Promise<{ ids:
   const att = db0.attachments.find((a) => a.id === m.attachmentId) ?? db0.attachments.find((a) => a.parentType === "document" && a.parentId === id);
   const bytes = att ? await readObject(att.storageKey) : null;
   if (!att || !bytes) return fail("請求書のファイルが見つかりません。");
-  // 分け方が分からない PDF: 先に AI にページの範囲を聞く (2 通以上なら分け直して、それぞれを読む)
-  if (m.split === "unclear" && (m.totalPages ?? 1) > 1 && att.contentType === "application/pdf") {
-    const sp = await withAiContext({ kind: "bill_inbox", userId }, () => aiSplitPdf(bytes, att.fileName, m.totalPages ?? 1));
-    if (sp.ranges && sp.ranges.length > 1) {
-      const re = await resplitBill(id, sp.ranges, "ai", userId);
-      if (re.ids?.length) {
-        const all: string[] = [];
-        for (const nid of re.ids) all.push(...(await readBillDoc(nid, userId)).ids);
-        return { ids: all };
+  const isPdf = att.contentType === "application/pdf";
+  const total = m.totalPages ?? 1;
+  // この請求書のファイルが元の PDF まるごとか (ページを見分けて分け直せるのは、まるごとのときだけ)
+  const whole = m.parts === 1 && (!m.pages || (m.pages[0] === 1 && m.pages[1] === total));
+  // 文字のない PDF (スキャン) で、まだページを見分けていない: AI にページごとの向き・種類・請求元を聞いて請求書ごとに分け、正しい向きに回す
+  if (isPdf && whole && !m.pagesChecked && (m.split === "unclear" || !m.text)) {
+    const cp = await withAiContext({ kind: "bill_inbox", userId }, () => classifyPages(bytes, total, att.fileName));
+    if (cp.pages) {
+      const g = groupPages(cp.pages, total);
+      const turned = g.rotations.some((r) => r !== 0);
+      if (g.ranges.length > 1 || turned) {
+        const re = await resplitBill(id, g.ranges, "ai", userId, { rotations: g.rotations });
+        if (re.ids?.length === 1) return readBillDoc(re.ids[0], userId);
+        if (re.ids?.length) {
+          // 何通にも分けたときは 1 通ずつ順に読み取る (画面の「読み取る」から呼んでも待たせない)
+          readBillsLater(re.ids, userId);
+          return { ids: re.ids, queued: true };
+        }
+        if (re.error) return fail(re.error);
+      } else {
+        await mutate((db) => {
+          const x = db.documents.find((d) => d.id === id);
+          const xm = x ? billMeta(x) : undefined;
+          if (x && xm) x.extracted = { ...(x.extracted ?? {}), _inbox: { ...xm, pagesChecked: true, ...(xm.split === "unclear" ? { split: "ai" as const } : {}) } };
+        });
       }
-    } else if (sp.ranges) {
-      await mutate((db) => {
-        const x = db.documents.find((d) => d.id === id);
-        const xm = x ? billMeta(x) : undefined;
-        if (x && xm) x.extracted = { ...(x.extracted ?? {}), _inbox: { ...xm, split: "ai" } };
-      });
+    } else if (m.split === "unclear" && total > READ_PAGES) {
+      // 何通も入った大きな PDF を 1 通として読んでも意味がない: 人が分け方を決める
+      return fail(`ページの分け方を AI で決められませんでした (${cp.error ?? "不明"})。「ページの分け方」で請求書ごとのページを入れてください (例: 1-2, 3, 4-6)。`);
     }
   }
   // 読み取る前に仕入先が確かに分かっていれば (登録番号・送信元・FAX 番号・手で選択)、その仕入先で担当者が直した点を AI に伝える
   const habits = m.supplierId && m.supplierBy && HABIT_TRUSTED_BY.has(m.supplierBy) ? readingHabits(db0, m.supplierId) : [];
   const hint = habitPrompt(habits);
-  const result = await withAiContext({ kind: "bill_inbox", userId }, () => extractDocument({ kind: "supplier_invoice", fileName: att.fileName, mimeType: att.contentType, base64: bytes.toString("base64"), products: db0.products, storeId: doc.storeId, ...(hint ? { hint } : {}) }));
+  // 文字のない PDF (スキャン) はページを 200 dpi の画像にして渡す (8 ページまで)。画像にできなければ PDF のまま
+  let images: { mediaType: string; base64: string }[] | undefined;
+  const pageNotes: string[] = [];
+  const myPages = m.pages ? m.pages[1] - m.pages[0] + 1 : total;
+  if (isPdf && !m.text) {
+    try {
+      images = await renderPdfPages(bytes, 1, Math.min(myPages, READ_PAGES), { dpi: 200, quality: 80 });
+      if (!images.length) images = undefined;
+      else if (myPages > READ_PAGES) pageNotes.push(`${myPages} ページのうち、はじめの ${READ_PAGES} ページを読み取りました。残りのページの内容は請求書を開いて確かめてください。`);
+    } catch (err) {
+      console.warn("[bills] page images failed:", id, (err as Error).message);
+      images = undefined;
+    }
+  }
+  const result = await withAiContext({ kind: "bill_inbox", userId }, () => extractDocument({ kind: "supplier_invoice", fileName: att.fileName, mimeType: att.contentType, base64: bytes.toString("base64"), ...(images ? { images } : {}), products: db0.products, storeId: doc.storeId, ...(hint ? { hint } : {}) }));
   if (result.provider === "mock" || (result.provider === "error" && !result.error)) return fail(AI_FAIL_NO_KEY);
+  // 和暦の年の読み違い (令和 8 年を 1996 年・2018 年など) を受け取った日から直す
+  if (!result.error) {
+    const ref = m.receivedAt || nowIso();
+    for (const [k, label, ahead] of [["invoiceDate", "請求日", 31], ["dueDate", "支払期限", 120]] as const) {
+      const v = result.extracted[k];
+      if (typeof v !== "string" || !v) continue;
+      const fx = fixBillDate(v, ref, { label, ahead });
+      if (fx.fixed) result.extracted[k] = fx.date;
+      if (fx.warning) result.warnings.push(fx.warning);
+    }
+    result.warnings.push(...pageNotes);
+  }
   await mutate((db) => {
     const x = db.documents.find((d) => d.id === id);
     const xm = x ? billMeta(x) : undefined;
@@ -445,24 +520,31 @@ export async function readBillDoc(id: string, userId = "system"): Promise<{ ids:
   return { ids: [id] };
 }
 
-const g = globalThis as typeof globalThis & { __ichijoyaBillQueue?: { ids: { id: string; userId: string }[]; running: boolean } };
-const queue = (g.__ichijoyaBillQueue ??= { ids: [], running: false });
+const g = globalThis as typeof globalThis & { __ichijoyaBillQueue?: { ids: { id: string; userId: string }[]; running: number } };
+const queue = (g.__ichijoyaBillQueue ??= { ids: [], running: 0 });
+if (typeof queue.running !== "number") queue.running = 0;
+/** 同時に読み取る数 (50 通をまとめて取り込んだとき、1 通ずつでは 30 分ほどかかる。AI のサービスの上限を考えて 3 つ) */
+const READERS = 3;
 
-async function drain(): Promise<void> {
-  if (queue.running) return;
-  queue.running = true;
+async function worker(): Promise<void> {
+  queue.running++;
   try {
     while (queue.ids.length) {
       const job = queue.ids.shift()!;
       await readBillDoc(job.id, job.userId).catch((err) => console.warn("[bills] read failed:", job.id, (err as Error).message));
     }
   } finally {
-    queue.running = false;
+    queue.running--;
   }
 }
 
+function drain(): Promise<void> {
+  const start = Math.min(READERS - queue.running, queue.ids.length);
+  return Promise.all(Array.from({ length: Math.max(0, start) }, worker)).then(() => undefined);
+}
+
 /**
- * 応答のあとに 1 通ずつ順に読み取る (同じサーバーの中で 1 つずつ。メールで何通も届いても AI を一度に呼ばない)。
+ * 応答のあとに順に読み取る (同じサーバーの中で 3 通ずつ。メールで何通も届いても AI を一度にたくさん呼ばない)。
  * AI のキーがなければ何もしない (読み取り待ちのまま。画面の「読み取る」で「読み取れません」と手入力の案内)
  */
 export function readBillsLater(ids: string[], userId = "system"): void {
@@ -476,7 +558,7 @@ export function readBillsLater(ids: string[], userId = "system"): void {
   }
 }
 
-export const billQueueLength = () => queue.ids.length + (queue.running ? 1 : 0);
+export const billQueueLength = () => queue.ids.length + queue.running;
 
 /* ---------------- Web で受け取る請求書のお知らせ ---------------- */
 
@@ -493,12 +575,26 @@ export interface IncomingNotice {
   spoofed?: string;
 }
 
-/** お知らせを記録する (同じメールは 1 件)。本文を証憑 (bill_notice) に保存する */
-export async function intakeBillNotice(input: IncomingNotice): Promise<{ id?: string; created: boolean }> {
+/**
+ * お知らせを記録する (同じメールは 1 件)。本文を証憑 (bill_notice) に保存する。
+ * 同じ帳票の再送のお知らせ (「まだダウンロードされていません」) は前のお知らせに足すだけ (取得が必要な一覧に重ねない)
+ */
+export async function intakeBillNotice(input: IncomingNotice): Promise<{ id?: string; created: boolean; reminderOf?: string }> {
   await syncDb();
   const db0 = getDb();
-  const same = billNotices(db0).find((n) => n.sourceKey === input.sourceKey);
+  const same = noticeOfSource(db0, input.sourceKey);
   if (same) return { id: same.id, created: false };
+  const docKeys = noticeDocKeys(input.text);
+  const fromAddress = input.spoofed ? undefined : input.fromAddress;
+  const reminderTo = (db: Database) => (input.spoofed ? undefined : sameDocNotice(db, { docKeys, supplierId: input.supplierId, fromAddress }));
+  const prior = reminderTo(db0);
+  if (prior) {
+    await mutate((db) => {
+      const n = reminderTo(db);
+      if (n) addNoticeReminder(db, n, { sourceKey: input.sourceKey, receivedAt: input.receivedAt }, "system", nowIso());
+    });
+    return { id: prior.id, created: false, reminderOf: prior.id };
+  }
   const month = jstDay(input.receivedAt).slice(0, 7);
   const service = billService({ fromAddress: input.fromAddress, fromName: input.fromName, subject: input.subject, text: input.text });
   const links = noticeLinks(input.text, input.links);
@@ -511,13 +607,13 @@ export async function intakeBillNotice(input: IncomingNotice): Promise<{ id?: st
   const id = newId("bn");
   let created = false;
   await mutate((db) => {
-    if (billNotices(db).some((n) => n.sourceKey === input.sourceKey)) return;
+    if (noticeOfSource(db, input.sourceKey)) return;
     const guess = guessNoticeSupplier(db, { supplierId: input.spoofed ? undefined : input.supplierId, fromAddress: input.spoofed ? undefined : input.fromAddress, senderKey, issuer, serviceVia: service?.via, text: `${input.subject ?? ""}\n${input.text}` });
     const storeId: StoreId = (guess.supplierId ? suggestFor(db, guess.supplierId)?.storeId : undefined) ?? "hq";
     const now = nowIso();
     const supplierName = guess.supplierId ? db.suppliers.find((s) => s.id === guess.supplierId)?.name : issuer;
     const ev = addEvidence(db, { id: known?.id ?? evId, month, kind: "bill_notice", title: `請求書の発行のお知らせ${input.subject ? ` 「${input.subject.slice(0, 80)}」` : ""}`, counterparty: supplierName ?? service?.name ?? input.fromName, source: "mail", sourceRef: evRef, receivedAt: input.receivedAt, files: put.files, storeId, note: service ? `${service.name} のお知らせ` : undefined }, "system", now);
-    const n: BillNotice = { id, month, sourceKey: input.sourceKey, receivedAt: input.receivedAt, ...(service ? { service: service.name } : {}), ...(input.fromName ? { fromName: input.fromName.slice(0, 120) } : {}), ...(input.fromAddress ? { fromAddress: input.fromAddress } : {}), ...(input.subject ? { subject: input.subject.slice(0, 200) } : {}), text: input.text.slice(0, 1500), links, ...(guess.supplierId ? { supplierId: guess.supplierId, supplierBy: guess.by } : {}), ...(!guess.supplierId && (guess.guess ?? issuer) ? { supplierGuess: (guess.guess ?? issuer)!.slice(0, 60) } : {}), ...(input.spoofed ? { spoofed: input.spoofed.slice(0, 200) } : {}), storeId, evidenceId: ev.doc.id, status: "open" };
+    const n: BillNotice = { id, month, sourceKey: input.sourceKey, receivedAt: input.receivedAt, ...(service ? { service: service.name } : {}), ...(input.fromName ? { fromName: input.fromName.slice(0, 120) } : {}), ...(input.fromAddress ? { fromAddress: input.fromAddress } : {}), ...(input.subject ? { subject: input.subject.slice(0, 200) } : {}), text: input.text.slice(0, 1500), links, ...(docKeys.length ? { docKeys } : {}), ...(guess.supplierId ? { supplierId: guess.supplierId, supplierBy: guess.by } : {}), ...(!guess.supplierId && (guess.guess ?? issuer) ? { supplierGuess: (guess.guess ?? issuer)!.slice(0, 60) } : {}), ...(input.spoofed ? { spoofed: input.spoofed.slice(0, 200) } : {}), storeId, evidenceId: ev.doc.id, status: "open" };
     created = addNotice(db, n, "system", now).created;
     if (created) {
       linkEvidence(db, ev.doc.id, { type: "bill_notice", id, label: input.subject?.slice(0, 60) }, "system", now);

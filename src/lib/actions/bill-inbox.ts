@@ -43,7 +43,7 @@ export async function readBillNow(formData: FormData) {
   const r = await readBillDoc(id, user.id);
   revalidatePath(INBOX);
   if (r.error) fail(back, r.error);
-  redirect(withMsg(back, r.ids.length > 1 ? `PDF を ${r.ids.length} 通に分けて読み取りました。内容を確かめて登録してください。` : "読み取りました。内容を確かめて登録してください。"));
+  redirect(withMsg(r.ids.includes(id) ? back : INBOX, r.queued ? `PDF を ${r.ids.length} 通に分けました。3 通ずつ順に読み取ります (1 通 20〜60 秒ほど)。しばらくしてから画面を読み込み直してください。` : r.ids.length > 1 ? `PDF を ${r.ids.length} 通に分けて読み取りました。内容を確かめて登録してください。` : "読み取りました。内容を確かめて登録してください。"));
 }
 
 /** 読み取り待ちの請求書をまとめて読み取る (応答のあとに 1 通ずつ) */
@@ -55,7 +55,7 @@ export async function readWaitingBills(formData: FormData) {
     .map((d) => d.id);
   if (!ids.length) fail(back, "読み取り待ちの請求書はありません。");
   readBillsLater(ids, user.id);
-  redirect(withMsg(back, `${ids.length} 通の読み取りを始めました。1 通ずつ順に読み取ります (1 通 10〜30 秒ほど)。しばらくしてから画面を読み込み直してください。`));
+  redirect(withMsg(back, `${ids.length} 通の読み取りを始めました。3 通ずつ順に読み取ります (1 通 20〜60 秒ほど。まとめてスキャンした PDF は先に請求書ごとに分けます)。しばらくしてから画面を読み込み直してください。`));
 }
 
 /** 破棄 (理由は必須。証憑と添付は残す。元に戻せる) */

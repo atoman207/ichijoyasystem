@@ -19,6 +19,7 @@ import { discardBill, readBillNow, readWaitingBills, reopenNotice, resplitBillPa
 import { Badge, Button, Card, CardHeader, EmptyRow, Field, Input, LinkButton, LinkTabs, Note, PageHeader, Select, Table, Td, Th, Tr } from "@/components/ui";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { BillUploader } from "@/components/bills/BillUploader";
+import { billQueueLength } from "@/lib/bills/intake";
 import { QuoteFileViewer } from "@/components/costing/QuoteFileViewer";
 
 export const maxDuration = 60;
@@ -77,6 +78,9 @@ export default async function BillInboxPage({ searchParams }: { searchParams: Pr
         <NoticeList db={db} user={user} notices={notices} suppliers={suppliers} supplierName={supplierName} />
       ) : (
         <div className="@container space-y-4">
+          {tab === "pending" && ai && billQueueLength() > 0 && (
+            <Note>AI が読み取っています (残り {billQueueLength()} 通)。まとめてスキャンした PDF は、請求書ごとに分けてから読み取ります。しばらくしてから画面を読み込み直してください。</Note>
+          )}
           {tab === "pending" && waiting > 0 && ai && (
             <form action={readWaitingBills} className="flex flex-wrap items-center gap-2">
               <input type="hidden" name="returnTo" value={returnTo} />
@@ -102,7 +106,8 @@ export default async function BillInboxPage({ searchParams }: { searchParams: Pr
                         <Td>
                           <Badge tone={st === "review" && d.status === "failed" ? "critical" : BILL_STATE[st].tone}>{st === "review" && d.status === "failed" ? "読み取れません" : BILL_STATE[st].label}</Badge>
                           {dups.length > 0 && <div className="mt-0.5"><Badge tone="critical" dot={false}>二重の可能性</Badge></div>}
-                          {m.split === "unclear" && st !== "registered" && <div className="mt-0.5"><Badge tone="warn" dot={false}>分け方の確認</Badge></div>}
+                          {m.split === "unclear" && st !== "registered" && <div className="mt-0.5"><Badge tone="warn" dot={false}>{d.status === "uploaded" && ai ? "AI で分けます" : "分け方の確認"}</Badge></div>}
+                          {(m.rotatedPages ?? 0) > 0 && st !== "registered" && <div className="mt-0.5"><Badge tone="neutral" dot={false}>向きを直しました</Badge></div>}
                         </Td>
                         <Td className="text-xs">
                           <Link href={`/payables/inbox?tab=${tab}&doc=${d.id}`} className="font-medium text-accent hover:underline">{d.fileName}</Link>
@@ -122,7 +127,7 @@ export default async function BillInboxPage({ searchParams }: { searchParams: Pr
       )}
       <div className="mt-6">
         <Note>
-          メールは添付の PDF・写真の名前・件名・本文に「請求書」「ご請求」などがあるものを取り込みます (見積書は届いた見積書へ)。1 つの PDF に何通もの請求書があれば、ページの文字で請求書ごとに分けます (分けられないときは AI で、それでも分からなければ「ページの分け方を直す」で)。
+          メールは添付の PDF・写真の名前・件名・本文に「請求書」「ご請求」などがあるものを取り込みます (見積書は届いた見積書へ)。1 つの PDF に何通もの請求書があれば、ページの文字で請求書ごとに分けます。スキャンした PDF (文字のない PDF) は、AI がページごとに請求元・ページ番号・向きを見分けて請求書ごとに分け、横向き・逆さまのページを正しい向きにしてから読み取ります (元のファイルは証憑にそのまま残します。分け方が違えば「ページの分け方を直す」で)。画面からは 1 ファイル 150 MB・300 ページまで (50 通ほど) 追加できます。
           同じメール・FAX・同じファイルは 2 回取り込みません。仕入先は登録番号 → メールアドレス → 前回と同じ差出人 → 会社名の順に照合し、同じ仕入先の同じ請求書番号・同じ金額で請求日の近い請求書があれば「二重の可能性」を出します。
         </Note>
       </div>
@@ -283,6 +288,7 @@ function NoticeList({ db, user, notices, suppliers, supplierName }: { db: Databa
         <div className="min-w-0">
           <p className="font-medium">{n.subject ?? "(件名なし)"}</p>
           <p className="text-xs text-ink-3">{fmtDateTime(n.receivedAt)} · {n.service ? `${n.service} · ` : ""}{n.fromName ?? ""}{n.fromAddress ? ` <${n.fromAddress}>` : ""}</p>
+          {(n.reminders?.length ?? 0) > 0 && <p className="text-xs text-ink-2" data-testid="notice-reminders">同じ帳票の再送のお知らせ {n.reminders!.length} 通 (最新 {fmtDateTime(n.reminders![0].receivedAt)})。{n.status === "open" ? "まだ取得していない帳票です。" : ""}</p>}
         </div>
         <Badge tone={NOTICE_STATUS[n.status].tone}>{NOTICE_STATUS[n.status].label}</Badge>
       </div>

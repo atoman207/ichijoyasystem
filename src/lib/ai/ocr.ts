@@ -211,8 +211,8 @@ const SCHEMAS: Record<DocumentKind, Schema> = {
   supplier_invoice: obj({
     supplier: s("請求元 (仕入先・業者の名前)"),
     invoiceNumber: s("請求書番号"),
-    invoiceDate: s(`請求日の${DATE}`),
-    dueDate: s(`支払期限の${DATE}`),
+    invoiceDate: s(`請求日の${DATE}。年号のない「8年11月30日」「R.08.11.30」「08年」も令和 (令和8年 = 2026年。平成・昭和と書かれていない限り令和)`),
+    dueDate: s(`支払期限の${DATE}。年号のない年は令和`),
     registrationNumber: s("適格請求書の登録番号 (T と 13 桁の数字)"),
     // 請求元の連絡先・振込先 (仕入先マスタへの新規登録の初期値。お客様のご要望 2026-12-09「■1」)。宛先 (一畳屋) の住所・電話は入れない
     supplierPostalCode: s("請求元 (発行元) の郵便番号 (123-4567。宛先の一畳屋の郵便番号は入れない)"),
@@ -316,7 +316,7 @@ const KIND_HINT: Record<DocumentKind, string> = {
   ].join("\n"),
   drawing: "現場の図面・採寸メモです。部屋の広さ・畳の枚数・建具 (襖・障子・網戸) の枚数と寸法・書き込みを読み取り、見積に使える作業の候補を items に並べてください。",
   site_document: "施工資料 (施工仕様書・作業指示書・注文書など) です。件名・お客様・現場・施工予定日・作業と材料の明細・指示事項を読み取ってください。",
-  supplier_invoice: "仕入先・業者から届いた請求書です。請求元・番号・請求日・支払期限・登録番号・明細・税額・請求金額と、請求元の郵便番号・住所・電話・FAX・メールアドレス・振込先 (銀行・支店・種目・口座番号・名義) を読み取ってください (宛先の一畳屋の住所・電話番号は請求元の欄に入れない)。明細ごとに当社の発注番号 (PO-年-番号)・区分 (畳・襖・カーテン・リフォーム・自社商品・諸経費・消耗品・販促)・店舗名・現場名が書かれていれば、その明細の行に書かれたとおり読み取ってください (区分の見出しの下にまとめて書かれた明細は、その見出しの区分)。",
+  supplier_invoice: "仕入先・業者から届いた請求書です。請求元・番号・請求日・支払期限・登録番号・明細・税額・請求金額と、請求元の郵便番号・住所・電話・FAX・メールアドレス・振込先 (銀行・支店・種目・口座番号・名義) を読み取ってください (宛先の一畳屋の住所・電話番号は請求元の欄に入れない)。スキャンの向きが横向き・逆さまのことがあります。請求金額は「今回御請求額」「御請求金額」「当月請求額」の欄の数字を 1 桁ずつ確かめて読み、明細の合計・消費税と合うか確かめてください。何ページかある請求書は、すべてのページの明細を読み取ってください。明細ごとに当社の発注番号 (PO-年-番号)・区分 (畳・襖・カーテン・リフォーム・自社商品・諸経費・消耗品・販促)・店舗名・現場名が書かれていれば、その明細の行に書かれたとおり読み取ってください (区分の見出しの下にまとめて書かれた明細は、その見出しの区分)。",
   receipt: "レシートまたは領収書です。店名・日付・品目・支払金額・消費税額・支払方法を読み取り、勘定科目を選んでください。",
   contract: "工事の契約書です。契約者・契約日・工事名・現場・契約金額・明細を読み取ってください。",
   survey_postcard:
@@ -352,7 +352,19 @@ function systemPrompt(kind: DocumentKind, products: Product[], mode?: OcrMode): 
 /* 読取                                                                 */
 /* ================================================================== */
 
-export async function extractDocument(params: { kind: DocumentKind; fileName: string; mimeType: string; base64?: string; products: Product[]; storeId: StoreId; mode?: OcrMode; /** この書類に固有の注意 (仕入先ごとの読み取りの癖。src/lib/bills/reading-habits.ts) */ hint?: string }): Promise<OcrResult> {
+export async function extractDocument(params: {
+  kind: DocumentKind;
+  fileName: string;
+  mimeType: string;
+  base64?: string;
+  /** PDF のページの画像 (1 枚 = 1 ページ。あれば PDF の代わりに渡す = スキャンした PDF を細かく読む。src/lib/bills/intake.ts) */
+  images?: { mediaType: string; base64: string }[];
+  products: Product[];
+  storeId: StoreId;
+  mode?: OcrMode;
+  /** この書類に固有の注意 (仕入先ごとの読み取りの癖。src/lib/bills/reading-habits.ts) */
+  hint?: string;
+}): Promise<OcrResult> {
   const { kind, fileName, mimeType, base64, products } = params;
   const mode = kind === "handwritten_quote" ? params.mode : undefined;
   if (!aiEnabled() || !base64) {
@@ -364,12 +376,15 @@ export async function extractDocument(params: { kind: DocumentKind; fileName: st
   if (!isPdf && !isImage) {
     return failed(kind, "このファイルは AI で読み取れません。写真 (JPEG・PNG) か PDF を取り込んでください。");
   }
-  const document: AiPart = isPdf ? { type: "pdf", base64, fileName } : { type: "image", mediaType: mimeType === "image/jpg" ? "image/jpeg" : mimeType, base64 };
-  const ask = `書類の種類: ${kind}${mode === "calc" ? " (金額を書く前の見積書)" : ""}。この書類を読み取ってください。${params.hint ? `\n\n${params.hint}` : ""}`;
+  const pageImages = params.images?.length ? params.images : undefined;
+  const document: AiPart[] = pageImages
+    ? pageImages.flatMap((im, i): AiPart[] => [...(pageImages.length > 1 ? [{ type: "text" as const, text: `${i + 1} ページ目:` }] : []), { type: "image", mediaType: im.mediaType, base64: im.base64 }])
+    : [isPdf ? { type: "pdf", base64, fileName } : { type: "image", mediaType: mimeType === "image/jpg" ? "image/jpeg" : mimeType, base64 }];
+  const ask = `書類の種類: ${kind}${mode === "calc" ? " (金額を書く前の見積書)" : ""}。${pageImages && pageImages.length > 1 ? `${pageImages.length} ページの書類です (1 枚の画像が 1 ページ)。すべてのページを見て` : "この書類を"}読み取ってください。${params.hint ? `\n\n${params.hint}` : ""}`;
   const request = (text: string) =>
     generateJson<Record<string, unknown>>({
       system: systemPrompt(kind, products, mode),
-      parts: [document, { type: "text", text }],
+      parts: [...document, { type: "text", text }],
       schema: SCHEMAS[kind],
       schemaName: `ichijoya_${kind}`,
       maxTokens: 8000,

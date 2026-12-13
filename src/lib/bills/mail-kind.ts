@@ -147,6 +147,13 @@ export function billMailKind(m: FinanceMailLike, suppliers: (Pick<Supplier, "ema
   const words = `${subject}\n${body}`;
   const service = billService(m);
   if (service && /請求/.test(words) && SERVICE_SUBJECT_RE.test(subject) && !QUOTE_RE.test(subject)) return "bill_notice";
+  // Web 帳票・楽楽明細の「帳票公開のご案内」「帳票ご確認のお願い」は「請求」と書かないことがある (イケヒコ。2026-12-13 に 3 通が記録されていなかった)。
+  // 登録した仕入先の送信元・請求書のサービスのドメインからのときだけ (差出人の名前・本文の言葉は偽れる)
+  if (service && /帳票/.test(subject) && SERVICE_SUBJECT_RE.test(subject) && !QUOTE_RE.test(subject) && LINKISH_RE.test(body)) {
+    const reg = supplierBySender(suppliers, m.fromAddress);
+    const domain = baseDomain(m.fromAddress);
+    if ((reg && reg.supplier.kind !== "partner") || (domain && BILL_SERVICE_DOMAINS.includes(domain))) return "bill_notice";
+  }
   if (NOTICE_SUBJECT_RE.test(subject) && LINKISH_RE.test(body)) return "bill_notice";
   // 「請求書の受け取り方」で登録した Web の請求書の送信元 (NTT の My Page・カード会社の会員サイトなど) からの、利用料金・代金のお知らせ
   if (!QUOTE_RE.test(subject) && CHARGE_RE.test(words) && LINKISH_RE.test(body)) {
@@ -183,6 +190,17 @@ export function noticeLinks(text: string | undefined, html: string[] = []): stri
   });
   const minor = (u: string) => /unsubscribe|optout|opt-out|privacy|policy|help|faq|support|配信停止|mailmagazine|\.(png|gif|jpe?g)(\?|$)/i.test(u);
   return [...ok.filter((u) => !minor(u)), ...ok.filter(minor)].slice(0, 10);
+}
+
+/**
+ * お知らせの帳票の印 (「[帳票No] R01000526_000007076」「帳票ファイル名」「請求書番号: 12345」)。
+ * 同じ帳票の「まだダウンロードされていません」の再送のお知らせを 1 件にまとめるのに使う (Web 帳票サービスは数日ごとに同じ知らせを送る)
+ */
+export function noticeDocKeys(text: string | undefined): string[] {
+  const t = nfkc(text).slice(0, 6000);
+  const out = new Set<string>();
+  for (const m of t.matchAll(/(?:\[?\s*帳票\s*(?:No|番号|ファイル名)\.?\s*\]?|請求書\s*(?:番号|No\.?)|請求番号)\s*[:：]?\s*([A-Za-z0-9][A-Za-z0-9_\-./]{3,80})/gi)) out.add(m[1].replace(/\.pdf$/i, "").toUpperCase());
+  return [...out].slice(0, 20);
 }
 
 /** お知らせの本文から請求書を発行した会社の名前の手がかり (「○○株式会社 様から請求書が届きました」「請求元: ○○」) */

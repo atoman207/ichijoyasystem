@@ -91,6 +91,8 @@ import { SUPPLIER_KIND_LABEL } from "@/lib/constants";
 import { addAdvanceHold, cancelAdvanceHold, planAdvanceHold, type AdvanceHoldInput } from "@/lib/advance-holds-apply";
 import { saveOrderAttribution } from "@/lib/mgmt/attribution-save";
 import { attributionId, calcInternalOrder, wantsInternalOrder } from "@/lib/mgmt/attribution";
+import { rescanBillMails } from "@/lib/bills/rescan";
+import { rereadBills } from "@/lib/bills/reread";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -302,6 +304,8 @@ export async function POST(req: Request) {
   if (task === "payee-master") return payeeMasterFix(url, req);
   if (task === "payables-setup") return payablesSetupFix(url, req);
   if (task === "payables-takeover" || task === "purchase-import" || task === "transfer-statement") return payablesDataFix(task, url, req);
+  if (task === "bill-mail-rescan") return billMailRescanFix(url);
+  if (task === "bill-reread") return billRereadFix(url);
   if (task !== "quote-line-units") return NextResponse.json({ error: "unknown task" }, { status: 400 });
   const from = url.searchParams.get("from") ?? "";
   const to = url.searchParams.get("to") ?? from;
@@ -1856,4 +1860,30 @@ async function inquiryRehomeFix(url: URL, req: Request) {
   if (url.searchParams.get("apply") !== "1" || !plan.ok) return NextResponse.json({ ...plan, applied: false });
   const done = await mutate((db) => applyInquiryRehome(db, spec));
   return NextResponse.json({ ...done, applied: done.ok, at: nowIso() });
+}
+
+/**
+ * 届いたメールを今の見分け方で請求書・Web の請求書のお知らせとして見直す (src/lib/bills/rescan.ts)。
+ * ?since=YYYY-MM-DD[&until=YYYY-MM-DD] = 一覧 → &apply=1 で入れる (&keys=mail_1_2,mail_1_3 で選んだメールだけ)。記録済みのメールは入れない
+ */
+async function billMailRescanFix(url: URL) {
+  const since = url.searchParams.get("since") ?? "";
+  const until = url.searchParams.get("until") ?? undefined;
+  if (!isDateKey(since) || (until && !isDateKey(until))) return NextResponse.json({ error: "since (YYYY-MM-DD) を指定してください" }, { status: 400 });
+  const only = (url.searchParams.get("keys") ?? "").split(",").map((x) => x.trim()).filter((x) => /^mail_\d+_\d+$/.test(x));
+  const r = await rescanBillMails({ since, until, apply: url.searchParams.get("apply") === "1", ...(only.length ? { only } : {}) });
+  return NextResponse.json(r, { status: r.ok ? 200 : 500 });
+}
+
+/**
+ * 受信箱の請求書を今の読み方で読み直す (src/lib/bills/reread.ts)。登録済み・破棄した請求書の元は読み直さない。
+ * ?since=YYYY-MM-DD[&until=] か ?ids=doc_…,doc_… = 一覧 → &apply=1 で読み直す (応答のあと 3 通ずつ)
+ */
+async function billRereadFix(url: URL) {
+  const since = url.searchParams.get("since") ?? "";
+  const until = url.searchParams.get("until") ?? undefined;
+  const ids = (url.searchParams.get("ids") ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  if (!ids.length && (!isDateKey(since) || (until && !isDateKey(until)))) return NextResponse.json({ error: "since (YYYY-MM-DD) か ids を指定してください" }, { status: 400 });
+  const r = await rereadBills({ since: since || "0000-00-00", until, ...(ids.length ? { ids } : {}), apply: url.searchParams.get("apply") === "1", userId: "system" });
+  return NextResponse.json({ ok: !r.errors.length, ...r });
 }

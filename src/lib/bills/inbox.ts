@@ -76,6 +76,10 @@ export interface BillInboxMeta {
   habitsApplied?: string[];
   /** PDF の文字 (このページの範囲。先頭 3000 文字) */
   text?: string;
+  /** 文字のない PDF のページの向き・分け方を AI で見分けた (src/lib/bills/ai-pages.ts。もう一度は聞かない) */
+  pagesChecked?: boolean;
+  /** 正しい向きに回したページの数 (横向き・逆さまにスキャンしたページ) */
+  rotatedPages?: number;
   discarded?: { at: string; by: string; reason: string; prevStatus: CapturedDocument["status"] };
 }
 
@@ -352,6 +356,10 @@ export interface BillNotice {
   note?: string;
   /** お知らせの本文 (請求額・振替日) から登録した仕入請求書 */
   purchaseId?: string;
+  /** 帳票の印 (帳票No・帳票ファイル名・請求書番号。mail-kind.ts の noticeDocKeys) */
+  docKeys?: string[];
+  /** 同じ帳票の再送のお知らせ (「まだダウンロードされていません」。新しい 10 件) */
+  reminders?: { sourceKey: string; receivedAt: string }[];
 }
 
 export const NOTICE_PREFIX = "bill_notices:";
@@ -381,9 +389,28 @@ function touchNotice(db: Pick<Database, "settings">, month: string, userId: stri
   }
 }
 
+/** 同じメールのお知らせ (記録したお知らせか、その再送として数えたお知らせ) */
+export const noticeOfSource = (db: Pick<Database, "settings">, sourceKey: string) => billNotices(db).find((x) => x.sourceKey === sourceKey || x.reminders?.some((r) => r.sourceKey === sourceKey));
+
+/**
+ * 同じ帳票のお知らせ (帳票の印が重なり、同じ仕入先か同じ差出人のアドレス)。Web 帳票サービスの「まだダウンロードされていません」の再送を 1 件にまとめる
+ */
+export function sameDocNotice(db: Pick<Database, "settings">, n: { docKeys?: string[]; supplierId?: string; fromAddress?: string }): BillNotice | undefined {
+  if (!n.docKeys?.length) return undefined;
+  const addr = (n.fromAddress ?? "").trim().toLowerCase();
+  return billNotices(db).find((x) => x.docKeys?.some((k) => n.docKeys!.includes(k)) && ((n.supplierId && x.supplierId === n.supplierId) || (addr && (x.fromAddress ?? "").trim().toLowerCase() === addr)));
+}
+
+/** 再送のお知らせを前のお知らせに足す (mutate の中) */
+export function addNoticeReminder(db: Pick<Database, "settings">, n: BillNotice, r: { sourceKey: string; receivedAt: string }, userId: string, now: string): void {
+  if (n.sourceKey === r.sourceKey || n.reminders?.some((x) => x.sourceKey === r.sourceKey)) return;
+  n.reminders = [...(n.reminders ?? []), r].sort((a, b) => b.receivedAt.localeCompare(a.receivedAt)).slice(0, 10);
+  touchNotice(db, n.month, userId, now);
+}
+
 /** お知らせを記録する (mutate の中。同じ元 = sourceKey は 1 件) */
 export function addNotice(db: Pick<Database, "settings">, n: BillNotice, userId: string, now: string): { notice: BillNotice; created: boolean } {
-  const same = billNotices(db).find((x) => x.sourceKey === n.sourceKey);
+  const same = noticeOfSource(db, n.sourceKey);
   if (same) return { notice: same, created: false };
   const id = `${NOTICE_PREFIX}${n.month}`;
   let row = db.settings.find((s) => s.id === id);

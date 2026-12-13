@@ -5,7 +5,7 @@ import type { EvidenceDoc, EvidenceFile } from "./evidence";
 
 /**
  * 証憑のファイルの保存 (サーバーだけ。src/lib/evidence/evidence.ts)。mutate の前に呼び、返した EvidenceFile を addEvidence に渡す。
- * ファイルは消さない (訂正・削除は記録の履歴だけ)。1 件 12 ファイル・1 ファイル 30 MB まで
+ * ファイルは消さない (訂正・削除は記録の履歴だけ)。1 件 12 ファイル・1 ファイル 30 MB まで (請求書の受信箱に画面から取り込むまとめてスキャンした PDF は maxBytes で 150 MB まで)
  */
 
 export const EVIDENCE_FILE_MAX = 30 * 1024 * 1024;
@@ -42,7 +42,8 @@ export function evidenceType(name: string, bytes: Buffer): string {
 const safeName = (name: string) => (name.normalize("NFKC").replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").replace(/^\.+/, "").slice(-100) || "file");
 
 /** ファイルを保存して記録の項目を返す。種類が分からない・大きすぎるファイルは除き、skipped に理由 */
-export async function putEvidenceFiles(id: string, month: string, files: { name: string; bytes: Buffer; type?: string }[]): Promise<{ files: EvidenceFile[]; skipped: string[] }> {
+export async function putEvidenceFiles(id: string, month: string, files: { name: string; bytes: Buffer; type?: string }[], opts: { maxBytes?: number } = {}): Promise<{ files: EvidenceFile[]; skipped: string[] }> {
+  const max = opts.maxBytes ?? EVIDENCE_FILE_MAX;
   const out: EvidenceFile[] = [];
   const skipped: string[] = [];
   for (const [i, f] of files.slice(0, MAX_FILES).entries()) {
@@ -50,8 +51,8 @@ export async function putEvidenceFiles(id: string, month: string, files: { name:
       skipped.push(`${f.name}: 空のファイル`);
       continue;
     }
-    if (f.bytes.length > EVIDENCE_FILE_MAX) {
-      skipped.push(`${f.name}: 30 MB を超えています`);
+    if (f.bytes.length > max) {
+      skipped.push(`${f.name}: ${Math.round(max / 1048576)} MB を超えています`);
       continue;
     }
     const name = safeName(f.name);
