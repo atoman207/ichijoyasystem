@@ -68,6 +68,7 @@ import { applyFaxMobile, planFaxMobile, type FaxMobileHint } from "@/lib/fax-mob
 import { applyCustomerFax, planCustomerFax } from "@/lib/customer-fax";
 import { applyCashLink, planCashLink, type CashLinkInput } from "@/lib/cash-link";
 import { applyLedgerCorrections, planLedgerCorrections, type LedgerCorrectionSpec } from "@/lib/ledger-corrections";
+import { applyPurchaseFields, planPurchaseFields, type PurchaseFieldFix } from "@/lib/data-fix/purchase-fields";
 import { applyPersonMigrate, personMigrateCsv, type PersonMigrateSpec } from "@/lib/person-migrate";
 import { applySupplierMaster, planSupplierMaster, type SupplierMasterSpec } from "@/lib/payables/supplier-master";
 import { applyNewSuppliers, applySupplierContacts, CONTACT_FIELD_LABEL, planSupplierContacts, type SupplierContactsSpec } from "@/lib/payables/supplier-contacts";
@@ -170,6 +171,7 @@ export const maxDuration = 60;
  *     番号・日付・金額・残高は変えない。既定は確認だけ、apply=1 で書き込み、変更履歴
  *   task = ledger-corrections: お客様に確かめた売上日・入金の訂正 (お客様のご回答 2026-12-04。src/lib/ledger-corrections.ts)。本文 (JSON) = { salesDates, payments }。
  *     売上日は画面の「売上日を保存」と同じ処理、入金は請求書の「入金を登録」と同じ処理 (現金は現金出納帳を始める前の入金だけ)。既定は確認だけ、apply=1 で書き込み。何度実行しても同じ
+ *   task = purchase-fields: 仕入請求書の請求日・店舗・支払期限の訂正 (受領・照会中だけ。src/lib/data-fix/purchase-fields.ts)。本文 (JSON) = { purchases: [{ purchase, invoiceDate?, storeId?, dueDate?, reason }] }。確認 → apply=1。
  *   task = customer-persons: 過去の顧客情報・案件履歴の担当者名・携帯電話番号・メールアドレスを、法人の顧客の「先方の担当者」に移す
  *     (お客様のご要望 2026-12-03。src/lib/person-migrate.ts)。本文 (JSON) = { persons: [{ code, name, phone, email, title, cases, evidence }], representatives, skipNotes }
  *     (名前はコードに書かない)。既定は確認だけ、csv=1 で一覧、apply=1 で書き込み (顧客・案件ごとに変更履歴)。何度実行しても同じ
@@ -269,6 +271,7 @@ export async function POST(req: Request) {
   if (task === "customer-fax") return customerFaxFix(url);
   if (task === "cash-link") return cashLinkFix(url);
   if (task === "ledger-corrections") return ledgerCorrectionsFix(url, req);
+  if (task === "purchase-fields") return purchaseFieldsFix(url, req);
   if (task === "customer-persons") return customerPersonsFix(url, req);
   if (task === "supplier-master") return supplierMasterFix(url, req);
   if (task === "supplier-contacts") return supplierContactsFix(url, req);
@@ -1236,6 +1239,21 @@ async function ledgerCorrectionsFix(url: URL, req: Request) {
   const today = toDateKey(new Date());
   const done = await mutate((db) => applyLedgerCorrections(db, SYSTEM_USER, spec, today));
   return NextResponse.json({ ok: true, applied: true, ...done, at: nowIso() });
+}
+
+/**
+ * 仕入請求書の請求日・店舗・支払期限の訂正 (src/lib/data-fix/purchase-fields.ts。受領・照会中だけ)。
+ * 本文 = { purchases: [{ purchase, invoiceDate?, storeId?, dueDate?, reason }] }。確認だけ → apply=1
+ */
+async function purchaseFieldsFix(url: URL, req: Request) {
+  const body = (await req.json().catch(() => null)) as { purchases?: PurchaseFieldFix[] } | null;
+  if (!Array.isArray(body?.purchases) || !body.purchases.length) return NextResponse.json({ error: "本文 (JSON) の purchases を送ってください" }, { status: 400 });
+  const plans = planPurchaseFields(await syncDb(), body.purchases);
+  const problems = plans.flatMap((p) => p.problems.map((x) => `${p.purchase}: ${x}`));
+  if (url.searchParams.get("apply") !== "1" || problems.length) return NextResponse.json({ ok: !problems.length, applied: false, plans, problems });
+  const now = nowIso();
+  const done = await mutate((db) => applyPurchaseFields(db, { id: SYSTEM_USER }, body.purchases!, now));
+  return NextResponse.json({ ok: true, applied: true, done, at: now });
 }
 
 /** 案件の前受金 (請求書の発行前に受け取った振込。src/lib/advance-holds.ts) */

@@ -612,6 +612,11 @@ export function planTakeover(db: Pick<Database, "suppliers" | "purchases" | "sto
     const dup = sid ? db.purchases.filter((p) => p.supplierId === sid && !isOpeningPurchase(p) && p.status !== "rejected" && p.invoiceDate.startsWith(o.billed)) : [];
     if (dup.length) problems.push(`${o.name} ${o.billed}: 同じ月の仕入請求書が ${dup.length} 件 (${dup.reduce((a, p) => a + p.amount, 0).toLocaleString("ja-JP")} 円) 登録されています。二重にならないか確かめてください`);
   }
+  // 仕入先の請求書の繰越から登録した「前月までの繰越」(src/lib/payables/carryover.ts) がある仕入先: 以前の買掛残高と重なるおそれ
+  for (const sid of new Set(openings.map((o) => suppliers.find((x) => x.code === o.code)?.supplierId).filter((x): x is string => Boolean(x)))) {
+    const cf = db.purchases.filter((p) => p.supplierId === sid && p.id.startsWith(`${OPENING_PURCHASE_PREFIX}cf_`) && p.status !== "rejected");
+    if (cf.length) problems.push(`${db.suppliers.find((x) => x.id === sid)?.name ?? sid}: 請求書の繰越から登録した「前月までの繰越」が ${cf.length} 件 (${cf.reduce((a, p) => a + p.amount, 0).toLocaleString("ja-JP")} 円) あります。以前の買掛残高と二重にならないか確かめてください`);
+  }
   return { month, source: file.kind, suppliers, openings, checks, totals: { workbook: sum("workbook"), opening: sum("opening"), diff: sum("diff") }, blocked, problems: [...new Set(problems)] };
 }
 

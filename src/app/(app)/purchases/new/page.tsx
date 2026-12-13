@@ -7,7 +7,7 @@ import { toDateKey } from "@/lib/format";
 import { Card, Flash, Note, PageHeader } from "@/components/ui";
 import { PurchaseForm } from "@/components/features/PurchaseForm";
 import { billDuplicates, billFields, billMeta, canSeeBillDoc, matchSupplier, normRegistration } from "@/lib/bills/inbox";
-import { suggestFor } from "@/lib/bills/learn";
+import { storeOfAddressee, suggestFor } from "@/lib/bills/learn";
 import { readingHabits } from "@/lib/bills/reading-habits";
 import { HabitNote } from "@/components/bills/HabitNote";
 import { fixedDraft, fixedRows } from "@/lib/payables/fixed-lines";
@@ -16,6 +16,8 @@ import { noticeAmountText, noticeInvoiceNo, readNoticeAmount } from "@/lib/bills
 import { dueDateFor, supplierTermsOrDefault } from "@/lib/suppliers";
 import { supplierDraftFromBill } from "@/lib/bills/new-supplier";
 import { NewSupplierFromBill } from "@/components/bills/NewSupplierFromBill";
+import { carryoverCheck, isCarryLine } from "@/lib/payables/carryover";
+import { CarryOverBlock } from "@/components/bills/CarryOverBlock";
 
 export default async function NewPurchasePage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
@@ -27,10 +29,20 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
   // 請求書の受信箱の請求書 (src/lib/bills/): 照合した仕入先・前回と同じ振り分け・二重の注意
   const inbox = doc && billMeta(doc) && doc.status !== "discarded" && canSeeBillDoc(user, doc) ? billMeta(doc) : undefined;
   const bill = inbox && doc ? billFields(doc) : undefined;
+  // 仕入請求書として読み取った書類 (受信箱・書類取込): 宛名の店舗・繰越の内訳 (お客様のご要望 2026-12-13「■1」「■2」)
+  const fields = doc && doc.kind === "supplier_invoice" ? billFields(doc) : undefined;
+  const carry = fields?.carry;
+  const addresseeStore = storeOfAddressee(db.stores, fields?.addressee);
   const inboxSupplier = inbox ? inbox.supplierId ?? matchSupplier(db, { registration: bill?.registration, text: inbox.text, fromAddress: inbox.spoofed ? undefined : inbox.fromAddress, senderKey: inbox.senderKey, supplierName: ex.supplier }).supplierId : undefined;
   const matched = inboxSupplier ? db.suppliers.find((s) => s.id === inboxSupplier) : ex.supplier ? db.suppliers.find((s) => s.name.includes(ex.supplier!) || ex.supplier!.includes(s.name)) : undefined;
   const supplierId = sp.supplierId ?? matched?.id;
-  const sug = inbox ? suggestFor(db, supplierId, bill?.items, bill?.amount) : undefined;
+  const sug = inbox ? suggestFor(db, supplierId, bill?.items?.filter((i) => !isCarryLine(i.name)), carry ? carry.current : bill?.amount) : undefined;
+  // 請求日: 請求書に書かれた日 (読み取れなければ空欄 = 入力してもらう。以前は今日の日付を入れていた)
+  const docInvoiceDate = doc ? ex.invoiceDate : undefined;
+  // 店舗: 請求書の宛名の店舗 → 明細の店舗名・発注番号から決めた内訳 → その仕入先の前回 → 取り込んだ店舗
+  const storeInit = addresseeStore && !sug?.byItems ? { storeId: addresseeStore, ...(sug ? { account: sug.account, bookAs: sug.bookAs } : {}) } : sug ? { storeId: sug.storeId, account: sug.account, bookAs: sug.bookAs, splits: sug.splits } : inbox && doc ? { storeId: doc.storeId } : {};
+  const today = toDateKey(new Date());
+  const carryCheck = carry && supplierId && docInvoiceDate ? carryoverCheck(db, { supplierId, closeDate: docInvoiceDate, carryover: carry.carryover, today }) : undefined;
   const dups = inbox && doc ? billDuplicates(db, doc, supplierId) : [];
   // この仕入先で前回までに読み取りを直した点 (受信箱・書類取込のどちらの請求書でも)
   const habits = doc && doc.kind === "supplier_invoice" && supplierId ? readingHabits(db, supplierId) : [];
@@ -75,6 +87,16 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
         </div>
       )}
       {sug && <div className="mt-3"><Note>{sug.reason}。違っていれば店舗・科目・内訳を直してください (直した振り分けが次の初期値になります)。</Note></div>}
+      {addresseeStore && !sug?.byItems && (
+        <div className="mt-3" data-testid="bill-addressee-store">
+          <Note>請求書の宛名「{fields!.addressee}」から、店舗を「{db.stores.find((x) => x.id === addresseeStore)?.name ?? addresseeStore}」にしています。</Note>
+        </div>
+      )}
+      {doc && doc.kind === "supplier_invoice" && !docInvoiceDate && (
+        <div className="mt-3" data-testid="bill-no-date">
+          <Note tone="warn">請求日を読み取れませんでした。請求書に書かれた日付 (請求日・締め日) を入れてください。</Note>
+        </div>
+      )}
       {inbox?.spoofed && (
         <div className="mt-3" data-testid="bill-spoofed">
           <Note tone="warn">差出人のメールアドレスから送られたことを確かめられなかった請求書です (なりすましの可能性があります)。請求書の内容・振込先が、いつもの仕入先のものかを確かめてから登録してください。</Note>
@@ -112,18 +134,21 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
           } : fixed ? { supplierId: fixed.supplierId, storeId: fixed.storeId, account: fixed.account, splits: fixed.splits, invoiceDate: fixed.invoiceDate, amount: fixed.amount, supplierInvoiceNo: fixed.supplierInvoiceNo, description: fixed.description, items: fixed.items } : {
             documentId: doc?.id,
             supplierId,
-            ...(sug ? { storeId: sug.storeId, account: sug.account, bookAs: sug.bookAs, splits: sug.splits } : inbox && doc ? { storeId: doc.storeId } : {}),
+            ...storeInit,
             newSupplierName: !supplierId && ex.supplier ? ex.supplier : undefined,
-            invoiceDate: ex.invoiceDate ?? toDateKey(new Date()),
+            invoiceDate: doc ? docInvoiceDate : today,
             dueDate: ex.dueDate,
-            amount: ex.amount,
-            taxAmount: ex.taxAmount,
+            // 前回の繰越を含む請求書: 仕入請求書は当月分 (繰越は下の「繰越の照合」で支払予定に入れる)
+            amount: carry ? carry.current : ex.amount,
+            taxAmount: carry ? carry.currentTax : ex.taxAmount,
             supplierInvoiceNo: ex.invoiceNumber,
-            description: ex.note,
+            description: carry ? [ex.note, `今回御請求額 ¥${carry.total.toLocaleString("ja-JP")} (繰越 ¥${carry.carryover.toLocaleString("ja-JP")} + 当月分 ¥${carry.current.toLocaleString("ja-JP")}) の当月分`].filter(Boolean).join(" / ").slice(0, 400) : ex.note,
             orderRef: sp.orderRef,
-            items: ex.items?.filter((i) => i.name).map((i) => ({ name: i.name, spec: i.spec, qty: i.qty ?? 1, unit: i.unit, unitPrice: i.unitPrice ?? (i.amount !== undefined && (i.qty ?? 1) > 0 ? Math.round(i.amount / (i.qty ?? 1)) : undefined) })),
+            items: ex.items?.filter((i) => i.name && !(carry && isCarryLine(i.name))).map((i) => ({ name: i.name, spec: i.spec, qty: i.qty ?? 1, unit: i.unit, unitPrice: i.unitPrice ?? (i.amount !== undefined && (i.qty ?? 1) > 0 ? Math.round(i.amount / (i.qty ?? 1)) : undefined) })),
           }}
-        />
+        >
+          {carry && <CarryOverBlock carry={carry} check={carryCheck} supplierName={db.suppliers.find((x) => x.id === supplierId)?.name} />}
+        </PurchaseForm>
       </Card>
     </div>
   );

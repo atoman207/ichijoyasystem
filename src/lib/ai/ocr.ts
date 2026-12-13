@@ -211,8 +211,9 @@ const SCHEMAS: Record<DocumentKind, Schema> = {
   supplier_invoice: obj({
     supplier: s("請求元 (仕入先・業者の名前)"),
     invoiceNumber: s("請求書番号"),
-    invoiceDate: s(`請求日の${DATE}。年号のない「8年11月30日」「R.08.11.30」「08年」も令和 (令和8年 = 2026年。平成・昭和と書かれていない限り令和)`),
-    dueDate: s(`支払期限の${DATE}。年号のない年は令和`),
+    invoiceDate: s(`請求日の${DATE}。年号のない「8年11月30日」「R.08.11.30」「08年」も令和 (令和8年 = 2026年。平成・昭和と書かれていない限り令和)。請求日 (発行日) がなく「○月○日締切分」「請求期間 11/01〜11/30」だけなら、その締め日 (期間の終わりの日)`),
+    dueDate: s(`支払期限・お支払日・口座振替の引落日の${DATE}。年号のない年は令和`),
+    addressee: s("宛名 (請求書の宛先の会社名・店舗名。書かれたとおり。住所・郵便番号は入れない。例: 株式会社一畳屋 合志店 御中・(株)一畳屋(玉名店)様)"),
     registrationNumber: s("適格請求書の登録番号 (T と 13 桁の数字)"),
     // 請求元の連絡先・振込先 (仕入先マスタへの新規登録の初期値。お客様のご要望 2026-12-09「■1」)。宛先 (一畳屋) の住所・電話は入れない
     supplierPostalCode: s("請求元 (発行元) の郵便番号 (123-4567。宛先の一畳屋の郵便番号は入れない)"),
@@ -226,9 +227,13 @@ const SCHEMAS: Record<DocumentKind, Schema> = {
     bankAccountNumber: s("振込先の口座番号 (数字だけ)"),
     bankAccountHolder: s("振込先の口座名義 (書かれたとおり。カナがあればカナ)"),
     items: arr(SUPPLIER_LINE_ITEM, "請求の明細 (1 行ずつ。店舗名・現場名が明細ごとに書かれていれば行ごとに)"),
-    subtotal: n("税抜の合計 (円)"),
-    taxAmount: n("消費税額 (円)"),
-    amount: n("請求金額 (税込の合計。円)"),
+    subtotal: n("税抜の合計 (円。前回の繰越がある請求書は、当月の御買上 (今回御買上額) の税抜)"),
+    taxAmount: n("消費税額 (円。当月の御買上の消費税)"),
+    amount: n("請求金額 (税込の合計。円。「今回御請求額」「請求残高」のように前回の繰越を含む総額)"),
+    previousBilled: n("前回御請求額 (前回の請求額。書かれていなければ null)"),
+    receivedAmount: n("御入金額 (前回の請求のあとの入金額。書かれていなければ null)"),
+    carryover: n("繰越金額 (前回からの繰越・未払いの残り。前回御請求額 − 御入金額 など。繰越の欄がない・0 なら null)"),
+    currentAmount: n("当月分の請求額 (今回の御買上 + 消費税。繰越を含まない額。「当月請求額」「今回お買上額(税込)」など。繰越がなければ null)"),
     note: s("振込先・備考"),
     ...COMMON,
   }),
@@ -316,7 +321,7 @@ const KIND_HINT: Record<DocumentKind, string> = {
   ].join("\n"),
   drawing: "現場の図面・採寸メモです。部屋の広さ・畳の枚数・建具 (襖・障子・網戸) の枚数と寸法・書き込みを読み取り、見積に使える作業の候補を items に並べてください。",
   site_document: "施工資料 (施工仕様書・作業指示書・注文書など) です。件名・お客様・現場・施工予定日・作業と材料の明細・指示事項を読み取ってください。",
-  supplier_invoice: "仕入先・業者から届いた請求書です。請求元・番号・請求日・支払期限・登録番号・明細・税額・請求金額と、請求元の郵便番号・住所・電話・FAX・メールアドレス・振込先 (銀行・支店・種目・口座番号・名義) を読み取ってください (宛先の一畳屋の住所・電話番号は請求元の欄に入れない)。スキャンの向きが横向き・逆さまのことがあります。請求金額は「今回御請求額」「御請求金額」「当月請求額」の欄の数字を 1 桁ずつ確かめて読み、明細の合計・消費税と合うか確かめてください。何ページかある請求書は、すべてのページの明細を読み取ってください。明細ごとに当社の発注番号 (PO-年-番号)・区分 (畳・襖・カーテン・リフォーム・自社商品・諸経費・消耗品・販促)・店舗名・現場名が書かれていれば、その明細の行に書かれたとおり読み取ってください (区分の見出しの下にまとめて書かれた明細は、その見出しの区分)。",
+  supplier_invoice: "仕入先・業者から届いた請求書です。請求元・番号・請求日・支払期限・登録番号・明細・税額・請求金額と、請求元の郵便番号・住所・電話・FAX・メールアドレス・振込先 (銀行・支店・種目・口座番号・名義) を読み取ってください (宛先の一畳屋の住所・電話番号は請求元の欄に入れない)。スキャンの向きが横向き・逆さまのことがあります。請求金額は「今回御請求額」「御請求金額」「当月請求額」の欄の数字を 1 桁ずつ確かめて読み、明細の合計・消費税と合うか確かめてください。前回御請求額・御入金額・繰越金額の欄があれば、それぞれの数字と、当月分 (今回御買上額 + 消費税) を分けて読み取ってください (今回御請求額 = 繰越金額 + 当月分)。宛名 (一畳屋の店舗名。「合志店」「熊本中央店」「玉名店」など) は書かれたとおり読み取ってください。何ページかある請求書は、すべてのページの明細を読み取ってください。明細ごとに当社の発注番号 (PO-年-番号)・区分 (畳・襖・カーテン・リフォーム・自社商品・諸経費・消耗品・販促)・店舗名・現場名が書かれていれば、その明細の行に書かれたとおり読み取ってください (区分の見出しの下にまとめて書かれた明細は、その見出しの区分)。",
   receipt: "レシートまたは領収書です。店名・日付・品目・支払金額・消費税額・支払方法を読み取り、勘定科目を選んでください。",
   contract: "工事の契約書です。契約者・契約日・工事名・現場・契約金額・明細を読み取ってください。",
   survey_postcard:
@@ -545,7 +550,7 @@ function normalizeRows(raw: unknown, numberKeys: string[], requiredKey: string):
 }
 
 const DATE_FIELDS = ["answeredOn", "quoteDate", "drawingDate", "documentDate", "workDate", "invoiceDate", "dueDate", "date", "contractDate"];
-const NUMBER_FIELDS = ["subtotal", "discount", "tax", "total", "taxAmount", "amount", "totalTaxIncluded", "spareTatami"];
+const NUMBER_FIELDS = ["subtotal", "discount", "tax", "total", "taxAmount", "amount", "totalTaxIncluded", "spareTatami", "previousBilled", "receivedAmount", "carryover", "currentAmount"];
 const HW_ENUMS: Record<string, readonly string[]> = { doko: DOKO_OPTIONS, taxMode: ["税込", "税抜"], oneOk: ["OK", "NG"], straw: ["A", "B"], material: ["A", "B"], carryOut: ["遠", "近"], rain: ["OK", "NG"] };
 const HW_LISTS: Record<string, readonly string[]> = { equipment: EQUIPMENT_OPTIONS, media: SITE_MEDIA_OPTIONS, paymentMethods: PAYMENT_OPTIONS };
 const HW_LABEL: Record<string, string> = { items: "明細", title: "件名", paymentNote: "支払いの補足", discount: "値引き", otherNotes: "欄外の書き込み", mediaOther: "媒体 (その他)", paperCurtain: "紙カーテン", paperNo: "No.", quoteDate: "日付", furigana: "フリガナ", paymentMethods: "支払い方法", doko: "畳床の状態", equipmentNote: "道具の数", customerName: "氏名", siteAddress: "住所", phone: "Tel", staffName: "担当者", pickupAt: "引取日時", deliveryAt: "納品日時", totalTaxIncluded: "税込合計金額", paymentMethod: "支払い方法", taxMode: "税込/税抜", subtotal: "小計", tax: "消費税", total: "合計", note: "備考", baggage: "荷物", oneOk: "1人 OK/NG", spareTatami: "かえ畳", floor: "戸建て F", sizes: "サイズ", straw: "わら", material: "建材", equipment: "道具", carryOut: "搬出", rain: "雨天", media: "媒体", fusumaPaper: "襖紙" };

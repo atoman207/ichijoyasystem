@@ -10,6 +10,7 @@ import { TransferPicker } from "@/components/finance/TransferPicker";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { Badge, Button, Card, CardHeader, Field, Input, LinkButton, Note, Select, Table, Td, Th, Tr, buttonClass } from "@/components/ui";
 import { PayeeCheckCard } from "./payee-check";
+import { earlyPayWarnings } from "@/lib/payables/early-pay";
 
 /** 総合振込: 銀行に取り込むファイル (全銀協の形式) の出力 (src/lib/payables/transfer.ts。本部スタッフ・管理者) */
 export function TransferTab({ db, month, today }: { db: Database; month: string; today: string }) {
@@ -23,6 +24,7 @@ export function TransferTab({ db, month, today }: { db: Database; month: string;
   const minDate = new Date(Date.parse(`${today}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
   const defaultDate = payDate ? bankDayOnOrBefore(db, payDate) : "";
   const userName = (id: string) => db.users.find((u) => u.id === id)?.name ?? "-";
+  const early = list.length ? earlyPayWarnings(db, list, today) : undefined;
   return (
     <div className="space-y-4">
       <AutoApplyForm action="/payables" key={month} className="flex flex-wrap items-end gap-2" label="総合振込の月" testId="transfer-filter">
@@ -36,6 +38,16 @@ export function TransferTab({ db, month, today }: { db: Database; month: string;
         <CardHeader title={`${fmtMonth(month)}の総合振込を作る`} description="支払の承認が済んだ、総合振込の仕入請求書です。仕入先ごとに 1 件にまとめ、相殺・調整と先方負担の手数料を引いた額を振り込みます (支払予定表と同じ計算)" />
         {list.length === 0 ? <p className="text-sm text-ink-3">この月までに支払う総合振込の請求書はありません</p> : (
           <>
+            {early && (early.stale || early.suppliers.length > 0) && (
+              <div className="mb-2" data-testid="transfer-early-pay">
+                <Note tone="warn">
+                  {early.stale && <span className="block">銀行の明細は {early.bankUntil ? `${fmtDate(early.bankUntil)} まで` : "まだ"}しか取り込まれていません。支払条件より早く個別に振り込んだ請求書は、銀行の明細で照合すると支払完了になり、ここから外れます。総合振込を作る前に、最新の明細を取り込んで照合してください (二重払いを防ぐため)。</span>}
+                  {early.suppliers.map((x) => (
+                    <span key={x.supplierId} className="block">{x.name}: まだ照合していない出金 {x.lines.map((l) => `${fmtDate(l.date)} ${yen(l.amount)}「${l.text}」`).join("・")} があります。個別に振り込んだ分なら、<Link href="/finance/bank" className="underline">銀行の明細</Link>で照合してから総合振込を作ってください。</span>
+                  ))}
+                </Note>
+              </div>
+            )}
             {payDate && closed(payDate) && <p className="mb-2 text-xs text-warn-ink">支払予定日 {fmtDate(payDate)} は銀行の休業日のため、振込指定日の初めの値を前の営業日 ({fmtDate(defaultDate)}) にしています。</p>}
             <TransferPicker key={`${month}:${list.flatMap((c) => c.invoices.filter((i) => i.selectable).map((i) => i.id)).join(",")}`} month={month} candidates={list.map(({ bank, ...c }) => ({ ...c, bankText: bankLabel(bank) }))} defaultDate={defaultDate >= minDate ? defaultDate : ""} minDate={minDate} />
           </>

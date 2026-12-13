@@ -18,6 +18,7 @@ import { onBillRegistered } from "@/lib/bills/register";
 import { findNotice, isBillInboxDoc, setNoticeStatus } from "@/lib/bills/inbox";
 import { linkEvidence } from "@/lib/evidence/evidence";
 import { dueDateFor, supplierTermsOrDefault } from "@/lib/suppliers";
+import { carryoverCheck, carryPurchaseId } from "@/lib/payables/carryover";
 import { fieldLabel } from "@/lib/field-labels";
 import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { assertStore, choice, fail, numField, requireActionUser, safeReturn, str, withMsg } from "./guards";
@@ -179,6 +180,8 @@ export async function createPurchase(formData: FormData) {
   let approvalId = "";
   let auto = false;
   let fromInbox = false;
+  let carryNote = "";
+  const extraApprovals: string[] = [];
   await mutate((db) => {
     const f = readFields(db, user, formData, back);
     const now = nowIso();
@@ -248,10 +251,46 @@ export async function createPurchase(formData: FormData) {
       }
     }
     if (intent === "submit") ({ approvalId, auto } = request(db, p, user));
+    // 前回の繰越を含む請求書 (お客様のご要望 2026-12-13「■2」): 繰越のうち、システムの未払い・締め日のあとの支払で説明できない残りだけを
+    // 「前月までの繰越」(以前の買掛残高と同じ扱い = 仕入の計上には数えない) として支払予定に入れる。金額はサーバーで照合し直す (画面の値を信じない)
+    const carryover = Math.round(Number(str(formData, "carryover")) || 0);
+    if (str(formData, "carryReg") === "1" && carryover > 0 && supplierId) {
+      const check = carryoverCheck(db, { supplierId, closeDate: p.invoiceDate, carryover, today: toDateKey(new Date()) });
+      if (!check.existing && check.unregistered > 0) {
+        const cf: PurchaseInvoice = {
+          id: carryPurchaseId(supplierId, p.invoiceDate),
+          number: nextNumber(db, "AP", db.purchases, p.invoiceDate),
+          supplierId,
+          storeId: p.storeId,
+          invoiceDate: p.invoiceDate,
+          dueDate: check.dueDate,
+          scheduledPayDate: check.dueDate,
+          amount: check.unregistered,
+          taxAmount: 0,
+          account: p.account,
+          supplierInvoiceNo: p.supplierInvoiceNo ? `${p.supplierInvoiceNo}-繰越`.slice(0, 40) : `繰越-${p.invoiceDate.slice(0, 7).replace("-", "")}`,
+          description: `前月までの繰越 (未払い分) / 請求書 ${p.number} の繰越 ¥${carryover.toLocaleString("ja-JP")} − システムの未払い ¥${check.openTotal.toLocaleString("ja-JP")} − 締め日のあとの支払 ¥${check.paidAfterTotal.toLocaleString("ja-JP")}`.slice(0, 300),
+          bookAs: p.bookAs,
+          status: "received",
+          source: "manual",
+          documentId: doc?.id,
+          registeredBy: user.id,
+          createdAt: now,
+          updatedAt: now,
+        };
+        db.purchases.push(cf);
+        addAudit(db, { userId: user.id, action: "create", entity: "purchase", entityId: cf.id, entityLabel: cf.number, summary: `前月までの繰越 (未払い分) を登録 (${supplierName} ¥${cf.amount.toLocaleString("ja-JP")} / 支払日 ${cf.dueDate} / 請求書 ${p.number} の繰越から。仕入の計上には数えない)`, storeId: cf.storeId });
+        carryNote = `繰越のうち未払いの ¥${cf.amount.toLocaleString("ja-JP")} を「前月までの繰越」(${cf.number}) として支払予定に入れました。`;
+        if (intent === "submit") {
+          const r = request(db, cf, user, `請求書 ${p.number} の繰越`);
+          extraApprovals.push(r.approvalId);
+        }
+      }
+    }
   });
-  await notifyNewApprovals(approvalId ? [approvalId] : [], user.id);
+  await notifyNewApprovals([approvalId, ...extraApprovals].filter(Boolean), user.id);
   revalidatePath("/purchases");
-  redirect(withMsg(`/purchases/${id}`, intent === "submit" ? `仕入請求書を登録し、${requestedText(auto)}` : "仕入請求書を登録しました。内容を確認して支払依頼を申請してください。", fromInbox ? { href: "/payables/inbox", label: "請求書の受信箱に戻る" } : undefined));
+  redirect(withMsg(`/purchases/${id}`, (intent === "submit" ? `仕入請求書を登録し、${requestedText(auto)}` : "仕入請求書を登録しました。内容を確認して支払依頼を申請してください。") + carryNote, fromInbox ? { href: "/payables/inbox", label: "請求書の受信箱に戻る" } : undefined));
 }
 
 /** 受領・照会中 (差戻し) の仕入請求書を修正する (修正してそのまま支払依頼もできる) */

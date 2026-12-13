@@ -1,3 +1,4 @@
+import { billCarry, type BillCarry } from "@/lib/payables/bill-carry";
 import type { CapturedDocument, Database, PurchaseInvoice, StoreId, Supplier, User } from "@/lib/db/types";
 import { canAccessStore, canUseBillInbox } from "@/lib/auth/permissions";
 import { supplierBySender } from "./senders";
@@ -126,6 +127,10 @@ export interface BillFields {
   amount?: number;
   taxAmount?: number;
   items: { name: string; spec?: string; qty?: number; unit?: string; unitPrice?: number; amount?: number; storeName?: string; siteName?: string }[];
+  /** 宛名 (一畳屋の店舗名が書かれていれば、登録の初期値の店舗にする) */
+  addressee?: string;
+  /** 前回の繰越を含む請求書の内訳 (src/lib/payables/bill-carry.ts) */
+  carry?: BillCarry;
 }
 
 /** 読み取った項目 (読み取っていなければ空) */
@@ -133,7 +138,8 @@ export function billFields(d: Pick<CapturedDocument, "extracted">): BillFields {
   const x = d.extracted ?? {};
   const items = Array.isArray(x.items) ? (x.items as Record<string, unknown>[]).filter((i) => i && toStr(i.name)).map((i) => ({ name: toStr(i.name)!, spec: toStr(i.spec), qty: toNum(i.qty), unit: toStr(i.unit), unitPrice: toNum(i.unitPrice), amount: toNum(i.amount), storeName: toStr(i.storeName), siteName: toStr(i.siteName) })) : [];
   const date = (v: unknown) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : undefined);
-  return { supplierName: toStr(x.supplier), invoiceNo: toStr(x.invoiceNumber), invoiceDate: date(x.invoiceDate), dueDate: date(x.dueDate), registration: normRegistration(toStr(x.registrationNumber)), amount: toNum(x.amount), taxAmount: toNum(x.taxAmount), items };
+  const carry = billCarry(x);
+  return { supplierName: toStr(x.supplier), invoiceNo: toStr(x.invoiceNumber), invoiceDate: date(x.invoiceDate), dueDate: date(x.dueDate), registration: normRegistration(toStr(x.registrationNumber)), amount: toNum(x.amount), taxAmount: toNum(x.taxAmount), items, ...(toStr(x.addressee) ? { addressee: toStr(x.addressee) } : {}), ...(carry ? { carry } : {}) };
 }
 
 /* ---------------- 仕入先の照合 ---------------- */
@@ -170,6 +176,14 @@ export function nameScore(a: string | undefined, b: string | undefined): number 
   const x = companyKey(a);
   const y = companyKey(b);
   if (!x || !y) return 0;
+  // 「総合インテリアの拓飾」と「インテリア拓飾」: 名前の中の「の」を外しても比べる (お客様のご連絡 2026-12-13「■9」)
+  const xn = x.replace(/の/g, "");
+  const yn = y.replace(/の/g, "");
+  if ((xn !== x || yn !== y) && xn.length >= 2 && yn.length >= 2) return Math.max(keyScore(x, y), keyScore(xn, yn));
+  return keyScore(x, y);
+}
+
+function keyScore(x: string, y: string): number {
   if (x === y) return 1;
   const [s, l] = x.length <= y.length ? [x, y] : [y, x];
   if (s.length >= 2 && l.includes(s)) return 0.85 + 0.15 * (s.length / l.length);

@@ -20,7 +20,7 @@ import { classifyPages, renderPdfPages } from "./ai-pages";
 import { groupPages } from "./page-split";
 import { fixBillDate } from "./date-fix";
 import { billService, noticeDocKeys, noticeIssuer, noticeLinks } from "./mail-kind";
-import { suggestFor } from "./learn";
+import { storeOfAddressee, suggestFor } from "./learn";
 import { HABIT_TRUSTED_BY, habitPrompt, readingHabits } from "./reading-habits";
 import {
   addNotice,
@@ -499,12 +499,14 @@ export async function readBillDoc(id: string, userId = "system"): Promise<{ ids:
         delete meta.supplierBy;
       }
     }
-    // 店舗を自動で決めた請求書: 仕入先のいつもの店舗 (明細の店舗名が分かればその店舗)
-    if (meta.storeAuto && meta.supplierId) {
-      const s = suggestFor(db, meta.supplierId, f.items, f.amount);
-      if (s?.storeId && s.storeId !== x.storeId) {
-        x.storeId = s.storeId;
-        for (const a of db.attachments) if (a.parentType === "document" && a.parentId === x.id) a.storeId = s.storeId;
+    // 店舗を自動で決めた請求書: 請求書の宛名の店舗 (お客様のご要望 2026-12-13「■1」) → 仕入先のいつもの店舗 (明細の店舗名が分かればその店舗)
+    if (meta.storeAuto) {
+      const byAddressee = storeOfAddressee(db.stores, f.addressee);
+      const s = meta.supplierId ? suggestFor(db, meta.supplierId, f.items, f.amount) : undefined;
+      const target = (s?.byItems ? undefined : byAddressee) ?? s?.storeId ?? byAddressee;
+      if (target && target !== x.storeId) {
+        x.storeId = target;
+        for (const a of db.attachments) if (a.parentType === "document" && a.parentId === x.id) a.storeId = target;
       }
     }
     // 証憑の取引の年月日・金額・取引先 (1 通だけの証憑で、まだ空の項目だけ)

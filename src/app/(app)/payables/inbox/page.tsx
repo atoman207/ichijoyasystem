@@ -10,7 +10,7 @@ import { userName } from "@/lib/db/queries";
 import { fmtDate, fmtDateTime, yen } from "@/lib/format";
 import { isActiveSupplier } from "@/lib/suppliers";
 import { BILL_INBOX_VIA_LABEL, BILL_SPLIT_LABEL, BILL_STATE, NOTICE_STATUS, SUPPLIER_BY_LABEL, billDocs, billDuplicates, billFields, billMeta, billNotices, billState, canSeeBillDoc, canSeeNotice, matchSupplier, type BillNotice } from "@/lib/bills/inbox";
-import { suggestFor } from "@/lib/bills/learn";
+import { storeOfAddressee, suggestFor } from "@/lib/bills/learn";
 import { readingHabits } from "@/lib/bills/reading-habits";
 import { HabitNote } from "@/components/bills/HabitNote";
 import { noticeLinkChecks, noticeSenderTrust } from "@/lib/bills/mail-kind";
@@ -184,6 +184,10 @@ function BillDetail({ db, user, d, returnTo, suppliers, supplierName, ai }: { db
             <div><dt className="inline text-ink-3">支払期限: </dt><dd className="inline">{f.dueDate ? fmtDate(f.dueDate) : "-"}</dd></div>
             <div><dt className="inline text-ink-3">請求金額 (税込): </dt><dd className="inline tnum font-medium">{f.amount !== undefined ? yen(f.amount) : "-"}</dd></div>
             <div><dt className="inline text-ink-3">うち消費税: </dt><dd className="inline tnum">{f.taxAmount !== undefined ? yen(f.taxAmount) : "-"}</dd></div>
+            {f.carry && (
+              <div className="@xl:col-span-2" data-testid="inbox-carry"><dt className="inline text-ink-3">うち前回の繰越: </dt><dd className="inline tnum">{yen(f.carry.carryover)} / 当月分 {yen(f.carry.current)} (仕入請求書は当月分で登録し、繰越は支払の記録と照らし合わせます)</dd></div>
+            )}
+            {f.addressee && <div><dt className="inline text-ink-3">宛名: </dt><dd className="inline">{f.addressee}{(() => { const st2 = storeOfAddressee(db.stores, f.addressee); return st2 ? ` (${db.stores.find((x) => x.id === st2)?.shortName ?? st2})` : ""; })()}</dd></div>}
             <div><dt className="inline text-ink-3">登録番号: </dt><dd className="inline">{f.registration ?? "-"}</dd></div>
             <div><dt className="inline text-ink-3">明細: </dt><dd className="inline">{f.items.length} 行{f.items.length ? ` (${f.items.slice(0, 3).map((i) => i.name).join("・")}${f.items.length > 3 ? " ほか" : ""})` : ""}</dd></div>
           </dl>

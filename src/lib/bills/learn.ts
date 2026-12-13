@@ -69,6 +69,19 @@ export function apportion(total: number, weights: number[]): number[] {
 
 const itemKey = (name: string) => name.normalize("NFKC").toLowerCase().replace(/[\s　()（）・\-‐ー]/g, "").slice(0, 40);
 
+/**
+ * 請求書の宛名 → 店舗 (「株式会社一畳屋 合志店 御中」「(株)一畳屋(玉名店)様」。お客様のご要望 2026-12-13「■1」: 請求書に書かれた店舗を優先)。
+ * 住所 (「熊本県合志市栄3415-11」= 本部の住所) の「合志」で合志店にしないよう、数字・郵便番号・県市郡を含む区切りは使わない。店舗名がなければ undefined
+ */
+export function storeOfAddressee(stores: Pick<Database["stores"][number], "id" | "name" | "shortName">[], addressee: string | undefined): StoreId | undefined {
+  const t = (addressee ?? "")
+    .normalize("NFKC")
+    .split(/[\s　]+/)
+    .filter((w) => w && !/\d/.test(w) && !/[都道府県]|市|郡/.test(w.replace(/[(（][^)）]*[)）]/g, "")))
+    .join(" ");
+  return storeOfName(stores, t);
+}
+
 /** 店舗名 (明細の「合志」「合志店」「玉名店様」) → 店舗 */
 export function storeOfName(stores: Pick<Database["stores"][number], "id" | "name" | "shortName">[], name: string | undefined): StoreId | undefined {
   const k = companyKey(name).replace(/店$/, "");

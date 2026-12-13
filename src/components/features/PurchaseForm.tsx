@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { Database, PurchaseInvoice, User } from "@/lib/db/types";
 import { canEditSuppliers, canSeeAllStores, skipsApproval } from "@/lib/auth/permissions";
 import { BOOK_AS_LABEL, PURCHASE_ACCOUNTS, SUPPLIER_KIND_LABEL } from "@/lib/constants";
@@ -31,7 +32,7 @@ export interface PurchaseFormInitial {
 }
 
 /** 仕入請求書の登録・修正のフォーム */
-export function PurchaseForm({ db, user, initial, action, cancelHref, mode, back }: { db: Database; user: User; initial: PurchaseFormInitial; action: (fd: FormData) => Promise<void>; cancelHref: string; mode: "create" | "edit"; back: string }) {
+export function PurchaseForm({ db, user, initial, action, cancelHref, mode, back, children }: { db: Database; user: User; initial: PurchaseFormInitial; action: (fd: FormData) => Promise<void>; cancelHref: string; mode: "create" | "edit"; back: string; children?: ReactNode }) {
   const finance = canSeeAllStores(user);
   const suppliers = db.suppliers.filter((s) => isActiveSupplier(s) || s.id === initial.supplierId).sort((a, b) => supplierKindOf(a).localeCompare(supplierKindOf(b)) || a.name.localeCompare(b.name, "ja"));
   return (
@@ -97,6 +98,7 @@ export function PurchaseForm({ db, user, initial, action, cancelHref, mode, back
           {(Object.keys(BOOK_AS_LABEL) as (keyof typeof BOOK_AS_LABEL)[]).map((k) => <option key={k} value={k}>{BOOK_AS_LABEL[k]}</option>)}
         </Select>
       </Field>
+      {children}
       <PurchaseDupNote exceptId={initial.id} />
       <Field label="摘要 (内容)"><Textarea name="description" defaultValue={initial.description} placeholder="例: 10月分 い草・畳表 / 協力業者 クロス張替え工事" /></Field>
       <FormActions>
