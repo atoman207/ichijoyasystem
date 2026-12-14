@@ -312,7 +312,7 @@ async function ImportTab({ sp, userId }: { sp: Sp; userId: string }) {
   if (!file) {
     return (
       <Card>
-        <CardHeader title="以前の棚卸表 (Excel) を取り込む" description="これまでの棚卸表 (「棚卸入力」のシート) を読み込み、品目の一覧と、その棚卸日の確定した棚卸として登録します。次の棚卸の前回数量・前回の単価になります。取り込む前に内容を確かめる画面が出ます (何度取り込んでも同じ内容になります)" />
+        <CardHeader title="以前の棚卸表 (Excel) を取り込む" description="これまでの棚卸表 (紙の棚卸表と同じ形の Excel。店舗・分類ごとのシート) を読み込み、品目の一覧と、その棚卸日の確定した棚卸として登録します。次の棚卸の前回数量・前回の単価になります。取り込む前に内容を確かめる画面が出ます (何度取り込んでも同じ内容になります)" />
         {sp.file && <Note tone="warn">預けたファイルが見つかりません。もう一度選んでください。</Note>}
         <form action={uploadStocktakeImport} className="flex flex-wrap items-end gap-3">
           <Field label="棚卸表のファイル (.xlsx)" required>

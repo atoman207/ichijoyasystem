@@ -226,7 +226,7 @@ export const maxDuration = 60;
  *     計画の行の発注エリアごとの部数 (発注済み・配布済み。src/lib/data-fix/promo-vendor-1212.ts)。本文 (JSON) = { owner, files: [{ name (フォルダーを含めて), base64 }], assign? }。
  *     promo-plan-workbook のあとに。既定は確認だけ (突き合わせの結果)、apply=1 で書く。何度送っても同じ (画面で入れた部数は変えない)。
  *     ファイルが多いときは &stage=<名前> で分けて預け (本文 { files })、&stage=<名前>&run=1 (本文 { owner, assign? }) で預けたすべてのファイルを使う
- *   task = stocktake-import: 以前の棚卸表 (スプレッドシートの .xlsx) を棚卸の品目と確定した棚卸として取り込む (src/lib/data-fix/stocktake.ts・src/lib/inventory/import.ts。
+ *   task = stocktake-import: 以前の棚卸表 (紙の棚卸表と同じ形の .xlsx。試作の「棚卸入力」も) を棚卸の品目と確定した棚卸として取り込む (src/lib/data-fix/stocktake.ts・src/lib/inventory/import.ts。
  *     画面の 棚卸 →「以前の棚卸表の取込」と同じ)。本文 (JSON) = { file: ".xlsx の base64", fileName?, date?: "YYYY-MM-DD" }。既定は確認だけ、apply=1 で書く。何度送っても同じ
  *   task = shared-table-import: スプレッドシートの表を「共有の表」に取り込む (画面の 共有の表 →「Excel・CSV から作る」と同じ。src/lib/data-fix/shared-tables-1211.ts)。
  *     本文 (JSON) = { owner: 社員の ID かログイン ID, files: [{ name, base64 }], tables: [{ name, description?, file, sheets: [{ sheet, settings? }] }] }。

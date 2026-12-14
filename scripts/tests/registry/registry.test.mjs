@@ -131,6 +131,9 @@ section("分類: 規則・個人情報の除外・全店の数字は本部以上
     const book = "03_売上・実績/税理士送付/通帳・出納帳/本部・店舗出納帳2026.9.xlsx";
     eq([C.classifyPath(bank, "pdf").ruleId, C.classifyPath(bank, "pdf").category, C.classifyPath(bank, "pdf").visibility], ["bank-statement", "経理・会計", "hq"], "税理士送付の通帳 (銀行の入出金明細) は 経理・会計・本部以上");
     eq([C.classifyPath(book, "spreadsheet").ruleId, C.classifyPath(book, "spreadsheet").action, C.classifyPath(book, "spreadsheet").visibility], ["cashbook-accountant", "materials", "hq"], "本部・店舗出納帳は資料庫・本部以上 (名前の「本部」で店舗の資料にならない)");
+    eq([C.classifyPath("03_売上・実績/税理士送付/エプソン会計/勘定科目マスター.pdf", "pdf").ruleId, C.classifyPath("03_売上・実績/税理士送付/エプソン会計/勘定科目マスター.pdf", "pdf").visibility], ["epson-account-master", "hq"], "エプソンの勘定科目マスターは 経理・会計・本部以上");
+    eq([C.classifyPath("03_売上・実績/税理士送付/エプソン会計/R8年6月期仕訳データ.xlsx", "spreadsheet").ruleId, C.classifyPath("03_売上・実績/税理士送付/エプソン会計/R8年6月期仕訳データ.xlsx", "spreadsheet").visibility], ["epson-journal", "hq"], "エプソンの仕訳データは 経理・会計・本部以上");
+    eq([C.classifyPath("13_店舗・設備・車両/畳の製造・材料/棚卸表　R8.6月（正）.xlsx", "spreadsheet").ruleId, C.classifyPath("13_店舗・設備・車両/畳の製造・材料/棚卸表　R8.6月（正）.xlsx", "spreadsheet").visibility], ["stocktake-official", "hq"], "正本の棚卸表は 店舗・設備・車両・本部以上");
     ok(C.REGISTRY_CATEGORIES.includes("経理・会計"), "分類に「経理・会計」");
     ok(E.isGarbledText("012\u00034 \u000356789 | 78\u00034 \u00039 | 78 | \u000e\u000f\u000e\u0010\u0011\u0012\u000f\u0013\u000f\u0014\u0015\u0003\u0012\u0016\u0017\n".repeat(4)), "文字の情報が壊れた PDF (制御文字だらけ) は読めないものにする");
     ok(!E.isGarbledText("普通預金お取引明細表\n２０２６年９月１日から２０２６年９月３０日まで\n株式会社 一畳屋 様\n商工組合中央金庫\n\f次のページ 2026-09-07 返済 162,289"), "ふつうの PDF の文字 (改ページを含む) は読む");

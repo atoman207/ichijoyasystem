@@ -136,6 +136,46 @@ function workbook({ koshi = "合志", hq = "本部", coverFusuma = 1700 } = {}) 
   ]);
 }
 
+/** 架空の紙の棚卸表と同じ形 (表紙 + 店舗 × 分類のシート。見出しは項目品名・数量・単価・価格) */
+function paperWorkbook() {
+  const head = ["項目品名", "数量", "単価", "価格", "備考"];
+  return XW.writeXlsx([
+    { name: "日付設定", rows: [["令和8年6月30日"]] },
+    { name: "表紙", rows: [
+      ["棚卸表 【表紙】"],
+      ["令和8年6月30日現在"],
+      head,
+      ["畳小物（本部）", null, null, 1200],
+      ["襖材料（合志）", null, null, 1750],
+      ["仕掛品 合志", null, null, 50000],
+      ["小計", null, null, 52950],
+    ] },
+    { name: "畳小物1", rows: [
+      ["棚卸表 【本部】"],
+      ["令和8年6月30日現在", null, null, null, "畳小物"],
+      head,
+      ["座布団", 2, 600, 1200],
+      ["小計", null, null, 1200],
+    ] },
+    { name: "合志1", rows: [
+      ["棚卸表 【合志店】"],
+      ["令和8年5月31日現在", null, null, null, "襖材料"],
+      head,
+      ["襖紙 A", 5, 200, 1000],
+      ["〃 B", 3, 250, 750],
+      ["小計", null, null, 1750],
+    ] },
+    { name: "仕掛品(合志）", rows: [
+      ["棚卸表 【合志店】"],
+      ["令和8年6月30日現在", null, null, null, "仕掛品"],
+      head,
+      ["三石様", null, null, 50000],
+      ["小計", null, 0, 50000],
+    ] },
+    { name: "白紙", rows: [["空"]] },
+  ]);
+}
+
 /* ================================================================== */
 section("1. 商品名のふりがな・「〃」");
 {
@@ -185,6 +225,20 @@ const db = mkDb();
   eq([r2.stocktakes, r2.unchanged], [0, 2], "取り込み直しても何も書かない");
   const bad = IM.planStocktakeImport(mkDb(), XW.writeXlsx([{ name: "棚卸入力", rows: [["店舗", "分類", "商品名", "今回数量", "単価"], ["どこか", "畳小物", "草履", "十", 100]] }]), { fileName: "x.xlsx", userId: "u1", at });
   ok(bad.problems.some((p) => /数として読めません/.test(p)) && bad.problems.some((p) => /店舗「どこか」/.test(p)) && bad.problems.some((p) => /棚卸日/.test(p)), "読めない数量・ない店舗・棚卸日なしは取り込まない");
+}
+
+section("2b. 紙の棚卸表と同じ形の Excel");
+{
+  const plan = IM.planStocktakeImport(mkDb(), paperWorkbook(), { fileName: "棚卸表.xlsx", userId: "u1", at });
+  eq(plan.problems, [], "問題なし");
+  eq(plan.date, "2026-06-30", "棚卸日は表紙の令和の日付 (シートの日付が違っても表紙)");
+  eq(plan.rows.length, 4, "小計・白紙は読まない");
+  eq(plan.dittos.map((d) => d.to), ["襖紙　B"], "「〃」を上の行の商品名にした");
+  ok(plan.rows.find((r) => r.name === "三石様")?.oneOff === true, "仕掛品は品目の一覧に入れない");
+  eq(plan.rows.find((r) => r.name === "三石様")?.amount, 50000, "数量・単価がなく金額だけの行は金額で取り込む");
+  eq(plan.total, 52950, "合計");
+  eq(plan.cover.filter((c) => Math.abs(c.sheet - c.computed) >= 0.5).map((c) => c.label), [], "表紙と一致");
+  eq(plan.stores.map((s) => [s.storeId, s.lines, s.amount]), [["koshi", 3, 51750], ["hq", 1, 1200]], "店舗ごとの行と金額");
 }
 
 /* ================================================================== */

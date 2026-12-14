@@ -105,6 +105,8 @@ section("科目マスターの読み込みと突き合わせ (accounting-epson-m
     [["部門コード", "部門名"], ["10", "合志"], ["20", "中央"], ["50", "本部"]],
   ]);
   eq(master.accounts.map((m) => m.code), ["111", "131", "151", "152", "511", "515", "741", "811"], "見出しの行を探して コード と 名前 を読む (名前のない行は読まない)");
+  const pdf = M.readEpsonMasterPdfLayout("  1 頁\n060400   株式会社   架空商事\nコード 正式科目名\n   100    現金                    現金        1\n   113    普通預金                    普通預金    1\n  1045    郵便振替                    郵便振替    2\n");
+  eq(pdf.accounts.map((a) => [a.code, a.name]), [["100", "現金"], ["113", "普通預金"], ["1045", "郵便振替"]], "科目マスターの PDF の文字から コード と 正式科目名 を読む (会社コード・見出しは読まない)");
   eq(master.departments.length, 3, "部門の一覧は「部門」の見出しで分ける");
   eq(M.matchMasterName("普通預金", master.accounts), { code: "131", epsonName: "普通預金", guessed: false }, "名前が同じ = 推定ではない");
   eq(M.matchMasterName("売上高", master.accounts)?.code, "511", "売上高 = 売上 (呼び方の違い)");

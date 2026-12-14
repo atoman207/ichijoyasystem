@@ -2,7 +2,7 @@
  * 棚卸: お客様からお預かりした以前の棚卸表 (2026-06-30) の取込のテスト
  *   node scripts/tests/inventory/workbook.test.mjs   (npm run test:inventory)
  * 表はリポジトリに入れていない (source/ はコミットしない) ため、ない環境では何もしない。
- * 場所は STOCKTAKE_WORKBOOK か source/13_店舗・設備・車両/畳の製造・材料/ の「棚卸 試作版.xlsx」(このリポジトリか、作業用のフォルダーなら元のリポジトリ)
+ * 場所は STOCKTAKE_WORKBOOK か source/13_店舗・設備・車両/畳の製造・材料/ の「棚卸表　R8.6月（正）.xlsx」(このリポジトリか、作業用のフォルダーなら元のリポジトリ)。試作版は _旧 にあり、使わない
  * 1. 取込の確認: 行・品目・店舗ごとの合計 (表紙の店舗の合計・総合計と一致)・表紙の違い・案件ごとの行
  * 2. 取り込み直しても同じ
  * 3. 12 月の棚卸を始める: 全店舗・旧・新単価の行・前回数量の合計
@@ -23,7 +23,7 @@ function findWorkbook() {
   for (const b of bases) {
     const dir = path.join(b, DIR);
     if (!fs.existsSync(dir)) continue;
-    const f = fs.readdirSync(dir).find((n) => /^棚卸[\s　]*試作版\.xlsx$/.test(n));
+    const f = fs.readdirSync(dir).find((n) => /^棚卸表[\s　]*R8\.6月（正）\.xlsx$/.test(n));
     if (f) return path.join(dir, f);
   }
   return undefined;
@@ -65,23 +65,21 @@ const plan = IM.planStocktakeImport(db, buf, { fileName: path.basename(file), us
   eq(plan.problems, [], "問題なし");
   eq(plan.date, "2026-06-30", "棚卸日");
   eq(plan.rows.length, 857, "行");
-  eq(plan.items.length, 760, "品目 (店舗 × 分類 × 商品名・統一候補は 1 品目)");
+  eq(plan.items.length, 766, "品目 (店舗 × 分類 × 商品名)");
   eq(Math.round(plan.total * 10) / 10, 19431557.3, "総合計");
   const byStore = Object.fromEntries(plan.stores.map((s) => [s.storeId, Math.round(s.amount * 10) / 10]));
   eq(byStore, { koshi: 2430652.7, chuo: 2399399, nishi: 1774131.6, tamana: 2270423, hq: 10556951 }, "店舗ごとの合計 (店舗の並び)");
-  const storeCover = plan.cover.filter((c) => /の合計$/.test(c.label) && !plan.totals.some((t) => c.label.startsWith(`${t.category} `)));
-  ok(storeCover.length >= 5 && storeCover.every((c) => Math.abs(c.sheet - c.computed) < 0.5), "表紙の店舗の合計と一致");
   ok(plan.cover.some((c) => c.label === "総合計" && Math.abs(c.sheet - c.computed) < 0.5), "表紙の総合計と一致");
   const diff = plan.cover.filter((c) => Math.abs(c.sheet - c.computed) >= 0.5).map((c) => c.label).sort();
-  eq(diff, ["襖材料 × 中央", "襖材料 の合計"], "表紙の分類の表で違うのは 襖材料 × 中央 だけ (表紙の表の誤り)");
+  eq(diff, [], "表紙の分類 × 店舗と行の合計が一致");
   eq(plan.rows.filter((r) => r.oneOff).length, 10, "案件ごとの行 (品目の一覧に入れない)");
-  ok(plan.stripped.length > 0 && plan.dittos.length > 0, "ふりがな・「〃」を直した行を一覧に出す");
+  ok(plan.dittos.length > 0, "「〃」を直した行を一覧に出す");
 }
 
 section("2. 取込・取り込み直し");
 {
   const r = IM.applyStocktakeImport(db, plan, "u1", at);
-  eq([r.newItems, r.stocktakes], [760, 5], "取り込む (5 店舗)");
+  eq([r.newItems, r.stocktakes], [766, 5], "取り込む (5 店舗)");
   const plan2 = IM.planStocktakeImport(db, buf, { fileName: path.basename(file), userId: "u1", at: "2026-12-12T00:00:00.000Z" });
   eq([plan2.newItems, plan2.updatedItems, plan2.stores.every((s) => s.unchanged)], [0, 0, true], "もう一度読むと変わらない");
   ok(JSON.stringify(db.settings).length < 900_000, "設定の行の大きさ (1 MB 未満)");

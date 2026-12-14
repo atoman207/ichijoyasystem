@@ -51,7 +51,7 @@ export function EpsonCodesEditor({ action, initialAccounts, initialDepartments }
     <form action={action} className="space-y-3" data-testid="epson-codes">
       <NoEnterSubmit />
       <div className="flex flex-wrap items-center gap-2">
-        <input ref={fileRef} type="file" accept=".xlsx,.xlsm,.csv,.txt,.tsv" multiple className="hidden" onChange={(e) => void readMaster(e.currentTarget.files)} data-testid="epson-master-file" />
+        <input ref={fileRef} type="file" accept=".xlsx,.xlsm,.csv,.txt,.tsv,.pdf,application/pdf" multiple className="hidden" onChange={(e) => void readMaster(e.currentTarget.files)} data-testid="epson-master-file" />
         <Button type="button" size="sm" variant="secondary" disabled={reading} onClick={() => fileRef.current?.click()}>
           <FileUp className="h-4 w-4" /> {reading ? "読み取り中…" : "科目マスター・部門マスターを読み込む"}
         </Button>
@@ -60,7 +60,7 @@ export function EpsonCodesEditor({ action, initialAccounts, initialDepartments }
         </a>
       </div>
       <p className="text-[11px] leading-relaxed text-ink-3">
-        税理士事務所からいただいた科目の一覧 (エプソンから書き出したファイル・Excel・CSV) をそのまま読み込むと、システムの科目名と名前で突き合わせてコードを欄に入れます。すでに入っているコードは変えません。
+        税理士事務所からいただいた科目の一覧 (エプソンから書き出したファイル・Excel・CSV・科目マスターの PDF) をそのまま読み込むと、システムの科目名と名前で突き合わせてコードを欄に入れます。すでに入っているコードは変えません。
         一覧がないときは「記入用の一覧」をお渡しし、コードを記入したファイルを読み込んでください。読み込むだけでは保存されません。
       </p>
       {report && (

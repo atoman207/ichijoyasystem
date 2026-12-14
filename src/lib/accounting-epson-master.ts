@@ -5,7 +5,7 @@ import { parseCodeTable } from "@/lib/accounting-epson";
  * ------------------------------------------------------------
  * 科目コード・部門コードは会社ごとに違い、税理士事務所の科目マスターで決まる (accounting-epson.ts)。
  * 1 行ずつ手で入れていただく代わりに、税理士事務所からいただいた科目一覧のファイル (エプソンの書き出し・Excel・CSV・
- * この画面から出力した記入用の一覧) をそのまま読み、システムの科目名と名前で突き合わせて対応表の文を作る。
+ * 科目マスターの PDF・この画面から出力した記入用の一覧) をそのまま読み、システムの科目名と名前で突き合わせて対応表の文を作る。
  * - 列は見出しの言葉 (「コード」「科目名」「名称」) で見分ける。見出しのない表は「コード, 名前」の並びとみなす
  * - 突き合わせ: 名前が同じ → 呼び方の違い (ALIASES) → 末尾の「高」「費」「金」などの違い → 一覧の名前がシステムの名前を含み 1 つに決まる。
  *   名前が同じでないものは「推定」として返し、画面で確かめていただく
@@ -22,6 +22,22 @@ export interface MasterEntry {
 export interface EpsonMaster {
   accounts: MasterEntry[];
   departments: MasterEntry[];
+}
+
+/** エプソンの科目マスター PDF (pdftotext -layout) から コード と 正式科目名 を読む */
+export function readEpsonMasterPdfLayout(text: string): EpsonMaster {
+  const accounts: MasterEntry[] = [];
+  const seen = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*(\d{1,6})\s+(\S+)/.exec(line);
+    if (!m) continue;
+    const code = m[1];
+    const name = m[2].normalize("NFKC").replace(/[＊*]/g, "").trim();
+    if (!name || /頁|コード|科目|株式会社/.test(name) || code.length >= 6 || seen.has(`${code}|${name}`)) continue;
+    seen.add(`${code}|${name}`);
+    accounts.push({ code, name });
+  }
+  return { accounts, departments: [] };
 }
 
 const CODE_RE = /^[0-9A-Za-z]{1,10}$/;
