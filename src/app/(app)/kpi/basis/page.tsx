@@ -113,7 +113,7 @@ function RulesCard({ basis, admin }: { basis: KpiBasis; admin: boolean }) {
               </Select>
             </Field>
           </div>
-          <label className="flex items-start gap-2 text-sm text-ink-2"><input type="checkbox" name="requireStaffNames" defaultChecked={basis.requireStaffNames} className="mt-0.5 h-4 w-4" /> 担当 (営業担当・担当職人) の名前が一つでも未記入のはがきは数えない (シートの「担当の名前が一つでも未記入の場合ノーカウント」。既定)</label>
+          <label className="flex items-start gap-2 text-sm text-ink-2"><input type="checkbox" name="requireStaffNames" defaultChecked={basis.requireStaffNames} className="mt-0.5 h-4 w-4" /> 担当 (営業担当・工事担当) の名前が一つでも未記入のはがきは数えない (シートの「担当の名前が一つでも未記入の場合ノーカウント」。既定)</label>
           <Button type="submit" size="sm" variant="secondary">数え方を保存する</Button>
           <p className="text-[11px] text-ink-3">平均の計算・分母の決め方は支給額に直結します (例: ① 電話対応の平均が 4.4 をまたぐと、事務 1 人あたりの金額が変わります)。変更は変更履歴に残ります。全案件数の既定 (案件の件数) は KPI シートの「売上の現場名下の数字」と同じ数で、作業日報の納品件数 (手直しの納品・1 件の工事の分けた納品も 1 件ずつ) より少し少なくなります。</p>
         </form>

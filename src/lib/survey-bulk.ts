@@ -48,24 +48,33 @@ const NAME_SPLIT = /[、,，・/／\n]+/;
 const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
 /**
- * はがきの担当 (書類取込の確認の画面と同じ): 確定した作業の担当 (施工完了・売上確定) > はがきの手書きの名前 (略字・名字だけ・読みも。matchStaff) > 予定の担当者
+ * はがきの担当 (書類取込の確認の画面・まとめての読み取りで共通): はがきの下の欄に書かれた名前 (略字・名字だけ・読みも。matchStaff) >
+ * 確定した作業の担当 (施工完了・売上確定) > 予定の担当者。
+ * ③ 職人の対応 = はがきの「工事担当」に書かれた個人 (複数ならその全員に同じ点)。「営業担当」の人は、工事担当にも書かれていなければ ③ に入れない
+ * (お客様のご確認 2026-12-14「■13」。以前は確定した作業の担当が手書きより先で、手書きのときは営業担当も ③ に入れていた)。
+ * 書かれた名前と作業の担当が違うときは differs で知らせ、登録の前に確かめてもらう
  */
-export function postcardStaff(db: Pick<Database, "users" | "schedule" | "quotes" | "inquiries">, ex: Record<string, unknown>, order: Order | undefined, storeId: StoreId): { salesUserId?: string; deliveryUserIds: string[]; from: PostcardRow["staffFrom"]; unmatched: string[] } {
+export function postcardStaff(db: Pick<Database, "users" | "schedule" | "quotes" | "inquiries">, ex: Record<string, unknown>, order: Order | undefined, storeId: StoreId): { salesUserId?: string; deliveryUserIds: string[]; from: PostcardRow["staffFrom"]; unmatched: string[]; differs: string[] } {
   const sales = matchStaff(db.users, text(ex.salesName), storeId);
   const craft = matchStaff(db.users, text(ex.craftsmanName), storeId);
-  const delivery = [...new Set([...sales, ...craft])];
   const o = order ? orderSurveyStaff(db, order) : undefined;
-  const saved = o?.source === "saved";
-  const salesUserId = (saved ? o?.salesUserId : undefined) ?? sales[0] ?? o?.salesUserId;
-  const deliveryUserIds = saved && o!.deliveryUserIds.length ? o!.deliveryUserIds : delivery.length ? delivery : (o?.deliveryUserIds ?? []);
-  const from: PostcardRow["staffFrom"] = saved && (o?.salesUserId || o?.deliveryUserIds.length) ? "saved" : sales.length || craft.length ? "written" : salesUserId || deliveryUserIds.length ? "auto" : "none";
+  const salesUserId = sales[0] ?? o?.salesUserId;
+  const deliveryUserIds = craft.length ? craft : (o?.deliveryUserIds ?? []);
+  const from: PostcardRow["staffFrom"] = sales.length || craft.length ? "written" : salesUserId || deliveryUserIds.length ? (o?.source === "saved" ? "saved" : "auto") : "none";
   // 社員に当てられなかった手書きの名前 (間違えて担当にしないよう、確かめてもらう)
   const unmatched: string[] = [];
   for (const raw of [text(ex.salesName), text(ex.craftsmanName)].join("、").split(NAME_SPLIT)) {
     const n = raw.trim();
     if (n && !matchStaff(db.users, n, storeId).length && !unmatched.includes(n)) unmatched.push(n);
   }
-  return { salesUserId, deliveryUserIds, from, unmatched };
+  const differs: string[] = [];
+  if (o?.source === "saved") {
+    const name = (ids: string[]) => ids.map((id) => db.users.find((u) => u.id === id)?.name ?? "-").join("・");
+    if (sales.length && o.salesUserId && !sales.includes(o.salesUserId)) differs.push(`② 営業担当: はがきは「${name(sales)}」、受注の作業の担当は「${name([o.salesUserId])}」です`);
+    // 書かれた人が作業の担当にいないとき (作業に行った人が多いだけのときは知らせない)
+    if (craft.length && o.deliveryUserIds.length && craft.some((id) => !o.deliveryUserIds.includes(id))) differs.push(`③ 工事担当: はがきは「${name(craft)}」、受注の作業の担当は「${name(o.deliveryUserIds)}」です`);
+  }
+  return { salesUserId, deliveryUserIds, from, unmatched, differs };
 }
 
 export function postcardRow(db: Database, user: User, doc: CapturedDocument): PostcardRow {
@@ -96,6 +105,7 @@ export function postcardRow(db: Database, user: User, doc: CapturedDocument): Po
       scores.forEach((s, i) => s === null && reasons.push(`${SCORE_LABEL[i]} の評価が読めていません (空欄なら 0 点で集計します)`));
       if (!order) reasons.push(no || text(ex.orderNumber) ? "はがき No.・受注番号に当たる案件が見つかりません" : "はがき No.・受注番号が読めていません");
       for (const n of staff.unmatched) reasons.push(`手書きの担当「${n}」を社員に当てられません`);
+      for (const d of staff.differs) reasons.push(`${d}。はがきの記入を使います (違うときは「確認・修正」で直してください)`);
       if (!staff.salesUserId) reasons.push("② 営業担当が決まりません");
       if (!staff.deliveryUserIds.length) reasons.push("③ 工事担当が決まりません");
       if (!answeredOn) reasons.push("回答日が読めていません");

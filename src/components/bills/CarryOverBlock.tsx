@@ -1,6 +1,7 @@
 import type { BillCarry, CarryCheck } from "@/lib/payables/carryover";
 import { CARRY_STATUS_LABEL } from "@/lib/payables/carryover";
-import { Badge, Note } from "@/components/ui";
+import { Badge, Button, Note } from "@/components/ui";
+import { settleCarryOnlyBill } from "@/lib/actions/purchases";
 import { fmtDate } from "@/lib/format";
 
 const yen = (n: number) => `¥${n.toLocaleString("ja-JP")}`;
@@ -22,7 +23,7 @@ export function CarryOverBlock({ carry, check, supplierName }: { carry: BillCarr
       </dl>
       {carry.current <= 0 && (
         <p className="mt-1 text-xs font-medium text-warn-ink" data-testid="carry-only">
-          当月の御買上はありません (繰越だけの請求書です)。下の照合で繰越がすべて支払済み・システムで管理済みなら、仕入請求書には登録せず、請求書の受信箱で「破棄」(理由: 繰越だけで支払済み) にしてください。
+          当月の御買上はありません (繰越だけの請求書です)。仕入請求書には登録せず、下の「繰越だけの請求書として処理する」を押してください。
         </p>
       )}
       {carry.warnings.length > 0 && <ul className="mt-1 list-disc pl-5 text-xs text-warn-ink">{carry.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
@@ -37,7 +38,11 @@ export function CarryOverBlock({ carry, check, supplierName }: { carry: BillCarr
             繰越の照合{supplierName ? ` (${supplierName} / ${fmtDate(check.closeDate)} 締め)` : ""}: <Badge tone={tone}>{CARRY_STATUS_LABEL[check.status]}</Badge>
           </p>
           <ul className="list-disc pl-5 text-ink-2">
-            <li>繰越 <span className="tnum">{yen(check.carryover)}</span></li>
+            <li>この請求書の繰越 <span className="tnum">{yen(check.own)}</span></li>
+            {check.siblings.map((x) => (
+              <li key={x.documentId} data-testid="carry-sibling">同じ締めのほかの請求書の繰越 <span className="tnum">{yen(x.carryover)}</span>: {x.label}</li>
+            ))}
+            {check.siblings.length > 0 && <li className="font-medium text-ink">繰越の合計 <span className="tnum">{yen(check.carryover)}</span> (支払は仕入先ごとに 1 回のため、合計して照合します)</li>}
             {check.openAtClose.length > 0 && <li>システムの未払いの請求書 (締め日の時点) <span className="tnum">{yen(check.openTotal)}</span>: {check.openAtClose.map((p) => `${p.number} ${yen(p.amount)}`).join("・")}</li>}
             {check.paidAfter.map((p, i) => <li key={i}>締め日のあとの支払 <span className="tnum">{yen(p.amount)}</span>: {p.label}</li>)}
             <li className="font-medium text-ink">
@@ -57,9 +62,19 @@ export function CarryOverBlock({ carry, check, supplierName }: { carry: BillCarr
             </label>
           )}
           {!canRegister && check.unregistered <= 0 && !check.existing && <p className="text-ink-2">繰越は支払予定に入れません (二重払いになりません)。</p>}
-          <input type="hidden" name="carryover" value={check.carryover} />
+          <input type="hidden" name="carryover" value={check.own} />
         </div>
       )}
+      {carry.current <= 0 ? (
+        <div className="mt-3 border-t border-line pt-3">
+          <Button type="submit" formAction={settleCarryOnlyBill} formNoValidate data-testid="carry-only-settle">繰越だけの請求書として処理する</Button>
+          <p className="mt-1 text-xs text-ink-3">支払済みと確かめられた繰越は、仕入請求書を作らずに処理済みにします (元の請求書は残ります)。未払いの残りがあれば、その額だけを支払予定に入れます。</p>
+        </div>
+      ) : null}
+      <label className="mt-2 flex items-start gap-2 text-xs text-ink-2">
+        <input type="checkbox" name="carryIgnore" value="1" className="mt-0.5" />
+        <span>繰越の読み取りが違う (今回御請求額の全額が当月分) ときだけチェックし、金額を直して登録してください</span>
+      </label>
     </div>
   );
 }

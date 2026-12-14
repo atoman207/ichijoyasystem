@@ -15,7 +15,7 @@ export { PRE_ISSUE_STATUSES, canIssueFor } from "@/lib/invoice-rules";
  * 施工完了の登録で「請求済」になる。売上・売掛は施工完了 (売上計上日) から数える (billing.ts の awaitsCompletion)
  */
 
-export function buildOrderInvoice(db: Database, user: User, o: Order, opts: { issueDate: string; dueDays: number; sentVia: Channel; notes?: string; note?: string; title?: string }): string {
+export function buildOrderInvoice(db: Database, user: User, o: Order, opts: { issueDate: string; dueDays: number; sentVia: Channel; notes?: string; note?: string; title?: string; /** 前払いの請求書 (src/lib/prepay.ts) */ prepay?: boolean }): string {
   const q = db.quotes.find((x) => x.id === o.quoteId);
   const pre = o.status !== "completed";
   const now = nowIso();
@@ -55,8 +55,8 @@ export function buildOrderInvoice(db: Database, user: User, o: Order, opts: { is
   o.invoiceId = invoiceId;
   if (!pre) o.status = "invoiced";
   o.updatedAt = now;
-  db.commLogs.push({ id: newId("cl"), customerId: o.customerId, storeId: o.storeId, channel: opts.sentVia, direction: "outbound", subject: `ご請求書 ${number}`, body: `${pre ? "納品・施工の日にお渡しするご請求書" : "施工完了に伴い、ご請求書"} (¥${o.total.toLocaleString("ja-JP")}) を発行しました${pre ? "" : ` (送付方法: ${CHANNEL_LABEL[opts.sentVia]})`}。お支払期限: ${addDays(opts.issueDate, opts.dueDays)}`, at: now, userId: user.id, relatedType: "invoice", relatedId: invoiceId });
-  addAudit(db, { userId: user.id, action: "create", entity: "invoice", entityId: invoiceId, entityLabel: number, summary: `請求書を発行 (¥${o.total.toLocaleString("ja-JP")} / ${pre ? "施工完了の前に発行 (納品・施工の日にお渡し)" : CHANNEL_LABEL[opts.sentVia]})${opts.note ? ` · ${opts.note}` : ""}`, storeId: o.storeId });
+  db.commLogs.push({ id: newId("cl"), customerId: o.customerId, storeId: o.storeId, channel: opts.sentVia, direction: "outbound", subject: `ご請求書 ${number}`, body: `${opts.prepay ? "前払いのご請求書" : pre ? "納品・施工の日にお渡しするご請求書" : "施工完了に伴い、ご請求書"} (¥${o.total.toLocaleString("ja-JP")}) を発行しました${pre || opts.prepay ? "" : ` (送付方法: ${CHANNEL_LABEL[opts.sentVia]})`}。お支払期限: ${addDays(opts.issueDate, opts.dueDays)}`, at: now, userId: user.id, relatedType: "invoice", relatedId: invoiceId });
+  addAudit(db, { userId: user.id, action: "create", entity: "invoice", entityId: invoiceId, entityLabel: number, summary: `請求書を発行 (¥${o.total.toLocaleString("ja-JP")} / ${opts.prepay ? `前払い・支払期限 ${addDays(opts.issueDate, opts.dueDays)}` : pre ? "施工完了の前に発行 (納品・施工の日にお渡し)" : CHANNEL_LABEL[opts.sentVia]})${opts.note ? ` · ${opts.note}` : ""}`, storeId: o.storeId });
   applyOrderHolds(db, now, [o.id]);
   return invoiceId;
 }

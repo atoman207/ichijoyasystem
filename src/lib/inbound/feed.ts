@@ -86,6 +86,11 @@ export interface InboundMailState {
    * retry = 添付ファイルを読めなかったメール (次の回に読み直す。3 回まで) */
   junk?: { mailbox: string; uidValidity: string; lastUid: number; retry?: { uid: number; n: number } };
   /**
+   * 受信箱・迷惑メール以外のフォルダ (メールソフトの仕分けのルールで移したメール。お客様のご質問 2026-12-14「■2」) の読んだところ。
+   * キー = フォルダの場所。ないとき = まだ 1 回も読んでいない (最初の 1 回は今の最後の番号を起点にする)
+   */
+  folders?: Record<string, { uidValidity: string; lastUid: number; retry?: { uid: number; n: number } }>;
+  /**
    * 取り込んだメールの印 (Message-ID などの短いハッシュ。新しい SEEN_MAILS_MAX 件)。迷惑メールのフォルダから受信箱へ移したメール
    * (メールソフトの「迷惑メールではない」= 番号が変わる) を、もう一度記録・取り込みしないため (mail.ts の mailIdentity)
    */

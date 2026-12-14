@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { MailTabs } from "@/components/features/MailTabs";
 import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
@@ -7,9 +8,8 @@ import { formMailOn, inboundSettings } from "@/lib/inbound/feed";
 import { MAIL_SENDER_KINDS, MAIL_SENDER_KIND_LABEL, mailSenders, seenSenders, type MailSender } from "@/lib/inbound/senders";
 import { normSender } from "@/lib/bills/senders";
 import { addMailSendersPaste, removeMailSender, saveMailSender } from "@/lib/actions/inbound";
-import { fmtDateTime } from "@/lib/format";
 import Link from "@/components/ui/Link";
-import { Badge, Button, Card, CardHeader, EmptyState, Field, Input, LinkButton, Note, PageHeader, Select, Textarea } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, EmptyState, Field, Input, LinkButton, PageHeader, Select, Textarea } from "@/components/ui";
 
 export const metadata: Metadata = { title: "メールを表示する差出人" };
 export const dynamic = "force-dynamic";
@@ -75,11 +75,13 @@ export default async function MailSendersPage() {
         description="会社のメール (info@) に届いたメールのうち、ここに登録した差出人とお客様・仕入先のメールだけをシステムに表示します。迷惑メール・広告など、登録のない差出人のメールはシステムに表示しません (メールソフトにはこれまでどおり届きます)。"
         actions={
           <span className="flex flex-wrap gap-2">
+            <LinkButton href="/notices/inbound/check" size="sm">メールの確認</LinkButton>
             <LinkButton href="/notices/inbound?channel=email" size="sm" variant="secondary">届いたメール</LinkButton>
             {canManageIntegrations(user) && <LinkButton href="/settings?tab=integrations#inbound" size="sm" variant="secondary">受信の設定</LinkButton>}
           </span>
         }
       />
+      <MailTabs user={user} active="senders" />
 
       <Card id="rules">
         <CardHeader title="メールの振り分けの仕組み" />
@@ -87,10 +89,10 @@ export default async function MailSendersPage() {
           <li><span className="font-medium text-ink">登録した差出人のメール</span>: 「届いたメッセージ」に表示し、右上のベルで知らせます。お客様のメールはその店舗に、仕入先・協力業者のメールは発注した社員に、ここに登録した差出人のメールは「知らせる店舗」(空欄は本部・管理者) に知らせます。</li>
           <li><span className="font-medium text-ink">協力業者様の見積書・仕入先の請求書・PayPay のお知らせ</span>: 差出人の登録に関係なく、それぞれの画面 (届いた見積書・請求書の受信箱・PayPay・カードの照合) に取り込みます。</li>
           <li><span className="font-medium text-ink">ホームページのお問い合わせ</span>: {formMailOn(set) ? "問合せ登録の確認待ちに自動で入ります (AI が内容を読み取り、営業・広告は「営業」と表示します)。" : "取り込みはオフです (受信の設定でオンにできます)。"}</li>
-          <li><span className="font-medium text-ink">登録のない差出人のメール (迷惑メール・広告・メールマガジン)</span>: システムには残しません。一斉送信でないものは、下の「最近届いた、登録のない差出人」に件数と件名だけを表示しますので、必要な差出人はそこから登録できます。</li>
+          <li><span className="font-medium text-ink">登録のない差出人のメール (迷惑メール・広告・メールマガジン)</span>: 「届いたメッセージ」には表示しません。<Link href="/notices/inbound/check" className="text-accent hover:underline">メールの確認</Link>に、業務のメールの可能性があるものを上にして並べますので、必要な差出人だけをそこから登録できます。</li>
           <li><span className="font-medium text-ink">一畳屋のアドレスを名乗る偽のメール</span>: メールサーバーの送信元の確認に通らないものは表示しません。</li>
         </ol>
-        <p className="mt-2 text-xs text-ink-3">システムはメールボックスを読み取るだけで、メールの削除・移動・既読の変更はしません。システムに表示するのは本文の先頭 (600 文字) です。全文・添付ファイルはメールソフトでご覧ください。</p>
+        <p className="mt-2 text-xs text-ink-3">システムはメールボックスを読み取るだけで、メールの削除・移動・既読の変更はしません。一覧に出すのは本文の先頭 (600 文字) です。全文と添付ファイルは、メールの件名か「全文・添付を見る」から開けます。</p>
       </Card>
 
       <Card id="registered">
@@ -178,35 +180,8 @@ export default async function MailSendersPage() {
       </Card>
 
       <Card id="seen">
-        <CardHeader title={`最近届いた、登録のない差出人 (${seen.length})`} description="この 30 日に届いた、登録のない差出人のメール (一斉送信・偽のメールを除く) です。システムには表示していません。必要な差出人だけ「登録」してください (これから届くメールから表示します)。" />
-        {seen.length === 0 ? (
-          <p className="text-sm text-ink-3">まだありません。</p>
-        ) : (
-          <>
-            <Note>迷惑メールが多く含まれます。件名や差出人に心当たりのないものは登録しないでください。</Note>
-            <ul className="mt-2 divide-y divide-line rounded-xl border border-line">
-              {seen.map((x) => (
-                <li key={x.address} className="flex flex-wrap items-center gap-2 px-3 py-2" data-testid="seen-sender">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      {x.name && <span className="text-sm font-medium text-ink">{x.name}</span>}
-                      <span className="font-mono text-xs break-all text-ink-2">{x.address}</span>
-                      <span className="text-[11px] text-ink-3">{x.count} 通 · 最後 {fmtDateTime(x.lastAt)}</span>
-                    </div>
-                    {x.subject && <div className="mt-0.5 truncate text-xs text-ink-2">件名: {x.subject}</div>}
-                  </div>
-                  <form action={saveMailSender} className="flex flex-wrap items-center gap-1">
-                    {back}
-                    <input type="hidden" name="address" value={x.address} />
-                    <Input name="name" defaultValue={x.name ?? ""} placeholder="名前" className="h-8 w-40 py-0 text-xs" aria-label={`${x.address} の名前`} />
-                    <Select name="kind" defaultValue="business" className="h-8 w-36 py-0 text-xs" aria-label={`${x.address} の種類`}>{kindOptions}</Select>
-                    <Button type="submit" size="sm" variant="secondary">登録</Button>
-                  </form>
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
+        <CardHeader title={`登録のない差出人 (${seen.length})`} description="登録のない差出人から届いたメールは「メールの確認」に、業務のメールの可能性・広告・迷惑メールの疑いに分けて並べています。内容を見て登録できます。" />
+        <LinkButton href="/notices/inbound/check" size="sm">メールの確認を開く</LinkButton>
       </Card>
     </div>
   );

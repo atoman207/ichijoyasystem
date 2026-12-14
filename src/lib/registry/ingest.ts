@@ -6,7 +6,7 @@ import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import type { KnowledgeVisibility } from "@/lib/db/types";
 import { extractBuiltin, isGarbledText, kindOfExt, textSections, type Section } from "./extract";
-import { dateFromName, guessCategory, storeFromPath, type Classification, type RegistryAction } from "./classify";
+import { classifyPath, dateFromName, guessCategory, storeFromPath, type Classification, type RegistryAction } from "./classify";
 import { buildDoc } from "./build";
 import { upsertDoc, type MaterialsSqlite } from "./materials-db";
 
@@ -32,11 +32,11 @@ function pdfText(buf: Buffer): Promise<string> {
   });
 }
 
-export async function extractUpload(name: string, buf: Buffer): Promise<{ sections: Section[] | null; error?: string }> {
+export async function extractUpload(name: string, buf: Buffer, opts: { maxChars?: number; plain?: boolean } = {}): Promise<{ sections: Section[] | null; error?: string }> {
   const ext = (/\.([^.]+)$/.exec(name)?.[1] ?? "").toLowerCase();
   try {
     if (ext === "pdf") return { sections: textSections(name.replace(/\.[^.]+$/, ""), await pdfText(buf), { pages: true }) };
-    const s = extractBuiltin(name, buf);
+    const s = extractBuiltin(name, buf, opts);
     if (s) return { sections: s };
     if (ext === "xls" || ext === "doc") return { sections: null, error: "Excel 97-2003 (.xls)・Word 97-2003 (.doc) は、.xlsx・.docx で保存し直してから追加してください" };
     return { sections: null, error: "この形式は文字にできません (台帳にだけ記録します)" };
@@ -62,7 +62,10 @@ export async function ingestUpload(mdb: MaterialsSqlite, input: UploadInput): Pr
   const id = `up_${sha1.slice(0, 12)}`;
   const ext = (/\.([^.]+)$/.exec(input.name)?.[1] ?? "").toLowerCase();
   const kind = kindOfExt(ext);
-  const { sections, error } = await extractUpload(input.name, input.buf);
+  // 議事録のファイルは、資料のフォルダーの議事録と同じ読み方 (会議ごとに分ける・何年分のシートも最後まで読む)
+  const byName = classifyPath(input.name, kind);
+  const sheets = byName.ruleId === "minutes" ? byName.sheets : undefined;
+  const { sections, error } = await extractUpload(input.name, input.buf, { maxChars: sheets?.maxChars, plain: sheets?.splitByDate });
   const text = (sections ?? []).map((s) => s.text).join("\n").slice(0, 5000);
   const action: RegistryAction = sections ? (input.promote ? "knowledge" : "materials") : "ledger";
   const cls: Classification = {
@@ -73,6 +76,7 @@ export async function ingestUpload(mdb: MaterialsSqlite, input: UploadInput): Pr
     note: input.note || "画面から追加した資料",
     storeId: storeFromPath(input.name),
     recordDate: dateFromName(input.name),
+    ...(sheets ? { sheets } : {}),
   };
   const { doc, chunks } = buildDoc(
     {

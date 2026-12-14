@@ -326,32 +326,44 @@ section("5. 探す (議事録の一覧・マニュアル・色を付ける)");
 section("6. 議事録の画面の操作 (作る・直す・部分の増減・削除・取り込み)");
 {
   const MA = await imp("lib/actions/minutes.ts");
+  const A = await imp("lib/actions/knowledge.ts");
   const base = { name: "合志店 店舗会議", date: "2026-12-10", kind: "auto", place: "合志店", attendees: "店長、職人一", agenda: "・年末の段取り", decisions: "・28 日まで配達", text: "話し合った内容", visibility: "all" };
   let r = await act(staff, () => MA.createMinutes(form(base)));
-  ok(r.err && /店長・本部スタッフ・管理者/.test(r.err), "店舗スタッフは議事録を作れない");
-  r = await act(mgr, () => MA.createMinutes(form({ ...base, name: "" })));
+  ok(r.err && /本部スタッフ・管理者/.test(r.err), "店舗スタッフは議事録を作れない");
+  r = await act(mgr, () => MA.createMinutes(form(base)));
+  ok(r.err && /本部スタッフ・管理者/.test(r.err), "店長も議事録を作れない (お客様の決定 2026-12-14: 編集は管理者と本部のみ)");
+  r = await act(hq, () => MA.createMinutes(form({ ...base, name: "" })));
   ok(r.err && /会議名/.test(r.err), "会議名は必須");
-  r = await act(mgr, () => MA.createMinutes(form(base, { taskText: ["チラシを配る", ""], taskOwner: ["職人一", ""], taskDue: ["2026-12-20", ""] })));
-  ok(r.msg && /^\/minutes\/kn_/.test(r.path), "店長が議事録を作る");
+  r = await act(hq, () => MA.createMinutes(form(base, { taskText: ["チラシを配る", ""], taskOwner: ["職人一", ""], taskDue: ["2026-12-20", ""] })));
+  ok(r.msg && /^\/minutes\/kn_/.test(r.path), "本部スタッフが議事録を作る");
   const id = r.path.split("/").pop();
   let m = MN.meetingsOf(db().knowledge.filter((k) => k.meeting?.key === db().knowledge.find((x) => x.id === id).meeting.key))[0];
-  eq([m.kind, m.tasks, m.entries[0].category, m.entries[0].tags, m.entries[0].ownerId], ["store", [{ task: "チラシを配る", owner: "職人一", due: "2026-12-20" }], "議事録・決定事項", ["議事録", "店舗会議"], mgr.id], "種類は会議名から・宿題・分類・タグ・担当者");
+  eq([m.kind, m.tasks, m.entries[0].category, m.entries[0].tags, m.entries[0].ownerId], ["store", [{ task: "チラシを配る", owner: "職人一", due: "2026-12-20" }], "議事録・決定事項", ["議事録", "店舗会議"], hq.id], "種類は会議名から・宿題・分類・タグ・担当者");
   ok(db().auditLogs.some((l) => l.entityId === id && l.action === "create" && l.changes?.some((c) => c.field === "meetingName")), "変更履歴 (項目ごと)");
 
-  r = await act(mgr, () => MA.updateMinutes(id, form({ ...base, decisions: "・27 日まで配達", text: "い".repeat(100).concat("\n").repeat(120) })));
+  r = await act(hq, () => MA.updateMinutes(id, form({ ...base, decisions: "・27 日まで配達", text: "い".repeat(100).concat("\n").repeat(120) })));
   m = MN.meetingsOf(db().knowledge.filter((k) => k.meeting?.key === m.key))[0];
   ok(r.msg && m.entries.length === 2 && m.decisions === "・27 日まで配達", "直す (長くなれば部分を足す)");
   eq(V.versionsOf(db(), id).map((v) => v.reason), ["minutes"], "直す前の内容を版に残す");
   ok(db().auditLogs.some((l) => l.entityId === id && l.action === "update" && l.changes?.some((c) => c.field === "decisions" && c.before === "・28 日まで配達")), "変更履歴に変更前・変更後");
   const second = m.entries[1].id;
-  r = await act(mgr, () => MA.updateMinutes(id, form({ ...base, text: "短く" })));
+  r = await act(hq, () => MA.updateMinutes(id, form({ ...base, text: "短く" })));
   m = MN.meetingsOf(db().knowledge.filter((k) => k.meeting?.key === m.key))[0];
   ok(r.msg && m.entries.length === 1 && !db().knowledge.some((k) => k.id === second), "短くすれば余った部分を消す");
   eq(V.versionsOf(db(), second).map((v) => v.reason), ["delete"], "消した部分も版に残す");
-  r = await act(mgr, () => MA.updateMinutes(id, form({ ...base, text: "短く" })));
+  r = await act(hq, () => MA.updateMinutes(id, form({ ...base, text: "短く" })));
   ok(r.err && /変更はありません/.test(r.err), "同じ内容は保存しない");
-  r = await act(staff, () => MA.updateMinutes(id, form({ ...base, text: "x" })));
-  ok(r.err && /権限/.test(r.err), "店舗スタッフは直せない");
+  for (const [who, label] of [[staff, "店舗スタッフ"], [mgr, "店長"]]) {
+    r = await act(who, () => MA.updateMinutes(id, form({ ...base, text: "x" })));
+    ok(r.err && /本部スタッフ・管理者/.test(r.err), `${label}は直せない`);
+    r = await act(who, () => MA.deleteMinutes(id));
+    ok(r.err && db().knowledge.some((k) => k.id === id), `${label}は削除できない`);
+  }
+  // 社内資料の画面からも、店長は議事録を変えられない
+  r = await act(mgr, () => A.deleteKnowledge(id));
+  ok(r.err && /議事録を直せるのは/.test(r.err) && db().knowledge.some((k) => k.id === id), "社内資料の画面からも店長は議事録を削除できない");
+  r = await act(mgr, () => A.bulkUpdateKnowledge(form({ ids: id, op: "visibility", value_visibility: "manager" })));
+  eq(db().knowledge.find((k) => k.id === id).visibility, "all", "まとめての変更でも議事録は変わらない");
 
   // 資料庫から取り込んだ議事録を直す → 出典を残し、読み直しで上書きしない
   const imported = MN.meetingsOf(db().knowledge).find((x) => x.name === "全体会議");
@@ -362,7 +374,7 @@ section("6. 議事録の画面の操作 (作る・直す・部分の増減・削
   const x = await RP.runPromote(admin.id, mdb, { docIds: ["d_kmin"], label: "テスト" });
   ok(x.kept === 1 && db().knowledge.find((k) => k.id === imported.id).meeting.decisions === "・28 日まで", "資料を読み直しても直した議事録は上書きしない");
 
-  r = await act(mgr, () => MA.deleteMinutes(id));
+  r = await act(hq, () => MA.deleteMinutes(id));
   ok(r.msg && !db().knowledge.some((k) => k.id === id), "議事録を削除 (版に残す)");
   ok(V.versionsOf(db(), id).some((v) => v.reason === "delete"), "削除した内容は版に残る");
 
@@ -378,6 +390,45 @@ section("6. 議事録の画面の操作 (作る・直す・部分の増減・削
   ok(r.msg && /追加 0・更新 0・削除 0/.test(r.msg), "もう一度取り込んでも同じ");
   const pv = P.previewPromote(db(), mdb, "d_kmin2", { minutes: true });
   eq([pv.minutes.meetings, pv.drafts.length], [1, 1], "取り込む前の確認 (会議の数・社内資料の数)");
+
+  // 長い議事録のファイル・日付の書き方・右のセルに書き込みのある見出し (お客様のご連絡 2026-12-14「■8」)
+  const E = await imp("lib/registry/extract.ts");
+  const C = await imp("lib/registry/classify.ts");
+  const rule = C.classifyPath("07_議事録・会議/議事録.xlsx", "spreadsheet").sheets;
+  const long = [["全体会議　2026.1.6", "", "", "参考: 近くの看板　1/15"], ["", "議題の話"], ...Array.from({ length: 4000 }, (_, i) => ["", `話し合いの行 ${i} 来月の段取りを決める`]), ["全体会議　2023.1/5"], ["", "正月の会議"], ["2021.7.2 全体会議"], ["", "夏の会議"], ["", "", "2024.3.13使用開始 (見出しではない)"], ["全体会議　2020.9.28"], ["", "いちばん古い会議"]];
+  const text = E.rowsToText(long, rule.maxChars, rule.splitByDate);
+  ok(text.includes("いちばん古い会議") && !E.rowsToText(long).includes("いちばん古い会議"), "議事録のシートは最後まで読む (ほかの表は今までの上限)");
+  const B = await imp("lib/registry/build.ts");
+  const secs = B.splitByDateHeadings({ title: "議事録", text });
+  eq(secs.map((x) => [x.recordDate, MN.parseMeetingHeading(x.title)?.name]), [["2026-01-06", "全体会議"], ["2023-01-05", "全体会議"], ["2021-07-02", "全体会議"], ["2020-09-28", "全体会議"]], "「2023.1/5」「2021.7.2 全体会議」・右のセルに書き込みのある見出しも会議にする");
+  eq(MN.parseMeetingHeading("クレーム研修 2025.9.19 →研修参照").note, "→研修参照", "見出しの後ろの「→」は今までどおり本文へ");
+
+  // 資料に会議が増えて番号がずれても、会議名と日付で同じ社内資料を直す (画面で直した議事録・別の会議を壊さない)
+  const sheet = (list) => list.map(([title, t]) => ({ title, text: `${title}\n${t}` }));
+  const old = [["全体会議　2025.3.3", "三月の話。".repeat(8)], ["店長会議　2024.2.2", "二月の話。".repeat(8)]];
+  putDoc("d_kmin3", "07_議事録・会議/昔の議事録.xlsx", sheet(old), { action: "materials" });
+  await act(hq, () => MA.importMinutes(form({ doc: "d_kmin3", visibility: "all" })));
+  const by = (name, date) => db().knowledge.find((k) => k.meeting?.name === name && k.meeting?.date === date);
+  const a1 = by("全体会議", "2025-03-03").id;
+  const b1 = by("店長会議", "2024-02-02").id;
+  eq(by("店長会議", "2024-02-02").visibility, "all", "全員を選べば、資料庫の扱いが店長以上でも全社員が見られる");
+  await act(hq, () => MA.updateMinutes(b1, form({ name: "店長会議", date: "2024-02-02", kind: "auto", text: "画面で直した文", visibility: "all" })));
+  putDoc("d_kmin3", "07_議事録・会議/昔の議事録.xlsx", sheet([["全体会議　2026.3.3", "新しい会議。".repeat(8)], old[0], ["全体会議　2024.6.6", "間の会議。".repeat(8)], old[1], ["全体会議　2020.9.9", "古い会議。".repeat(8)]]), { action: "materials" });
+  r = await act(hq, () => MA.importMinutes(form({ doc: "d_kmin3", visibility: "all" })));
+  const d3 = db().knowledge.filter((k) => k.sourceRef?.startsWith("material:d_kmin3#"));
+  ok(/追加 3/.test(r.msg ?? "") && d3.length === 5 && new Set(d3.map((k) => k.meeting.key)).size === 5, `増えた会議だけを足す (${r.msg ?? r.err})`);
+  ok(by("全体会議", "2025-03-03").id === a1 && by("店長会議", "2024-02-02").id === b1 && /画面で直した文/.test(by("店長会議", "2024-02-02").body), "前からの会議は同じ社内資料のまま・画面で直した内容も残る");
+  r = await act(hq, () => MA.importMinutes(form({ doc: "d_kmin3", visibility: "all" })));
+  ok(/追加 0・更新 0・削除 0/.test(r.msg ?? ""), "もう一度取り込んでも同じ");
+  // 新しい版のファイルを別の資料として追加しても、登録済みの会議は二重にしない
+  putDoc("d_kmin4", "07_議事録・会議/議事録の新しい版.xlsx", sheet([["全体会議　2026.12.1", "十二月の会議。".repeat(8)], old[0]]), { action: "materials" });
+  const pv4 = P.previewPromote(db(), mdb, "d_kmin4", { minutes: true, visibility: "all", widen: true });
+  eq([pv4.counts.added, pv4.counts.skipped], [1, 1], "別の資料で登録済みの会議は足さない");
+  // 削除した会議は、番号が変わっても取り込み直さない
+  await act(hq, () => MA.deleteMinutes(by("全体会議", "2024-06-06").id));
+  putDoc("d_kmin3", "07_議事録・会議/昔の議事録.xlsx", sheet([["全体会議　2026.4.4", "四月の会議。".repeat(8)], ["全体会議　2026.3.3", "新しい会議。".repeat(8)], old[0], ["全体会議　2024.6.6", "間の会議。".repeat(8)], old[1], ["全体会議　2020.9.9", "古い会議。".repeat(8)]]), { action: "materials" });
+  await act(hq, () => MA.importMinutes(form({ doc: "d_kmin3", visibility: "all" })));
+  ok(!by("全体会議", "2024-06-06") && by("全体会議", "2026-04-04") && by("全体会議", "2026-03-03"), "画面で削除した会議だけを取り込まない");
 }
 
 /* ================================================================== */
@@ -385,8 +436,8 @@ section("7. 権限・権限一覧・AI の SQL の範囲");
 {
   const hqOnly = { visibility: "hq", createdBy: mgr.id };
   eq([PERM.canViewMinutes(staff, { visibility: "all" }), PERM.canViewMinutes(staff, { visibility: "manager" }), PERM.canViewMinutes(mgr, { visibility: "manager" })], [true, false, true], "議事録を見られるのは見られる人の範囲");
-  eq([PERM.canCreateMinutes(staff), PERM.canCreateMinutes(mgr), PERM.canCreateMinutes(hq), PERM.canCreateMinutes(admin)], [false, true, true, true], "作れるのは店長・本部スタッフ・管理者");
-  eq([PERM.canEditMinutes(mgr, hqOnly), PERM.canEditMinutes(hq, hqOnly), PERM.canEditMinutes(staff, { visibility: "all", createdBy: staff.id })], [false, true, true], "直せるのは見られる編集者と作った本人");
+  eq([PERM.canCreateMinutes(staff), PERM.canCreateMinutes(mgr), PERM.canCreateMinutes(hq), PERM.canCreateMinutes(admin)], [false, false, true, true], "作れるのは本部スタッフ・管理者");
+  eq([PERM.canEditMinutes(mgr, hqOnly), PERM.canEditMinutes(hq, hqOnly), PERM.canEditMinutes(staff, { visibility: "all", createdBy: staff.id }), PERM.canEditMinutes(mgr, { visibility: "all", createdBy: mgr.id })], [false, true, false, false], "直せるのは本部スタッフ・管理者");
   eq([PERM.canImportMinutes(mgr), PERM.canImportMinutes(hq), PERM.canImportMinutes(admin)], [false, true, true], "取り込みは本部スタッフ・管理者");
   eq([PERM.canRestoreKnowledgeVersion(staff, { visibility: "all" }), PERM.canRestoreKnowledgeVersion(mgr, { visibility: "hq" }), PERM.canRestoreKnowledgeVersion(hq, { visibility: "hq" })], [false, false, true], "版を戻せるのは見られる編集者");
   ok(PERM.canViewKnowledgeVersions(staff, { visibility: "all" }) && !PERM.canViewKnowledgeVersions(staff, { visibility: "manager" }), "版の履歴を見られるのは資料と同じ範囲");

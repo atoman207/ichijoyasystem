@@ -9,6 +9,7 @@ import { fmtFax } from "@/lib/fax/numbers";
 import { lineOfStore } from "@/lib/fax/lines";
 import { isEmail } from "@/lib/notify/channels";
 import { toDateKey } from "@/lib/format";
+import { prepayInvoice } from "@/lib/prepay";
 import { docSendTexts, SEND_DOC_LABEL, type DocTexts, type SendDocKind } from "@/lib/doc-send-text";
 
 /**
@@ -176,7 +177,7 @@ export function sendDocInfo(db: Database, user: User, t: SendDocTarget, now = ne
       sendBlock,
       sentNote: inv.sentAt ? `${md(inv.sentAt)} 送付済み${inv.sentVia === "fax" ? " (FAX)" : inv.sentVia === "email" ? " (メール)" : inv.sentVia === "line" ? " (LINE)" : ""}` : undefined,
       recipients: recipientsOf(db, customer, batch ? undefined : inv.orderId, batch ? customer?.billingTerms?.sendTo : undefined),
-      texts: docSendTexts({ kind: t.kind, number: inv.number, title: inv.title, total: inv.total, addressee, personName: customer?.type === "corporate" && person ? personName(person) : undefined, dueDate: data.dueDate, ...senderOf(db, user, inv.storeId) }),
+      texts: docSendTexts({ kind: t.kind, number: inv.number, title: inv.title, total: inv.total, addressee, personName: customer?.type === "corporate" && person ? personName(person) : undefined, dueDate: data.dueDate, prepay: prepayInvoice(db, inv), ...senderOf(db, user, inv.storeId) }),
     };
   }
   if (t.kind === "delivery") {

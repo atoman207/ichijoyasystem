@@ -4,7 +4,7 @@
  * はがきの設問と選択肢。AI の読取 (src/lib/ai/ocr.ts)・確認画面・集計 (src/lib/kpi.ts) で共通に使う
  *  ① 電話対応        → 事務の評価 (全社の平均で支給を判定)
  *  ② 営業担当者の対応 → 営業担当 (見積り) の評価
- *  ③ 職人の対応      → 担当職人の評価 (複数名なら全員に同じ点)
+ *  ③ 職人の対応      → 工事担当の評価 (複数名なら全員に同じ点)
  *  ④ 工事の仕上がり  → 店舗の評価
  *  ⑤⑥⑦             → インセンティブとは別に集計
  *  ⑧ 自由記述        → 分類・分析
@@ -15,7 +15,7 @@ export const SCORE_LABEL: Record<number, string> = { 1: "大変不満", 2: "不�
 export const SCORE_QUESTIONS = [
   { key: "phoneScore", no: "①", label: "電話対応", target: "事務 (全社)" },
   { key: "salesScore", no: "②", label: "営業担当者の対応", target: "営業担当" },
-  { key: "craftsmanScore", no: "③", label: "職人の対応", target: "担当職人" },
+  { key: "craftsmanScore", no: "③", label: "職人の対応", target: "工事担当" },
   { key: "finishScore", no: "④", label: "工事の仕上がり", target: "店舗" },
 ] as const;
 

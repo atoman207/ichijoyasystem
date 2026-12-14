@@ -42,7 +42,7 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
   // 店舗: 請求書の宛名の店舗 → 明細の店舗名・発注番号から決めた内訳 → その仕入先の前回 → 取り込んだ店舗
   const storeInit = addresseeStore && !sug?.byItems ? { storeId: addresseeStore, ...(sug ? { account: sug.account, bookAs: sug.bookAs } : {}) } : sug ? { storeId: sug.storeId, account: sug.account, bookAs: sug.bookAs, splits: sug.splits } : inbox && doc ? { storeId: doc.storeId } : {};
   const today = toDateKey(new Date());
-  const carryCheck = carry && supplierId && docInvoiceDate ? carryoverCheck(db, { supplierId, closeDate: docInvoiceDate, carryover: carry.carryover, today }) : undefined;
+  const carryCheck = carry && supplierId && docInvoiceDate ? carryoverCheck(db, { supplierId, closeDate: docInvoiceDate, carryover: carry.carryover, today, documentId: doc?.id }) : undefined;
   const dups = inbox && doc ? billDuplicates(db, doc, supplierId) : [];
   // この仕入先で前回までに読み取りを直した点 (受信箱・書類取込のどちらの請求書でも)
   const habits = doc && doc.kind === "supplier_invoice" && supplierId ? readingHabits(db, supplierId) : [];

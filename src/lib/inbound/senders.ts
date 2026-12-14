@@ -1,5 +1,6 @@
 import type { Database, StoreId } from "@/lib/db/types";
 import { baseAddress, normSender } from "@/lib/bills/senders";
+import { classifyMail, type MailTriage } from "@/lib/inbound/triage";
 
 /**
  * メールを表示する差出人 (お客様のご質問 2026-12-10「■15 メールの取り込み」: 届くメールの大半は迷惑メール・広告。
@@ -14,15 +15,24 @@ import { baseAddress, normSender } from "@/lib/bills/senders";
  * 登録のない差出人のうち一斉送信でないものは、差出人ごとの件数と最後の件名だけを「最近届いた、登録のない差出人」(settings の id =
  * "mail_sender_seen"。30 日・200 件) に数え、本部・管理者がそこから 1 回の操作で登録できる。
  * ホームページのお問い合わせのフォーム (自社のドメインの form@ など・件名「ホームページからお問い合わせ」) は、問合せ登録の確認待ちに取り込む (web-form.ts)。
- * import は型と bills/senders.ts (import なし) だけ (画面・サーバー・テストで共通)
+ * お客様のご要望 2026-12-14「■2」: 登録のない差出人のメールは、業務のメールの可能性・広告・迷惑メールの疑いに分けて (triage.ts) 「メールの確認」の
+ * 画面 (/notices/inbound/check) に並べ、本部・管理者が 内容を見る → 表示する / 問い合わせとして登録 / 今後表示しない を 1 回の操作で決める。
+ * 「今後表示しない」にした差出人は settings の id = "mail_sender_blocked" (その差出人のメールは「メールの確認」に並べない)。
+ * 本文は残さない (メールの番号だけを持ち、内容は押したときにメールボックスから読み取り専用で読む = mail-view.ts)
+ * import は型と規則だけの bills/senders.ts・triage.ts (画面・サーバー・テストで共通)
  */
 
 export const MAIL_SENDERS_ID = "mail_senders";
 export const MAIL_SENDER_SEEN_ID = "mail_sender_seen";
+export const MAIL_SENDER_BLOCKED_ID = "mail_sender_blocked";
 /** 登録できる件数 */
 export const MAIL_SENDERS_MAX = 500;
-const SEEN_MAX = 200;
+/** 残す差出人の数 (分け方ごと。迷惑メールが多い日に、業務のメールの可能性のある差出人が押し出されないように) */
+const SEEN_MAX: Record<MailTriage, number> = { check: 200, other: 120, suspect: 80 };
 const SEEN_DAYS = 30;
+/** 1 人の差出人について覚えておくメールの数 (内容を見る・登録したときに取り込む) */
+const SEEN_MAILS = 5;
+const BLOCKED_MAX = 2000;
 
 export type MailSenderKind = "supplier" | "public" | "finance" | "business" | "other";
 export const MAIL_SENDER_KINDS: MailSenderKind[] = ["supplier", "business", "public", "finance", "other"];
@@ -59,6 +69,27 @@ export interface SeenSender {
   firstAt: string;
   lastAt: string;
   count: number;
+  /** 見分けた結果と根拠 (src/lib/inbound/triage.ts)。以前の記録にはない = 表示のときに件名から見分ける */
+  triage?: MailTriage;
+  reasons?: string[];
+  /** 最近のメール (新しい順。id = 届いたメッセージの ID と同じ形、key = 同じメールの印)。本文は持たない */
+  mails?: SeenMail[];
+}
+
+export interface SeenMail {
+  id: string;
+  at: string;
+  subject?: string;
+  key?: string;
+  files?: number;
+}
+
+/** 「今後表示しない」にした差出人 (アドレスか @ドメイン) */
+export interface BlockedSender {
+  address: string;
+  name?: string;
+  by: string;
+  at: string;
 }
 
 const rowValue = (db: Pick<Database, "settings">, id: string): unknown => (db.settings ?? []).find((s) => s.id === id)?.value;
@@ -71,6 +102,37 @@ export function mailSenders(db: Pick<Database, "settings">): MailSender[] {
 export function seenSenders(db: Pick<Database, "settings">): SeenSender[] {
   const v = rowValue(db, MAIL_SENDER_SEEN_ID) as { list?: unknown } | undefined;
   return Array.isArray(v?.list) ? (v!.list as SeenSender[]).filter((x) => x && typeof x.address === "string") : [];
+}
+
+/** 業務のメールの可能性がある、登録のない差出人 (ベル・「メールの確認」。days 日以内) */
+export function mailsToCheck(db: Pick<Database, "settings">, days = 7, now = Date.now()): SeenSender[] {
+  const since = new Date(now - days * 86_400_000).toISOString();
+  return seenSenders(db).filter((x) => x.triage === "check" && x.lastAt >= since);
+}
+
+export function blockedSenders(db: Pick<Database, "settings">): BlockedSender[] {
+  const v = rowValue(db, MAIL_SENDER_BLOCKED_ID) as { list?: unknown } | undefined;
+  return Array.isArray(v?.list) ? (v!.list as BlockedSender[]).filter((x) => x && typeof x.address === "string") : [];
+}
+
+/** 「今後表示しない」の一覧を書く (mutate の中で。新しいものから BLOCKED_MAX 件) */
+export function writeBlockedSenders(db: Database, list: BlockedSender[], by: string): void {
+  const now = new Date().toISOString();
+  let row = db.settings.find((s) => s.id === MAIL_SENDER_BLOCKED_ID);
+  if (!row) {
+    row = { id: MAIL_SENDER_BLOCKED_ID, value: { list: [] }, updatedBy: by, updatedAt: now };
+    db.settings.push(row);
+  }
+  row.value = { list: list.slice(-BLOCKED_MAX) };
+  row.updatedAt = now;
+  row.updatedBy = by;
+}
+
+/** 登録のない差出人の見分け (以前の記録は件名・名前・アドレスから) */
+export function triageOfSeen(db: Parameters<typeof classifyMail>[0], x: SeenSender): { triage: MailTriage; reasons: string[] } {
+  if (x.triage) return { triage: x.triage, reasons: x.reasons ?? [] };
+  const r = classifyMail(db, { fromAddress: x.address, fromName: x.name, subject: x.subject });
+  return { triage: r.triage, reasons: r.reasons };
 }
 
 const domainOf = (a: string) => a.slice(a.lastIndexOf("@") + 1);
@@ -183,10 +245,18 @@ export function dropSeenSenders(db: Database, addresses: readonly string[]): voi
   }
 }
 
-/** 登録のない差出人のメールを数える (mutate の中で。本文は残さない) */
-export function noteSeenSender(db: Database, s: { address: string; name?: string; subject?: string; at: string }, now = Date.now()): void {
+/**
+ * 登録のない差出人のメールを数える (mutate の中で。本文は残さない)。「今後表示しない」の差出人は数えない。
+ * mail = そのメール (同じメールをフォルダのあいだで移したときは 1 通として数える)。戻り値 = 数えたか
+ */
+export function noteSeenSender(
+  db: Database,
+  s: { address: string; name?: string; subject?: string; at: string; mail?: SeenMail; triage?: MailTriage; reasons?: string[] },
+  now = Date.now(),
+): boolean {
   const addr = normSender(s.address);
-  if (!addr || addr.startsWith("@")) return;
+  if (!addr || addr.startsWith("@")) return false;
+  if (mailSenderOf(blockedSenders(db), addr)) return false;
   let row = db.settings.find((x) => x.id === MAIL_SENDER_SEEN_ID);
   if (!row) {
     row = { id: MAIL_SENDER_SEEN_ID, value: { list: [] }, updatedBy: "system", updatedAt: new Date(now).toISOString() };
@@ -197,17 +267,32 @@ export function noteSeenSender(db: Database, s: { address: string; name?: string
   const cur = list.find((x) => x.address === addr);
   const name = (s.name ?? "").trim().slice(0, 80) || undefined;
   const subject = (s.subject ?? "").trim().slice(0, 120) || undefined;
+  const mail = s.mail ? { ...s.mail, subject: s.mail.subject?.trim().slice(0, 120) || undefined } : undefined;
   if (cur) {
-    cur.count += 1;
+    const i = mail?.key ? (cur.mails ?? []).findIndex((m) => m.key === mail.key) : -1;
+    if (i >= 0) {
+      // 同じメール (メールソフトでフォルダに分けた): 件数は増やさず、いまの場所 (番号) に直す
+      cur.mails![i] = { ...cur.mails![i], ...mail! };
+    } else {
+      cur.count += 1;
+      if (mail) cur.mails = [mail, ...(cur.mails ?? [])].sort((a, b) => b.at.localeCompare(a.at)).slice(0, SEEN_MAILS);
+    }
     if (s.at >= cur.lastAt) {
       cur.lastAt = s.at;
       cur.subject = subject ?? cur.subject;
       cur.name = name ?? cur.name;
     }
     if (s.at < cur.firstAt) cur.firstAt = s.at;
-  } else list.push({ address: addr, name, subject, firstAt: s.at, lastAt: s.at, count: 1 });
+    // 見分けた結果は、業務のメールの可能性が 1 通でもあればそのまま (広告を 1 通送っただけで下げない)
+    if (s.triage && (cur.triage !== "check" || s.triage === "check")) {
+      cur.triage = s.triage;
+      cur.reasons = s.reasons;
+    }
+  } else list.push({ address: addr, name, subject, firstAt: s.at, lastAt: s.at, count: 1, ...(s.triage ? { triage: s.triage, reasons: s.reasons } : {}), ...(mail ? { mails: [mail] } : {}) });
   list.sort((a, b) => b.lastAt.localeCompare(a.lastAt));
-  row.value = { list: list.slice(0, SEEN_MAX) };
+  const kept: Record<MailTriage, number> = { check: 0, other: 0, suspect: 0 };
+  row.value = { list: list.filter((x) => kept[x.triage ?? "other"]++ < SEEN_MAX[x.triage ?? "other"]) };
   row.updatedAt = new Date(now).toISOString();
   row.updatedBy = "system";
+  return true;
 }

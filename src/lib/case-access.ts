@@ -25,8 +25,9 @@ import { invoiceOrderIds } from "@/lib/billing";
 export type RecordAccess = "edit" | "view" | "none";
 
 /** 案件の行が進行中か (入金が完了するまで) */
-export function isOpenCaseRow(r: Pick<CaseRow, "closed" | "payment">): boolean {
-  return !r.closed && r.payment !== "paid";
+export function isOpenCaseRow(r: Pick<CaseRow, "closed" | "payment" | "stage">): boolean {
+  // 納品・施工の前に入金が済んだ前払いの案件は、まだ進行中 (お客様のご要望 2026-12-14「■10」)
+  return !r.closed && !(r.payment === "paid" && r.stage === "completed");
 }
 
 function index(db: Database): CaseIndex {
@@ -191,7 +192,8 @@ export function completedCaseReason(db: Database, o: Order): string {
   if (o.closedAt) return "全処理完了にした案件";
   if (o.status === "paid") return o.source === "import" ? "移行した完了済みの売上" : "入金済みの案件";
   const row = orderRow(db, o);
-  if (row.payment === "paid") return "入金が完了した案件";
+  // 前払いの案件 (売上確定の前に入金が済んだ) は、これから納品・施工するので変えられる (お客様のご要望 2026-12-14「■10」)
+  if (row.payment === "paid" && row.stage === "completed") return "入金が完了した案件";
   return "";
 }
 

@@ -28,9 +28,9 @@ const cellText = (v: unknown): string => {
 
 /**
  * 表 (行 × 列) を文字にする。空の行は除き、行の後ろの空のセルは削る。列の位置が分かるように間の空のセルは残す。
- * 同じ行が続くときは 1 行にする
+ * 同じ行が続くときは 1 行にする。plain = 始まりの列の印 (「[B列] 」) を付けない (議事録のように文章を書いたシート)
  */
-export function rowsToText(rows: unknown[][], maxChars = SECTION_MAX_CHARS): string {
+export function rowsToText(rows: unknown[][], maxChars = SECTION_MAX_CHARS, plain = false): string {
   const out: string[] = [];
   let size = 0;
   let prev = "";
@@ -44,7 +44,7 @@ export function rowsToText(rows: unknown[][], maxChars = SECTION_MAX_CHARS): str
   // 列で意味が決まる表 (3 つ以上の列にまたがる行が 3 種類以上。書類保管期限・店舗ごとの列の計画表・B 列から始まる表) は、
   // 先頭が空の行に始まりの列を「[D列] 」と書く (まとめると何列目か分からず、AI が見出しと取り違えた。table-view.ts)
   const wide = new Set(table.filter((r) => r.cells.length - r.first >= 3).map((r) => r.cells.join("\u0000")));
-  const tabular = wide.size >= 3;
+  const tabular = !plain && wide.size >= 3;
   for (const { cells, first } of table) {
     if (first >= cells.length) continue;
     // 先頭の空のセルは 1 つにまとめる (結合セルの見出しで右にずれた行。表らしい節は始まりの列を書く)
@@ -62,7 +62,7 @@ export function rowsToText(rows: unknown[][], maxChars = SECTION_MAX_CHARS): str
 }
 
 /** .xlsx / .xlsm (ライブラリなし。数式は計算済みの値) → シートごとの節 */
-export function xlsxSections(buf: Buffer): Section[] {
+export function xlsxSections(buf: Buffer, opts: { maxChars?: number; plain?: boolean } = {}): Section[] {
   return readXlsx(buf).map((s) => {
     const rowNums = [...s.rows.keys()].sort((a, b) => a - b);
     const colIndex = (c: string) => [...c].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
@@ -75,7 +75,7 @@ export function xlsxSections(buf: Buffer): Section[] {
       }
       return Array.from(arr, (v) => v ?? "");
     });
-    return { title: s.name, text: rowsToText(rows) };
+    return { title: s.name, text: rowsToText(rows, opts.maxChars, opts.plain) };
   });
 }
 
@@ -258,13 +258,13 @@ export function kindOfExt(ext: string): ExtractKind {
 /**
  * ライブラリなしで読める形式 (画面からの取込で使う)。.xls・.doc などは null (呼び出し側で変換)
  */
-export function extractBuiltin(name: string, buf: Buffer): Section[] | null {
+export function extractBuiltin(name: string, buf: Buffer, opts: { maxChars?: number; plain?: boolean } = {}): Section[] | null {
   const ext = (/\.([^.]+)$/.exec(name)?.[1] ?? "").toLowerCase();
   const base = name.replace(/\.[^.]+$/, "");
   switch (ext) {
     case "xlsx":
     case "xlsm":
-      return xlsxSections(buf).filter((s) => s.text);
+      return xlsxSections(buf, opts).filter((s) => s.text);
     case "docx":
       return textSections(base, docxText(buf));
     case "pptx":

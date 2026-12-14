@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { BACKEND, addAudit, diffChanges, getDb, mutate, newId, nowIso } from "@/lib/db/store";
 import { missingTables, recheckMissingTables } from "@/lib/db/supabase";
-import { canEditKnowledge, canManageKnowledgeSources, canRestoreKnowledgeVersion, canViewKnowledge } from "@/lib/auth/permissions";
+import { canEditKnowledge, canEditKnowledgeEntry, canManageKnowledgeSources, canRestoreKnowledgeVersion, canViewKnowledge } from "@/lib/auth/permissions";
 import type { Database, KnowledgeEntry, KnowledgeVisibility, User } from "@/lib/db/types";
 import { KNOWLEDGE_CATEGORY_HINTS, KNOWLEDGE_VISIBILITY_LABEL, knowledgeSources, parseKnowledgeRows, parseKnowledgeText, splitTags, type KnowledgeDraft, type KnowledgeSheetSource } from "@/lib/knowledge";
 import { KNOWLEDGE_REVIEW_ID, REVIEW_INTERVAL_CHOICES, addDays, confirmedPatch, entryInterval, initialReview, ownerCandidates, reviewSettings, todayKey, type KnowledgeReviewSettings } from "@/lib/knowledge-review";
@@ -100,6 +100,9 @@ export async function createKnowledge(formData: FormData) {
   redirect(withMsg(`${BACK}/${id}`, "社内資料を登録しました。AI アシスタントの回答に使われます。"));
 }
 
+/** 議事録は社内資料の画面からも、本部スタッフ・管理者だけが変える (お客様の決定 2026-12-14「■8」) */
+const MINUTES_EDIT = "議事録を直せるのは本部スタッフ・管理者です。";
+
 const TRACKED: (keyof KnowledgeEntry)[] = ["title", "body", "category", "tags", "active", "visibility", "recordDate", "ownerId", "reviewIntervalDays", "reviewDue", "reviewedAt", "reviewedBy"];
 
 /**
@@ -129,7 +132,7 @@ export async function updateKnowledge(id: string, formData: FormData) {
   await mutate((db) => {
     const e = db.knowledge.find((x) => x.id === id);
     if (!e) fail(BACK, "社内資料が見つかりません。");
-    if (!canViewKnowledge(user, e)) fail(BACK, "この社内資料を変更する権限がありません。");
+    if (!canEditKnowledgeEntry(user, e)) fail(BACK, e.meeting ? MINUTES_EDIT : "この社内資料を変更する権限がありません。");
     const before = { ...e, tags: [...e.tags] };
     const snap = snapshotOf(e);
     if (!sheet) Object.assign(e, { title: d.title, body: d.body, category: d.category, tags: d.tags, ...(formData.has("recordDate") ? { recordDate: d.recordDate } : {}) });
@@ -155,7 +158,7 @@ export async function confirmKnowledge(id: string, formData: FormData) {
   await mutate((db) => {
     const e = db.knowledge.find((x) => x.id === id);
     if (!e) fail(BACK, "社内資料が見つかりません。");
-    if (!canViewKnowledge(user, e)) fail(BACK, "この社内資料を確認する権限がありません。");
+    if (!canEditKnowledgeEntry(user, e)) fail(BACK, e.meeting ? MINUTES_EDIT : "この社内資料を確認する権限がありません。");
     const before = { ...e };
     Object.assign(e, confirmedPatch(reviewSettings(db), e, user.id));
     next = e.reviewDue!;
@@ -172,13 +175,13 @@ export async function deleteKnowledge(id: string) {
   await mutate((db) => {
     const i = db.knowledge.findIndex((x) => x.id === id);
     if (i < 0) fail(BACK, "社内資料が見つかりません。");
-    if (!canViewKnowledge(user, db.knowledge[i])) fail(BACK, "この社内資料を削除する権限がありません。");
+    if (!canEditKnowledgeEntry(user, db.knowledge[i])) fail(BACK, db.knowledge[i].meeting ? MINUTES_EDIT : "この社内資料を削除する権限がありません。");
     if (db.knowledge[i].source === "sheet") fail(`${BACK}/${id}`, "スプレッドシートから取り込んだ資料は、シートの行を消してください (ここで消しても次の同期で戻ります)。AI に使わないだけなら「AI の回答に使う」を外してください。");
     const now = nowIso();
     recordVersion(db, snapshotOf(db.knowledge[i]), null, { userId: user.id, now, newId: () => newId("kv"), reason: "delete", enabled: versions });
     const [e] = db.knowledge.splice(i, 1);
     // 資料庫から登録した資料は、資料を読み直しても登録し直さない
-    if (e.sourceRef) rememberRemovedRef(db, e.sourceRef, user.id, now);
+    if (e.sourceRef) rememberRemovedRef(db, e.sourceRef, user.id, now, e.meeting);
     addAudit(db, { userId: user.id, action: "delete", entity: "knowledge", entityId: id, entityLabel: e.title, summary: `社内資料を削除 (${e.title})`, changes: [{ field: "deletedRecord", before: { title: e.title, category: e.category, sourceRef: e.sourceRef }, after: null }] });
   });
   revalidatePath(BACK);
@@ -197,7 +200,7 @@ export async function restoreKnowledgeVersion(id: string, formData: FormData) {
   const db0 = getDb();
   const e0 = db0.knowledge.find((x) => x.id === id);
   if (!e0) fail(BACK, "社内資料が見つかりません。");
-  if (!canRestoreKnowledgeVersion(user, e0)) fail(back, "以前の版に戻せるのは、この資料を見られる店長・本部スタッフ・管理者です。");
+  if (!canRestoreKnowledgeVersion(user, e0)) fail(back, e0.meeting ? MINUTES_EDIT : "以前の版に戻せるのは、この資料を見られる店長・本部スタッフ・管理者です。");
   if (e0.source === "sheet") fail(back, "スプレッドシートから取り込んだ資料は、シートの内容が正です。シートを直してください。");
   const versions = await knowledgeVersionsReady();
   if (!versions) fail(back, "版の履歴の表がまだデータベースにありません。システムの管理担当に連絡してください。");
@@ -224,7 +227,7 @@ export async function releaseKnowledgeEdit(id: string, formData: FormData) {
   const db0 = getDb();
   const e0 = db0.knowledge.find((x) => x.id === id);
   if (!e0) fail(BACK, "社内資料が見つかりません。");
-  if (!canEditKnowledge(user) || !canViewKnowledge(user, e0)) fail(back, "この社内資料を変える権限がありません。");
+  if (!canEditKnowledgeEntry(user, e0)) fail(back, e0.meeting ? MINUTES_EDIT : "この社内資料を変える権限がありません。");
   if (!e0.editedAt || !isMaterialEntry(e0)) fail(back, "この資料は資料の読み直しで更新される状態です。");
   const docId = materialIdOf(e0)!;
   await mutate((db) => {
@@ -308,6 +311,10 @@ export async function bulkUpdateKnowledge(formData: FormData) {
     for (const id of ids) {
       const e = db.knowledge.find((x) => x.id === id);
       if (!e || !canViewKnowledge(user, e)) continue;
+      if (!canEditKnowledgeEntry(user, e)) {
+        skipped.push(`${e.title} (${MINUTES_EDIT.replace("。", "")})`);
+        continue;
+      }
       const before = { ...e, tags: [...e.tags] };
       const snap = snapshotOf(e);
       const why = applyBulk(op, value, interval, e, s, db, user);

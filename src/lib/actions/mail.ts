@@ -11,6 +11,8 @@ import { inboundItems } from "@/lib/inbound/feed";
 import { matchMailSender, type MailSenderMatch } from "@/lib/inbound/mail-record";
 import { dropSeenSenders, mailSenderOf, mailSenders, ownDomainsOf, writeMailSenders, MAIL_SENDERS_ID, MAIL_SENDERS_MAX } from "@/lib/inbound/senders";
 import { MAIL_BODY_MAX, MAIL_SUBJECT_MAX, MAIL_TO_MAX, cleanMailFileName, mailFilesProblem, parseMailRecipients, replyRegisterPlan } from "@/lib/mail-compose";
+import { canEditCaseStore } from "@/lib/auth/permissions";
+import { caseCommAnchor } from "@/lib/case-comms";
 import { requireActionUser, str } from "./guards";
 
 /**
@@ -52,13 +54,18 @@ export async function sendOrdinaryMail(formData: FormData): Promise<MailSendResu
     if (!item || !(item.toUserIds?.length ? item.toUserIds.includes(user.id) : canSeeInboundMessage(user, item.storeId))) return { ok: false, error: "返信する元のメールが見つかりません。" };
   }
 
+  // 案件の画面から送るメール (お客様のご要望 2026-12-14「■11」): 案件のやりとりに残し、案件の画面の「送ったメール」に出す
+  const caseId = str(formData, "caseId");
+  const anchor = caseId ? caseCommAnchor(db0, caseId) : null;
+  if (caseId && (!anchor || !canEditCaseStore(user, anchor.rec.storeId))) return { ok: false, error: "メールを付ける案件が見つかりません。案件の画面からもう一度お試しください。" };
+
   const attachments: MailAttachment[] = [];
   for (const f of files) attachments.push({ filename: cleanMailFileName(f.name), contentType: f.type || "application/octet-stream", base64: Buffer.from(await f.arrayBuffer()).toString("base64") });
   const matches = new Map(to.map((a) => [a, matchMailSender(db0, a)] as const));
   const outs: Outgoing[] = to.map((a) => {
     const m = matches.get(a)!;
     const who = m.customer ?? m.supplier;
-    return { channel: "email", to: a, toLabel: who?.name ?? m.entry?.name ?? m.staff?.name, subject, body, attachments: attachments.length ? attachments : undefined, purpose: "message", relatedType: m.customer ? "customer" : m.supplier ? "supplier" : undefined, relatedId: who?.id };
+    return { channel: "email", to: a, toLabel: who?.name ?? m.entry?.name ?? m.staff?.name, subject, body, attachments: attachments.length ? attachments : undefined, purpose: "message", ...(anchor ? { relatedType: anchor.type, relatedId: anchor.rec.id } : { relatedType: m.customer ? ("customer" as const) : m.supplier ? ("supplier" as const) : undefined, relatedId: who?.id }) };
   });
   const register = str(formData, "registerReply") === "on";
   // 自社のドメイン (送信元・会社のメールボックス・SMTP のアカウント)。社員のアドレスに送っても差出人に登録しない
@@ -76,10 +83,26 @@ export async function sendOrdinaryMail(formData: FormData): Promise<MailSendResu
     for (const d of ds) {
       if (d.status !== "sent") continue;
       const m = matches.get(d.recipient) ?? {};
-      if (m.customer || m.supplier) {
-        const log: CommLog = { id: newId("cl"), customerId: m.customer?.id, supplierId: m.customer ? undefined : m.supplier?.id, storeId: storeOf(user, m), channel: "email", direction: "outbound", subject, body: `${body}${fileNote}`.slice(0, 8000), at: now, userId: user.id, deliveryId: d.id };
+      if (m.customer || m.supplier || anchor) {
+        // 案件のメールは案件のお客様のやりとり履歴に (仕入先・協力業者あてはその会社にも)。宛先のアドレスが登録と違っても残す
+        const log: CommLog = {
+          id: newId("cl"),
+          customerId: anchor?.rec.customerId ?? m.customer?.id,
+          supplierId: m.customer ? undefined : m.supplier?.id,
+          storeId: (anchor?.rec.storeId ?? storeOf(user, m)) as StoreId,
+          channel: "email",
+          direction: "outbound",
+          subject,
+          body: `${body}${fileNote}`.slice(0, 8000),
+          at: now,
+          userId: user.id,
+          deliveryId: d.id,
+          ...(anchor ? { relatedType: anchor.type, relatedId: anchor.rec.id } : {}),
+          ...(anchor && d.recipient !== (db.customers.find((c) => c.id === anchor.rec.customerId)?.email ?? "") ? { contactName: (d.recipientLabel ?? d.recipient).slice(0, 60) } : {}),
+        };
         db.commLogs.push(log);
-      } else if (!m.entry && !m.staff) unknown.push(d.recipient);
+      }
+      if (!m.customer && !m.supplier && !m.entry && !m.staff) unknown.push(d.recipient);
     }
     if (register && unknown.length) {
       const plan = replyRegisterPlan(unknown, { ownDomains, known: (a) => Boolean(mailSenderOf(senders, a)), room: MAIL_SENDERS_MAX - senders.length });
@@ -100,6 +123,8 @@ export async function sendOrdinaryMail(formData: FormData): Promise<MailSendResu
   });
 
   revalidatePath("/mail/new");
+  revalidatePath("/mail/sent");
+  if (anchor) revalidatePath(`/cases/${anchor.caseId}`);
   const sent = deliveries.filter((d) => d.status === "sent");
   const failed = deliveries.filter((d) => d.status === "failed");
   if (!sent.length) {

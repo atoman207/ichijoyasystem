@@ -198,6 +198,43 @@ section("差出人に登録しない・送れなかった宛先");
   ok(!all.ok && all.error.startsWith("送信できませんでした"), "どこにも送れなければエラー (入力は画面に残る)");
 }
 
+section("送ったメール: 一覧・案件から・内容と添付 (お客様のご要望 2026-12-14「■11」)");
+{
+  const SM = await imp("lib/sent-mails.ts");
+  const ST = await imp("lib/storage.ts");
+  const admin = db().users.find((u) => u.active && u.role === "admin");
+  const first = db().deliveries.find((d) => d.subject === "畳の色の件 (ご確認)" && d.recipient === "hanako@example.test");
+  eq((await ST.readObject(SM.sentAttachmentKey(first.id, 0)))?.toString(), "%PDF-1.4 test", "添付ファイルを送ったときのまま残す");
+  await store.mutate((x) => {
+    x.inquiries.push({ id: "inq_mc1", number: "INQ-99971", receivedAt: now, channel: "phone", storeId: S, customerId: "c_mc1", contactName: "架空 花子", category: "tatami", summary: "畳", detail: "", status: "new", urgency: "normal", createdAt: now, updatedAt: now });
+    x.quotes.push({ id: "q_mc1", number: "Q-99971", version: 1, inquiryId: "inq_mc1", customerId: "c_mc1", storeId: S, title: "畳表替え", category: "tatami", items: [], subtotal: 0, discount: 0, taxRate: 0.1, tax: 0, total: 0, status: "approved", createdBy: staffA.id, createdAt: now, updatedAt: now, history: [] });
+  });
+  sent.length = 0;
+  const bad = await as(staffA, () => A.sendOrdinaryMail(form({ to: "a@b.example.test", subject: "件名", body: "本文", caseId: "nothing" })));
+  ok(!bad.ok && bad.error.includes("案件が見つかりません") && sent.length === 0, "ない案件には付けない (送らない)");
+  const r = await as(staffA, () => A.sendOrdinaryMail(form({ to: "genba@maker.example.test", subject: "寸法の確認", body: "寸法をご確認ください。", caseId: "inq_mc1" })));
+  ok(r.ok, `案件からメールを送る (${r.ok ? r.message : r.error})`);
+  const d = db().deliveries.find((x) => x.subject === "寸法の確認");
+  eq([d.relatedType, d.relatedId], ["quote", "q_mc1"], "送信履歴を案件の今の記録につなぐ");
+  const log = db().commLogs.find((c) => c.deliveryId === d.id);
+  ok(log?.customerId === "c_mc1" && log.relatedId === "q_mc1" && log.contactName === "genba@maker.example.test", "案件のやりとりにも残す (宛先が登録のないアドレスでも)");
+  await store.mutate((x) => {
+    const base = { channel: "email", body: "本文", status: "sent", createdAt: now, userId: admin.id };
+    x.deliveries.push({ ...base, id: "dlv_n", recipient: "x@example.test", subject: "社内通知", purpose: "notify" });
+    x.deliveries.push({ ...base, id: "dlv_labor", recipient: "office@labor.example.test", subject: "勤務表", attachments: ["勤務表.xlsx"], purpose: "document" });
+    x.deliveries.push({ ...base, id: "dlv_q", recipient: "hanako@example.test", subject: "お見積書", attachments: ["御見積書.pdf"], purpose: "document", relatedType: "quote", relatedId: "q_mc1" });
+  });
+  const subj = (u, f) => SM.sentMails(db(), u, f).map((x) => x.d.subject);
+  ok(!subj(admin).includes("社内通知") && subj(admin).includes("勤務表"), "社内の自動の通知は出さない・本部と管理者はすべて見られる");
+  ok(!subj(staffB).includes("勤務表"), "労務士への勤務表などは店舗の社員に見せない");
+  ok(subj(staffB).includes("お見積書"), "案件を見られる社員は、ほかの人が送った案件のメールも見られる");
+  eq(SM.sentMailsOfCase(db(), staffA, new Set(["inq_mc1", "q_mc1"])).map((x) => x.d.subject).sort(), ["お見積書", "寸法の確認"].sort(), "案件のメールだけを並べる");
+  eq(SM.sentMails(db(), admin, { kind: "quote" }).map((x) => x.d.id), ["dlv_q"], "種類で絞り込む");
+  eq(SM.sentMails(db(), admin, { q: "架空花子 寸法" }).length, 1, "お名前と件名の言葉を組み合わせて探せる");
+  eq(SM.sentMails(db(), admin, { q: "寸法の確認" })[0]?.ref?.href, "/quotes/q_mc1", "検索と案件へのリンク");
+  ok(subj(staffA, { mine: true }).every((x) => x !== "お見積書"), "自分が送ったメールだけ");
+}
+
 section("自社のアドレス・一覧の上限");
 {
   sent.length = 0;

@@ -46,6 +46,8 @@ const VIEW_PATHS: Record<string, (id: string) => string[]> = {
   th: (id) => [`/messages/${id}`],
   // 外部から届いたメッセージ (LINE・メール・Slack・Chatwork): 一覧を開くと確認したことになる
   in: () => ["/notices/inbound"],
+  // 登録のない差出人の、業務のメールの可能性があるメール (本部・管理者): メールの確認を開くと確認したことになる
+  mtr: () => ["/notices/inbound/check"],
   // 共有の表の期限 (id = 表~行): 行の画面か表を開くと確認したことになる
   stb: (id) => {
     const [t, r] = id.split("~");

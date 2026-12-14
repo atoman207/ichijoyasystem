@@ -19,7 +19,7 @@ export default async function EditMinutesPage({ params, searchParams }: { params
   if (!k?.meeting?.key) notFound();
   const m = meetingsOf(db.knowledge.filter((x) => x.meeting?.key === k.meeting!.key))[0];
   if (!m || !canViewMinutes(user, { visibility: m.visibility })) redirect("/minutes?err=" + encodeURIComponent("この議事録を見る権限がありません。"));
-  if (!canEditMinutes(user, { visibility: m.visibility, createdBy: m.createdBy })) redirect(`/minutes/${m.id}?err=` + encodeURIComponent("この議事録を直す権限がありません。"));
+  if (!canEditMinutes(user, { visibility: m.visibility })) redirect(`/minutes/${m.id}?err=` + encodeURIComponent("議事録を直せるのは本部スタッフ・管理者です。"));
   const { visibilityOptions, staffNames } = minutesFormOptions(db, user);
   return (
     <div>

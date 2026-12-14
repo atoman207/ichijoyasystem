@@ -1,6 +1,8 @@
 import "server-only";
 import type { Database, Delivery, DeliveryChannel } from "@/lib/db/types";
 import { mutate, newId, nowIso } from "@/lib/db/store";
+import { putObject } from "@/lib/storage";
+import { isSentMail, sentAttachmentKey } from "@/lib/sent-mails";
 import { sendChatwork, sendEmail, sendLine, type MailAttachment, type SendResult } from "./channels";
 import { chatworkConfig } from "./config";
 import { pushLater } from "./push";
@@ -64,6 +66,15 @@ export async function dispatch(items: Sendable[], userId: string): Promise<Deliv
   });
 }
 
+/** 送ったメールの添付ファイルを、送ったときのまま残す (「送ったメール」で確かめられるように。お客様のご要望 2026-12-14「■11」)。残せなくても送信は成功のまま */
+async function keepAttachments(items: Sendable[], deliveries: Delivery[]): Promise<void> {
+  for (const [i, d] of deliveries.entries()) {
+    if (d.status !== "sent" || !isSentMail(d)) continue;
+    for (const [n, a] of (items[i].attachments ?? []).entries())
+      await putObject(sentAttachmentKey(d.id, n), Buffer.from(a.base64, "base64")).catch((err) => console.warn("[notify] could not keep attachment:", d.id, (err as Error).message));
+  }
+}
+
 /**
  * 送信して記録する。after で同じ書き込みの中に関連の記録 (やりとり履歴など) を足せる。
  * 送信履歴の表がまだないとき (テーブル定義の反映前) は、送信だけ行い記録の失敗は無視する
@@ -84,6 +95,7 @@ export async function sendAndRecord(all: Outgoing[], userId: string, after?: (db
   const items = all.filter((o): o is Sendable => o.channel !== "push");
   if (!items.length) return [];
   const deliveries = await dispatch(items, userId);
+  await keepAttachments(items, deliveries);
   try {
     await mutate((db) => {
       db.deliveries.push(...deliveries);

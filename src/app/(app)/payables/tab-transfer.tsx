@@ -11,6 +11,7 @@ import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { Badge, Button, Card, CardHeader, Field, Input, LinkButton, Note, Select, Table, Td, Th, Tr, buttonClass } from "@/components/ui";
 import { PayeeCheckCard } from "./payee-check";
 import { earlyPayWarnings } from "@/lib/payables/early-pay";
+import { carryIncluded } from "@/lib/payables/carryover";
 
 /** 総合振込: 銀行に取り込むファイル (全銀協の形式) の出力 (src/lib/payables/transfer.ts。本部スタッフ・管理者) */
 export function TransferTab({ db, month, today }: { db: Database; month: string; today: string }) {
@@ -25,6 +26,11 @@ export function TransferTab({ db, month, today }: { db: Database; month: string;
   const defaultDate = payDate ? bankDayOnOrBefore(db, payDate) : "";
   const userName = (id: string) => db.users.find((u) => u.id === id)?.name ?? "-";
   const early = list.length ? earlyPayWarnings(db, list, today) : undefined;
+  const carried = list.flatMap((c) => c.invoices.flatMap((i) => {
+    const p = db.purchases.find((x) => x.id === i.id);
+    const inc = p ? carryIncluded(db, p) : undefined;
+    return p && inc ? [{ id: p.id, number: p.number, name: c.name, amount: p.amount, carryover: inc.carryover }] : [];
+  }));
   return (
     <div className="space-y-4">
       <AutoApplyForm action="/payables" key={month} className="flex flex-wrap items-end gap-2" label="総合振込の月" testId="transfer-filter">
@@ -45,6 +51,14 @@ export function TransferTab({ db, month, today }: { db: Database; month: string;
                   {early.suppliers.map((x) => (
                     <span key={x.supplierId} className="block">{x.name}: まだ照合していない出金 {x.lines.map((l) => `${fmtDate(l.date)} ${yen(l.amount)}「${l.text}」`).join("・")} があります。個別に振り込んだ分なら、<Link href="/finance/bank" className="underline">銀行の明細</Link>で照合してから総合振込を作ってください。</span>
                   ))}
+                </Note>
+              </div>
+            )}
+            {carried.length > 0 && (
+              <div className="mb-2" data-testid="transfer-carry-included">
+                <Note tone="warn">
+                  前回の繰越を含む額のまま登録された請求書があります。繰越が支払済みなら二重払いになるため、請求書を開いて確かめてから総合振込を作ってください:{" "}
+                  {carried.map((x, i) => <span key={x.id}>{i > 0 && "・"}<Link href={`/purchases/${x.id}`} className="underline">{x.number} {x.name} {yen(x.amount)}</Link> (うち繰越 {yen(x.carryover)})</span>)}
                 </Note>
               </div>
             )}

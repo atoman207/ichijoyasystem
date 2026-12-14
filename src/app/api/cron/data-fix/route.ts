@@ -4,6 +4,7 @@ import { writeFaxLines } from "@/lib/fax/lines-save";
 import { payablesSetupFix, payeeMasterFix } from "@/lib/data-fix/payables-1205";
 import { mandayAllowanceFix, postingTargetsFix } from "@/lib/data-fix/kpi-1210";
 import { cashlessRematchFix, duesRateFix } from "@/lib/data-fix/client-1207";
+import { surveyWrittenStaffFix } from "@/lib/data-fix/survey-staff-1214";
 import { mailSendersFix } from "@/lib/data-fix/mail-senders";
 import { attendanceTrialFix } from "@/lib/data-fix/client-1210";
 import { knowledgePromoteFix } from "@/lib/data-fix/knowledge-1211";
@@ -68,6 +69,8 @@ import { applyFaxMobile, planFaxMobile, type FaxMobileHint } from "@/lib/fax-mob
 import { applyCustomerFax, planCustomerFax } from "@/lib/customer-fax";
 import { applyCashLink, planCashLink, type CashLinkInput } from "@/lib/cash-link";
 import { applyLedgerCorrections, planLedgerCorrections, type LedgerCorrectionSpec } from "@/lib/ledger-corrections";
+import { planWithdraw, withdrawCarryPurchase } from "@/lib/payables/carry-only";
+import { carrySettledText } from "@/lib/payables/carryover";
 import { applyPurchaseFields, planPurchaseFields, type PurchaseFieldFix } from "@/lib/data-fix/purchase-fields";
 import { applyPersonMigrate, personMigrateCsv, type PersonMigrateSpec } from "@/lib/person-migrate";
 import { applySupplierMaster, planSupplierMaster, type SupplierMasterSpec } from "@/lib/payables/supplier-master";
@@ -172,6 +175,8 @@ export const maxDuration = 60;
  *   task = ledger-corrections: お客様に確かめた売上日・入金の訂正 (お客様のご回答 2026-12-04。src/lib/ledger-corrections.ts)。本文 (JSON) = { salesDates, payments }。
  *     売上日は画面の「売上日を保存」と同じ処理、入金は請求書の「入金を登録」と同じ処理 (現金は現金出納帳を始める前の入金だけ)。既定は確認だけ、apply=1 で書き込み。何度実行しても同じ
  *   task = purchase-fields: 仕入請求書の請求日・店舗・支払期限の訂正 (受領・照会中だけ。src/lib/data-fix/purchase-fields.ts)。本文 (JSON) = { purchases: [{ purchase, invoiceDate?, storeId?, dueDate?, reason }] }。確認 → apply=1。
+ *   task = carry-withdraw: 繰越だけの請求書を登録した仕入請求書の取り下げ (支払却下。二重払いを防ぐ。src/lib/payables/carry-only.ts)。本文 (JSON) = { purchases: [{ purchase (ID か番号), note? }] }。確認 → apply=1。
+ *   task = survey-written-staff: 写真から登録したはがきの ③ の相手を、はがきの「工事担当」の記入にそろえる (src/lib/data-fix/survey-staff-1214.ts)。本文なし
  *   task = customer-persons: 過去の顧客情報・案件履歴の担当者名・携帯電話番号・メールアドレスを、法人の顧客の「先方の担当者」に移す
  *     (お客様のご要望 2026-12-03。src/lib/person-migrate.ts)。本文 (JSON) = { persons: [{ code, name, phone, email, title, cases, evidence }], representatives, skipNotes }
  *     (名前はコードに書かない)。既定は確認だけ、csv=1 で一覧、apply=1 で書き込み (顧客・案件ごとに変更履歴)。何度実行しても同じ
@@ -272,6 +277,8 @@ export async function POST(req: Request) {
   if (task === "cash-link") return cashLinkFix(url);
   if (task === "ledger-corrections") return ledgerCorrectionsFix(url, req);
   if (task === "purchase-fields") return purchaseFieldsFix(url, req);
+  if (task === "carry-withdraw") return carryWithdrawFix(url, req);
+  if (task === "survey-written-staff") return surveyWrittenStaffFix(url);
   if (task === "customer-persons") return customerPersonsFix(url, req);
   if (task === "supplier-master") return supplierMasterFix(url, req);
   if (task === "supplier-contacts") return supplierContactsFix(url, req);
@@ -1253,6 +1260,24 @@ async function purchaseFieldsFix(url: URL, req: Request) {
   if (url.searchParams.get("apply") !== "1" || problems.length) return NextResponse.json({ ok: !problems.length, applied: false, plans, problems });
   const now = nowIso();
   const done = await mutate((db) => applyPurchaseFields(db, { id: SYSTEM_USER }, body.purchases!, now));
+  return NextResponse.json({ ok: true, applied: true, done, at: now });
+}
+
+/** 繰越だけの請求書を登録した仕入請求書の取り下げ (src/lib/payables/carry-only.ts)。取り下げ済みは飛ばす */
+async function carryWithdrawFix(url: URL, req: Request) {
+  const body = (await req.json().catch(() => null)) as { purchases?: { purchase: string; note?: string }[] } | null;
+  if (!Array.isArray(body?.purchases) || !body.purchases.length) return NextResponse.json({ error: "本文 (JSON) の purchases を送ってください" }, { status: 400 });
+  const today = toDateKey(new Date());
+  const db0 = await syncDb();
+  const plans = body.purchases.map((x) => {
+    const p = planWithdraw(db0, String(x.purchase), today);
+    return { purchase: x.purchase, number: p.purchase?.number, amount: p.purchase?.amount, status: p.purchase?.status, storeId: p.purchase?.storeId, addresseeStore: p.addresseeStore, done: p.purchase?.status === "rejected", problem: p.purchase?.status === "rejected" ? undefined : p.problem, settled: p.check && !p.problem ? carrySettledText(p.check) : undefined };
+  });
+  const problems = plans.filter((p) => p.problem).map((p) => `${p.purchase}: ${p.problem}`);
+  if (url.searchParams.get("apply") !== "1" || problems.length) return NextResponse.json({ ok: !problems.length, applied: false, plans, problems });
+  const now = nowIso();
+  const todo = body.purchases.filter((_, i) => !plans[i].done);
+  const done = todo.length ? await mutate((db) => todo.map((x) => withdrawCarryPurchase(db, SYSTEM_USER, String(x.purchase), today, now, x.note ?? "").number)) : [];
   return NextResponse.json({ ok: true, applied: true, done, at: now });
 }
 

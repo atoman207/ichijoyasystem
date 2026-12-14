@@ -113,7 +113,7 @@ export function issueCounts(issues: Pick<QualityIssue, "id" | "orderId" | "store
   return { claims, reworks, total: claims + reworks, cases: new Set(issues.map(issueCaseKey)).size };
 }
 
-/** 担当職人 (③ の評価対象。複数のことがある)。移行データは担当職人の 1 人 */
+/** 工事担当 (③ の評価対象。複数のことがある)。移行データは工事担当の 1 人 */
 export function deliveryOf(s: Pick<SurveyResponse, "deliveryUserIds" | "craftsmanUserId">): string[] {
   if (s.deliveryUserIds && s.deliveryUserIds.length) return s.deliveryUserIds;
   return s.craftsmanUserId ? [s.craftsmanUserId] : [];

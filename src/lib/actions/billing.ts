@@ -59,7 +59,7 @@ export async function updateBillingTerms(customerId: string, formData: FormData)
   const back = `/customers/${customerId}`;
   if (!canIssueInvoices(user)) fail(back, "請求の締めの設定は店長・本部スタッフ・管理者が行います。");
   const batch = formData.get("batch") === "on";
-  const next = normalizeTerms({ batch, closingDay: Number(str(formData, "closingDay")), payMonthOffset: Number(str(formData, "payMonthOffset")), payDay: Number(str(formData, "payDay")), note: str(formData, "note"), every5: formData.get("every5") === "on", sendBy: (str(formData, "sendBy") || undefined) as CustomerBillingTerms["sendBy"], sendTo: str(formData, "sendTo"), sendMemo: str(formData, "sendMemo"), duesRate: duesRateOf(str(formData, "duesRate")) });
+  const next = normalizeTerms({ batch, closingDay: Number(str(formData, "closingDay")), payMonthOffset: Number(str(formData, "payMonthOffset")), payDay: Number(str(formData, "payDay")), note: str(formData, "note"), every5: formData.get("every5") === "on", prepay: formData.get("prepay") === "on", sendBy: (str(formData, "sendBy") || undefined) as CustomerBillingTerms["sendBy"], sendTo: str(formData, "sendTo"), sendMemo: str(formData, "sendMemo"), duesRate: duesRateOf(str(formData, "duesRate")) });
   if (str(formData, "duesRate") && next.duesRate === undefined) fail(back, "差し引かれる会費の率は、請求額の % を 0 より大きく 10 以下で入れてください (例: 0.5)。");
   // メールで送るお客様の送り先はメールアドレス (まとめての送信で使う。空のときはお客様のメール)
   if (next.sendBy === "email" && next.sendTo && !isEmail(next.sendTo)) fail(back, "メールで送るときの送り先は、メールアドレスを正しく入力してください (空のときは、お客様のメールへ送ります)。");
@@ -68,7 +68,7 @@ export async function updateBillingTerms(customerId: string, formData: FormData)
     if (!c) fail("/customers", "顧客が見つかりません。");
     assertStore(user, c.storeId, back);
     const before = c.billingTerms ? normalizeTerms(c.billingTerms) : undefined;
-    const keys = ["batch", "every5", "closingDay", "payMonthOffset", "payDay", "sendBy", "sendTo", "sendMemo", "duesRate", "note"] as const;
+    const keys = ["batch", "every5", "closingDay", "payMonthOffset", "payDay", "sendBy", "sendTo", "sendMemo", "duesRate", "prepay", "note"] as const;
     const changes: AuditChange[] = keys
       .filter((k) => (before?.[k] ?? (k === "batch" ? false : undefined)) !== next[k])
       .map((k) => ({ field: `billingTerms.${k}`, before: before?.[k], after: next[k] }));

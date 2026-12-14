@@ -4,6 +4,22 @@
 
 const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? Math.round(v) : undefined);
 
+/** 繰越の内訳と宛名の項目 (書類の確認の画面の欄にはない。修正を保存しても残す) */
+export const CARRY_FIELD_KEYS = ["previousBilled", "receivedAmount", "carryover", "currentAmount", "addressee"] as const;
+
+/**
+ * 読み取った項目に、繰越の内訳・宛名を補う。
+ * 書類取込の確認の画面で修正を保存した請求書は、画面に欄のないこれらの項目が落ちていた (お客様のご連絡 2026-12-14「■1」: 繰越だけの請求書が
+ * 当月の仕入として支払予定に入った) ため、AI が読み取ったままの値 (_ai) から戻す
+ */
+export function withCarryFields(ex: Record<string, unknown> | undefined): Record<string, unknown> {
+  const x = ex ?? {};
+  const ai = x._ai && typeof x._ai === "object" ? (x._ai as Record<string, unknown>) : undefined;
+  if (!ai || !x._edited) return x;
+  const add = Object.fromEntries(CARRY_FIELD_KEYS.filter((k) => !(k in x) && ai[k] !== undefined && ai[k] !== null).map((k) => [k, ai[k]]));
+  return Object.keys(add).length ? { ...x, ...add } : x;
+}
+
 export interface BillCarry {
   /** 今回御請求額 (繰越 + 当月分) */
   total: number;

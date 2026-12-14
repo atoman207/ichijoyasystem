@@ -28,7 +28,7 @@ export default async function MinutesDetailPage({ params, searchParams }: { para
   if (!canViewMinutes(user, k)) redirect("/minutes?err=" + encodeURIComponent("この議事録を見る権限がありません。"));
   const m = meetingsOf(db.knowledge.filter((x) => x.meeting?.key === k.meeting!.key && canViewMinutes(user, x)))[0];
   if (!m) notFound();
-  const editable = canEditMinutes(user, { visibility: m.visibility, createdBy: m.createdBy });
+  const editable = canEditMinutes(user, { visibility: m.visibility });
   const q = (sp.q ?? "").trim();
   const terms = findTerms(q);
   const source = SOURCE_LINE.exec(m.entries[0].body)?.[1];

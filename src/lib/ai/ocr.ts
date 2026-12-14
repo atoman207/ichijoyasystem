@@ -704,7 +704,10 @@ export function normalizeExtracted(kind: DocumentKind, raw: Record<string, unkno
   if (items.length && subtotal !== undefined && Math.abs(sum - subtotal + ((ex.discount as number) ?? 0)) > 1 && Math.abs(sum - subtotal) > 1) {
     warnings.push(`明細の合計 (${sum.toLocaleString("ja-JP")} 円) と小計 (${subtotal.toLocaleString("ja-JP")} 円) が一致しません`);
   }
-  if (subtotal !== undefined && tax !== undefined && total !== undefined && Math.abs(subtotal - ((ex.discount as number) ?? 0) + tax - total) > 2) {
+  // 前回の繰越を含む請求書は 小計 + 消費税 + 繰越 = 今回御請求額 (src/lib/payables/bill-carry.ts)
+  const carried = kind === "supplier_invoice" ? toNum(ex.carryover) ?? 0 : 0;
+  const gap = subtotal !== undefined && tax !== undefined && total !== undefined ? subtotal - ((ex.discount as number) ?? 0) + tax - total : 0;
+  if (subtotal !== undefined && tax !== undefined && total !== undefined && Math.abs(gap) > 2 && !(carried > 0 && Math.abs(gap + carried) <= 2)) {
     warnings.push(`小計・消費税・合計の計算が合いません (${subtotal.toLocaleString("ja-JP")} + ${tax.toLocaleString("ja-JP")} ≠ ${total.toLocaleString("ja-JP")})`);
   }
   const reg = ex.registrationNumber as string | undefined;

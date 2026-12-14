@@ -14,7 +14,7 @@ import { countedOrder, deliveryOf, inPeriod, isCard, orderDate, surveyKpiDate, t
  *  - クレーム・手直しポイント率 = (クレームポイント + 手直しポイント) ÷ 全案件数 × 100。全案件数は作業日報の納品件数をもとに手計算していた。
  *    システムでは 案件の件数 (売上台帳の現場名の行 + 新システムで完了した受注。KPI シートの分母と一致) を既定とし、
  *    作業日報の納品件数 (予定表の納品の予定) にも切り替えられる。事務は 4 店舗の合計
- *  - 平均点 = 合計点 ÷ 返信ハガキ枚数 (空欄の設問は 0 点として枚数に入る)。② は営業担当者、③ は担当職人ごとの行 (2 人目以降の担当の行を含む)
+ *  - 平均点 = 合計点 ÷ 返信ハガキ枚数 (空欄の設問は 0 点として枚数に入る)。② は営業担当者、③ は工事担当ごとの行 (2 人目以降の担当の行を含む)
  *  - 担当の名前が一つでも未記入のはがきはノーカウント (返信にも平均にも入れない)
  * 月ごとの個人件数・全案件数の手入力・取込の値は設定 (settings の id = kpi_basis) に店舗 × 月で持つ。
  * 案件の件数 (caseUnits): 移行した売上台帳の受注は経過メモの「売上台帳より取込 (…#2025.12!27 …)」の行ごとに 1 件 (= シートの「現場名下の数字」)、
@@ -33,7 +33,7 @@ export type CasesSource = "cases" | "deliveries" | "system";
 export interface KpiBasisRules {
   /** 返信率・クレーム手直しポイント率の分母: sheet = 月ごとの個人件数・全案件数 (シートの基準) / system = 期間内の受注 (システムの件数) */
   denominator: DenominatorMode;
-  /** 担当 (営業担当・担当職人) の名前が一つでも未記入のはがきは数えない */
+  /** 担当 (営業担当・工事担当) の名前が一つでも未記入のはがきは数えない */
   requireStaffNames: boolean;
   /** ①〜④ の平均: sheet = 合計点 ÷ 返信はがきの枚数 (空欄は 0 点) / answered = 回答した枚数で割る (空欄を除く) */
   average: AverageMode;
@@ -485,7 +485,7 @@ export function kpiDenominators(db: DenomDb, p: Period | null, storeId?: StoreId
 /* はがきの数え方・平均                                                   */
 /* ------------------------------------------------------------------ */
 
-/** 担当 (営業担当・担当職人) の名前が書かれているか (アカウントの選択か、はがきの名前の文字) */
+/** 担当 (営業担当・工事担当) の名前が書かれているか (アカウントの選択か、はがきの名前の文字) */
 export function staffNamed(s: Pick<SurveyResponse, "salesUserId" | "salesName" | "deliveryUserIds" | "craftsmanUserId" | "craftsmanName">): boolean {
   const sales = Boolean(s.salesUserId || s.salesName?.trim());
   const craft = deliveryOf(s).length > 0 || Boolean(s.craftsmanName?.trim());
@@ -562,8 +562,8 @@ export function basisNotes(b: KpiBasisRules): string[] {
     b.denominator === "sheet"
       ? `クレーム・手直しポイント率・発生率 = ÷ 全案件数。全案件数 = ${CASES_SOURCE_LABEL[b.casesSource]} (手入力した月は手入力の値。事務は 4 店舗の合計)`
       : "クレーム・手直しポイント率・発生率 = ÷ 期間内の受注の件数 (システムの件数。事務は 4 店舗の合計)",
-    `①〜④ の平均 = ${AVERAGE_LABEL[b.average]}。② は営業担当者、③ は担当職人ごとの行 (2 人目以降の担当の行を含む)`,
-    b.requireStaffNames ? "担当 (営業担当・担当職人) の名前が一つでも未記入のはがきは数えません (返信にも平均にも入れない)" : "担当の名前が未記入のはがきも数えます",
+    `①〜④ の平均 = ${AVERAGE_LABEL[b.average]}。② は営業担当者、③ は工事担当ごとの行 (2 人目以降の担当の行を含む)`,
+    b.requireStaffNames ? "担当 (営業担当・工事担当) の名前が一つでも未記入のはがきは数えません (返信にも平均にも入れない)" : "担当の名前が未記入のはがきも数えます",
     "はがきは集計月 (スプレッドシートの「月」の列。なければ回答日) で期間を判定します",
   ];
 }

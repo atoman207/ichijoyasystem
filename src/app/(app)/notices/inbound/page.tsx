@@ -1,10 +1,12 @@
 import type { Metadata } from "next";
+import { MailTabs } from "@/components/features/MailTabs";
 import { Mail, MessageCircle, MessagesSquare, Hash } from "lucide-react";
 import Link from "@/components/ui/Link";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canManageIntegrations, canManageMailSenders, canSeeAllStores } from "@/lib/auth/permissions";
 import { isEmail } from "@/lib/notify/channels";
+import { isMailId } from "@/lib/inbound/mail-access";
 import { INBOUND_CHANNELS, INBOUND_CHANNEL_LABEL, INBOUND_PARTIES, INBOUND_PARTY_LABEL, inboundForUser, type InboundChannel, type InboundItem, type InboundParty } from "@/lib/inbound/feed";
 import { Badge, Button, Card, EmptyState, Flash, LinkButton, PageHeader } from "@/components/ui";
 
@@ -59,12 +61,15 @@ export default async function InboundPage({ searchParams }: { searchParams: Prom
         actions={
           <span className="flex flex-wrap gap-2">
             <LinkButton href="/mail/new?returnTo=/notices/inbound" size="sm">メールを作成</LinkButton>
+            <LinkButton href="/mail/sent" size="sm" variant="secondary">送ったメール</LinkButton>
             <LinkButton href="/notices" size="sm" variant="secondary">変更のお知らせ</LinkButton>
+            {canManageMailSenders(user) && <LinkButton href="/notices/inbound/check" size="sm" variant="secondary">メールの確認 (登録のない差出人)</LinkButton>}
             {canManageMailSenders(user) && <LinkButton href="/notices/inbound/senders" size="sm" variant="secondary">メールを表示する差出人</LinkButton>}
             {canManageIntegrations(user) && <LinkButton href="/settings?tab=integrations#inbound" size="sm" variant="secondary">受信の設定</LinkButton>}
           </span>
         }
       />
+      {channel === "email" && <div className="mb-3"><MailTabs user={user} active="inbox" /></div>}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className="inline-flex flex-wrap rounded-xl border border-line bg-subtle/70 p-1" role="tablist">
           {tabs.map((t) => (
@@ -136,8 +141,13 @@ export default async function InboundPage({ searchParams }: { searchParams: Prom
                       </div>
                       {i.subject && <div className="mt-1 text-sm font-medium text-ink">{i.subject}</div>}
                       <p className="mt-1 text-[13px] leading-relaxed whitespace-pre-wrap text-ink-2 [overflow-wrap:anywhere]">{i.text}</p>
-                      {(i.href || canReply(i)) && (
+                      {(i.href || canReply(i) || isMailId(i.id)) && (
                         <div className="mt-1.5 flex justify-end gap-4">
+                          {isMailId(i.id) && i.fromDetail?.includes("@") && (
+                            <Link href={`/notices/inbound/mail/${i.id}`} className="text-xs font-medium text-accent hover:underline" data-testid="inbound-full">
+                              全文・添付を見る
+                            </Link>
+                          )}
                           {canReply(i) && (
                             <Link href={`/mail/new?reply=${encodeURIComponent(i.id)}&returnTo=${encodeURIComponent("/notices/inbound")}`} className="text-xs font-medium text-accent hover:underline" data-testid="inbound-reply">
                               返信する

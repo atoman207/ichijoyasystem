@@ -15,10 +15,12 @@ import { BOOK_AS_LABEL, PURCHASE_ACCOUNTS, PURCHASE_PAY_METHOD_LABEL } from "@/l
 import { canEditSuppliers, canPay, canRegisterPurchase, canSeeAllStores, canViewPurchase } from "@/lib/auth/permissions";
 import { relinkDocumentAttachments } from "@/lib/attachments";
 import { onBillRegistered } from "@/lib/bills/register";
-import { findNotice, isBillInboxDoc, setNoticeStatus } from "@/lib/bills/inbox";
+import { billFields, findNotice, isBillInboxDoc, setNoticeStatus } from "@/lib/bills/inbox";
 import { linkEvidence } from "@/lib/evidence/evidence";
 import { dueDateFor, supplierTermsOrDefault } from "@/lib/suppliers";
-import { carryoverCheck, carryPurchaseId } from "@/lib/payables/carryover";
+import { carryoverCheck, carryPurchaseId, carrySettledText, supplierOfBillDoc, type CarryCheck } from "@/lib/payables/carryover";
+import { planWithdraw, settleCarryOnlyDoc, withdrawCarryPurchase } from "@/lib/payables/carry-only";
+import { storeOfAddressee } from "@/lib/bills/learn";
 import { fieldLabel } from "@/lib/field-labels";
 import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { assertStore, choice, fail, numField, requireActionUser, safeReturn, str, withMsg } from "./guards";
@@ -171,6 +173,102 @@ function readFields(db: Database, user: User, formData: FormData, back: string, 
   };
 }
 
+/** 繰越のうち、まだ払っていない残りを「前月までの繰越」の仕入請求書にする (以前の買掛残高と同じ扱い = 仕入の計上には数えない) */
+function addCarryPurchase(db: Database, user: User, check: CarryCheck, from: { storeId: StoreId; account?: string; bookAs?: BookAs; invoiceNo?: string; refText: string; documentId?: string }, now: string): PurchaseInvoice {
+  const yen = (n: number) => `¥${n.toLocaleString("ja-JP")}`;
+  const cf: PurchaseInvoice = {
+    id: carryPurchaseId(check.supplierId, check.closeDate),
+    number: nextNumber(db, "AP", db.purchases, check.closeDate),
+    supplierId: check.supplierId,
+    storeId: from.storeId,
+    invoiceDate: check.closeDate,
+    dueDate: check.dueDate,
+    scheduledPayDate: check.dueDate,
+    amount: check.unregistered,
+    taxAmount: 0,
+    account: from.account,
+    supplierInvoiceNo: from.invoiceNo ? `${from.invoiceNo}-繰越`.slice(0, 40) : `繰越-${check.closeDate.slice(0, 7).replace("-", "")}`,
+    description: `前月までの繰越 (未払い分) / ${from.refText} の繰越 ${yen(check.own)}${check.siblings.length ? ` + 同じ締めのほかの ${check.siblings.length} 通の繰越 ${yen(check.carryover - check.own)}` : ""} − システムの未払い ${yen(check.openTotal)} − 締め日のあとの支払 ${yen(check.paidAfterTotal)}`.slice(0, 300),
+    bookAs: from.bookAs,
+    status: "received",
+    source: "manual",
+    documentId: from.documentId,
+    registeredBy: user.id,
+    createdAt: now,
+    updatedAt: now,
+  };
+  db.purchases.push(cf);
+  const name = db.suppliers.find((s) => s.id === check.supplierId)?.name ?? "";
+  addAudit(db, { userId: user.id, action: "create", entity: "purchase", entityId: cf.id, entityLabel: cf.number, summary: `前月までの繰越 (未払い分) を登録 (${name} ${yen(cf.amount)} / 支払日 ${cf.dueDate} / ${from.refText} の繰越から。仕入の計上には数えない)`, storeId: cf.storeId });
+  return cf;
+}
+
+/**
+ * 当月の御買上がなく前回の繰越だけの請求書の処理 (お客様のご連絡 2026-12-14「■1」)。
+ * 繰越がすべて支払済み・システムの未払いで管理済みなら、仕入請求書を作らずに請求書を処理済みにする。未払いの残りがあれば「前月までの繰越」だけを登録する
+ */
+export async function settleCarryOnlyBill(formData: FormData) {
+  const user = await requireActionUser();
+  const documentId = str(formData, "documentId");
+  const back = `/purchases/new?documentId=${documentId}`;
+  if (!canRegisterPurchase(user)) fail("/purchases", "仕入請求書の処理は店長・本部・管理者が行います。");
+  let text = "";
+  let inbox = false;
+  let made = "";
+  await mutate((db) => {
+    const doc = db.documents.find((d) => d.id === documentId);
+    if (!doc || doc.kind !== "supplier_invoice") fail("/purchases", "請求書が見つかりません。");
+    assertStore(user, doc.storeId, "/purchases");
+    if (doc.linkedId || doc.status === "discarded") fail("/capture?doc=" + doc.id, "この請求書はすでに登録済み (または処理済み) です。");
+    const f = billFields(doc);
+    if (!f.carry || f.carry.current > 0) fail(back, "当月分のある請求書です。当月分の金額で登録してください。");
+    const supplierId = str(formData, "supplierId") || supplierOfBillDoc(db, doc);
+    if (!supplierId || !db.suppliers.some((s) => s.id === supplierId)) fail(back, "仕入先を選んでください。");
+    const invoiceDate = str(formData, "invoiceDate") || f.invoiceDate || "";
+    if (!isDate(invoiceDate)) fail(back, "請求日を入力してください。");
+    const check = carryoverCheck(db, { supplierId, closeDate: invoiceDate, carryover: f.carry.carryover, today: toDateKey(new Date()), documentId: doc.id });
+    const now = nowIso();
+    inbox = isBillInboxDoc(doc);
+    if (check.existing || check.unregistered <= 0) {
+      settleCarryOnlyDoc(db, user.id, doc, check, now);
+      text = `繰越だけの請求書として処理しました。仕入請求書は作っていません (支払予定には入りません)。${carrySettledText(check)}。`;
+      return;
+    }
+    if (str(formData, "carryReg") !== "1") fail(back, `繰越のうち ¥${check.unregistered.toLocaleString("ja-JP")} は、まだ払っていない可能性があります。支払予定に入れるチェックを確かめてください。`);
+    const store = storeOfAddressee(db.stores, f.addressee) ?? doc.storeId;
+    const cf = addCarryPurchase(db, user, check, { storeId: store, account: str(formData, "account") || "仕入高", invoiceNo: f.invoiceNo, refText: `請求書 ${f.invoiceNo ?? doc.fileName}`, documentId: doc.id }, now);
+    made = cf.id;
+    doc.status = "confirmed";
+    doc.linkedType = "purchase";
+    doc.linkedId = cf.id;
+    relinkDocumentAttachments(db, doc.id, { type: "purchase", id: cf.id, storeId: cf.storeId });
+    if (isBillInboxDoc(doc)) onBillRegistered(db, doc, cf, user.id, now);
+    text = `未払いの繰越 ¥${cf.amount.toLocaleString("ja-JP")} を「前月までの繰越」(${cf.number}) として登録しました。内容を確認して支払依頼を申請してください。`;
+  });
+  revalidatePath("/purchases");
+  revalidatePath("/payables");
+  redirect(withMsg(made ? `/purchases/${made}` : inbox ? "/payables/inbox" : "/purchases", text));
+}
+
+/** 繰越だけの請求書を登録してしまった仕入請求書の取り下げ (支払却下にして支払予定・総合振込から外す。記録は残す。本部・管理者) */
+export async function withdrawCarryOnly(id: string) {
+  const user = await requireActionUser();
+  const back = `/purchases/${id}`;
+  if (!canPay(user)) fail(back, "支払の取り下げは本部・管理者が行います。");
+  let text = "";
+  await mutate((db) => {
+    const today = toDateKey(new Date());
+    const plan = planWithdraw(db, id, today);
+    if (plan.purchase && !canViewPurchase(user, plan.purchase)) fail("/purchases", "この仕入請求書を閲覧する権限がありません。");
+    if (plan.problem) fail(back, `${plan.problem}。`);
+    text = withdrawCarryPurchase(db, user.id, id, today, nowIso()).reason;
+  });
+  revalidatePath("/purchases");
+  revalidatePath("/payables");
+  revalidatePath(back);
+  redirect(withMsg(back, `取り下げました。支払予定・総合振込の対象から外れます (${text})。`));
+}
+
 export async function createPurchase(formData: FormData) {
   const user = await requireActionUser();
   const back = safeReturn(str(formData, "back"), "/purchases/new");
@@ -195,6 +293,11 @@ export async function createPurchase(formData: FormData) {
     const doc = documentId ? db.documents.find((d) => d.id === documentId) : undefined;
     if (doc && (doc.linkedId || doc.status === "discarded")) fail("/capture?doc=" + doc.id, "この取込書類はすでに登録済み (または破棄済み) です。");
     // 二重登録の防止: 同じ仕入先・同じ請求書番号の仕入 (却下を除く) があれば断る (同じ請求書の再取込で仕入・原価が重複しない)
+    // 前回の繰越を含む今回御請求額のままでは登録しない (繰越は支払済みのことが多く、二重払いになる。お客様のご連絡 2026-12-14「■1」)
+    const carry = doc && doc.kind === "supplier_invoice" ? billFields(doc).carry : undefined;
+    if (carry && carry.current < carry.total && Math.abs(f.amount - carry.total) <= 1 && str(formData, "carryIgnore") !== "1") {
+      fail(back, carry.current <= 0 ? `前回の繰越 ¥${carry.carryover.toLocaleString("ja-JP")} だけの請求書です。仕入請求書には登録せず、「繰越だけの請求書として処理する」を押してください。` : `今回御請求額 ¥${carry.total.toLocaleString("ja-JP")} には前回の繰越 ¥${carry.carryover.toLocaleString("ja-JP")} が入っています。当月分 ¥${carry.current.toLocaleString("ja-JP")} で登録してください。`);
+    }
     const dup = supplierId ? duplicatePurchase(db, supplierId, f.supplierInvoiceNo) : undefined;
     if (dup) fail(back, `同じ仕入先・同じ請求書番号 (${f.supplierInvoiceNo}) の仕入が登録済みです (${dup.number})。二重に登録しないよう確かめてください。`);
     assertNotDuplicate(db, f, formData, back);
@@ -229,6 +332,7 @@ export async function createPurchase(formData: FormData) {
       doc.status = "confirmed";
       doc.linkedType = "purchase";
       doc.linkedId = id;
+      if (str(formData, "carryIgnore") === "1") doc.extracted = { ...(doc.extracted ?? {}), _carryIgnored: { at: now, by: user.id } };
       relinkDocumentAttachments(db, doc.id, { type: "purchase", id, storeId: p.storeId });
       // 請求書の受信箱から: 証憑を仕入請求書にもひも付け、差出人 → 仕入先を覚える (src/lib/bills/register.ts)
       if (isBillInboxDoc(doc)) {
@@ -255,31 +359,9 @@ export async function createPurchase(formData: FormData) {
     // 「前月までの繰越」(以前の買掛残高と同じ扱い = 仕入の計上には数えない) として支払予定に入れる。金額はサーバーで照合し直す (画面の値を信じない)
     const carryover = Math.round(Number(str(formData, "carryover")) || 0);
     if (str(formData, "carryReg") === "1" && carryover > 0 && supplierId) {
-      const check = carryoverCheck(db, { supplierId, closeDate: p.invoiceDate, carryover, today: toDateKey(new Date()) });
+      const check = carryoverCheck(db, { supplierId, closeDate: p.invoiceDate, carryover, today: toDateKey(new Date()), documentId: doc?.id });
       if (!check.existing && check.unregistered > 0) {
-        const cf: PurchaseInvoice = {
-          id: carryPurchaseId(supplierId, check.closeDate),
-          number: nextNumber(db, "AP", db.purchases, check.closeDate),
-          supplierId,
-          storeId: p.storeId,
-          invoiceDate: check.closeDate,
-          dueDate: check.dueDate,
-          scheduledPayDate: check.dueDate,
-          amount: check.unregistered,
-          taxAmount: 0,
-          account: p.account,
-          supplierInvoiceNo: p.supplierInvoiceNo ? `${p.supplierInvoiceNo}-繰越`.slice(0, 40) : `繰越-${check.closeDate.slice(0, 7).replace("-", "")}`,
-          description: `前月までの繰越 (未払い分) / 請求書 ${p.number} の繰越 ¥${carryover.toLocaleString("ja-JP")} − システムの未払い ¥${check.openTotal.toLocaleString("ja-JP")} − 締め日のあとの支払 ¥${check.paidAfterTotal.toLocaleString("ja-JP")}`.slice(0, 300),
-          bookAs: p.bookAs,
-          status: "received",
-          source: "manual",
-          documentId: doc?.id,
-          registeredBy: user.id,
-          createdAt: now,
-          updatedAt: now,
-        };
-        db.purchases.push(cf);
-        addAudit(db, { userId: user.id, action: "create", entity: "purchase", entityId: cf.id, entityLabel: cf.number, summary: `前月までの繰越 (未払い分) を登録 (${supplierName} ¥${cf.amount.toLocaleString("ja-JP")} / 支払日 ${cf.dueDate} / 請求書 ${p.number} の繰越から。仕入の計上には数えない)`, storeId: cf.storeId });
+        const cf = addCarryPurchase(db, user, check, { storeId: p.storeId, account: p.account, bookAs: p.bookAs, invoiceNo: p.supplierInvoiceNo, refText: `請求書 ${p.number}`, documentId: doc?.id }, now);
         carryNote = `繰越のうち未払いの ¥${cf.amount.toLocaleString("ja-JP")} を「前月までの繰越」(${cf.number}) として支払予定に入れました。`;
         if (intent === "submit") {
           const r = request(db, cf, user, `請求書 ${p.number} の繰越`);

@@ -4,6 +4,7 @@ import { caseIndex, orderCase } from "@/lib/case-status";
 import { buildCaseMap, caseHref } from "@/lib/case-group";
 import { invoiceOrderIds } from "@/lib/billing";
 import { eventWeekHref } from "@/lib/msg-link";
+import { isPrepayOrder, prepayView } from "@/lib/prepay";
 import { flowIndex, inquiryFlow, requestTargetLabel, dueLabel, jstDate, type InquiryFlow } from "@/lib/inquiry-flow";
 
 /**
@@ -35,7 +36,7 @@ export interface CaseFlowView {
 
 const md = (d?: string) => (d ? `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}` : "");
 
-type FlowDb = Pick<Database, "inquiries" | "quotes" | "orders" | "invoices" | "payments" | "customers" | "schedule" | "threads" | "users" | "stores">;
+type FlowDb = Pick<Database, "inquiries" | "quotes" | "orders" | "invoices" | "payments" | "customers" | "schedule" | "threads" | "users" | "stores"> & Partial<Pick<Database, "docOutputs">>;
 
 /** 問い合わせ・見積・受注のどれかから、案件のつながり (問い合わせ ⇄ 見積 ⇄ 受注 ⇄ 請求書) を引く */
 export function caseChain(db: FlowDb, from: { inquiryId?: string; quoteId?: string; orderId?: string }): { inquiry?: Inquiry; quote?: Quote; order?: Order; invoices: Invoice[] } {
@@ -109,7 +110,17 @@ export function caseFlow(db: FlowDb, from: { inquiryId?: string; quoteId?: strin
   let badge: CaseFlowView["badge"];
   if (order) {
     const task = row?.tasks[0];
-    if (order.status === "cancelled") next = { text: "キャンセルした案件です" };
+    // 前払いの案件 (お客様のご要望 2026-12-14「■10」): 請求書の発行 → 送付 → 入金 を、納品・施工の前に案内する
+    const pre = isPrepayOrder(db, order) ? prepayView({ invoices: db.invoices, docOutputs: db.docOutputs ?? [] }, order, today) : undefined;
+    const orderHref = `/orders/${order.id}`;
+    if (pre && pre.state !== "done" && pre.state !== "work" && order.status !== "cancelled" && order.status !== "pending_approval" && order.status !== "returned") {
+      next =
+        pre.state === "issue"
+          ? { text: "前払いの請求書を発行して、お客様へ送る", href: `${orderHref}#prepay`, button: "請求書を発行", tone: "accent" }
+          : pre.state === "send"
+            ? { text: `前払いの請求書 ${pre.invoice!.number} をお客様へ送る`, href: `/docs/send?doc=i:${pre.invoice!.id}&back=${encodeURIComponent(`${orderHref}#prepay`)}`, button: "請求書を送る", tone: "accent" }
+            : { text: `前払いの入金待ち (支払期限 ${md(pre.invoice!.dueDate)}${pre.overdue ? "・期限を過ぎています" : ""})`, href: `/invoices/${pre.invoice!.id}#payment`, button: "入金を記録", tone: pre.overdue ? "critical" : "warn" };
+    } else if (order.status === "cancelled") next = { text: "キャンセルした案件です" };
     else if (task) {
       const href = /請求/.test(task) ? `/orders/${order.id}#invoice` : /入金/.test(task) ? (invoices[0] ? `/invoices/${invoices[0].id}` : `/orders/${order.id}`) : /日程/.test(task) ? `/orders/${order.id}#handover` : `/orders/${order.id}`;
       next = { text: task, href, button: /請求/.test(task) ? "請求書へ" : /入金/.test(task) ? "入金を記録" : "受注の画面へ" };

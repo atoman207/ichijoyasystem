@@ -4,6 +4,7 @@ import type { Database, Order, OrderPosting, OrderWorkStaff, User } from "@/lib/
 import { WORK_ROLES, WORK_ROLE_LABEL, deliveryStaffOf, workStaffFromForm, workStaffOf } from "@/lib/work-staff";
 import { addChangeNotice, caseTarget } from "@/lib/change-notices";
 import { postingFromForm, postingLabel, postingNeeded, roleLabels, salesReadinessOf, undecidedRoles, workStaffNoneFromForm } from "@/lib/sales-ready";
+import { matchStaff } from "@/lib/survey-link";
 import { fail, str } from "@/lib/actions/guards";
 
 /*
@@ -54,9 +55,12 @@ export function applyWorkStaff(db: Database, user: User, o: Order, next: Omit<Or
   const delivery = deliveryStaffOf(next);
   for (const sv of db.surveys) {
     if (sv.orderId !== o.id || sv.source === "import") continue;
+    // はがきの下の欄に名前が書かれていれば、そちらが ②③ の評価の相手 (お客様のご確認 2026-12-14「■13」)。作業の担当では変えない
+    const writtenSales = matchStaff(db.users, sv.salesName, sv.storeId).length > 0;
+    const writtenCraft = matchStaff(db.users, sv.craftsmanName, sv.storeId).length > 0;
     const b = { salesUserId: sv.salesUserId, deliveryUserIds: [...(sv.deliveryUserIds ?? [])] };
-    if (next.survey.length) sv.salesUserId = next.survey[0];
-    if (delivery.length) {
+    if (next.survey.length && !writtenSales) sv.salesUserId = next.survey[0];
+    if (delivery.length && !writtenCraft) {
       sv.deliveryUserIds = delivery;
       sv.craftsmanUserId = delivery[0];
     }

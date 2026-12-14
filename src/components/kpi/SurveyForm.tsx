@@ -105,7 +105,7 @@ export function SurveyForm({
           </Field>
         </div>
         <fieldset>
-          <legend className="label">担当職人 (③ の評価対象・複数可)</legend>
+          <legend className="label">工事担当 (③ の評価対象・複数可)</legend>
           <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">{users.map((u) => <label key={u.id} className={chip}><input type="checkbox" name="deliveryUserIds" value={u.id} defaultChecked={delivery.includes(u.id)} className="sr-only" />{u.label}</label>)}</div>
         </fieldset>
       </div>

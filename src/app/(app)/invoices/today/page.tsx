@@ -7,6 +7,7 @@ import { billingMail } from "@/lib/billing-mail";
 import { isBatchInvoice, termsText } from "@/lib/billing";
 import { billingEmailOf } from "@/lib/invoice-send";
 import { canIssueFor } from "@/lib/invoice-rules";
+import { PREPAY_STATE } from "@/lib/prepay";
 import { issueClosings, issueUninvoiced, saveBillingMail } from "@/lib/actions/billing-today";
 import { logInvoiceContact } from "@/lib/actions/invoices";
 import { mailConfig } from "@/lib/notify/config";
@@ -71,6 +72,30 @@ export default async function TodayBillingPage({ searchParams }: { searchParams:
         <Stat label="③ 未送付の請求書" value={`${t.counts.unsent} 件`} sub={yen(t.unsent.reduce((a, r) => a + r.invoice.total, 0))} tone={t.counts.unsent ? "warn" : undefined} href="#unsent" />
         <Stat label="④ 支払期限を過ぎた未入金" value={`${t.counts.overdue} 件`} sub={yen(t.overdue.reduce((a, r) => a + r.remaining, 0))} tone={t.counts.overdue ? "critical" : undefined} href="#overdue" />
       </div>
+      {/* 前払いの案件 (お客様のご要望 2026-12-14「■10」): 納品・施工の前に請求書を発行して送り、入金を確認する */}
+      {t.prepay.length > 0 && (
+        <Card id="prepay" className="mb-6">
+          <CardHeader title={`前払いの案件 (${t.prepay.length} 件)`} description="納品・施工の前に請求書を発行して送り、入金を確認してから進める案件です (前払いのお取引先・支払い方法が「前払い」の案件)" action={t.counts.prepay ? <Badge tone="warn">対応が必要 {t.counts.prepay} 件</Badge> : undefined} />
+          <ul className="divide-y divide-line rounded-lg border border-line text-sm">
+            {t.prepay.slice(0, 100).map((r) => {
+              const c = db.customers.find((x) => x.id === r.order.customerId);
+              const st = r.overdue ? { label: "入金待ち (期限超過)", tone: "critical" as const } : PREPAY_STATE[r.state];
+              const href = r.state === "send" ? `/docs/send?doc=i:${r.invoice!.id}&back=${encodeURIComponent(`${returnTo}#prepay`)}` : r.state === "pay" ? `/invoices/${r.invoice!.id}#payment` : r.state === "work" ? `/orders/${r.order.id}/sales` : `/orders/${r.order.id}#prepay`;
+              return (
+                <li key={r.order.id} className="flex flex-wrap items-center gap-2 px-3 py-2" data-testid="prepay-row">
+                  <Badge tone={st.tone}>{st.label}</Badge>
+                  <Link href={`/orders/${r.order.id}`} className="font-mono text-xs text-accent hover:underline">{r.order.number}</Link>
+                  <span className="min-w-0 flex-1 truncate">{c?.name ?? "(顧客不明)"} <span className="text-xs text-ink-3">{r.order.title}</span></span>
+                  <StoreTag store={storeMap.get(r.order.storeId)} short />
+                  <span className="text-xs text-ink-2">{r.invoice ? `${r.invoice.number} · 支払期限 ${fmtDate(r.invoice.dueDate)}` : "請求書なし"}{r.workDate ? ` · 予定 ${fmtDate(r.workDate)}` : ""}</span>
+                  <span className="font-medium tnum">{yen(r.order.total)}</span>
+                  <LinkButton href={href} size="sm" variant={r.state === "issue" || r.state === "send" ? "primary" : "secondary"}>{r.state === "issue" ? "請求書を発行" : r.state === "send" ? "送る" : r.state === "pay" ? "入金を登録" : "売上確定"}</LinkButton>
+                </li>
+              );
+            })}
+          </ul>
+        </Card>
+      )}
       {t.excluded.settled + t.excluded.advance > 0 && (
         <div className="mb-4"><Note>自動で外した請求書: 支払い済み (現金・カード・PayPay など) {t.excluded.settled} 件 / 施工完了の前にお渡しする請求書・前受 {t.excluded.advance} 件</Note></div>
       )}

@@ -5,6 +5,7 @@ import { talkOrderers } from "@/lib/supplier-talk";
 import { supplierBySender } from "@/lib/bills/senders";
 import { personsOf } from "@/lib/customer-contacts";
 import { MAIL_SENDER_KIND_LABEL, isOwnDomain, mailSenderOf, mailSenders, noteSeenSender, type MailSender } from "@/lib/inbound/senders";
+import { classifyMail } from "@/lib/inbound/triage";
 import type { SenderAuthResult } from "@/lib/inbound/mail-auth";
 
 /**
@@ -13,7 +14,7 @@ import type { SenderAuthResult } from "@/lib/inbound/mail-auth";
  * - お客様 (顧客のメール・先方の担当者のメール)・仕入先・協力業者 (仕入先のメール・請求書を送ってくるアドレス・差出人の一覧で仕入先につないだアドレス) は、
  *   やりとり履歴 (channel = email・受信) にも残し、その店舗 (仕入先は発注した社員) に知らせる
  * - 差出人の一覧 (行政・金融機関・取引先など) と社員は通知の一覧だけ (一覧で決めた店舗、なければ本部・管理者)
- * - 登録のない差出人のメールは記録しない (一斉送信でなければ「最近届いた、登録のない差出人」に件数と件名だけを数える)。問い合わせも自動では作らない
+ * - 登録のない差出人のメールは記録しない (「メールの確認」の一覧に、見分けた結果・件数・件名だけを数える = triage.ts・senders.ts)。問い合わせも自動では作らない
  * - 自社のドメインを名乗り、会社のメールサーバーの送信元の確認に通らないメール (なりすまし) は記録しない
  * - 自動送信・メールマガジン (Auto-Submitted・Precedence: bulk/list・List-Id・List-Unsubscribe) は bulk = 一覧だけ (ベルに出さない・履歴に残さない)
  * - 自分のアドレスから届いたメール (システムの送信の控えなど) は記録しない
@@ -109,7 +110,7 @@ export function matchMailSender(db: Pick<Database, "customers" | "suppliers" | "
  * feedOnly = 届いたメッセージの一覧にだけ出す (やりとり履歴に残さない・プッシュ通知しない)。迷惑メールのフォルダに届き、送信元を確かめられないメール
  * (なりすましの可能性。仕入先を名乗る「振込先の変更」など) に使う (mail.ts)
  */
-export function recordMail(db: Database, m: MailLike, meta: { id: string; at: string; selfAddresses?: string[]; suppliersOnly?: boolean; pushes?: MailPush[]; auth?: SenderAuthResult; ownDomains?: string[]; junk?: boolean; feedOnly?: boolean }): MailRecordResult {
+export function recordMail(db: Database, m: MailLike, meta: { id: string; at: string; selfAddresses?: string[]; suppliersOnly?: boolean; pushes?: MailPush[]; auth?: SenderAuthResult; ownDomains?: string[]; junk?: boolean; feedOnly?: boolean; ident?: string; fileNames?: string[]; folder?: string }): MailRecordResult {
   const addr = (m.fromAddress ?? "").trim().toLowerCase();
   if (addr && (meta.selfAddresses ?? []).some((a) => a.trim().toLowerCase() === addr)) return "self";
   const logId = `cl_${meta.id}`;
@@ -127,8 +128,13 @@ export function recordMail(db: Database, m: MailLike, meta: { id: string; at: st
   if (meta.suppliersOnly && (!supplier || bulk)) return "skipped";
   const senderName = (m.fromName ?? "").trim();
   if (!customer && !supplier && !entry && !staff) {
-    // 迷惑メールのフォルダのメールは「最近届いた、登録のない差出人」にも数えない (広告・詐欺のメールで一覧が埋まらないように)
-    if (!bulk && addr && !junk) noteSeenSender(db, { address: addr, name: senderName, subject, at: meta.at });
+    // 「メールの確認」に並べる。一斉送信・迷惑メールのフォルダのメールは、差出人そのものに根拠があり (前にメールを送った相手・登録した会社の
+    // ドメイン・行政や学校)、送信元を確かめられたものだけ (広告・詐欺のメールで一覧が埋まらないように)
+    if (addr) {
+      const t = classifyMail(db, { fromAddress: addr, fromName: senderName, subject: tag.subject, text: m.text, fileNames: meta.fileNames, bulk, auth: meta.auth?.result, dmarcFail: meta.auth?.dmarcFail, folder: meta.folder });
+      const strong = t.strong && t.triage === "check" && meta.auth?.result === "pass";
+      if ((!bulk && !junk) || strong || (meta.folder && t.triage === "check")) noteSeenSender(db, { address: addr, name: senderName, subject, at: meta.at, triage: t.triage, reasons: t.reasons.slice(0, 4), mail: { id: meta.id, at: meta.at, subject, ...(meta.ident ? { key: meta.ident } : {}), ...(meta.fileNames?.length ? { files: meta.fileNames.length } : {}) } });
+    }
     return "unregistered";
   }
   const storeId = customer?.storeId ?? entry?.storeId ?? "hq";

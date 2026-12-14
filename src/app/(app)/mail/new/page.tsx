@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { MailTabs } from "@/components/features/MailTabs";
 import { Mail } from "lucide-react";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
@@ -11,22 +12,23 @@ import { documentSettings } from "@/lib/doc-settings";
 import { storePhone } from "@/lib/store-contact";
 import { personsOf } from "@/lib/customer-contacts";
 import { isSitePath } from "@/lib/site-path";
-import { DELIVERY_STATUS } from "@/lib/constants";
+import { caseCommAnchor } from "@/lib/case-comms";
+import { casePersonOf } from "@/lib/case-person";
+import { sentMails } from "@/lib/sent-mails";
+import { SentMailList } from "@/components/features/SentMailList";
 import { mailSignature, replyQuote, replySubject } from "@/lib/mail-compose";
 import { MailComposeForm } from "@/components/features/MailComposeForm";
-import { Badge, Card, CardHeader, EmptyState, Note, PageHeader } from "@/components/ui";
+import { Card, CardHeader, LinkButton, Note, PageHeader } from "@/components/ui";
 
 export const metadata: Metadata = { title: "メールを作成" };
 export const dynamic = "force-dynamic";
 
-const time = (iso: string) => new Date(iso).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit" });
-
 /**
  * 通常のメールの作成・送信 (お客様のご質問 2026-12-11「■14」)。
  * ?reply=<届いたメッセージの ID> = そのメールへの返信 / ?to= / ?customer= / ?supplier= = 宛先 / ?subject= / ?returnTo=
- * 送るのは src/lib/actions/mail.ts の sendOrdinaryMail。この画面の下に送ったメール (自分の分。本部・管理者は全員の分)
+ * 送るのは src/lib/actions/mail.ts の sendOrdinaryMail。?case=<案件> = 案件のメール。この画面の下に最近送ったメール
  */
-export default async function MailNewPage({ searchParams }: { searchParams: Promise<{ reply?: string; to?: string; customer?: string; supplier?: string; subject?: string; returnTo?: string }> }) {
+export default async function MailNewPage({ searchParams }: { searchParams: Promise<{ case?: string; reply?: string; to?: string; customer?: string; supplier?: string; subject?: string; returnTo?: string }> }) {
   const sp = await searchParams;
   const user = await requireUser();
   const db = getDb();
@@ -61,55 +63,36 @@ export default async function MailNewPage({ searchParams }: { searchParams: Prom
   } else if (sp.to) to = sp.to.slice(0, 300);
   const returnTo = sp.returnTo && isSitePath(sp.returnTo) ? sp.returnTo : "/mail/new";
 
-  const all = canSeeAllStores(user);
-  const sent = db.deliveries
-    .filter((d) => d.channel === "email" && d.purpose === "message" && (all || d.userId === user.id))
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .slice(0, 30);
-  const userName = (id: string) => db.users.find((u) => u.id === id)?.name ?? "";
+  const anchor = sp.case ? caseCommAnchor(db, sp.case) : null;
+  if (anchor && !sp.reply && !to) {
+    // 案件の先方の担当者 → お客様のメール (見られないお客様のアドレスは入れない)
+    const c = anchor.rec.customerId ? db.customers.find((x) => x.id === anchor.rec.customerId) : undefined;
+    if (c && customerAccess(db, user, c) !== "none") {
+      const person = casePersonOf(db, anchor.rec.id);
+      to = [person.person?.email, c.email, ...personsOf(c).map((p) => p.email)].find((x) => isEmail(x)) ?? "";
+    }
+  }
+  const sent = sentMails(db, user, { mine: !canSeeAllStores(user) }).slice(0, 10);
+
+  const userName = (id?: string) => db.users.find((u) => u.id === id)?.name ?? "";
 
   return (
     <div className="max-w-4xl space-y-4">
       <PageHeader title="メールを作成" description="お客様・仕入先・取引先などへ、会社のメールアドレスから通常のメールを送ります (見積書・請求書・発注書は、それぞれの画面の「送信」から)。届いたメールへの返信は「届いたメッセージ」の「返信する」から" />
+      <MailTabs user={user} active="new" />
       {!cfg && <Note tone="warn">メールの送信設定がないため、いまは送れません (設定 → 外部連携・AI)。</Note>}
       <Card>
-        <CardHeader title={replyId ? `${replyFrom} さんへの返信` : "新しいメール"} icon={<Mail />} />
-        <MailComposeForm from={cfg?.from ?? "(未設定)"} to={to} subject={subject} body={body} replyId={replyId} returnTo={returnTo} />
+        <CardHeader title={replyId ? `${replyFrom} さんへの返信` : "新しいメール"} icon={<Mail />} description={anchor ? `案件 ${anchor.rec.number} のメールとして送ります (案件の画面の「送ったメール」とやりとりに残ります)` : undefined} />
+        <MailComposeForm from={cfg?.from ?? "(未設定)"} to={to} subject={subject} body={body} replyId={replyId} returnTo={returnTo} caseId={anchor?.caseId} />
       </Card>
       <Note>
-        送ったメールはメールソフト・Web メールの「送信済み」には入りません。この画面の「送ったメール」と、お客様・仕入先のやりとり履歴でご確認ください。相手からの返信は「届いたメッセージ」に表示します。
+        送ったメールはメールソフト・Web メールの「送信済み」には入りません。「送ったメールの一覧」と、案件・お客様・仕入先の画面でご確認ください。相手からの返信は「届いたメッセージ」に表示します。
       </Note>
       <Card padded={false}>
         <div className="px-5 pt-5">
-          <CardHeader title="送ったメール (新しい順・30 件)" description={all ? "全員の分です (お客様のやりとり履歴の「相手に送信する」で送ったメールも含みます)" : "あなたが送った分です"} />
+          <CardHeader title="最近送ったメール" action={<LinkButton href="/mail/sent" size="sm" variant="secondary">送ったメールの一覧</LinkButton>} />
         </div>
-        {sent.length === 0 ? (
-          <EmptyState title="送ったメールはありません" />
-        ) : (
-          <ul className="divide-y divide-line">
-            {sent.map((d) => (
-              <li key={d.id} className="px-5 py-3" data-testid="mail-sent-row">
-                <div className="flex flex-wrap items-center gap-2 text-sm">
-                  <Badge tone={DELIVERY_STATUS[d.status].tone} dot={false}>{DELIVERY_STATUS[d.status].label}</Badge>
-                  <span className="font-medium text-ink">{d.subject ?? "(件名なし)"}</span>
-                  <span className="ml-auto text-[11px] text-ink-3 tnum">
-                    {time(d.createdAt)}
-                    {all && <> · {userName(d.userId)}</>}
-                  </span>
-                </div>
-                <div className="mt-0.5 text-xs text-ink-2">
-                  宛先: {d.recipientLabel && d.recipientLabel !== d.recipient ? `${d.recipientLabel} (${d.recipient})` : d.recipient}
-                  {d.attachments?.length ? ` · 添付: ${d.attachments.join("、")}` : ""}
-                  {d.error && <span className="ml-1 text-critical-ink">({d.error})</span>}
-                </div>
-                <details className="mt-1">
-                  <summary className="cursor-pointer text-[11px] text-ink-3">本文を見る</summary>
-                  <p className="mt-1 text-[13px] leading-relaxed whitespace-pre-wrap text-ink-2 [overflow-wrap:anywhere]">{d.body}</p>
-                </details>
-              </li>
-            ))}
-          </ul>
-        )}
+        <div className="px-5 pb-5"><SentMailList rows={sent} userName={userName} returnTo="/mail/new" /></div>
       </Card>
     </div>
   );

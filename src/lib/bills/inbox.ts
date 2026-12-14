@@ -1,4 +1,4 @@
-import { billCarry, type BillCarry } from "@/lib/payables/bill-carry";
+import { billCarry, withCarryFields, type BillCarry } from "@/lib/payables/bill-carry";
 import type { CapturedDocument, Database, PurchaseInvoice, StoreId, Supplier, User } from "@/lib/db/types";
 import { canAccessStore, canUseBillInbox } from "@/lib/auth/permissions";
 import { supplierBySender } from "./senders";
@@ -135,10 +135,11 @@ export interface BillFields {
 
 /** 読み取った項目 (読み取っていなければ空) */
 export function billFields(d: Pick<CapturedDocument, "extracted">): BillFields {
-  const x = d.extracted ?? {};
+  const x = withCarryFields(d.extracted);
   const items = Array.isArray(x.items) ? (x.items as Record<string, unknown>[]).filter((i) => i && toStr(i.name)).map((i) => ({ name: toStr(i.name)!, spec: toStr(i.spec), qty: toNum(i.qty), unit: toStr(i.unit), unitPrice: toNum(i.unitPrice), amount: toNum(i.amount), storeName: toStr(i.storeName), siteName: toStr(i.siteName) })) : [];
   const date = (v: unknown) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : undefined);
-  const carry = billCarry(x);
+  // 繰越の読み取りが違うと登録のときに確かめた請求書 (_carryIgnored) は、繰越のない請求書として扱う
+  const carry = x._carryIgnored ? undefined : billCarry(x);
   return { supplierName: toStr(x.supplier), invoiceNo: toStr(x.invoiceNumber), invoiceDate: date(x.invoiceDate), dueDate: date(x.dueDate), registration: normRegistration(toStr(x.registrationNumber)), amount: toNum(x.amount), taxAmount: toNum(x.taxAmount), items, ...(toStr(x.addressee) ? { addressee: toStr(x.addressee) } : {}), ...(carry ? { carry } : {}) };
 }
 

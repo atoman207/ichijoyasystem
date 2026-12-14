@@ -30,8 +30,11 @@ export interface WebFormMailJob {
   mailKey?: string;
   /** 迷惑メールのフォルダに届いた (件名に迷惑メールの印があった) メール。届いたメッセージの一覧に印を出す */
   junk?: boolean;
+  /** form = ホームページのフォームのメール (自動) / mail = お客様から直接届いたメール (「メールの確認」で人が「問い合わせとして登録」を押した) */
+  origin?: "form" | "mail";
   receivedAt: string;
   fromAddress?: string;
+  fromName?: string;
   /** フォームに入力されたお客様のメール (返信先) */
   replyTo?: string;
   subject?: string;
@@ -39,9 +42,9 @@ export interface WebFormMailJob {
 }
 
 /** AI に渡す文 (件名・届いた日時・返信先 + 本文) */
-export function webFormText(job: Pick<WebFormMailJob, "subject" | "receivedAt" | "replyTo" | "text">): string {
+export function webFormText(job: Pick<WebFormMailJob, "subject" | "receivedAt" | "replyTo" | "text" | "origin" | "fromName">): string {
   const at = new Date(job.receivedAt).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" });
-  return [`ホームページのお問い合わせのフォームから届いたメールです。`, job.subject ? `件名: ${job.subject}` : "", `届いた日時: ${at}`, job.replyTo ? `返信先のメールアドレス: ${job.replyTo}` : "", "", job.text.trim()].filter((l, i) => l || i === 4).join("\n").slice(0, 20_000);
+  return [job.origin === "mail" ? `会社のメールに直接届いたメールです。${job.fromName ? `差出人の名前: ${job.fromName}` : ""}` : `ホームページのお問い合わせのフォームから届いたメールです。`, job.subject ? `件名: ${job.subject}` : "", `届いた日時: ${at}`, job.replyTo ? `返信先のメールアドレス: ${job.replyTo}` : "", "", job.text.trim()].filter((l, i) => l || i === 4).join("\n").slice(0, 20_000);
 }
 
 export async function intakeWebFormMail(job: WebFormMailJob): Promise<"created" | "duplicate" | "skipped"> {
@@ -53,11 +56,12 @@ export async function intakeWebFormMail(job: WebFormMailJob): Promise<"created" 
   const text = webFormText(job);
   const read = await withAiContext({ kind: "reception" }, () => readReception(db, { text, today: toDateKey(new Date(job.receivedAt)) }));
   if (!read.fields.email && job.replyTo) read.fields = normalizeReception({ ...read.fields, email: job.replyTo });
+  const byMail = job.origin === "mail";
   const storeId = aiIntakeSettings(db).defaultStore;
   const stamp = new Date(job.receivedAt).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
   const created = await mutate((d) => {
     if (d.documents.some(same)) return false;
-    const doc = newReceptionDoc({ id, uploadedBy: SYSTEM_USER, storeId, source: "mail", channel: "web", fileName: `ホームページのお問い合わせ ${stamp}`, text, read });
+    const doc = newReceptionDoc({ id, uploadedBy: SYSTEM_USER, storeId, source: "mail", channel: byMail ? "email" : "web", fileName: `${byMail ? "メールのお問い合わせ" : "ホームページのお問い合わせ"} ${stamp}`, text, read });
     if (job.mailKey) doc.extracted = { ...(doc.extracted ?? {}), _mailKey: job.mailKey };
     pushReceptionDoc(d, doc, SYSTEM_USER);
     const f = read.fields;
@@ -66,14 +70,14 @@ export async function intakeWebFormMail(job: WebFormMailJob): Promise<"created" 
       id: job.sourceKey,
       channel: "email",
       at: job.receivedAt,
-      from: f.customerName ? `${f.customerName} 様` : f.companyName || "ホームページのお問い合わせ",
-      fromDetail: "ホームページのフォーム",
+      from: f.customerName ? `${f.customerName} 様` : f.companyName || (byMail ? job.fromName || job.fromAddress || "メールのお問い合わせ" : "ホームページのお問い合わせ"),
+      fromDetail: byMail ? job.fromAddress : "ホームページのフォーム",
       subject: f.summary || job.subject,
       text: f.detail || f.summary || job.text,
       storeId,
       href: receptionHref(id),
-      ref: sales ? "ホームページのフォーム (営業の可能性)" : "ホームページのお問い合わせ → 問合せ登録の確認待ち",
-      ...(sales ? { bulk: true } : { party: "customer" as const }),
+      ref: byMail ? "メール → 問合せ登録の確認待ち" : sales ? "ホームページのフォーム (営業の可能性)" : "ホームページのお問い合わせ → 問合せ登録の確認待ち",
+      ...(sales && !byMail ? { bulk: true } : { party: "customer" as const }),
       ...(job.junk ? { junk: true } : {}),
     });
     return true;

@@ -43,8 +43,8 @@ export function parseDateText(s: string | undefined): string | undefined {
   return m ? iso(+m[1], +m[2], +m[3]) : undefined;
 }
 
-/** 見出しの日付 (2026.7.1 / 2026.1.28～30 / 2025.1.14～1.16)。2026-07-01 のような書き方は見出しにしない (宿題の期限など) */
-const HEADING_DATE = /(\d{4})\s*\.\s*(\d{1,2})\s*\.\s*(\d{1,2})(?:\s*[～~〜]\s*(?:(\d{1,2})\s*\.\s*)?(\d{1,2}))?/;
+/** 見出しの日付 (2026.7.1 / 2023.1/5 / 2026.1.28～30 / 2025.1.14～1.16)。2026-07-01 のような書き方は見出しにしない (宿題の期限など) */
+const HEADING_DATE = /(\d{4})\s*\.\s*(\d{1,2})\s*[./]\s*(\d{1,2})(?:\s*[～~〜]\s*(?:(\d{1,2})\s*[./]\s*)?(\d{1,2}))?/;
 
 /** 会議の見出し (「全体会議　2026.7.1」)。日付のない見出しは null */
 export function parseMeetingHeading(heading: string): { name: string; date: string; endDate?: string; note?: string } | null {
@@ -54,8 +54,11 @@ export function parseMeetingHeading(heading: string): { name: string; date: stri
   const date = iso(+m[1], +m[2], +m[3]);
   if (!date) return null;
   const endDate = m[5] ? iso(+m[1], m[4] ? +m[4] : +m[2], +m[5]) : undefined;
-  const name = h.slice(0, m.index).trim().replace(/[\s:：、,]+$/, "") || "会議";
-  const note = h.slice(m.index + m[0].length).trim() || undefined;
+  const before = h.slice(0, m.index).trim().replace(/[\s:：、,]+$/, "");
+  const after = h.slice(m.index + m[0].length).trim();
+  // 日付が先の見出し (「2021.7.2 全体会議」) は、後ろの言葉が会議名
+  const name = before || (after && !/^→/.test(after) ? after : "会議");
+  const note = before || /^→/.test(after) ? after || undefined : undefined;
   return { name, date, ...(endDate && endDate > date ? { endDate } : {}), ...(note ? { note } : {}) };
 }
 
@@ -281,6 +284,15 @@ function attendeesInText(text: string): string | undefined {
   return m?.[1].trim().slice(0, 300) || undefined;
 }
 
+/** 表計算に書いた議事録の文を読みやすくする: 行の先頭の空のセルの印「| 」を外し、空のセルが 4 つ以上続くところは 1 つの区切りにする */
+function tidySheetText(text: string): string {
+  return text
+    .split("\n")
+    .map((l) => l.replace(/^\|\s*/, "").replace(/(?:\s*\|){5,}\s*/g, " | ").trimEnd())
+    .join("\n")
+    .trim();
+}
+
 /** 見出しの行を本文から外す (最初の行が見出しと同じとき) */
 function dropHeadingLine(body: string, heading: string): string {
   const lines = body.split("\n");
@@ -365,6 +377,7 @@ export function groupMinutesChunks(chunks: MinutesChunkLike[]): { meetings: Impo
     }
     skipped.push({ seq: c.seq, section: heading, reason: "会議の見出しがない" });
   }
+  for (const m of meetings) if (!m.summary) m.text = tidySheetText(m.text ?? "");
   // まとめの形の会議は、本文から参加者・決定事項・宿題を取り出す (本文はそのまま残す)
   for (const m of meetings) {
     if (!m.summary) continue;

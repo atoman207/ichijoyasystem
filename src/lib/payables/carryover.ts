@@ -1,10 +1,11 @@
-import type { Database, PurchaseInvoice, Supplier } from "@/lib/db/types";
+import type { CapturedDocument, Database, PurchaseInvoice, Supplier } from "@/lib/db/types";
 import { OPENING_PURCHASE_PREFIX } from "@/lib/payables/opening";
 import { bankLines, type BankLine } from "@/lib/bank/lines";
 import { nameScore } from "@/lib/statements/read";
 import { transferBatches } from "@/lib/payables/transfer";
 import { prepaidList, prepaidOpen } from "@/lib/payables/prepaid";
 import { dueDateFor, supplierTermsOrDefault } from "@/lib/suppliers";
+import { billFields, billMeta, matchSupplier } from "@/lib/bills/inbox";
 
 /**
  * 前回の繰越額を含む請求書 (お客様のご要望 2026-12-13「■2」)
@@ -16,6 +17,7 @@ import { dueDateFor, supplierTermsOrDefault } from "@/lib/suppliers";
  * 締め日のあとに払った分 (例: 11/30 に払うはずを 12/1 に払った) は、仕入先の請求書には繰越として残るため、ここで差し引いて二重に払わない。
  * 繰越の残りの支払日 = 繰越に入っている一番新しい月 (前回の締め) の支払サイトどおりの日。過ぎていれば締め日の翌月の支払日。
  * 当月の仕入の支払日は、これまでどおり仕入先の支払サイト (dueDateFor) で決まる。
+ * 店舗ごとに請求書が分かれる仕入先 (お客様のご連絡 2026-12-14「■1」): 支払 (総合振込) は仕入先ごとに 1 回なので、同じ仕入先・同じ締めの請求書の繰越を合計して照合する
  */
 
 export const CARRY_PURCHASE_PREFIX = `${OPENING_PURCHASE_PREFIX}cf_`;
@@ -37,7 +39,12 @@ export interface CarryPayment {
 export interface CarryCheck {
   supplierId: string;
   closeDate: string;
+  /** 照合した繰越 (この請求書 + 同じ仕入先・同じ締めのほかの請求書) */
   carryover: number;
+  /** この請求書の繰越 */
+  own: number;
+  /** 同じ仕入先・同じ締めのほかの請求書 (店舗ごとに分かれた請求書) の繰越 */
+  siblings: CarrySibling[];
   /** 締め日の時点でシステムにある未払いの仕入請求書 (前回の締めまでの請求) */
   openAtClose: { id: string; number: string; amount: number; paidAt?: string }[];
   openTotal: number;
@@ -88,18 +95,60 @@ export function lineLooksLike(l: Pick<BankLine, "payer" | "description">, s: Sup
   return supplierNames(s).some((n) => nameScore(payee, n) >= 0.6);
 }
 
-type CarryDb = Pick<Database, "purchases" | "suppliers" | "settings">;
+type CarryDb = Pick<Database, "purchases" | "suppliers" | "settings"> & Partial<Pick<Database, "documents">>;
+
+export interface CarrySibling {
+  documentId: string;
+  label: string;
+  invoiceNo?: string;
+  carryover: number;
+}
+
+/** 取り込んだ仕入先の請求書の仕入先 (受信箱で決めた → 登録した仕入請求書 → 請求書の登録番号・名前) */
+export function supplierOfBillDoc(db: CarryDb, d: Pick<CapturedDocument, "extracted" | "linkedId">): string | undefined {
+  const linked = d.linkedId ? db.purchases.find((p) => p.id === d.linkedId) : undefined;
+  const meta = billMeta(d);
+  if (linked?.supplierId || meta?.supplierId) return linked?.supplierId || meta?.supplierId;
+  const f = billFields(d);
+  return matchSupplier(db, { registration: f.registration, supplierName: f.supplierName }).supplierId;
+}
+
+/**
+ * 同じ仕入先・同じ締めの、ほかの請求書の繰越。同じ請求書 (番号が同じ・番号がなければ金額と宛名が同じ) を 2 回取り込んでいても 1 回だけ数える。
+ * 破棄した請求書は、繰越だけの請求書 (支払済みとして処理したもの) だけを数える
+ */
+export function siblingCarries(db: CarryDb, input: { supplierId: string; close: string; closingDay: number; documentId?: string }): CarrySibling[] {
+  const docs = db.documents ?? [];
+  const keyOf = (f: ReturnType<typeof billFields>) => f.invoiceNo?.normalize("NFKC").replace(/\s/g, "") || `${f.addressee ?? ""}|${f.carry?.total}|${f.carry?.carryover}`;
+  const self = input.documentId ? docs.find((d) => d.id === input.documentId) : undefined;
+  const seen = new Set<string>(self ? [keyOf(billFields(self))] : []);
+  const out: CarrySibling[] = [];
+  const live = [...docs].filter((d) => d.kind === "supplier_invoice" && d.id !== input.documentId).sort((a, b) => Number(a.status === "discarded") - Number(b.status === "discarded") || a.uploadedAt.localeCompare(b.uploadedAt));
+  for (const d of live) {
+    const f = billFields(d);
+    if (!f.carry || !f.invoiceDate || closeOnOrBefore(f.invoiceDate, input.closingDay) !== input.close) continue;
+    if (d.status === "discarded" && f.carry.current > 0) continue;
+    if (supplierOfBillDoc(db, d) !== input.supplierId) continue;
+    const key = keyOf(f);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ documentId: d.id, label: f.addressee || f.invoiceNo || d.fileName, ...(f.invoiceNo ? { invoiceNo: f.invoiceNo } : {}), carryover: f.carry.carryover });
+  }
+  return out;
+}
 
 /**
  * 繰越の照合: 繰越 = 締め日の時点の未払い (システムの仕入請求書) + 締め日のあとの支払 + システムにない未払い (unregistered)
  */
-export function carryoverCheck(db: CarryDb, input: { supplierId: string; closeDate: string; carryover: number; today: string }): CarryCheck {
+export function carryoverCheck(db: CarryDb, input: { supplierId: string; closeDate: string; carryover: number; today: string; documentId?: string }): CarryCheck {
   const s = db.suppliers.find((x) => x.id === input.supplierId);
   const terms = supplierTermsOrDefault(s);
   // 締め日 = 請求日以前でいちばん近い締め日 (発行日が締め日より後の請求書でも、締め日のあとの支払を正しく数える)
   const close = closeOnOrBefore(input.closeDate, terms.closingDay);
   const prevClose = prevCloseOf(close, terms.closingDay);
   const notes: string[] = [];
+  const siblings = siblingCarries(db, { supplierId: input.supplierId, close, closingDay: terms.closingDay, documentId: input.documentId });
+  const total = input.carryover + siblings.reduce((a, x) => a + x.carryover, 0);
   const existing = db.purchases.find((p) => p.id === carryPurchaseId(input.supplierId, close) && p.status !== "rejected");
 
   // 締め日の時点でシステムにある未払い (前回の締めまでの請求。引き継いだ以前の買掛残高を含む)
@@ -142,7 +191,7 @@ export function carryoverCheck(db: CarryDb, input: { supplierId: string; closeDa
   const paidAfterTotal = paidAfter.reduce((a, p) => a + p.amount, 0);
   const bankUntil = bankLines(db.settings).filter((l) => l.date <= input.today).reduce((m, l) => (l.date > m ? l.date : m), "");
 
-  const unregistered = input.carryover - openTotal - paidAfterTotal;
+  const unregistered = total - openTotal - paidAfterTotal;
   // 繰越の残りの支払日: 前回の締めの請求の支払サイトどおり。締め日までに過ぎていれば、締め日の翌月の支払日
   let dueDate = dueDateFor(prevClose, terms);
   if (dueDate <= close) dueDate = dueDateFor(close, { ...terms, payMonthOffset: 1 });
@@ -153,11 +202,11 @@ export function carryoverCheck(db: CarryDb, input: { supplierId: string; closeDa
   else if (unregistered < 0) status = "over";
   else if (unregistered === 0) status = paidAfterTotal > 0 ? "paid" : "system";
   else status = unknownBulk.length ? "unknown" : "open";
-  if (status === "over") notes.push(`繰越 ¥${input.carryover.toLocaleString("ja-JP")} より、システムの未払い・締め日のあとの支払の合計 ¥${(openTotal + paidAfterTotal).toLocaleString("ja-JP")} のほうが多くなっています。今回の請求書の当月分も支払済みでないか、二重払いにならないよう確かめてください`);
+  if (status === "over") notes.push(`繰越${siblings.length ? "の合計" : ""} ¥${total.toLocaleString("ja-JP")} より、システムの未払い・締め日のあとの支払の合計 ¥${(openTotal + paidAfterTotal).toLocaleString("ja-JP")} のほうが多くなっています。店舗ごとに請求書が分かれる仕入先では、まだ取り込んでいない店舗の請求書がないか確かめてください。すべてそろっているのに多いときは、当月分も支払済みでないか (二重払いにならないか) を確かめてください`);
   if (unknownBulk.length) notes.push(`締め日のあとに、仕入先ごとの内訳が分からない総合振込の出金があります (${unknownBulk.map((b) => `${b.date} ¥${b.amount.toLocaleString("ja-JP")}`).join("・")})。銀行の「総合振込送信データ一覧」を取り込むと、仕入先ごとに照合できます`);
   if (paidAfter.some((p) => p.unmatched)) notes.push("銀行の明細の出金を仕入先の名前で見つけました。「銀行の明細」で照合しておいてください");
   if (bankUntil && dayGap(bankUntil, input.today) > 3) notes.push(`銀行の明細は ${bankUntil} までしか取り込まれていません。その後に個別に振り込んだ分は、まだ差し引かれていません`);
-  return { supplierId: input.supplierId, closeDate: close, carryover: input.carryover, openAtClose, openTotal, paidAfter, paidAfterTotal, unregistered, status, dueDate, unknownBulk, ...(existing ? { existing } : {}), ...(bankUntil ? { bankUntil } : {}), notes };
+  return { supplierId: input.supplierId, closeDate: close, carryover: total, own: input.carryover, siblings, openAtClose, openTotal, paidAfter, paidAfterTotal, unregistered, status, dueDate, unknownBulk, ...(existing ? { existing } : {}), ...(bankUntil ? { bankUntil } : {}), notes };
 }
 
 function addDay(d: string): string {
@@ -177,3 +226,27 @@ export const CARRY_STATUS_LABEL: Record<CarryCheck["status"], string> = {
   over: "支払のほうが多くなっています",
   registered: "前月までの繰越を登録済み",
 };
+
+/**
+ * 繰越を含む今回御請求額のまま登録した仕入請求書か (当月分で登録するべき請求書。二重払いの元になる)。
+ * 繰越のうち未払いの分として登録した記録 (isCarryPurchase) は除く
+ */
+export function carryIncluded(db: Pick<Database, "documents">, p: Pick<PurchaseInvoice, "id" | "amount" | "documentId" | "status">): BillCarryInfo | undefined {
+  if (!p.documentId || isCarryPurchase(p) || p.status === "rejected") return undefined;
+  const d = db.documents.find((x) => x.id === p.documentId);
+  const c = d && d.kind === "supplier_invoice" ? billFields(d).carry : undefined;
+  return c && Math.abs(p.amount - c.total) <= 1 && c.current < c.total ? { total: c.total, carryover: c.carryover, current: c.current } : undefined;
+}
+export interface BillCarryInfo {
+  total: number;
+  carryover: number;
+  current: number;
+}
+
+/** 繰越だけの請求書を処理したときの記録の文 (どの支払・どの記録で済んでいるか) */
+export function carrySettledText(c: CarryCheck): string {
+  const yen = (n: number) => `¥${n.toLocaleString("ja-JP")}`;
+  const by = [...c.paidAfter.map((p) => `${p.label} ${yen(p.amount)}`), ...c.openAtClose.map((p) => `${p.number} ${yen(p.amount)}`), ...(c.existing ? [`${c.existing.number} ${yen(c.existing.amount)}`] : [])];
+  const all = c.siblings.length ? `この請求書 ${yen(c.own)} + 同じ締めのほかの ${c.siblings.length} 通 ${yen(c.carryover - c.own)} = ${yen(c.carryover)}` : yen(c.carryover);
+  return `繰越 (${all}) は ${by.join("・") || "支払の記録なし"} で処理済み`;
+}

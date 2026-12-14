@@ -26,12 +26,14 @@ export function BillingTermsCard({ customer: c, user }: { customer: Customer; us
           {c.billingTerms.sendMemo && <span className="block text-warn-ink">手順: {c.billingTerms.sendMemo}</span>}
         </p>
       )}
+      {c.billingTerms?.prepay && <p className="mb-2 text-xs font-medium text-accent-ink" data-testid="prepay-customer">前払いのお取引先です。受注したら、受注の画面の「前払いの流れ」から請求書を発行して送ります。</p>}
       {terms?.note && <p className="mb-2 text-xs text-ink-2">{terms.note}</p>}
       {c.billingTerms?.duesRate ? <p className="mb-2 text-xs text-ink-2">振込のときに差し引かれる会費 (安全協力会費など): 請求額の {c.billingTerms.duesRate}% (銀行の明細の照合で、振込手数料は「回収値引」・この分は「会費」として消し込みます)</p> : null}
       {canEdit && (
         <details className="rounded-lg border border-line px-3 py-2" open={!c.billingTerms && c.type === "corporate"}>
           <summary className="cursor-pointer text-sm font-medium text-accent">{c.billingTerms ? "締め日・支払期限・請求の方法を変更する" : "まとめ請求・請求の方法を設定する"}</summary>
           <form action={updateBillingTerms.bind(null, c.id)} className="mt-3 space-y-3">
+            <label className="flex items-start gap-2 text-sm"><input type="checkbox" name="prepay" defaultChecked={form.prepay} className="mt-0.5 h-4 w-4" /> <span>前払いのお取引先 <span className="text-xs text-ink-3">(納品・施工の前に請求書を発行し、入金を確認してから進めます。受注の画面に「前払いの流れ」が出ます)</span></span></label>
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="batch" defaultChecked={form.batch} className="h-4 w-4" /> 締め日ごとにまとめて請求する (まとめ請求)</label>
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="every5" defaultChecked={form.every5} className="h-4 w-4" /> 5 日ごとの締め (5・10・15・20・25・末日。下の締め日は使いません)</label>
             <div className="grid grid-cols-1 gap-2 @xl:grid-cols-3">

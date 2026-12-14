@@ -17,6 +17,7 @@ import { canAccessStore, canEditCaseStore } from "@/lib/auth/permissions";
 import { customerHasPhone } from "@/lib/customer-contacts";
 import { buildCaseMap, quoteLinkForCase } from "@/lib/case-group";
 import { sampleAllowed } from "@/lib/ai/sample";
+import { CARRY_FIELD_KEYS, withCarryFields } from "@/lib/payables/bill-carry";
 
 // 写真は画面側で縮小してから送る (image-prep.ts)。PDF などは 4 MB まで (Server Action の 1 回の送信の上限 4.5 MB = next.config.ts)
 const MAX_BYTES = 4 * 1024 * 1024;
@@ -264,7 +265,7 @@ function parseEdited(formData: FormData, kind: DocumentKind, back: string): Reco
   return Object.fromEntries(Object.entries(data as Record<string, unknown>).filter(([k]) => allowed.has(k)).map(([k, v]) => [k, clip(v)]));
 }
 
-const META_KEYS = ["_case", "_provider", "_model", "_aiWarnings", "_error", "_ms", "_readAt", "_sample", "_ai", "_accountCandidates", "_mode", "_calc", "_calcCheck", "_patternQuotes"];
+const META_KEYS = ["_case", "_provider", "_model", "_aiWarnings", "_error", "_ms", "_readAt", "_sample", "_ai", "_accountCandidates", "_mode", "_calc", "_calcCheck", "_patternQuotes", "_carryIgnored"];
 
 /** 確認の画面で明細を直しても、AI が読み取った明細のパターン (src/lib/quote-patterns.ts) を行の順に引き継ぐ (行の数が同じとき) */
 function keepPatterns(prev: unknown, next: unknown): unknown {
@@ -290,7 +291,9 @@ function applyEdits(doc: CapturedDocument, edited: Record<string, unknown>, warn
   const unsure = edited.uncertainFields ?? prev.uncertainFields;
   const corrections = edited.corrections ?? prev.corrections;
   if (edited.items !== undefined) edited = { ...edited, items: keepPatterns(prev.items, edited.items) };
-  doc.extracted = { ...edited, ...(unsure ? { uncertainFields: unsure } : {}), ...(corrections ? { corrections } : {}), ...meta, _warnings: warnings, _edited: { by: user.id, at: nowIso() }, ...(confirmed ? { _confirmed: { by: user.id, at: nowIso() } } : prev._confirmed ? { _confirmed: prev._confirmed } : {}) };
+  // 仕入先の請求書の繰越の内訳・宛名 (確認の画面に欄がない) は、修正を保存しても残す
+  const carried = doc.kind === "supplier_invoice" ? Object.fromEntries(Object.entries(withCarryFields({ ...prev, _edited: true })).filter(([k]) => (CARRY_FIELD_KEYS as readonly string[]).includes(k) && edited[k] === undefined)) : {};
+  doc.extracted = { ...carried, ...edited, ...(unsure ? { uncertainFields: unsure } : {}), ...(corrections ? { corrections } : {}), ...meta, _warnings: warnings, _edited: { by: user.id, at: nowIso() }, ...(confirmed ? { _confirmed: { by: user.id, at: nowIso() } } : prev._confirmed ? { _confirmed: prev._confirmed } : {}) };
   if (doc.status === "failed" || doc.status === "uploaded") doc.status = "extracted";
 }
 

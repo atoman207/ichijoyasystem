@@ -614,22 +614,56 @@ function HandledBar({ m, h, dir }: { m: ChatMessageView; h: MessageHandlers; dir
   );
 }
 
+/** リアクションした人のお名前 (名字。3 人まで) */
+function reactorNames(dir: Dir, ids: readonly string[]): string {
+  const short = (id: string) => (id === dir.me.id ? "自分" : nameOf(dir, id).split(/[\s\u3000]/)[0]);
+  return `${ids.slice(0, 3).map(short).join("・")}${ids.length > 3 ? ` ほか${ids.length - 3}人` : ""}`;
+}
+
+/**
+ * リアクション: 絵文字・人数と、だれが付けたか (お客様のご要望 2026-12-14「■9」。スマートフォンではマウスを乗せられないため、お名前をいつも出す)。
+ * 絵文字を押すと自分のリアクションを付ける・外す、お名前を押すと全員の一覧
+ */
 function Reactions({ m, h, dir, onAdd }: { m: ChatMessageView; h: MessageHandlers; dir: Dir; onAdd: (anchor: DOMRect) => void }) {
+  const [open, setOpen] = useState(false);
   if (!m.reactions.length) return null;
   return (
-    <div className="mt-1.5 flex flex-wrap gap-1">
-      {m.reactions.map((r) => {
-        const mine = r.userIds.includes(dir.me.id);
-        return (
-          <button key={r.emoji} type="button" onClick={() => h.onReact(m, r.emoji)} title={`${r.userIds.map((id) => nameOf(dir, id)).join("、")} がリアクション`} className={clsx("inline-flex h-6 items-center gap-1 rounded-full border px-2 text-xs transition", mine ? "border-accent/50 bg-accent-soft text-accent-ink" : "border-line bg-subtle/60 text-ink-2 hover:border-line-strong")}>
-            <span>{r.emoji}</span>
-            <span className="font-semibold tnum">{r.userIds.length}</span>
-          </button>
-        );
-      })}
-      <button type="button" onClick={(e) => onAdd(e.currentTarget.getBoundingClientRect())} className="inline-flex h-6 items-center rounded-full border border-line bg-subtle/60 px-2 text-ink-3 hover:border-line-strong hover:text-ink" aria-label="リアクションを付ける">
-        <SmilePlus className="h-3.5 w-3.5" />
-      </button>
+    <div className="mt-1.5">
+      <div className="flex flex-wrap items-center gap-1">
+        {m.reactions.map((r) => {
+          const mine = r.userIds.includes(dir.me.id);
+          return (
+            <span key={r.emoji} className={clsx("inline-flex min-h-6 max-w-full items-stretch overflow-hidden rounded-full border text-xs transition", mine ? "border-accent/50 bg-accent-soft text-accent-ink" : "border-line bg-subtle/60 text-ink-2 hover:border-line-strong")} data-testid="chat-reaction">
+              <button type="button" onClick={() => h.onReact(m, r.emoji)} title={mine ? "自分のリアクションを外す" : "同じリアクションを付ける"} aria-pressed={mine} className="inline-flex items-center gap-1 py-0.5 pr-1 pl-2">
+                <span>{r.emoji}</span>
+                <span className="font-semibold tnum">{r.userIds.length}</span>
+              </button>
+              <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} title={`${r.userIds.map((id) => nameOf(dir, id)).join("、")} がリアクション`} className="min-w-0 truncate py-0.5 pr-2 text-[11px] hover:underline" data-testid="chat-reactors">
+                {reactorNames(dir, r.userIds)}
+              </button>
+            </span>
+          );
+        })}
+        <button type="button" onClick={(e) => onAdd(e.currentTarget.getBoundingClientRect())} className="inline-flex h-6 items-center rounded-full border border-line bg-subtle/60 px-2 text-ink-3 hover:border-line-strong hover:text-ink" aria-label="リアクションを付ける">
+          <SmilePlus className="h-3.5 w-3.5" />
+        </button>
+      </div>
+      {open && (
+        <div className="mt-1.5 inline-block max-w-full rounded-xl border border-line bg-panel p-2.5 text-xs shadow-sm" data-testid="chat-reactor-list">
+          <div className="mb-1 flex items-center justify-between gap-4">
+            <span className="font-semibold text-ink">リアクションした人</span>
+            <button type="button" onClick={() => setOpen(false)} className="text-[11px] text-accent hover:underline">閉じる</button>
+          </div>
+          <ul className="space-y-1">
+            {m.reactions.map((r) => (
+              <li key={r.emoji} className="flex gap-2">
+                <span className="shrink-0">{r.emoji}</span>
+                <span className="text-ink-2 [overflow-wrap:anywhere]">{r.userIds.map((id) => (id === dir.me.id ? `${nameOf(dir, id)} (自分)` : nameOf(dir, id))).join("、")}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

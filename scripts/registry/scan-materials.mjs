@@ -128,13 +128,13 @@ try {
   pdftotext = false;
 }
 
-function spreadsheet(abs) {
+function spreadsheet(abs, opts = {}) {
   const wb = XLSX.readFile(abs, { cellDates: true, cellStyles: false, cellHTML: false });
   const sheetRows = {};
   const sections = wb.SheetNames.map((n) => {
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: false, defval: "", blankrows: false });
     sheetRows[n] = rows.filter((r) => r.some((c) => String(c).trim())).length;
-    return { title: n, text: E.rowsToText(rows) };
+    return { title: n, text: E.rowsToText(rows, opts.maxChars, opts.plain) };
   });
   return { sections, sheetRows };
 }
@@ -157,9 +157,9 @@ function legacyDoc(abs, title) {
   return { sections: E.textSections(title, E.decodeText(fs.readFileSync(path.join(out, txt)))) };
 }
 
-function read(file, ext, kind) {
+function read(file, ext, kind, opts) {
   const title = path.basename(file.abs).replace(/\.[^.]+$/, "");
-  if (kind === "spreadsheet") return spreadsheet(file.abs);
+  if (kind === "spreadsheet") return spreadsheet(file.abs, opts);
   if (kind === "pdf") return pdf(file.abs, title);
   if (["doc", "rtf", "odt", "ppt"].includes(ext)) return legacyDoc(file.abs, title);
   if (ext === "csv" || ext === "tsv" || kind === "text") {
@@ -172,7 +172,7 @@ function read(file, ext, kind) {
     const lines = text.split(/\r?\n/).length;
     return { sections: E.textSections(title, text), sheetRows: { [title]: lines } };
   }
-  const builtin = E.extractBuiltin(path.basename(file.abs), fs.readFileSync(file.abs));
+  const builtin = E.extractBuiltin(path.basename(file.abs), fs.readFileSync(file.abs), opts);
   return builtin ? { sections: builtin } : { sections: null };
 }
 
@@ -217,7 +217,7 @@ for (const file of files) {
   let error;
   if (!["ledger", "exclude"].includes(cls.action) && !dupOf && !["image", "media", "other"].includes(kind)) {
     try {
-      const r = read(file, ext, kind);
+      const r = read(file, ext, kind, { maxChars: cls.sheets?.maxChars, plain: cls.sheets?.splitByDate });
       sections = r.sections;
       sheetRows = r.sheetRows;
     } catch (err) {

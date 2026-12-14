@@ -1583,9 +1583,14 @@ export function canViewKnowledgeVersions(user: User, k: Pick<KnowledgeEntry, "vi
   return Boolean(user.active) && canViewKnowledge(user, k);
 }
 
-/** 社内資料を以前の版に戻す: その資料を見られる店長・本部スタッフ・管理者 (社内資料を編集できる人) */
-export function canRestoreKnowledgeVersion(user: User, k: Pick<KnowledgeEntry, "visibility">): boolean {
-  return Boolean(user.active) && canEditKnowledge(user) && canViewKnowledge(user, k);
+/** 社内資料 1 件の修正・削除・確認: その資料を見られる店長・本部スタッフ・管理者。議事録は本部スタッフ・管理者だけ (お客様の決定 2026-12-14「■8」) */
+export function canEditKnowledgeEntry(user: User, k: Pick<KnowledgeEntry, "visibility" | "meeting">): boolean {
+  return Boolean(user.active) && canEditKnowledge(user) && canViewKnowledge(user, k) && (!k.meeting || canCreateMinutes(user));
+}
+
+/** 社内資料を以前の版に戻す: その資料を直せる人 (議事録は本部スタッフ・管理者) */
+export function canRestoreKnowledgeVersion(user: User, k: Pick<KnowledgeEntry, "visibility" | "meeting">): boolean {
+  return canEditKnowledgeEntry(user, k);
 }
 
 /** 議事録 (/minutes) を見る: 社内資料と同じ (見られる人の範囲。既定は全員) */
@@ -1593,15 +1598,14 @@ export function canViewMinutes(user: User, k: Pick<KnowledgeEntry, "visibility">
   return Boolean(user.active) && canViewKnowledge(user, k);
 }
 
-/** 議事録の作成: 店長・本部スタッフ・管理者 (社内資料を編集できる人) */
+/** 議事録の作成: 本部スタッフ・管理者 (お客様の決定 2026-12-14「■8」: 閲覧は全社員・編集は管理者と本部のみ。以前は店長も) */
 export function canCreateMinutes(user: User): boolean {
-  return Boolean(user.active) && canEditKnowledge(user);
+  return Boolean(user.active) && (user.role === "admin" || user.role === "hq_staff");
 }
 
-/** 議事録の修正・削除: 見られる店長・本部スタッフ・管理者と、作成した本人 (見られる範囲の中) */
-export function canEditMinutes(user: User, k: Pick<KnowledgeEntry, "visibility" | "createdBy">): boolean {
-  if (!user.active || !canViewKnowledge(user, k)) return false;
-  return canEditKnowledge(user) || k.createdBy === user.id;
+/** 議事録の修正・削除: 本部スタッフ・管理者 (見られる範囲の中) */
+export function canEditMinutes(user: User, k: Pick<KnowledgeEntry, "visibility">): boolean {
+  return canCreateMinutes(user) && canViewKnowledge(user, k);
 }
 
 /** 過去の議事録 (データ台帳の資料庫) の取込: データ台帳の資料の扱いを変えられる人 (本部スタッフ・管理者) */

@@ -72,7 +72,7 @@ export default async function MinutesPage({ searchParams }: { searchParams: Prom
       {!meetings.length ? (
         <EmptyState
           title="まだ議事録がありません"
-          description={canCreateMinutes(user) ? "「議事録を作る」から、会議ごとに議題・決定事項・宿題を残せます。会議のメモや録音から下書きも作れます。" : "店長・本部スタッフ・管理者が議事録を作ると、ここに出ます。"}
+          description={canCreateMinutes(user) ? "「議事録を作る」から、会議ごとに議題・決定事項・宿題を残せます。会議のメモや録音から下書きも作れます。" : "本部スタッフ・管理者が議事録を作ると、ここに出ます。"}
         />
       ) : !hits.length ? (
         <EmptyState title="条件に当たる議事録はありません" description="言葉を短くするか、年・種類の条件を外してください。" />

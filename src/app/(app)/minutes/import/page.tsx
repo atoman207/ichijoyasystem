@@ -38,9 +38,10 @@ export default async function MinutesImportPage({ searchParams }: { searchParams
   const docs = mdb ? allDocs(mdb).filter(isMinutesDoc) : [];
   const selection = knowledgeSelectionOf(db);
   const doc = docs.find((d) => d.id === sp.doc);
-  const vis = VIS_KEYS.find((v) => v === sp.vis && canViewKnowledge(user, { visibility: v }));
   const prev = doc ? selection.docs[doc.id] : undefined;
-  const sel: MaterialSelection | undefined = doc ? { ...(prev ?? {}), minutes: true, ...(vis ? { visibility: vis } : {}) } : undefined;
+  // 既定は全社員 (お客様の決定 2026-12-14「■8」: 議事録の閲覧は全社員)
+  const vis = VIS_KEYS.find((v) => v === (sp.vis ?? prev?.visibility ?? "all") && canViewKnowledge(user, { visibility: v }));
+  const sel: MaterialSelection | undefined = doc ? { ...(prev ?? {}), minutes: true, ...(vis ? { visibility: vis, widen: true } : {}) } : undefined;
   const preview = doc && mdb && sel ? previewPromote(db, mdb, doc.id, sel) : null;
   const meetings = (preview?.drafts ?? []).filter((d) => d.meeting && d.meeting.part === 1);
 
@@ -94,10 +95,9 @@ export default async function MinutesImportPage({ searchParams }: { searchParams
               <form method="get" className="mb-3 flex flex-wrap items-end gap-2">
                 <input type="hidden" name="doc" value={doc.id} />
                 <Field label="見られる人">
-                  <Select name="vis" defaultValue={vis ?? ""}>
-                    <option value="">資料庫の設定のまま (節ごと・狭いほう)</option>
+                  <Select name="vis" defaultValue={vis ?? "all"}>
                     {VIS_KEYS.filter((v) => canViewKnowledge(user, { visibility: v })).map((v) => (
-                      <option key={v} value={v}>{KNOWLEDGE_VISIBILITY_LABEL[v]} より広げない</option>
+                      <option key={v} value={v}>{KNOWLEDGE_VISIBILITY_LABEL[v]}</option>
                     ))}
                   </Select>
                 </Field>
@@ -105,6 +105,7 @@ export default async function MinutesImportPage({ searchParams }: { searchParams
               </form>
               <p className="mb-3 text-sm text-ink" data-testid="minutes-import-counts">
                 会議 {preview.minutes?.meetings ?? meetings.length} 件 → 社内資料 {preview.drafts.length} 件 (追加 {preview.counts.added}・更新 {preview.counts.updated}・削除 {preview.counts.removed}
+                {preview.counts.skipped ? `・登録済みの会議のため足さない ${preview.counts.skipped}` : ""}
                 {preview.counts.kept ? `・画面で直したため残す ${preview.counts.kept}` : ""})
               </p>
               {meetings.length > 0 ? (
@@ -130,6 +131,11 @@ export default async function MinutesImportPage({ searchParams }: { searchParams
                 </Table>
               ) : (
                 <p className="text-sm text-ink-3">会議の見出しが見つかりませんでした。</p>
+              )}
+              {preview.drafts.some((d) => /途中まで\)/.test(d.body)) && (
+                <div className="mt-3">
+                  <Note tone="warn">資料が長いため、最後まで読めていません。古い会議が抜けている可能性があります。シートを分けてから追加し直してください。</Note>
+                </div>
               )}
               {(preview.minutes?.skipped.length ?? 0) > 0 && (
                 <div className="mt-3">

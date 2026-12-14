@@ -77,9 +77,14 @@ export function knowledgeSelectionOf(db: Pick<Database, "settings">): KnowledgeS
   return { docs: v?.docs && typeof v.docs === "object" ? { ...v.docs } : {}, ...(removed.length ? { removedRefs: removed } : {}) };
 }
 
+/** 画面で削除した議事録の印 (資料 + 会議名 + 日付) */
+const removedMeetingRef = (ref: string, m: NonNullable<KnowledgeEntry["meeting"]>): string => `${ref.split("#")[0]}#会議:${sectionKey(m.name)}|${m.date ?? ""}`;
+
 /** 画面で削除した資料庫の社内資料の取込元を覚える (読み直しで戻さない) */
-export function rememberRemovedRef(db: Pick<Database, "settings">, sourceRef: string, userId: string, now: string): void {
-  if (!sourceRef.startsWith(MATERIAL_REF_PREFIX)) return;
+export function rememberRemovedRef(db: Pick<Database, "settings">, ref: string, userId: string, now: string, meeting?: KnowledgeEntry["meeting"]): void {
+  if (!ref.startsWith(MATERIAL_REF_PREFIX)) return;
+  // 議事録は番号でなく会議名と日付で覚える (資料に会議が増えると番号がずれるため)
+  const sourceRef = meeting ? removedMeetingRef(ref, meeting) : ref;
   const sel = knowledgeSelectionOf(db);
   const list = sel.removedRefs ?? [];
   if (list.includes(sourceRef)) return;
@@ -237,7 +242,8 @@ function minutesDrafts(doc: MaterialDoc, picked: MaterialChunk[], sel: MaterialS
         body,
         category: sel.category?.trim() || MINUTES_CATEGORY,
         tags: [...new Set([...p.tags, ...baseTags])],
-        visibility: selectionVisibility(base, sel, body),
+        // 見られる人を選んで広げたとき (widen) は、選んだとおり (お客様の決定 2026-12-14「■8」: 議事録の閲覧は全社員。ID・パスワードは資料庫に入れる前に伏せてある)
+        visibility: sel.widen && sel.visibility ? sel.visibility : selectionVisibility(base, sel, body),
         recordDate: p.recordDate,
         meeting: p.meeting,
       });
@@ -271,6 +277,8 @@ export interface PromoteResult {
   /** 画面で直したため資料の内容で上書き・削除しなかった件数 */
   kept: number;
   ids: string[];
+  /** ほかの資料・画面で登録済みのため足さなかった会議の数 */
+  skipped?: number;
 }
 
 type Content = Pick<KnowledgeEntry, "title" | "body" | "category" | "tags" | "visibility" | "recordDate" | "outline" | "meeting">;
@@ -286,6 +294,52 @@ function contentChanged(cur: KnowledgeEntry, next: Content): boolean {
     JSON.stringify(cur.outline ?? null) !== JSON.stringify(next.outline ?? null) ||
     JSON.stringify(cur.meeting ?? null) !== JSON.stringify(next.meeting ?? null)
   );
+}
+
+const sameMeetingKey = (m: NonNullable<KnowledgeEntry["meeting"]>): string => `${sectionKey(m.name)}|${m.date ?? ""}`;
+
+/** 会議の部分の印 (会議名 + 日付 + 部分) */
+const meetingPartKey = (m: KnowledgeEntry["meeting"]): string | undefined => (m?.name ? `${sectionKey(m.name)}|${m.date ?? ""}|${m.part ?? 1}` : undefined);
+
+/**
+ * 議事録の社内資料を、会議名と日付で今の下書きの取込元 (sourceRef) に付け替える。
+ * 取込元の番号は資料の節の順なので、読み直しで会議が増えると番号がずれ、別の会議の社内資料を上書きしていた (画面で直した議事録・リンクも別の会議に当たる)
+ */
+function rekeyMeetings(existing: Map<string, KnowledgeEntry>, drafts: MaterialKnowledgeDraft[]): void {
+  const want = new Map<string, MaterialKnowledgeDraft>();
+  const dup = new Set<string>();
+  for (const d of drafts) {
+    const k = meetingPartKey(d.meeting);
+    if (!k) continue;
+    if (want.has(k)) dup.add(k);
+    else want.set(k, d);
+  }
+  for (const k of dup) want.delete(k);
+  if (!want.size) return;
+  const moved: [string, KnowledgeEntry][] = [];
+  const used = new Set<string>();
+  for (const [ref, e] of [...existing]) {
+    const k = meetingPartKey(e.meeting);
+    const draft = k ? want.get(k) : undefined;
+    const to = draft?.sourceRef;
+    if (!to || used.has(to)) continue;
+    used.add(to);
+    // 会議の部分をつなぐ印 (key) も番号から作るので、そろえる
+    if (e.meeting && draft.meeting && e.meeting.key !== draft.meeting.key) e.meeting = { ...e.meeting, key: draft.meeting.key, ...(draft.meeting.origin ? { origin: draft.meeting.origin } : {}) };
+    if (to === ref) continue;
+    existing.delete(ref);
+    moved.push([to, e]);
+  }
+  // 付け替え先の番号に残っている別の会議は、なくなった会議として扱えるように番号を空ける
+  for (const [to, e] of moved) {
+    const other = existing.get(to);
+    if (other) {
+      existing.delete(to);
+      existing.set(`${to}~${other.id}`, other);
+    }
+    e.sourceRef = to;
+    existing.set(to, e);
+  }
 }
 
 /**
@@ -307,11 +361,22 @@ export function applyKnowledgeDrafts(
   let updated = 0;
   let kept = 0;
   const ids: string[] = [];
+  rekeyMeetings(existing, drafts);
+  const elsewhere = new Set(db.knowledge.filter((k) => k.meeting?.date && !k.sourceRef?.startsWith(prefix)).map((k) => sameMeetingKey(k.meeting!)));
+  let skipped = 0;
+  const editedMeetings = new Set([...existing.entries()].filter(([, e]) => e.editedAt && e.meeting).map(([, e]) => removedMeetingRef(e.sourceRef!, e.meeting!)));
   for (const d of drafts) {
     if (seen.has(d.sourceRef)) continue;
     seen.add(d.sourceRef);
     const cur = existing.get(d.sourceRef);
-    if (!cur && ctx.skipRefs?.has(d.sourceRef)) continue;
+    // 別の資料・画面で登録済みの同じ会議 (会議名 + 日付) は二重に登録しない (新しい版の議事録のファイルを追加したとき)
+    if (!cur && d.meeting && elsewhere.has(sameMeetingKey(d.meeting))) {
+      if (d.meeting.part === 1) skipped++;
+      continue;
+    }
+    // 画面で直した議事録は、減らした部分を足し直さない
+    if (!cur && d.meeting && editedMeetings.has(removedMeetingRef(d.sourceRef, d.meeting))) continue;
+    if (!cur && ctx.skipRefs?.has(d.meeting ? removedMeetingRef(d.sourceRef, d.meeting) : d.sourceRef)) continue;
     const next: Content = { title: d.title, body: d.body, category: d.category, tags: d.tags, visibility: d.visibility, recordDate: d.recordDate, outline: d.outline, meeting: d.meeting };
     if (cur) {
       ids.push(cur.id);
@@ -349,7 +414,7 @@ export function applyKnowledgeDrafts(
     drop.add(k.id);
   }
   if (drop.size) db.knowledge = db.knowledge.filter((k) => !drop.has(k.id));
-  return { added, updated, removed: drop.size, kept, ids };
+  return { added, updated, removed: drop.size, kept, ids, ...(skipped ? { skipped } : {}) };
 }
 
 /** 社内資料がどの資料から来たか (material:<ID>#… → ID) */
@@ -446,7 +511,7 @@ export interface PromotePreview {
   sections: { name: string; parts: number; chars: number; visibility: KnowledgeVisibility }[];
   /** 当たらなかった節の名前の指定 */
   unmatched: string[];
-  counts: { added: number; updated: number; removed: number; kept: number };
+  counts: { added: number; updated: number; removed: number; kept: number; skipped?: number };
   /** 議事録として取り込むとき: 会議の数と、取り込まない節 */
   minutes?: { meetings: number; skipped: { seq: number; section: string; reason: string }[] };
 }
@@ -469,7 +534,7 @@ export function previewPromote(db: Pick<Database, "knowledge" | "settings">, mdb
     } else sections.push({ name, parts: 1, chars: c.body.length, visibility: c.visibility });
   }
   const prefix = `${MATERIAL_REF_PREFIX}${docId}#`;
-  const copy = { knowledge: db.knowledge.filter((k) => k.sourceRef?.startsWith(prefix)).map((k) => ({ ...k, tags: [...k.tags] })), knowledgeVersions: [] };
+  const copy = { knowledge: db.knowledge.filter((k) => k.sourceRef?.startsWith(prefix) || k.meeting).map((k) => ({ ...k, tags: [...k.tags] })), knowledgeVersions: [] };
   let n = 0;
   const removed = knowledgeSelectionOf(db).removedRefs;
   const r = applyKnowledgeDrafts(copy, docId, drafts, { userId: "preview", now: new Date().toISOString(), newId: () => `preview_${++n}`, versions: false, ...(removed?.length ? { skipRefs: new Set(removed) } : {}) });
@@ -482,7 +547,7 @@ export function previewPromote(db: Pick<Database, "knowledge" | "settings">, mdb
     drafts,
     sections,
     unmatched: picked.unmatched,
-    counts: { added: r.added, updated: r.updated, removed: r.removed, kept: r.kept },
+    counts: { added: r.added, updated: r.updated, removed: r.removed, kept: r.kept, ...(r.skipped ? { skipped: r.skipped } : {}) },
     ...(minutes ? { minutes: { meetings: minutes.meetings.length, skipped: minutes.skipped } } : {}),
   };
 }

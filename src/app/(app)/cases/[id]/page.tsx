@@ -26,11 +26,14 @@ import { CaseRequestsCard } from "@/components/features/CaseRequestsCard";
 import { CaseChangeHistory } from "@/components/features/CaseChangeHistory";
 import { CaseCommsCard } from "@/components/features/CaseCommsCard";
 import { DocSendCard } from "@/components/features/DocSendCard";
+import { SentMailList } from "@/components/features/SentMailList";
+import { sentMailsOfCase } from "@/lib/sent-mails";
 import { RelatedRowsCard } from "@/components/shared-tables/RelatedRowsCard";
 import { AttachmentsCard } from "@/components/attachments/AttachmentsCard";
 import { CaseScheduleCard } from "@/components/schedule/CaseSchedule";
 import { MaterialOrdersCard } from "@/components/material-orders/MaterialOrdersCard";
 import { CasePaymentCard } from "@/components/finance/CasePaymentCard";
+import { PrepayCard } from "@/components/finance/PrepayCard";
 import { advanceHoldsOf } from "@/lib/advance-holds";
 import { OrderPostingCard } from "@/components/orders/OrderPostingCard";
 import { formStores, formUsers } from "@/components/schedule/form-data";
@@ -131,6 +134,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
             : undefined;
   // 終わった受注だけの案件に追加した問い合わせ (対応中) があれば、その問い合わせの現場を出す (終わった受注の施工場所は変えられないため。お客様のご連絡 2026-12-03)
   const added = anchor?.type === "order" && !openOrder ? inquiries.filter((i) => i.caseId && !i.deleted && ["new", "in_progress", "quoted"].includes(i.status)).at(-1) : undefined;
+  const caseMails = sentMailsOfCase(db, user, new Set([...memberIds, ...invoices.map((inv) => inv.id)]));
   const places = anchor ? casePlacesView(db, user, (added ?? anchor.rec).id, { memberIds: [...liveOrders.map((o) => o.id), ...pendingQuotes.map((q) => q.id)] }) : undefined;
   const anchorParam = anchor ? `${anchor.type === "order" ? "orderId" : anchor.type === "quote" ? "quoteId" : "inquiryId"}=${anchor.rec.id}` : "";
 
@@ -287,6 +291,8 @@ export default async function CasePage({ params, searchParams }: { params: Promi
               </ul>
             )}
           </Card>
+          {/* 前払いの流れ (請求書の発行 → 送付 → 入金 → 納品。お客様のご要望 2026-12-14「■10」) */}
+          {liveOrders.map((o, i) => <PrepayCard key={`prepay-${o.id}`} db={db} user={user} order={o} returnTo={returnTo} id={i === 0 ? "prepay" : `prepay-${o.id}`} />)}
           {holds.length > 0 && (
             <Card id="advance-holds">
               <CardHeader title="前受金 (請求書の発行前に受け取った入金)" description="この案件の受注の請求書を発行すると、受け取った日の入金として自動で記録します (入金の登録は要りません)" />
@@ -394,6 +400,14 @@ export default async function CasePage({ params, searchParams }: { params: Promi
             />
           )}
 
+          <Card id="sent-mails">
+            <CardHeader
+              title={`この案件で送ったメール (${caseMails.length})`}
+              description="見積書・請求書などの送信と、この案件から送ったメールです。件名を押すと、送った内容と添付ファイルを確認できます。"
+              action={canEdit && <Link href={`/mail/new?case=${caseId}&returnTo=${encodeURIComponent(`${returnTo}#sent-mails`)}`} className={buttonClass("secondary", "sm")} data-testid="case-mail-new">この案件でメールを送る</Link>}
+            />
+            {caseMails.length ? <SentMailList rows={caseMails.slice(0, 30)} userName={userName} returnTo={`${returnTo}#sent-mails`} showCase={false} /> : <p className="text-sm text-ink-3">まだ送ったメールはありません。</p>}
+          </Card>
           <CaseCommsCard recordId={caseId} logs={logs} user={user} userName={userName} canEdit={canEdit} today={today} returnTo={`${returnTo}#history`} />
           <CaseRequestsCard db={db} user={user} ids={[...memberIds]} caseId={anchor?.rec.id ?? caseId} storeId={s.storeId} returnTo={returnTo} />
           <CaseChangeHistory db={db} ids={[...memberIds]} />

@@ -378,6 +378,10 @@ r = await act(manager, () => OA.saveWorkStaff("o_cc_a", form({ returnTo: "/order
 eq([r.err, db().orders.find((x) => x.id === "o_cc_a").workStaff.delivery], [null, [manager.id]], `完了のあとも作業の担当を直せる (${r.msg ?? r.err})`);
 ok((db().changeNotices ?? []).some((n) => n.topic === "作業の担当の変更" && n.lines.some((l) => /納品/.test(l.label))), "お知らせ: 作業の担当の変更");
 eq(db().surveys.find((x) => x.id === "sv_cc").deliveryUserIds, [manager.id, staffUser.id], "直すとアンケートの担当も変わる (納品・施工・引取の人)");
+// はがきの「工事担当」に名前が書かれているはがきは、作業の担当を直しても ③ の相手を変えない (お客様のご確認 2026-12-14「■13」)
+await store.mutate((x) => { Object.assign(x.surveys.find((y) => y.id === "sv_cc"), { craftsmanName: staffUser.name, deliveryUserIds: [staffUser.id], craftsmanUserId: staffUser.id }); });
+r = await act(manager, () => OA.saveWorkStaff("o_cc_a", form({ returnTo: "/orders/o_cc_a", "workStaff.survey": manager.id, "workStaff.pickup": [manager.id], "workStaff.delivery": [manager.id] })));
+eq([r.err, db().surveys.find((x) => x.id === "sv_cc").deliveryUserIds], [null, [staffUser.id]], "はがきに書かれた工事担当はそのまま");
 
 /* ================================================================== */
 section("⑦⑧ 受付メモの日程の読み取り");

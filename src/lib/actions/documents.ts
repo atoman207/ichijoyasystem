@@ -58,11 +58,10 @@ async function sendDocCore(user: User, target: SendDocTarget, formData: FormData
   const link = docLink(linkKind, target.id, 14);
   const until = `${link.expiresAt.getFullYear()}/${link.expiresAt.getMonth() + 1}/${link.expiresAt.getDate()}`;
   const related = target.kind === "quote" ? { relatedType: "quote" as const, relatedId: target.id } : target.kind === "invoice" ? { relatedType: "invoice" as const, relatedId: target.id } : target.kind === "delivery" ? { relatedType: "order" as const, relatedId: target.id } : { relatedType: "invoice" as const, relatedId: (db.receipts ?? []).find((r) => r.id === target.id)?.invoiceId ?? target.id };
-  const outRelated = target.kind === "quote" || target.kind === "invoice" ? { relatedType: target.kind, relatedId: target.id } : {};
   const out: Outgoing =
     channel === "email"
-      ? { channel, to, toLabel: info.customer?.name, subject: subject || info.texts.mailSubject, body: message, attachments: [{ filename: rendered.fileName, contentType: "application/pdf", base64: Buffer.from(rendered.bytes).toString("base64") }], purpose: "document", ...outRelated }
-      : { channel, to, toLabel: info.customer?.name, body: `${message}\n\n${label} (PDF): ${link.url}\n(リンクの有効期限: ${until})`, purpose: "document", ...outRelated };
+      ? { channel, to, toLabel: info.customer?.name, subject: subject || info.texts.mailSubject, body: message, attachments: [{ filename: rendered.fileName, contentType: "application/pdf", base64: Buffer.from(rendered.bytes).toString("base64") }], purpose: "document", ...related }
+      : { channel, to, toLabel: info.customer?.name, body: `${message}\n\n${label} (PDF): ${link.url}\n(リンクの有効期限: ${until})`, purpose: "document", ...related };
 
   const [d] = await sendAndRecord([out], user.id, (d2, deliveries) => {
     const dl = deliveries[0];

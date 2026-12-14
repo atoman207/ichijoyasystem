@@ -205,7 +205,7 @@ export const CAPTURE_LAYOUT: Record<DocumentKind, KindLayout> = {
       { key: "answeredOn", label: "回答日", type: "date" },
       { key: "phoneScore", label: "① 電話対応 (事務の評価)", type: "score" },
       { key: "salesScore", label: "② 営業担当者の対応 (営業担当の評価)", type: "score" },
-      { key: "craftsmanScore", label: "③ 職人の対応 (担当職人の評価)", type: "score" },
+      { key: "craftsmanScore", label: "③ 職人の対応 (工事担当の評価)", type: "score" },
       { key: "finishScore", label: "④ 工事の仕上がり (店舗の評価)", type: "score" },
       { key: "priorityList", label: "⑤ ご利用にあたって重視されたこと (複数)", type: "multi", options: PRIORITY_OPTIONS, wide: true },
       { key: "priorityOther", label: "⑤ その他の内容", type: "text", wide: true },

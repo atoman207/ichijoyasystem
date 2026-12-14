@@ -225,6 +225,79 @@ section("6. 早めに個別に振り込んだ請求書 (early-pay.ts)");
   eq([w.bankUntil, w.stale, w.suppliers.length, w.suppliers[0]?.lines.length], ["2026-12-06", true, 1, 1], "未照合の個別の振込を知らせる (照合済み・ほかの名前は除く)・明細が古い");
   eq(EP.earlyPayWarnings(db, [{ supplierId: "s2", name: "浦野商店", invoices: [{ invoiceDate: "2026-12-10" }] }], "2026-12-07").suppliers.length, 0, "請求日より前の出金は数えない");
 }
+section("7. 店舗ごとに分かれた請求書・繰越だけの請求書 (お客様のご連絡 2026-12-14「■1」)");
+{
+  const W = await imp("lib/payables/carry-only.ts");
+  const bill = (id, storeName, total, carry, no, extra = {}) => ({
+    id, kind: "supplier_invoice", fileName: `${id}.pdf`, uploadedBy: "u_admin", uploadedAt: at, storeId: "hq", status: "extracted",
+    extracted: { supplier: "浦野商店", invoiceNumber: no, invoiceDate: "2026-11-30", amount: total, carryover: carry, currentAmount: total - carry, previousBilled: carry, addressee: `株式会社一畳屋${storeName} 御中`, items: [], ...(extra.ex ?? {}) },
+    ...extra.doc,
+  });
+  const ai = { invoiceNumber: "Z-4", invoiceDate: "2026-11-30", amount: 61000, carryover: 61000, currentAmount: 0, previousBilled: 61000, addressee: "株式会社一畳屋玉名店 御中" };
+  const mk = () => {
+    const db = makeDb();
+    db.documents = [
+      bill("d_k", "合志店", 91000, 21000, "Z-1"),
+      bill("d_n", "西店", 15000, 11000, "Z-2"),
+      bill("d_n2", "西店", 15000, 11000, "Z-2"), // 同じ請求書を 2 回取り込んだ
+      // 書類取込の画面で修正を保存し、繰越の項目が落ちた請求書 (_ai から戻す)
+      { ...bill("d_t", "玉名店", 61000, 61000, "Z-4"), status: "confirmed", linkedType: "purchase", linkedId: "apx", extracted: { supplier: "浦野商店", invoiceNumber: "Z-4", invoiceDate: "2026-11-30", amount: 61000, items: [], _ai: ai, _edited: { at, by: "u_admin" } } },
+    ];
+    db.purchases = [pur("apx", { supplierId: "s2", storeId: "hq", invoiceDate: "2026-11-30", dueDate: "2026-12-31", amount: 61000, documentId: "d_t" })];
+    db.settings.push(batch("b7", "2026-12-01", [row("s2", 93000)]));
+    return db;
+  };
+  const db = mk();
+  const c1 = CO.carryoverCheck(db, { supplierId: "s2", closeDate: "2026-11-30", carryover: 21000, today: "2026-12-15", documentId: "d_k" });
+  eq([c1.own, c1.siblings.length, c1.carryover, c1.paidAfterTotal, c1.unregistered, c1.status], [21000, 2, 93000, 93000, 0, "paid"], "同じ仕入先・同じ締めの請求書の繰越を合計して、1 回の総合振込と照合 (二重に取り込んだ請求書は 1 回)");
+  eq(CO.carryIncluded(db, db.purchases[0])?.current, 0, "繰越だけの請求書を登録した仕入請求書を見つける (修正で落ちた項目は AI の読み取りから)");
+  const plan = W.planWithdraw(db, "APX", "2026-12-15");
+  eq([plan.problem, plan.addresseeStore, plan.check?.unregistered], [undefined, "tamana", 0], "取り下げてよい (総合振込で支払済み)・宛名の店舗");
+  const r = W.withdrawCarryPurchase(db, "system", "APX", "2026-12-15", at);
+  ok(db.purchases[0].status === "rejected" && db.purchases[0].storeId === "tamana" && /93,000/.test(r.reason), "取り下げ = 支払却下・店舗を宛名に・理由に支払");
+  eq(W.planWithdraw(db, "APX", "2026-12-15").problem, "取り下げ済みです", "2 回目は何もしない");
+  const c2 = CO.carryoverCheck(db, { supplierId: "s2", closeDate: "2026-11-30", carryover: 21000, today: "2026-12-15", documentId: "d_k" });
+  eq([c2.carryover, c2.unregistered], [93000, 0], "取り下げたあとも、ほかの店舗の請求書の照合に数える");
+  // 支払で説明できない繰越は取り下げない
+  const db2 = mk();
+  db2.settings = [];
+  ok(/説明できません/.test(W.planWithdraw(db2, "APX", "2026-12-15").problem ?? ""), "支払の記録がなければ取り下げない");
+  const db3 = mk();
+  db3.documents = db3.documents.slice(0, 1);
+  const c3 = CO.carryoverCheck(db3, { supplierId: "s2", closeDate: "2026-11-30", carryover: 21000, today: "2026-12-15", documentId: "d_k" });
+  ok(c3.status === "over" && c3.notes.some((n) => /取り込んでいない店舗の請求書/.test(n)), "ほかの店舗の請求書がまだなら、そのことを知らせる");
+
+  // 画面の処理
+  const dbx = mk();
+  dbx.purchases = [];
+  dbx.documents[3] = { ...dbx.documents[3], status: "extracted", linkedType: undefined, linkedId: undefined };
+  await store.mutate((x) => {
+    for (const k of Object.keys(dbx)) x[k] = dbx[k];
+  });
+  const base = { supplierId: "s2", storeId: "tamana", invoiceDate: "2026-11-30", dueDate: "2026-12-31", account: "仕入高", intent: "submit", documentId: "d_t", taxAmount: 0 };
+  let res = await act(admin, () => A_PUR.createPurchase(form({ ...base, amount: 61000, supplierInvoiceNo: "Z-4" })));
+  ok(/繰越/.test(res.err ?? "") && !store.getDb().purchases.length, `繰越だけの請求書は仕入請求書に登録しない (${res.err})`);
+  res = await act(admin, () => A_PUR.createPurchase(form({ ...base, documentId: "d_k", amount: 91000, supplierInvoiceNo: "Z-1" })));
+  ok(/当月分 ¥70,000/.test(res.err ?? ""), "繰越を含む額のままの登録も断る");
+  res = await act(admin, () => A_PUR.settleCarryOnlyBill(form(base)));
+  const d = store.getDb().documents.find((x) => x.id === "d_t");
+  ok(d.status === "discarded" && !store.getDb().purchases.length && /93,000/.test(res.msg ?? ""), `「繰越だけの請求書として処理する」= 仕入請求書を作らずに処理済み (${res.msg})`);
+  res = await act(admin, () => A_PUR.createPurchase(form({ ...base, documentId: "d_k", amount: 70000, supplierInvoiceNo: "Z-1", storeId: "koshi" })));
+  ok(store.getDb().purchases.some((p) => p.amount === 70000 && p.status === "approved"), `当月分は登録できる (${res.msg ?? res.err})`);
+  // 未払いの残りがあれば、その額だけを「前月までの繰越」に
+  const dby = mk();
+  dby.purchases = [];
+  dby.documents[3] = { ...dby.documents[3], status: "extracted", linkedType: undefined, linkedId: undefined };
+  dby.settings = [batch("b8", "2026-12-01", [row("s2", 80000)])];
+  await store.mutate((x) => {
+    for (const k of Object.keys(dby)) x[k] = dby[k];
+  });
+  res = await act(admin, () => A_PUR.settleCarryOnlyBill(form(base)));
+  ok(/13,000/.test(res.err ?? ""), "残りがあるときは支払予定に入れる確かめが要る");
+  res = await act(admin, () => A_PUR.settleCarryOnlyBill(form({ ...base, carryReg: "1" })));
+  const cf = store.getDb().purchases[0];
+  ok(cf?.amount === 13000 && CO.isCarryPurchase(cf) && cf.storeId === "tamana" && store.getDb().documents.find((x) => x.id === "d_t").linkedId === cf.id, `未払いの残りだけを登録 (${res.msg ?? res.err})`);
+}
 fs.rmSync(work, { recursive: true, force: true });
 console.log(fails.length ? `\n✗ ${fails.length} 件失敗 (成功 ${pass})\n  - ${fails.join("\n  - ")}` : `\n✓ すべて成功 (${pass})`);
 process.exit(fails.length ? 1 : 0);

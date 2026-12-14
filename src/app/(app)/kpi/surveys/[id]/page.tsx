@@ -58,7 +58,7 @@ export default async function SurveyDetailPage({ params, searchParams }: { param
                   ["⑥ 依頼のきっかけ", s.media ?? "-"],
                   ["⑦ 次回も依頼したい", s.wouldUseAgain ?? "-"],
                   ["営業担当", s.salesUserId ? userName(s.salesUserId) : s.salesName ?? "-"],
-                  ["担当職人", deliveryOf(s).map((u) => userName(u)).join("・") || s.craftsmanName || "-"],
+                  ["工事担当", deliveryOf(s).map((u) => userName(u)).join("・") || s.craftsmanName || "-"],
                   ["事務担当", s.clerkUserId ? userName(s.clerkUserId) : "-"],
                 ]}
               />

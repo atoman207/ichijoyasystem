@@ -22,6 +22,8 @@ export interface SurveyLinkProps {
   salesUserId: string;
   deliveryUserIds: string[];
   clerkUserId: string;
+  /** はがきの記入と受注の作業の担当の違い・社員に当てられない名前 */
+  staffNotes?: string[];
   duplicate?: string;
 }
 
@@ -421,7 +423,7 @@ export function DocumentReview({
                     {survey.orderOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                   </datalist>
                   {survey.orderLabel && <span className="mt-1 block text-[11px] text-good-ink">はがきの受注番号・No. で見つかった案件: {survey.orderLabel}</span>}
-                  <span className="mt-1 block text-[11px] text-ink-3">案件が決まれば、営業担当・工事担当を空欄のまま登録しても、受注の作業の担当 (施工完了・売上確定で確定した担当) が入ります。</span>
+                  <span className="mt-1 block text-[11px] text-ink-3">はがきの下の欄に書かれた名前が担当の初期値です。名前がないときは、営業担当・工事担当を空欄のまま登録しても、受注の作業の担当 (施工完了・売上確定で確定した担当) が入ります。</span>
                 </label>
                 <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
                   <label className="block">
@@ -439,8 +441,9 @@ export function DocumentReview({
                     </select>
                   </label>
                 </div>
+                {survey.staffNotes?.length ? <ul className="space-y-0.5 rounded-lg bg-warn-soft px-3 py-2 text-xs text-warn-ink">{survey.staffNotes.map((n) => <li key={n}>{n}</li>)}</ul> : null}
                 <fieldset>
-                  <legend className="label">担当職人 (③ の評価対象・複数可)</legend>
+                  <legend className="label">工事担当 (③ の評価対象・複数可)</legend>
                   <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">
                     {survey.users.map((u) => {
                       const on = link.deliveryUserIds.includes(u.id);

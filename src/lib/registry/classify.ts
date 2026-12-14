@@ -69,6 +69,8 @@ interface SheetRule {
   category?: [RegExp, string][];
   /** 1 つのシートを、日付で始まる行 (会議の見出し) ごとに分ける (議事録) */
   splitByDate?: boolean;
+  /** 1 つのシートの文字の上限 (既定は extract.ts の SECTION_MAX_CHARS)。何年分も 1 枚のシートに書き足す議事録は、途中で打ち切ると古い会議がなくなる */
+  maxChars?: number;
 }
 
 export interface RegistryRule {
@@ -231,7 +233,7 @@ export const RULES: RegistryRule[] = [
     },
   },
   { id: "customer-manual", test: /顧客対応マニュアル/, action: "knowledge", category: "お客様対応", visibility: "all", note: "お客様対応マニュアル (理念・対応の基本・よくある質問)" },
-  { id: "minutes", test: /(^|\/)[^/]*議事録[^/]*$/, action: "knowledge", category: "議事録・決定事項", visibility: "manager", note: "会議の議事録。会議ごとに日付つきで社内資料に登録", sheets: { splitByDate: true } },
+  { id: "minutes", test: /(^|\/)[^/]*議事録[^/]*$/, action: "knowledge", category: "議事録・決定事項", visibility: "manager", note: "会議の議事録。会議ごとに日付つきで社内資料に登録", sheets: { splitByDate: true, maxChars: 240_000 } },
   { id: "meeting", test: /会議資料/, action: "knowledge", category: "議事録・決定事項", visibility: "manager", note: "会議の資料 (議題・進行表・原案)" },
   {
     id: "training",

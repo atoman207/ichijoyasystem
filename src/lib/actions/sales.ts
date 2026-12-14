@@ -8,7 +8,7 @@ import { CHANNEL_LABEL } from "@/lib/constants";
 import { isDateKey } from "@/lib/calendar";
 import { toDateKey } from "@/lib/format";
 import { closedReason } from "@/lib/mgmt/close";
-import { isBatchInvoice, liveInvoicesOfOrder, usesBatchBilling } from "@/lib/billing";
+import { isBatchInvoice, liveInvoicesOfOrder, settleInvoiceOrders, usesBatchBilling } from "@/lib/billing";
 import { titleFromItems } from "@/lib/doc-title";
 import { completedCaseLock, completedLockMessage } from "@/lib/case-access";
 import { buildOrderInvoice } from "@/lib/invoice-issue";
@@ -182,6 +182,8 @@ export async function saveSales(orderId: string, formData: FormData) {
       if (closed) fail(back, closed);
       const live = liveInvoicesOfOrder(db.invoices, o);
       o.status = live.length ? "invoiced" : "completed";
+      // 前払いの案件 (売上確定の前に入金が済んだ請求書): ここで「入金済」にする (お客様のご要望 2026-12-14「■10」)
+      for (const inv of live) settleInvoiceOrders(db, inv, now);
       o.completedAt = date;
       o.salesDate = date;
       o.updatedAt = now;
@@ -189,10 +191,10 @@ export async function saveSales(orderId: string, formData: FormData) {
       addAudit(db, { userId: user.id, action: "status", entity: "order", entityId: o.id, entityLabel: o.number, summary: `売上確定 (施工完了。売上日 ${date} / ¥${o.total.toLocaleString("ja-JP")})`, storeId: o.storeId });
       confirmedNow = true;
       const customer = db.customers.find((c) => c.id === o.customerId);
-      if (usesBatchBilling(customer)) {
+      if (usesBatchBilling(customer) && !live.length) {
         msg = `売上を確定しました (売上日 ${md(date)})。このお客様はまとめ請求のため、請求書は締め日にまとめて発行します。`;
       } else if (live.length) {
-        msg = `売上を確定しました (売上日 ${md(date)})。請求書 ${live[0].number} (発行日 ${md(live[0].issueDate)}) は発行済みです。「請求書」から確認・印刷できます。`;
+        msg = `売上を確定しました (売上日 ${md(date)})。請求書 ${live[0].number} (発行日 ${md(live[0].issueDate)}) は発行済みです${live[0].status === "paid" ? " (ご入金済み)" : ""}。「請求書」から確認・印刷できます。`;
       } else {
         const settings = documentSettings(db);
         const dueRaw = Number(str(formData, "dueDays"));

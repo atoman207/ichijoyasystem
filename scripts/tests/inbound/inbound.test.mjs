@@ -389,11 +389,16 @@ section("メールの受信 (mail.ts。偽物の IMAP サーバー)");
   const junkUidValidity = 555;
   /** 1 通まるごとの読み直し (添付ファイルの取り出し) に失敗させるメール ("j<UID>" = 迷惑メールのフォルダ / "i<UID>" = 受信箱) */
   const failFull = new Set();
+  /** メールソフトで作ったフォルダ (名前 → UIDVALIDITY とメール) */
+  const extra = {};
+  const extraOf = (args) => Object.entries(extra).find(([n]) => args.replace(/"/g, "").startsWith(n))?.[1];
   const boxIsJunk = (args) => /^"?Junk"?(\s|$)/i.test(args.trim());
   const server = net.createServer((sock) => {
     let buf = "";
     let selected = false;
     let junkSelected = false;
+    let box;
+    const cur = () => (box ? box.messages : junkSelected ? junkMessages : messages);
     const send = (s) => sock.write(s);
     send("* OK [CAPABILITY IMAP4rev1] fake imap ready\r\n");
     sock.on("data", (chunk) => {
@@ -410,31 +415,33 @@ section("メールの受信 (mail.ts。偽物の IMAP サーバー)");
         if (cmd === "CAPABILITY") send(`* CAPABILITY IMAP4rev1\r\n${tag} OK done\r\n`);
         else if (cmd === "LOGIN") send(/"?imapuser"? "?imappass"?/.test(args) ? `${tag} OK [CAPABILITY IMAP4rev1] logged in\r\n` : `${tag} NO [AUTHENTICATIONFAILED] bad\r\n`);
         else if (cmd === "LIST" && /"" ""\s*$/.test(args)) send(`* LIST (\\Noselect) "/" ""\r\n${tag} OK done\r\n`);
-        else if (cmd === "LIST") send(`* LIST (\\HasNoChildren) "/" INBOX\r\n${junkOn ? `* LIST (\\HasNoChildren \\Junk) "/" Junk\r\n` : ""}${tag} OK done\r\n`);
+        else if (cmd === "LIST") send(`* LIST (\\HasNoChildren) "/" INBOX\r\n${junkOn ? `* LIST (\\HasNoChildren \\Junk) "/" Junk\r\n` : ""}${Object.entries(extra).map(([n, x]) => `* LIST (\\HasNoChildren${x.flag ? ` ${x.flag}` : ""}) "/" "${n}"\r\n`).join("")}${tag} OK done\r\n`);
         else if (cmd === "EXAMINE" || cmd === "SELECT") {
           selected = true;
-          junkSelected = boxIsJunk(args);
-          const list = junkSelected ? junkMessages : messages;
+          box = extraOf(args);
+          junkSelected = !box && boxIsJunk(args);
+          const list = cur();
           const max = Math.max(0, ...list.map((x) => x.uid));
-          send(`* FLAGS (\\Seen \\Answered)\r\n* ${list.length} EXISTS\r\n* 0 RECENT\r\n* OK [UIDVALIDITY ${junkSelected ? junkUidValidity : uidValidity}] ok\r\n${omitUidNext ? "" : `* OK [UIDNEXT ${max + 1}] ok\r\n`}${tag} OK [${cmd === "EXAMINE" ? "READ-ONLY" : "READ-WRITE"}] done\r\n`);
+          send(`* FLAGS (\\Seen \\Answered)\r\n* ${list.length} EXISTS\r\n* 0 RECENT\r\n* OK [UIDVALIDITY ${box ? box.uv : junkSelected ? junkUidValidity : uidValidity}] ok\r\n${omitUidNext ? "" : `* OK [UIDNEXT ${max + 1}] ok\r\n`}${tag} OK [${cmd === "EXAMINE" ? "READ-ONLY" : "READ-WRITE"}] done\r\n`);
         } else if (cmd === "STATUS") {
-          const junk = boxIsJunk(args);
-          const list = junk ? junkMessages : messages;
+          const ex = extraOf(args);
+          const junk = !ex && boxIsJunk(args);
+          const list = ex ? ex.messages : junk ? junkMessages : messages;
           const max = Math.max(0, ...list.map((x) => x.uid));
-          send(`* STATUS ${junk ? "Junk" : "INBOX"} (MESSAGES ${list.length} UIDNEXT ${max + 1} UIDVALIDITY ${junk ? junkUidValidity : uidValidity})\r\n${tag} OK done\r\n`);
+          send(`* STATUS ${junk ? "Junk" : "INBOX"} (MESSAGES ${list.length} UIDNEXT ${max + 1} UIDVALIDITY ${ex ? ex.uv : junk ? junkUidValidity : uidValidity})\r\n${tag} OK done\r\n`);
         } else if (cmd === "UID" && /^SEARCH/i.test(args)) {
-          const list = junkSelected ? junkMessages : messages;
+          const list = cur();
           const um = args.match(/UID (\d+):\*/i);
           const found = um ? list.filter((x) => x.uid >= Number(um[1])) : list;
           send(`* SEARCH ${found.map((x) => x.uid).join(" ")}\r\n${tag} OK done\r\n`);
         } else if (cmd === "UID" && /^FETCH/i.test(args)) {
           const set = args.split(" ")[1];
           const want = new Set(set.split(",").map(Number));
-          if (!/INTERNALDATE/i.test(args) && (junkSelected ? junkMessages : messages).some((x) => want.has(x.uid) && failFull.has(`${junkSelected ? "j" : "i"}${x.uid}`))) {
+          if (!/INTERNALDATE/i.test(args) && cur().some((x) => want.has(x.uid) && failFull.has(`${junkSelected ? "j" : "i"}${x.uid}`))) {
             send(`${tag} NO read failed\r\n`);
             continue;
           }
-          for (const [idx, x] of (junkSelected ? junkMessages : messages).entries()) {
+          for (const [idx, x] of cur().entries()) {
             if (!want.has(x.uid)) continue;
             sock.write(`* ${idx + 1} FETCH (UID ${x.uid} INTERNALDATE "${imapDate(x.date)}" BODY[]<0> {${x.raw.length}}\r\n`);
             sock.write(x.raw);
@@ -650,6 +657,107 @@ section("メールの受信 (mail.ts。偽物の IMAP サーバー)");
   ok(r.ok && r.recorded === 0, "新しいメールがなければ 0 通");
   r = await M.pollInboundMail({});
   eq(r.skipped, "throttled", "画面の読み込みからは 2 分に 1 回まで");
+
+  /* ---- 登録のない差出人の見分けと、メールソフトで分けたフォルダ (お客様のご要望 2026-12-14「■2」) ---- */
+  {
+    const T = await imp("lib/inbound/triage.ts");
+    const V = await imp("lib/inbound/mail-view.ts");
+    const u8 = (t) => `=?UTF-8?B?${b64(Buffer.from(t))}?=`;
+    const MA = await imp("lib/inbound/mail-access.ts");
+    const admin = db().users.find((u) => u.role === "admin");
+    const staffU = db().users.find((u) => u.role === "store_staff" && u.active);
+    const cls = (x) => T.classifyMail(db(), x).triage;
+    eq(cls({ fromAddress: "tanaka@school-a.ed.jp", fromName: "田中", subject: "Re: 障子張り替えの見積もりについて" }), "check", "学校からの見積のメール = 業務のメールの可能性");
+    eq(cls({ fromAddress: "sr@maker.example.com", subject: "中村 様邸／一畳屋 様" }), "check", "件名に様邸・一畳屋");
+    eq(cls({ fromAddress: "info@relay.example.com", subject: "FW: 【周知依頼】熊本県のセミナーについて" }), "check", "周知依頼はセミナーの言葉があっても業務");
+    eq(cls({ fromAddress: "seminar@consul.example.jp", subject: "【人事WEBセミナー】賃金制度の改定実務" }), "other", "セミナーの案内 = 広告");
+    eq(cls({ fromAddress: "x@card.example.com", subject: "アカウントのログインについて", auth: "fail" }), "suspect", "送信元を確認できないアカウントのお知らせ = 迷惑メールの疑い");
+    eq(cls({ fromAddress: "a@spam.example.cn", subject: "ご注文の確認" }), "suspect", "海外のドメイン = 迷惑メールの疑い");
+    eq(cls({ fromAddress: "a@zz-mail.example", fromName: "協\u200C会けんぽ", subject: "再確認" }), "suspect", "見えない文字 = 迷惑メールの疑い");
+    eq(cls({ fromAddress: "boss@outlook.com", fromName: admin.name, subject: "【社内連絡】見積の件" }), "suspect", "社員の名前を名乗る登録のないアドレス = なりすましの疑い");
+    eq(cls({ fromAddress: "partner@school-a.ed.jp", subject: "見積の件", dmarcFail: true, auth: "fail" }), "suspect", "DMARC に失敗したメールは業務の言葉があっても疑い");
+    ok(!T.classifyMail(db(), { fromAddress: "someone@gmail.com", subject: "こんにちは" }).strong, "フリーメールのドメインが同じでも根拠にしない");
+
+    await store.mutate((d) => d.settings.forEach((x) => { if (x.id === "mail_sender_seen") x.value = { list: [] }; }));
+    const pass = (dom) => `Authentication-Results: sv708.xserver.jp; dkim=pass header.d=${dom}; spf=pass smtp.mailfrom=a@${dom}; dmarc=pass header.from=${dom}\r\n`;
+    // 最初の 1 回: いまあるフォルダは起点を決めるだけ
+    extra["Torihiki"] = { uv: 901, messages: [{ uid: 1, date: now, raw: msg("old@partner-a.example <old@partner-a.example>", u8("以前の納品の件"), "", Buffer.from("以前")) }] };
+    extra["Sent"] = { uv: 902, flag: "\\Sent", messages: [] };
+    extra["Koukoku-spam"] = { uv: 903, messages: [] };
+    commands.length = 0;
+    await store.mutate((d) => { const row = d.settings.find((x) => x.id === F.INBOUND_FEED_ID); delete row.value.mail.folders; });
+    let r2 = await M.pollInboundMail({ force: true });
+    const fs1 = F.inboundMailState(db()).folders ?? {};
+    ok(r2.ok && fs1.Torihiki?.lastUid === 1 && fs1["Koukoku-spam"]?.lastUid === 0 && !("Sent" in fs1), `メールソフトのフォルダは最初の 1 回は読んだところを決めるだけ・送信済みは読まない (${JSON.stringify(fs1)})`);
+    ok(!S.seenSenders(db()).length, "以前のメールは数えない");
+    // 仕分けのルールで移ったメール: 登録した差出人 → 届いたメッセージ / 登録のない差出人 → メールの確認
+    extra.Torihiki.messages.push({ uid: 2, date: new Date(), raw: msg(`${u8("山田")} <yamada.customer@example.test>`, u8("フォルダに分けたメール"), "", Buffer.from("日程の件です")) });
+    extra.Torihiki.messages.push({ uid: 3, date: new Date(), raw: msg(`${u8("佐々木")} <sasaki@partner-b.example>`, u8("ご連絡"), "", Buffer.from("お世話になっております。")) });
+    extra.Torihiki.messages.push({ uid: 4, date: new Date(Date.now() - 10 * 86400_000), raw: msg("z <z@partner-c.example>", u8("整理しただけの以前の納品"), "", Buffer.from("以前")) });
+    extra["Koukoku-spam"].messages.push({ uid: 1, date: new Date(), raw: msg("ad <ad@ads-b.example>", u8("見積もり無料"), "", Buffer.from("広告")) });
+    messages.push({ uid: 40, date: new Date(), raw: msg(`${u8("田中")} <tanaka@school-b.ed.jp>`, u8("障子張り替えの見積もりについて"), pass("school-b.ed.jp"), Buffer.from("見積をお願いします。")) });
+    messages.push({ uid: 41, date: new Date(), raw: msg("seminar <seminar@consul-b.example>", u8("無料セミナーのご案内"), "", Buffer.from("ご案内")) });
+    r2 = await M.pollInboundMail({ force: true });
+    const fid = `mailf_${M.folderTag("Torihiki")}_901`;
+    ok(r2.ok && F.inboundItems(db()).some((i) => i.id === `${fid}_2` && !i.junk), `フォルダに分けたお客様のメールを届いたメッセージに出す (${JSON.stringify(r2)})`);
+    const seen = S.seenSenders(db());
+    const row = (a) => seen.find((x) => x.address === a);
+    ok(row("sasaki@partner-b.example")?.triage === "check" && row("sasaki@partner-b.example").mails[0].id === `${fid}_3`, "フォルダに分けた登録のない差出人は「業務のメールの可能性」");
+    ok(!row("z@partner-c.example"), "以前のメールをフォルダに整理しただけでは数えない");
+    ok(!row("ad@ads-b.example"), "名前に spam のあるフォルダの登録のない差出人は並べない");
+    ok(row("tanaka@school-b.ed.jp")?.triage === "check" && row("seminar@consul-b.example")?.triage === "other", "受信箱の登録のない差出人を見分ける");
+    eq(S.mailsToCheck(db()).map((x) => x.address).sort().join(","), "sasaki@partner-b.example,tanaka@school-b.ed.jp", "ベルに出すのは業務のメールの可能性だけ");
+    ok(!commands.some((c) => /^SELECT/i.test(c) || /^(UID )?(STORE|EXPUNGE|COPY|MOVE|APPEND)\b/i.test(c)), "フォルダも読み取り専用");
+    commands.length = 0;
+    await M.pollInboundMail({ force: true });
+    ok(!commands.some((c) => /^EXAMINE "?Torihiki/i.test(c)), "新しいメールのないフォルダは開かない");
+    // 受信箱で読んだ登録のない差出人のメールを、人がフォルダに移した: 件数は増やさず、番号を直す
+    const moved = messages.find((x) => x.uid === 41);
+    extra.Torihiki.messages.push({ uid: 5, date: moved.date, raw: moved.raw });
+    await M.pollInboundMail({ force: true });
+    const sem = S.seenSenders(db()).find((x) => x.address === "seminar@consul-b.example");
+    ok(sem?.count === 1 && sem.mails.length === 1 && sem.mails[0].id === `${fid}_5`, `受信箱で数えたメールをフォルダに移しても 1 通のまま (${JSON.stringify(sem)})`);
+    // あとから作ったフォルダは 2 日以内のメールから読む
+    extra["Atarashii"] = { uv: 904, messages: [{ uid: 1, date: new Date(), raw: msg(`${u8("山田")} <yamada.customer@example.test>`, u8("新しいフォルダのメール"), "", Buffer.from("よろしくお願いします")) }] };
+    await M.pollInboundMail({ force: true });
+    ok(F.inboundItems(db()).some((i) => i.subject === "新しいフォルダのメール"), "あとから作ったフォルダのメールも読む");
+
+    // 全文と添付ファイル (メールボックスから読む)・見られる人
+    const tid = `mail_${uidValidity}_40`;
+    ok(MA.mailAccess(db(), admin, tid)?.waiting && !MA.mailAccess(db(), staffU, tid), "登録のない差出人のメールの全文は本部・管理者だけ");
+    let full = await V.loadMailMessage(tid, { fromAddress: "tanaka@school-b.ed.jp", at: row("tanaka@school-b.ed.jp").mails[0].at });
+    ok(full.ok && /見積をお願いします/.test(full.mail.text) && full.mail.auth.result === "pass", `全文を読む (${JSON.stringify(full.ok ? full.mail.auth : full)})`);
+    const gone = await V.loadMailMessage(`mail_${uidValidity}_999`, { fromAddress: "nobody@example.test", at: new Date(0).toISOString() });
+    ok(!gone.ok && /見つかりません/.test(gone.error), "見つからないメールは分かる言葉で断る");
+    // メールソフトで移したメール: 差出人と受け取った日時で探す
+    const mv = { uid: 6, date: new Date(Math.floor(Date.now() / 1000) * 1000 - 3600_000), raw: msg("mover <mover@partner-d.example>", u8("移したメール"), "", Buffer.from("移しました本文")) };
+    extra.Torihiki.messages.push(mv);
+    full = await V.loadMailMessage("mail_777_5000", { fromAddress: "mover@partner-d.example", at: mv.date.toISOString() });
+    ok(full.ok && /移しました本文/.test(full.mail.text), `受信箱からフォルダに移したメールも読む (${JSON.stringify(full.ok || full.error)})`);
+
+    // 操作: 登録すると届いていたメールも入る・問い合わせとして登録・今後表示しない
+    const AI = await imp("lib/actions/inbound.ts");
+    const run = async (user, fn, values) => {
+      globalThis.__testUser = user;
+      const fd = new FormData();
+      for (const [k, v] of Object.entries(values)) fd.append(k, v);
+      try { await fn(fd); return ""; } catch (e) { return decodeURIComponent(String(e.url ?? e.digest ?? e.message)); }
+    };
+    let res = await run(staffU, AI.blockMailSender, { address: "seminar@consul-b.example" });
+    ok(/本部・管理者/.test(res), `店舗スタッフは振り分けられない (${res})`);
+    res = await run(admin, AI.saveMailSender, { address: "sasaki@partner-b.example", name: "佐々木", kind: "business" });
+    ok(/届いていたメール 1 通/.test(res) && F.inboundItems(db()).some((i) => i.id === `${fid}_3` && i.party === "other") && !S.seenSenders(db()).some((x) => x.address === "sasaki@partner-b.example"), `登録すると、届いていたメールも表示する (${res})`);
+    res = await run(admin, AI.blockMailSender, { address: "seminar@consul-b.example" });
+    messages.push({ uid: 42, date: new Date(), raw: msg("seminar <seminar@consul-b.example>", u8("工事のご案内"), "", Buffer.from("ご案内")) });
+    await M.pollInboundMail({ force: true });
+    ok(S.blockedSenders(db()).length === 1 && !S.seenSenders(db()).some((x) => x.address === "seminar@consul-b.example"), `今後表示しない差出人は並べない (${res})`);
+    res = await run(admin, AI.receptionFromMail, { id: tid });
+    const doc = db().documents.find((d) => d.id === `doc_${tid}`);
+    ok(doc?.kind === "reception" && doc.extracted._channel === "email" && /reception/.test(res) && !S.seenSenders(db()).some((x) => x.address === "tanaka@school-b.ed.jp"), `問い合わせとして登録 = 問合せ登録の確認待ち (${res})`);
+    res = await run(admin, AI.unblockMailSender, { address: "seminar@consul-b.example" });
+    ok(!S.blockedSenders(db()).length, "今後表示しないを取り消せる");
+    for (const k of Object.keys(extra)) delete extra[k];
+  }
 
   // UIDVALIDITY が変わった → 起点を作り直す (同じメールを別の ID で二重に知らせないよう、直近 24 時間の 20 通までに限る)
   uidValidity = 888;

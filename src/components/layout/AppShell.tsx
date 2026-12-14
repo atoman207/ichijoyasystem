@@ -41,6 +41,7 @@ import { isPcDevice } from "@/lib/device";
 import { blocksImplicitSubmit, guardsFormSubmit } from "@/components/ui/enter-guard";
 
 export type NavIcon =
+  | "mail"
   | "dashboard"
   | "customers"
   | "inquiries"
@@ -89,6 +90,7 @@ export type NavIcon =
   | "sharedTables";
 
 const ICONS: Record<NavIcon, LucideIcon> = {
+  mail: Mail,
   dashboard: House,
   customers: Users,
   inquiries: Inbox,

@@ -5,7 +5,7 @@ import { getDb } from "@/lib/db/store";
 import { canPay, canRegisterPurchase, canViewPurchase, skipsApproval } from "@/lib/auth/permissions";
 import { canEditMgmt } from "@/lib/mgmt/access";
 import { userName } from "@/lib/db/queries";
-import { deletePurchase, markPurchasePaid, reopenPurchase, reschedulePurchase, submitPurchase, updatePurchaseAllocation } from "@/lib/actions/purchases";
+import { deletePurchase, markPurchasePaid, reopenPurchase, reschedulePurchase, submitPurchase, updatePurchaseAllocation, withdrawCarryOnly } from "@/lib/actions/purchases";
 import { fmtDate, fmtDateTime, toDateKey, yen } from "@/lib/format";
 import { BOOK_AS_LABEL, PURCHASE_ACCOUNTS, PURCHASE_PAY_METHOD_LABEL, PURCHASE_STATUS, SUPPLIER_KIND_LABEL } from "@/lib/constants";
 import { payDateOf, supplierKindOf, termsLabel } from "@/lib/suppliers";
@@ -14,6 +14,8 @@ import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { PurchaseSplitsEditor } from "@/components/features/PurchaseSplitsEditor";
 import { bookAsExplicit, bookAsOf } from "@/lib/payables/book";
 import { liveTransferOf } from "@/lib/payables/transfer";
+import { carryIncluded, carrySettledText } from "@/lib/payables/carryover";
+import { planWithdraw } from "@/lib/payables/carry-only";
 import { AttachmentsCard } from "@/components/attachments/AttachmentsCard";
 import { PartialLinkCard, PartialPayCard, PrepaidApplyCard } from "@/components/finance/ApAdjustCards";
 import { ApprovalDecision, ApprovalHistoryCard, HistoryCard, RecordStamp } from "@/components/features/History";
@@ -40,6 +42,9 @@ export default async function PurchaseDetailPage({ params, searchParams }: { par
   const today = toDateKey(new Date());
   /** この請求書が入っている (支払完了でも取り消しでもない) 総合振込 */
   const transfer = liveTransferOf(db.settings).get(p.id);
+  /** 前回の繰越を含む額のまま登録した請求書 (二重払いの元。お客様のご連絡 2026-12-14「■1」) */
+  const included = carryIncluded(db, p);
+  const withdraw = included && included.current <= 0 ? planWithdraw(db, p.id, today) : undefined;
 
   return (
     <div className="max-w-5xl">
@@ -62,6 +67,21 @@ export default async function PurchaseDetailPage({ params, searchParams }: { par
           <CardHeader title="支払依頼 (管理者の承認待ち)" description={`申請 ${userName(pending.requestedBy)} ${fmtDateTime(pending.createdAt)}${pending.requestComment ? ` · ${pending.requestComment}` : ""}`} />
           <ApprovalDecision approval={pending} user={user} returnTo={returnTo} approveLabel="支払を承認する" waitingText="管理者の承認を待っています。" />
         </Card>
+      )}
+      {included && p.status !== "paid" && (
+        <div className="mb-3" data-testid="purchase-carry-included">
+          <Note tone="warn">
+            前回の繰越 {yen(included.carryover)} を含む額で登録されています (当月分 {yen(included.current)})。繰越が支払済みなら、このまま支払うと二重払いになります。
+            {included.current > 0
+              ? " 「金額・内容の訂正」で差戻しに戻し、金額を当月分に直してください。"
+              : withdraw?.problem
+                ? ` ${withdraw.problem}。`
+                : ` ${carrySettledText(withdraw!.check!)}です。`}
+          </Note>
+          {included.current <= 0 && withdraw && !withdraw.problem && canPay(user) && (
+            <form action={withdrawCarryOnly.bind(null, p.id)} className="mt-2"><Button type="submit" variant="secondary" data-testid="carry-withdraw">取り下げて支払の対象から外す</Button></form>
+          )}
+        </div>
       )}
       {!pending && p.status === "disputed" && lastDecision && <Note tone="warn">支払依頼が差し戻されました ({userName(lastDecision.decidedBy)}): {lastDecision.decisionComment ?? "理由の記入なし"}。仕入先に確認し、修正して再申請してください。</Note>}
       {!pending && p.status === "rejected" && lastDecision && <Note tone="warn">支払依頼は却下されました ({userName(lastDecision.decidedBy)}): {lastDecision.decisionComment ?? "理由の記入なし"}。</Note>}

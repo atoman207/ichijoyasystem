@@ -1,7 +1,7 @@
 import { notFound, redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canEditKnowledge, canRestoreKnowledgeVersion, canViewKnowledge, canViewKnowledgeVersions, canViewRegistry } from "@/lib/auth/permissions";
+import { canEditKnowledgeEntry, canRestoreKnowledgeVersion, canViewKnowledge, canViewKnowledgeVersions, canViewRegistry } from "@/lib/auth/permissions";
 import { userName } from "@/lib/db/queries";
 import { fmtDate, fmtDateTime } from "@/lib/format";
 import { KNOWLEDGE_CATEGORY_HINTS, KNOWLEDGE_VISIBILITY_LABEL, knowledgeSources } from "@/lib/knowledge";
@@ -25,7 +25,7 @@ export default async function KnowledgeDetailPage({ params, searchParams }: { pa
   const k = db.knowledge.find((x) => x.id === id);
   if (!k) notFound();
   if (!canViewKnowledge(user, k)) redirect("/knowledge?err=" + encodeURIComponent("この社内資料を閲覧する権限がありません。"));
-  const editable = canEditKnowledge(user);
+  const editable = canEditKnowledgeEntry(user, k);
   const sheet = k.source === "sheet" ? knowledgeSources(db).find((s) => k.sourceRef?.startsWith(`sheet:${s.id}:`)) : undefined;
   // スプレッドシートの資料はシートが正・議事録は議事録の画面で直す (内容はここで変えない)
   const meeting = k.meeting ? meetingsOf(db.knowledge.filter((x) => x.meeting?.key === k.meeting?.key))[0] : undefined;

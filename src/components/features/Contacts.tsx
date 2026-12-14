@@ -3,6 +3,7 @@ import type { CommLog, Database } from "@/lib/db/types";
 import { userName } from "@/lib/db/queries";
 import { fmtDateTime } from "@/lib/format";
 import { CHANNEL_LABEL, DELIVERY_STATUS } from "@/lib/constants";
+import { isSentMail, sentMailHref } from "@/lib/sent-mails";
 import { createContactLog, linkContactLog } from "@/lib/actions/contacts";
 import { Badge, Button, Field, Input, Select, Textarea } from "@/components/ui";
 
@@ -134,6 +135,7 @@ export function ContactList({ db, logs, showParty = true, returnTo, linkable = f
               {c.contactName && <span>({c.contactName})</span>}
               {cs && <Link href={cs.href} className="rounded bg-subtle px-1.5 font-mono text-[11px] text-accent hover:underline">{cs.label}</Link>}
               {delivery && <Badge tone={DELIVERY_STATUS[delivery.status].tone} dot={false}>{DELIVERY_STATUS[delivery.status].label}</Badge>}
+              {delivery && isSentMail(delivery) && <Link href={sentMailHref(delivery.id, returnTo)} className="text-accent hover:underline">送ったメールを見る</Link>}
               <span>· {userName(c.userId)}</span>
             </div>
             <div className="font-medium text-ink">{c.subject}</div>

@@ -1,5 +1,6 @@
 import type { Customer, Database, Invoice, Order, StoreId } from "@/lib/db/types";
 import { awaitsCompletion, batchDueDate, batchTerms, closingDateFor, closingPeriods, invoiceOrderIds, isRecognizedSale, type BatchGroup } from "@/lib/billing";
+import { prepayRows, type PrepayView } from "@/lib/prepay";
 import { compareStoreIds } from "@/lib/store-order";
 import { sendByOf, sendIndex } from "@/lib/invoice-send";
 
@@ -21,15 +22,17 @@ export interface TodayBilling {
   unsent: { invoice: Invoice; customer?: Customer; by: ReturnType<typeof sendByOf> }[];
   /** ④ 支払期限を過ぎた未入金 */
   overdue: { invoice: Invoice; customer?: Customer; remaining: number; days: number; promised?: string; lastReminder?: string }[];
+  /** 前払いの案件 (売上確定の前。請求書の発行待ち・送付待ち・入金待ち・納品できる。お客様のご要望 2026-12-14「■10」) */
+  prepay: PrepayView[];
   /** 自動で外した請求書 (決済済み・入金済み / 施工完了前の前受) */
   excluded: { settled: number; advance: number };
-  counts: { closings: number; uninvoiced: number; unsent: number; overdue: number; total: number };
+  counts: { closings: number; uninvoiced: number; unsent: number; overdue: number; /** 前払い: 請求書の発行・送付がまだ、または支払期限を過ぎた入金待ち */ prepay: number; total: number };
 }
 
 const DAY = 86_400_000;
 const daysBetween = (from: string, to: string) => Math.max(0, Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY));
 
-export function todayBilling(db: Pick<Database, "customers" | "orders" | "invoices" | "payments" | "docOutputs" | "commLogs">, today: string, inScope: (storeId: StoreId) => boolean): TodayBilling {
+export function todayBilling(db: Pick<Database, "customers" | "quotes" | "orders" | "invoices" | "payments" | "docOutputs" | "commLogs">, today: string, inScope: (storeId: StoreId) => boolean): TodayBilling {
   const customers = new Map(db.customers.map((c) => [c.id, c]));
   const orderMap = new Map(db.orders.map((o) => [o.id, o]));
   const covered = new Set<string>();
@@ -65,6 +68,7 @@ export function todayBilling(db: Pick<Database, "customers" | "orders" | "invoic
   const unsent: TodayBilling["unsent"] = [];
   const overdue: TodayBilling["overdue"] = [];
   const excluded = { settled: 0, advance: 0 };
+  const preIds: string[] = [];
   for (const i of db.invoices) {
     if (i.status === "void" || i.status === "draft" || !inScope(i.storeId)) continue;
     const remaining = i.total - i.paidAmount;
@@ -72,7 +76,10 @@ export function todayBilling(db: Pick<Database, "customers" | "orders" | "invoic
     const pre = awaitsCompletion(i, (id) => orderMap.get(id));
     if (pre) {
       // 納品・施工の日にお渡しする請求書 (施工完了の前)。送付・督促の対象にしない
-      if (i.paidAmount > 0 || state === "unsent") excluded.advance += 1;
+      if (i.paidAmount > 0 || state === "unsent") {
+        excluded.advance += 1;
+        preIds.push(i.id);
+      }
       continue;
     }
     if (remaining <= 0) {
@@ -87,7 +94,10 @@ export function todayBilling(db: Pick<Database, "customers" | "orders" | "invoic
   uninvoiced.sort((a, b) => a.order.salesDate!.localeCompare(b.order.salesDate!) || a.order.number.localeCompare(b.order.number));
   unsent.sort((a, b) => a.invoice.issueDate.localeCompare(b.invoice.issueDate) || a.invoice.number.localeCompare(b.invoice.number));
   overdue.sort((a, b) => Number(Boolean(a.promised)) - Number(Boolean(b.promised)) || a.invoice.dueDate.localeCompare(b.invoice.dueDate));
-  const counts = { closings: closings.length, uninvoiced: uninvoiced.length, unsent: unsent.length, overdue: overdue.length, total: 0 };
-  counts.total = counts.closings + counts.uninvoiced + counts.unsent + counts.overdue;
-  return { closings, uninvoiced, unsent, overdue, excluded, counts };
+  const prepay = prepayRows(db, today, inScope);
+  const prepayIds = new Set(prepay.map((r) => r.invoice?.id).filter(Boolean));
+  excluded.advance -= preIds.filter((id) => prepayIds.has(id)).length;
+  const counts = { closings: closings.length, uninvoiced: uninvoiced.length, unsent: unsent.length, overdue: overdue.length, prepay: prepay.filter((r) => r.state === "issue" || r.state === "send" || r.overdue).length, total: 0 };
+  counts.total = counts.closings + counts.uninvoiced + counts.unsent + counts.overdue + counts.prepay;
+  return { closings, uninvoiced, unsent, overdue, prepay, excluded, counts };
 }

@@ -49,6 +49,8 @@ import { updateSiteInfo } from "@/lib/actions/cases";
 import { CaseStatusCard } from "@/components/features/CaseStatusCard";
 import { SiteInfoCard } from "@/components/features/SiteInfo";
 import { CasePaymentCard } from "@/components/finance/CasePaymentCard";
+import { PrepayCard } from "@/components/finance/PrepayCard";
+import { isPrepayOrder } from "@/lib/prepay";
 import { QUALITY_CATEGORIES, QUALITY_KIND_HELP, QUALITY_KIND_LABEL, kpiSettings } from "@/lib/kpi-settings";
 import { QualityGuide } from "@/components/kpi/QualityGuide";
 import { SCORE_QUESTIONS, SCORE_LABEL } from "@/lib/survey";
@@ -248,6 +250,8 @@ export default async function OrderDetailPage({ params, searchParams }: { params
 
       {viewOnly && <CaseViewBanner storeName={store?.name ?? "ほかの店舗"} basis={info.basis} grantUntil={info.grantUntil} />}
       <CaseFlowBar flow={caseFlow(db, { orderId: o.id }, new Date())} />
+      {/* 前払いの流れ (請求書の発行 → 送付 → 入金 → 納品。お客様のご要望 2026-12-14「■10」)。前払いの案件は上に、ほかは「施工完了」の上に出す */}
+      {active && isPrepayOrder(db, o) && <PrepayCard db={db} user={user} order={o} returnTo={`/orders/${o.id}`} className="mb-4" />}
       {/* 現場住所・顧客住所とそれぞれの地図 (お客様のご要望 2026-12-01「■1」) */}
       {placesView && <CasePlaces view={placesView} returnTo={returnTo} className="mb-4 rounded-2xl border border-line/70 bg-panel p-3 shadow-card" />}
       {!viewOnly && completedCaseReason(db, o) && <CompletedLockBanner reason={completedCaseReason(db, o)} admin={!lock.locked} />}
@@ -493,7 +497,7 @@ export default async function OrderDetailPage({ params, searchParams }: { params
                   ))}
                 </div>
                 <p className="text-xs text-ink-2">
-                  営業担当: {survey.salesUserId ? userName(survey.salesUserId) : survey.salesName ?? "-"} · 担当職人: {deliveryOf(survey).map((u) => userName(u)).join("・") || survey.craftsmanName || "-"}
+                  営業担当: {survey.salesUserId ? userName(survey.salesUserId) : survey.salesName ?? "-"} · 工事担当: {deliveryOf(survey).map((u) => userName(u)).join("・") || survey.craftsmanName || "-"}
                   {survey.media && <> · 依頼のきっかけ: {survey.media}</>}
                   {survey.wouldUseAgain && <> · 次回も依頼したい: {survey.wouldUseAgain}</>}
                 </p>
@@ -694,6 +698,7 @@ export default async function OrderDetailPage({ params, searchParams }: { params
 
           {!viewOnly && <FaxHistoryCard db={db} user={user} faxes={orderFaxes} title="この案件の FAX (発注書の送信・仕入先の返信)" />}
 
+          {active && !viewOnly && !isPrepayOrder(db, o) && <PrepayCard db={db} user={user} order={o} returnTo={`/orders/${o.id}`} />}
           {active && (
             <Card id="complete">
               <CardHeader title="施工完了 → 売上計上" description={`売上確定で、選んだ売上日 (売上計上日) に売上を計上します (経営ダッシュボード・会計データとも)。${batchBilling ? "このお客様はまとめ請求のため、請求書は締め日にまとめて発行します" : "請求書の発行日は売上日とは別に選べます"}`} />

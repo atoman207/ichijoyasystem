@@ -26,7 +26,7 @@ const EXTS = /\.(webm|ogg|oga|mp4|m4a|mp3|mpeg|mpga|wav|aac|flac)$/i;
 export async function POST(req: Request) {
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ error: "ログインが必要です。" }, { status: 401 });
-  if (!canCreateMinutes(user)) return NextResponse.json({ error: "議事録を作れるのは店長・本部スタッフ・管理者です。" }, { status: 403 });
+  if (!canCreateMinutes(user)) return NextResponse.json({ error: "議事録を作れるのは本部スタッフ・管理者です。" }, { status: 403 });
   const form = await req.formData().catch(() => null);
   let notes = String(form?.get("notes") ?? "").trim();
   const file = form?.get("file");

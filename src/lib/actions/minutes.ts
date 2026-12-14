@@ -109,7 +109,7 @@ function meetingOf(entries: KnowledgeEntry[], id: string): Meeting | undefined {
 export async function createMinutes(formData: FormData) {
   const user = await requireActionUser();
   const back = `${BACK}/new`;
-  if (!canCreateMinutes(user)) fail(BACK, "議事録の作成は店長・本部スタッフ・管理者が行います。");
+  if (!canCreateMinutes(user)) fail(BACK, "議事録の作成は本部スタッフ・管理者が行います。");
   await assertTable(back);
   const f = fieldsOf(formData, back, true);
   const visibility = visibilityOf(formData, user, back);
@@ -161,7 +161,7 @@ export async function updateMinutes(id: string, formData: FormData) {
   const db0 = getDb();
   const m0 = meetingOf(db0.knowledge, id);
   if (!m0) fail(BACK, "議事録が見つかりません。");
-  if (!canEditMinutes(user, { visibility: m0.visibility, createdBy: m0.createdBy })) fail(`${BACK}/${id}`, "この議事録を直す権限がありません (この議事録を見られる店長・本部スタッフ・管理者と、作成した本人が直せます)。");
+  if (!canEditMinutes(user, { visibility: m0.visibility })) fail(`${BACK}/${id}`, "議事録を直せるのは本部スタッフ・管理者です。");
   const f = fieldsOf(formData, back, !m0.fromMaterials || Boolean(m0.date));
   const visibility = visibilityOf(formData, user, back, m0.visibility);
   const versions = await knowledgeVersionsReady();
@@ -235,7 +235,7 @@ export async function deleteMinutes(id: string) {
   const db0 = getDb();
   const m0 = meetingOf(db0.knowledge, id);
   if (!m0) fail(BACK, "議事録が見つかりません。");
-  if (!canEditMinutes(user, { visibility: m0.visibility, createdBy: m0.createdBy })) fail(back, "この議事録を削除する権限がありません。");
+  if (!canEditMinutes(user, { visibility: m0.visibility })) fail(back, "議事録を削除できるのは本部スタッフ・管理者です。");
   const versions = await knowledgeVersionsReady();
   await mutate((db) => {
     const list = db.knowledge.filter((k) => k.meeting?.key === m0.key);
@@ -244,7 +244,7 @@ export async function deleteMinutes(id: string) {
     for (const e of list) {
       recordVersion(db, snapshotOf(e), null, { userId: user.id, now, newId: () => newId("kv"), reason: "delete", enabled: versions });
       // 資料庫から取り込んだ議事録は、資料を読み直しても取り込み直さない
-      if (e.sourceRef) rememberRemovedRef(db, e.sourceRef, user.id, now);
+      if (e.sourceRef) rememberRemovedRef(db, e.sourceRef, user.id, now, e.meeting);
     }
     const ids = new Set(list.map((k) => k.id));
     db.knowledge = db.knowledge.filter((k) => !ids.has(k.id));
@@ -280,7 +280,8 @@ export async function importMinutes(formData: FormData) {
   const now = nowIso();
   const select = (sel: KnowledgeSelection): KnowledgeSelection => {
     const prev = sel.docs[docId];
-    const nextSel = { ...(prev ?? {}), minutes: true, name: doc.name, ...(vis ? { visibility: vis } : {}) };
+    // 選んだ「見られる人」にそろえる (資料庫の議事録の扱いは店長以上なので、全員を選んだときは広げる)
+    const nextSel = { ...(prev ?? {}), minutes: true, name: doc.name, ...(vis ? { visibility: vis, widen: true } : {}) };
     delete nextSel.by;
     delete nextSel.at;
     const same = prev && JSON.stringify({ ...prev, by: undefined, at: undefined }) === JSON.stringify({ ...nextSel, by: undefined, at: undefined });

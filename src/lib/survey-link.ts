@@ -91,7 +91,7 @@ export function orderSurveyStaff(db: Pick<Database, "schedule" | "quotes" | "inq
 }
 
 /**
- * 登録するはがきの担当: 確定した作業の担当 > 手書きの名前 > 予定の担当者 (まだ確定していない受注)。空の欄だけを埋める (選んだ担当は変えない)
+ * 登録するはがきの担当の空の欄だけを受注の担当で埋める (選んだ担当は変えない)。はがきの記入 > 確定した作業の担当 > 予定の担当者 の順は survey-bulk.ts の postcardStaff
  */
 export function fillSurveyStaff(db: Pick<Database, "schedule" | "quotes" | "inquiries">, order: Order | undefined, picked: { salesUserId?: string; deliveryUserIds: string[] }): { salesUserId?: string; deliveryUserIds: string[] } {
   if (!order) return picked;

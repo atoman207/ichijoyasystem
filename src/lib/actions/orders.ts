@@ -9,7 +9,7 @@ import { toDateKey } from "@/lib/format";
 import { CATEGORY_LABEL, CHANNEL_LABEL, PROGRESS_KIND_LABEL } from "@/lib/constants";
 import { approverRole, canEditCaseStore, canIssueInvoice, canSeeAllStores, isManagerOrAbove, skipsApproval } from "@/lib/auth/permissions";
 import { buildOrderInvoice } from "@/lib/invoice-issue";
-import { liveInvoicesOfOrder } from "@/lib/billing";
+import { isBatchInvoice, liveInvoicesOfOrder, settleInvoiceOrders } from "@/lib/billing";
 import { quoteNeedsAdmin } from "@/lib/approval-rules";
 import { fieldLabel, fieldValue } from "@/lib/field-labels";
 import { notifyNewApprovals } from "@/lib/notify/approvals";
@@ -161,6 +161,7 @@ export async function completeOrder(id: string, formData: FormData) {
   const user = await requireActionUser();
   const back = `/orders/${id}`;
   let batch = false;
+  let issued = "";
   await mutate((db) => {
     const o = db.orders.find((x) => x.id === id);
     if (!o) fail("/orders", "受注が見つかりません。");
@@ -173,7 +174,14 @@ export async function completeOrder(id: string, formData: FormData) {
     if (closed) fail(back, closed);
     batch = usesBatchBilling(db.customers.find((c) => c.id === o.customerId));
     // 施工完了の前に請求書を発行した案件 (納品・施工の日にお渡し) は、施工完了で請求済に
-    o.status = o.invoiceId && liveInvoicesOfOrder(db.invoices, o).length ? "invoiced" : "completed";
+    const live = liveInvoicesOfOrder(db.invoices, o);
+    if (live.length) {
+      batch = false;
+      issued = live[0].number;
+    }
+    o.status = live.length ? "invoiced" : "completed";
+    // 前払いの案件 (施工完了の前に入金が済んだ請求書) は「入金済」に (お客様のご要望 2026-12-14「■10」)
+    for (const inv of live) settleInvoiceOrders(db, inv, nowIso());
     o.completedAt = date;
     o.salesDate = date;
     o.updatedAt = nowIso();
@@ -187,7 +195,7 @@ export async function completeOrder(id: string, formData: FormData) {
   });
   revalidatePath(back);
   revalidatePath("/");
-  redirect(withMsg(back, batch ? "施工完了を登録し、売上に計上しました (売上計上日 = 施工完了日)。このお客様はまとめ請求のため、請求書は締め日にまとめて発行します。" : "施工完了を登録し、売上に計上しました (売上計上日 = 施工完了日)。続けて請求書を発行できます。"));
+  redirect(withMsg(back, batch ? "施工完了を登録し、売上に計上しました (売上計上日 = 施工完了日)。このお客様はまとめ請求のため、請求書は締め日にまとめて発行します。" : issued ? `施工完了を登録し、売上に計上しました (売上計上日 = 施工完了日)。請求書 ${issued} は発行済みです。` : "施工完了を登録し、売上に計上しました (売上計上日 = 施工完了日)。続けて請求書を発行できます。"));
 }
 
 export async function createInvoiceFromOrder(id: string, formData: FormData) {
@@ -225,12 +233,23 @@ export async function cancelOrder(id: string, formData: FormData) {
     if (!o) fail("/orders", "受注が見つかりません。");
     assertCaseStore(user, o.storeId, back);
     if (["invoiced", "paid", "cancelled"].includes(o.status)) fail(back, "請求済み・入金済みの案件はキャンセルできません。");
+    // 前払いで入金済みの案件: 受け取ったお金の扱い (返金・ほかの案件への振り替え) を先に決める
+    const paidInvoice = liveInvoicesOfOrder(db.invoices, o).find((i) => i.paidAmount > 0);
+    if (paidInvoice) fail(back, `請求書 ${paidInvoice.number} に入金の記録があるためキャンセルできません。ご返金などのあとに請求書の画面で入金を取り消し、請求書を無効化してからキャンセルしてください。`);
     const lock = completedCaseLock(db, user, o);
     if (lock.locked) fail(back, completedLockMessage(lock.reason));
     o.status = "cancelled";
     o.updatedAt = nowIso();
     o.progressNotes.push({ id: newId("pn"), at: nowIso(), userId: user.id, kind: "change", body: `キャンセル: ${str(formData, "reason") || "理由未記入"}` });
     removeUpcomingOrderEvents(db, o.id);
+    // 納品・施工の前に発行した入金前の請求書 (前払いなど) は、請求が残らないように無効にする
+    for (const inv of liveInvoicesOfOrder(db.invoices, o)) {
+      if (isBatchInvoice(inv)) continue;
+      inv.status = "void";
+      inv.updatedAt = nowIso();
+      if (o.invoiceId === inv.id) o.invoiceId = undefined;
+      addAudit(db, { userId: user.id, action: "status", entity: "invoice", entityId: inv.id, entityLabel: inv.number, summary: `請求書を無効化 (受注 ${o.number} のキャンセル)`, storeId: inv.storeId });
+    }
     addAudit(db, { userId: user.id, action: "status", entity: "order", entityId: id, entityLabel: o.number, summary: `受注をキャンセル (${str(formData, "reason") || "理由未記入"})`, storeId: o.storeId });
   });
   revalidatePath(back);

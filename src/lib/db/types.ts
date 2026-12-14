@@ -201,6 +201,8 @@ export interface CustomerBillingTerms {
   sendMemo?: string;
   /** 振込のときに差し引かれる会費 (安全協力会費など) の率 = 請求額の %。銀行の明細の照合で 回収値引 + 会費 の候補を出す (src/lib/payment-deduction.ts) */
   duesRate?: number;
+  /** 前払いのお取引先 (納品・施工の前に請求書を発行し、入金を確認してから進める。お客様のご要望 2026-12-14「■10」。src/lib/prepay.ts) */
+  prepay?: boolean;
 }
 
 export type BillingSendBy = "mail" | "email" | "form" | "web" | "visit";

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { ImapFlow, type MessageStructureObject } from "imapflow";
 import { simpleParser, type ParsedMail } from "mailparser";
 import { getDb, mutate, syncDb } from "@/lib/db/store";
-import { financeMailOn, formMailOn, hasMailItem, inboundMailState, inboundSettings, quoteMailOn, rememberSeenMails, setInboundMailState } from "@/lib/inbound/feed";
+import { financeMailOn, formMailOn, hasMailItem, inboundMailState, inboundSettings, quoteMailOn, rememberSeenMails, setInboundMailState, type InboundMailState } from "@/lib/inbound/feed";
 import { isBulkMail, matchMailSender, recordMail, stripSpamTag, type MailLike, type MailPush } from "@/lib/inbound/mail-record";
 import { isWebFormMail, ownDomainsOf } from "@/lib/inbound/senders";
 import { intakeWebFormMail, type WebFormMailJob } from "@/lib/inbound/web-form";
@@ -44,6 +44,10 @@ import { supplierBySender } from "@/lib/bills/senders";
  *   最初の 1 回は今の最後の番号を起点にするだけ (前からあるメールは読まない)。送信元の確認で DMARC に失敗したメール (なりすまし) は拾わない。
  *   ほかの理由で送信元を確かめられないメールは、見積書・請求書として取り込まず、届いたメッセージの一覧にだけ「送信元を確認できません」の印つきで出す
  *   (やりとり履歴・プッシュ通知なし)。件名の先頭の迷惑メールの印 ([SPAM] など) は読み取りの前に外す
+ * - 受信箱・迷惑メール以外のフォルダ (お客様のご質問 2026-12-14「■2」: メールソフトの仕分けのルールでフォルダに移したメール) も読み取り専用で読み、
+ *   受信箱と同じように扱う (readFolder。送信済み・下書き・ごみ箱は読まない。名前に「迷惑」「広告」などのあるフォルダは迷惑メールのフォルダと同じ扱い)。
+ *   最初の 1 回は今の最後の番号を起点にし、あとから作ったフォルダは 2 日以内のメールから読む。3 日より前のメールを分けただけのときは何もしない。
+ *   INBOUND_MAIL_FOLDERS=off で止める
  * - 同じメールは 1 回だけ: メールソフトで受信箱と迷惑メールのフォルダのあいだを移したメールは番号が変わるため、Message-ID (なければ差出人・受け取った
  *   日時・件名) の印を覚えておき (inbound_feed の mail.seen。新しい 1,500 通)、2 つ目のフォルダでは通知・問合せ登録・見積書・請求書のどれにもしない
  */
@@ -65,6 +69,10 @@ const JUNK_RETRY_MAX = 3;
  * 届いたメッセージの一覧にだけ出す (やりとり履歴・プッシュ通知なし)。false にすると記録しない
  */
 const JUNK_UNVERIFIED_FEED = true;
+/** 受信箱・迷惑メール以外のフォルダを読む数の上限・分けたメールを新しいメールとみなす日数・あとから作ったフォルダで読み始める日数 */
+const FOLDERS_MAX = 60;
+const FOLDER_FRESH_DAYS = 3;
+const NEW_FOLDER_DAYS = 2;
 
 /**
  * 同じメールの印 (受信箱と迷惑メールのフォルダのあいだで移したメールを 1 通として扱う)。Message-ID があればそれ、なければ差出人・受け取った日時
@@ -243,7 +251,7 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
           uids = found.filter((u) => u > last).sort((a, b) => a - b).slice(0, PER_RUN);
         }
       }
-      const parsed: { uid: number; at: string; mail: MailLike; auth: SenderAuthResult; ident: string; spam: boolean }[] = [];
+      const parsed: { uid: number; at: string; mail: MailLike; auth: SenderAuthResult; ident: string; spam: boolean; fileNames: string[] }[] = [];
       const quoteMails: { uid: number; at: string; mail: MailLike; needsWords?: boolean; ident: string }[] = [];
       const financeMails: { uid: number; at: string; mail: MailLike; kind: FinanceMailKind; links: string[]; auth: SenderAuthResult }[] = [];
       // 送信元の確認 (なりすまし): 会社のメールサーバー (INBOUND_MAIL_AUTHSERV。既定は Xserver) が付けた Authentication-Results
@@ -267,8 +275,8 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
             if (seen.has(ident)) continue;
             seen.add(ident);
             const auth = senderAuth(authResultsOf(p.headerLines), mail.fromAddress, authserv);
-            parsed.push({ uid: m.uid, at, mail, auth, ident, spam: tag.spam });
             const fileNames = attachmentNames(m.bodyStructure);
+            parsed.push({ uid: m.uid, at, mail, auth, ident, spam: tag.spam, fileNames });
             const fromSelf = selfAddresses(cfg).some((a) => a.toLowerCase() === (mail.fromAddress ?? "").trim().toLowerCase());
             // ホームページのお問い合わせのフォーム → 問合せ登録の確認待ち (ほかの取り込み・通知には重ねない)
             if (formOn && !baseline && !fromSelf && isWebFormMail(mail, ownDomains, auth.result)) {
@@ -352,7 +360,7 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
           if (ownScreens.has(p.uid) || (!notify && baseline)) continue;
           // 迷惑メールのフォルダで記録済みのメールを、メールソフトで受信箱に戻した (この仕組みより前の記録)
           if (hasMailItem(db, p.mail.fromAddress, p.at, p.mail.subject, "mailj_")) continue;
-          const res = recordMail(db, p.mail, { id: `mail_${uidValidity}_${p.uid}`, at: p.at, selfAddresses: self, suppliersOnly: !notify, pushes, auth: p.auth, ownDomains, ...(p.spam ? { junk: true } : {}) });
+          const res = recordMail(db, p.mail, { id: `mail_${uidValidity}_${p.uid}`, at: p.at, selfAddresses: self, suppliersOnly: !notify, pushes, auth: p.auth, ownDomains, ident: p.ident, fileNames: p.fileNames, ...(p.spam ? { junk: true } : {}) });
           if (res === "recorded") recorded++;
           else if (res === "unregistered" || res === "forged") ignored++;
           if ((res === "recorded" || res === "duplicate") && !routed.has(p.uid)) remember.push(p.ident);
@@ -366,12 +374,19 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
     } finally {
       lock.release();
     }
-    // 迷惑メールのフォルダ (登録した差出人などのメールだけを拾う。失敗しても受信箱の結果は残す)
-    try {
-      recorded += await readJunkFolder(client, { cfg, notify, quotesOn, financeOn, formOn, runAt, formJobs, quoteJobs, financeJobs, pushes });
-    } catch (err) {
-      console.warn("[inbound-mail] junk folder failed:", (err as Error).message);
+    // 迷惑メールのフォルダ (登録した差出人などのメールだけを拾う) と、メールソフトで分けたフォルダ (受信箱と同じ扱い)。失敗しても受信箱の結果は残す
+    const ctx = { cfg, notify, quotesOn, financeOn, formOn, runAt, formJobs, quoteJobs, financeJobs, pushes, foldersStarted: Boolean(inboundMailState(getDb()).folders) };
+    for (const f of await listMailFolders(client, cfg.mailbox)) {
+      try {
+        const res = await readFolder(client, ctx, f);
+        recorded += res.recorded;
+        ignored += res.ignored;
+      } catch (err) {
+        console.warn("[inbound-mail] folder failed:", f.kind, (err as Error).message);
+      }
     }
+    // 1 回目の起点を書いたあとに作ったフォルダは、最初から読む
+    if (!/^(off|false|0|no)$/i.test(env("INBOUND_MAIL_FOLDERS")) && !inboundMailState(getDb()).folders) await mutate((db) => setInboundMailState(db, { folders: inboundMailState(db).folders ?? {} }));
     await client.logout().catch(() => undefined);
     if (pushes.length) pushLater(pushes);
     let quotes = 0;
@@ -410,15 +425,46 @@ export async function pollInboundMail(opts: { force?: boolean } = {}): Promise<M
   }
 }
 
-/** 迷惑メールのフォルダの名前 (INBOUND_MAIL_JUNK → IMAP の \Junk のフォルダ)。ないとき・off のときは undefined */
-async function junkMailboxOf(client: ImapFlow, inbox: string): Promise<string | undefined> {
-  const name = env("INBOUND_MAIL_JUNK");
-  if (/^(off|false|0|no)$/i.test(name)) return undefined;
-  if (name) return name === inbox ? undefined : name;
-  const list = await client.list().catch(() => []);
-  const junk = list.find((b) => b.specialUse === "\\Junk")?.path;
-  return junk && junk !== inbox ? junk : undefined;
+/** 受信箱のほかに読むフォルダ: junk = 迷惑メール / folder = メールソフトの仕分けで作ったフォルダ */
+export interface OtherFolder {
+  path: string;
+  kind: "junk" | "folder";
+  /** メールサーバーの迷惑メールのフォルダ (読んだところは mail.junk に持つ。ほかは mail.folders) */
+  main?: boolean;
+  /** 画面に出す名前 */
+  name: string;
 }
+
+/** 読まないフォルダ (送信済み・下書き・ごみ箱・送信トレイ・連絡先など)。迷惑メールの名前のフォルダは junk として読む */
+const SKIP_FOLDER = /^(sent( items| messages)?|drafts?|trash|deleted( items| messages)?|outbox|templates?|notes?|calendar|contacts|journal|tasks|rss.*|sync issues|conversation history|送信(済み?(アイテム|メール)?|トレイ|控え)?|下書き|ご?み箱|ゴミ箱|削除済み(アイテム)?|テンプレート|予定表|連絡先|メモ|仕事|履歴|同期の(失敗|問題))$/i;
+const JUNK_FOLDER = /迷惑|広告|スパム|メルマガ|spam|junk|bulk/i;
+
+/**
+ * 受信箱のほかに読むフォルダ。迷惑メールのフォルダ = INBOUND_MAIL_JUNK (off で止める) → IMAP の \Junk のフォルダ。
+ * そのほか = メールソフトで作ったフォルダ (INBOUND_MAIL_FOLDERS=off で止める)
+ */
+export async function listMailFolders(client: ImapFlow, inbox: string): Promise<OtherFolder[]> {
+  const junkEnv = env("INBOUND_MAIL_JUNK");
+  const junkOff = /^(off|false|0|no)$/i.test(junkEnv);
+  const foldersOff = /^(off|false|0|no)$/i.test(env("INBOUND_MAIL_FOLDERS"));
+  const list = await client.list().catch(() => []);
+  const junkPath = junkOff ? undefined : junkEnv || list.find((b) => b.specialUse === "\\Junk")?.path;
+  const out: OtherFolder[] = junkPath && junkPath !== inbox ? [{ path: junkPath, kind: "junk", main: true, name: junkPath }] : [];
+  if (foldersOff) return out;
+  for (const b of list) {
+    if (b.path === inbox || b.path.toUpperCase() === "INBOX" || b.path === junkPath || b.flags?.has("\\Noselect") || b.flags?.has("\\NonExistent")) continue;
+    if (/^\\(Sent|Drafts|Trash|Junk|All|Flagged)$/i.test(b.specialUse ?? "")) continue;
+    // 送信済み・ごみ箱の中のフォルダも読まない
+    const parts = b.path.split(b.delimiter || "/").map((x) => x.trim()).filter((x) => x && x.toUpperCase() !== "INBOX");
+    if (!parts.length || parts.some((x) => SKIP_FOLDER.test(x))) continue;
+    out.push({ path: b.path, kind: parts.some((x) => JUNK_FOLDER.test(x)) ? "junk" : "folder", name: parts.join(" / ").slice(0, 60) });
+    if (out.length > FOLDERS_MAX) break;
+  }
+  return out;
+}
+
+/** フォルダの場所の短い印 (メールの番号はフォルダごとなので、記録の ID に入れる) */
+export const folderTag = (path: string): string => createHash("sha1").update(path).digest("hex").slice(0, 8);
 
 /** 1 通まるごと読み直して添付ファイル (と HTML のリンク) を取り出す (いま開いているフォルダ) */
 async function fullAttachments(client: ImapFlow, uid: number): Promise<{ files: { name: string; bytes: Buffer }[]; html?: string } | undefined> {
@@ -429,7 +475,11 @@ async function fullAttachments(client: ImapFlow, uid: number): Promise<{ files: 
 }
 
 /**
- * 迷惑メールのフォルダを読む (お客様のご要望 2026-12-11「■15」)。拾うのは次のメールだけで、ほかは記録も「登録のない差出人」の一覧への記録もしない:
+ * 受信箱のほかのフォルダを 1 つ読む。
+ * ■ メールソフトで分けたフォルダ (kind = folder。お客様のご質問 2026-12-14「■2」): 受信箱と同じ扱い (登録した差出人のメール・見積書・請求書・
+ *   ホームページのお問い合わせを取り込み、登録のない差出人は「メールの確認」へ)。
+ * ■ 迷惑メールのフォルダ (kind = junk。お客様のご要望 2026-12-11「■15」)。拾うのは次のメールだけ
+ *   (登録のない差出人は、前にメールを送った相手・行政や学校などで送信元を確かめられたものだけ「メールの確認」へ):
  * 登録した差出人 (お客様・仕入先・協力業者・メールを表示する差出人・社員) のメール / ホームページのお問い合わせのフォーム /
  * 送信元の確認が通った PayPay・タイムズペイのお知らせ / 仕入先の送信元からの請求書・見積書 (送信元を確かめられたものだけ)。
  * 記録したメールには「迷惑メールフォルダに届きました」の印。DMARC に失敗したメール (なりすまし) は拾わない。
@@ -437,13 +487,20 @@ async function fullAttachments(client: ImapFlow, uid: number): Promise<{ files: 
  * 見積書・請求書の数が 1 回の上限を超えたとき・添付ファイルを読めなかったときは、そのメールから先を次の回に読み直す (読めないメールは 3 回まで)。
  * 戻り値 = 記録した件数
  */
-async function readJunkFolder(
+async function readFolder(
   client: ImapFlow,
-  ctx: { cfg: InboundMailConfig; notify: boolean; quotesOn: boolean; financeOn: boolean; formOn: boolean; runAt: string; formJobs: WebFormMailJob[]; quoteJobs: IncomingQuote[]; financeJobs: FinanceMailJob[]; pushes: MailPush[] },
-): Promise<number> {
-  const box = await junkMailboxOf(client, ctx.cfg.mailbox);
-  if (!box) return 0;
-  const stat = await client.status(box, { uidNext: true }).catch(() => undefined);
+  ctx: { cfg: InboundMailConfig; notify: boolean; quotesOn: boolean; financeOn: boolean; formOn: boolean; runAt: string; formJobs: WebFormMailJob[]; quoteJobs: IncomingQuote[]; financeJobs: FinanceMailJob[]; pushes: MailPush[]; foldersStarted: boolean },
+  folder: OtherFolder,
+): Promise<{ recorded: number; ignored: number }> {
+  const NONE = { recorded: 0, ignored: 0 };
+  const box = folder.path;
+  const junk = folder.kind === "junk";
+  const main = Boolean(folder.main);
+  const prevOf = (st: InboundMailState) => (main ? (st.junk?.mailbox === box ? st.junk : undefined) : st.folders?.[box]);
+  const stat = await client.status(box, { uidNext: true, uidValidity: true }).catch(() => undefined);
+  const known = prevOf(inboundMailState(getDb()));
+  // 前に読んだところから新しいメールがなければ開かない (フォルダが多くても負荷を増やさない)
+  if (known && stat && Number.isFinite(Number(stat.uidNext)) && String(stat.uidValidity ?? "") === known.uidValidity && Number(stat.uidNext) - 1 <= known.lastUid) return NONE;
   const lock = await client.getMailboxLock(box, { readOnly: true });
   // 受信箱を読んだあとの最新 (受信箱で取り込んだメールの印を含む)
   const db0 = getDb();
@@ -452,7 +509,9 @@ async function readJunkFolder(
   const self = selfAddresses(ctx.cfg);
   const authserv = authservList(env("INBOUND_MAIL_AUTHSERV"));
   const ownDomains = ownDomainsOf([ctx.cfg.user, env("MAIL_FROM")]);
-  type Kept = { uid: number; at: string; mail: MailLike; auth: SenderAuthResult; ident: string; feedOnly: boolean };
+  type Kept = { uid: number; at: string; mail: MailLike; auth: SenderAuthResult; ident: string; feedOnly: boolean; fileNames: string[]; routed?: boolean };
+  const prefix = (uv: string) => (main ? `mailj_${uv}` : `mailf_${folderTag(box)}_${uv}`);
+  const customerAddrs = new Set(db0.customers.map((c) => (c.email ?? "").trim().toLowerCase()).filter(Boolean));
   const keep: Kept[] = [];
   const forms: { uid: number; job: WebFormMailJob }[] = [];
   const quoteJobs: { uid: number; ident: string; job: IncomingQuote }[] = [];
@@ -464,24 +523,29 @@ async function readJunkFolder(
   let retry: { uid: number; n: number } | undefined;
   try {
     const mb = client.mailbox;
-    if (!mb) return 0;
+    if (!mb) return NONE;
     uidValidity = String(mb.uidValidity);
     const uidNext = Number.isFinite(mb.uidNext) ? mb.uidNext : Number(stat ? stat.uidNext : undefined);
-    if (!Number.isFinite(uidNext)) return 0;
+    if (!Number.isFinite(uidNext)) return NONE;
     const top = Math.max(0, uidNext - 1);
-    const prev = st.junk;
-    if (!prev || prev.mailbox !== box || prev.uidValidity !== uidValidity) {
+    const saved = prevOf(st);
+    const fresh = !saved || saved.uidValidity !== uidValidity;
+    // ほかのフォルダを読み始めたあとに作ったフォルダ (仕分けのルールを足した) は、2 日以内のメールから読む
+    const later = fresh && !saved && !junk && ctx.foldersStarted;
+    const prev: { lastUid: number; retry?: { uid: number; n: number } } = later ? { lastUid: 0 } : saved && !fresh ? saved : { lastUid: top };
+    if (fresh && !later) {
       // 最初の 1 回 (またはフォルダが作り直された): いまの最後の番号から先だけを読む
       next = top;
     } else {
       next = prev.lastUid;
       if (top > prev.lastUid) {
-        const found = (await client.search({ uid: `${prev.lastUid + 1}:*` }, { uid: true })) || [];
-        const uids = found.filter((u) => u > prev.lastUid).sort((a, b) => a - b).slice(0, JUNK_PER_RUN);
+        const found = (await client.search(later ? { since: new Date(Date.now() - NEW_FOLDER_DAYS * 86_400_000) } : { uid: `${prev.lastUid + 1}:*` }, { uid: true })) || [];
+        const uids = found.filter((u) => u > prev.lastUid && u <= top).sort((a, b) => a - b).slice(0, JUNK_PER_RUN);
+        if (later && !uids.length) next = top;
         if (uids.length) {
           next = uids[uids.length - 1];
-          type Heavy = { uid: number; at: string; mail: MailLike; auth: SenderAuthResult; ident: string } & (
-            | { type: "quote"; supplierId: string; supplierName: string; addr: string }
+          type Heavy = { uid: number; at: string; mail: MailLike; auth: SenderAuthResult; ident: string; fileNames: string[] } & (
+            | { type: "quote"; supplierId?: string; supplierName: string; addr: string; needsWords?: boolean }
             | { type: "finance"; kind: FinanceMailKind; links: string[]; supplierId?: string }
           );
           const heavy: Heavy[] = [];
@@ -496,40 +560,60 @@ async function readJunkFolder(
               const at = internal && !Number.isNaN(internal.getTime()) ? internal.toISOString() : mail.date ?? ctx.runAt;
               const addr = (mail.fromAddress ?? "").trim().toLowerCase();
               if (!addr || self.some((a) => a.toLowerCase() === addr)) continue;
+              // 以前のメールをフォルダに整理しただけ (受け取った日時はフォルダを移しても変わらない)
+              if (!junk && Date.parse(at) < Date.now() - FOLDER_FRESH_DAYS * 86_400_000) continue;
               // 受信箱で取り込み済みのメール (メールソフトで迷惑メールに移した)・同じ回に 2 通ある同じメール
               const ident = mailIdentity(p.messageId, mail, at);
               if (seen.has(ident)) continue;
               seen.add(ident);
               const auth = senderAuth(authResultsOf(p.headerLines), mail.fromAddress, authserv);
-              // DMARC に失敗したメール (差出人のドメインを名乗るなりすまし) は拾わない
-              if (auth.dmarcFail) continue;
-              const key = `mailj_${uidValidity}_${m.uid}`;
+              // DMARC に失敗したメール (差出人のドメインを名乗るなりすまし) は迷惑メールのフォルダからは拾わない
+              if (junk && auth.dmarcFail) continue;
+              const key = `${prefix(uidValidity)}_${m.uid}`;
               if (ctx.formOn && isWebFormMail(mail, ownDomains, auth.result)) {
-                forms.push({ uid: m.uid, job: { sourceKey: key, mailKey: ident, junk: true, receivedAt: at, fromAddress: mail.fromAddress, replyTo: p.replyTo?.value?.[0]?.address, subject: mail.subject, text: (mail.text ?? "").slice(0, 20000) } });
+                forms.push({ uid: m.uid, job: { sourceKey: key, mailKey: ident, ...(junk ? { junk: true } : {}), receivedAt: at, fromAddress: mail.fromAddress, replyTo: p.replyTo?.value?.[0]?.address, subject: mail.subject, text: (mail.text ?? "").slice(0, 20000) } });
                 continue;
               }
               const verified = auth.result !== "fail";
               const fileNames = attachmentNames(m.bodyStructure);
               const like = { ...mail, fileNames, bulk: isBulkMail(mail) };
               const supplier = supplierBySender(db0.suppliers, addr)?.supplier;
+              if (!junk) {
+                // メールソフトで分けたフォルダ: 受信箱と同じ見分け方
+                const kind: FinanceMailKind | undefined = !ctx.financeOn ? undefined : isPayPayMail(like) ? "paypay" : isTimesPayMail(like) ? "timespay" : billMailKind(like, db0.suppliers);
+                if (kind) {
+                  heavy.push({ type: "finance", uid: m.uid, at, mail, auth, ident, fileNames, kind, links: htmlLinks(typeof p.html === "string" ? p.html : undefined), supplierId: supplier?.id });
+                  continue;
+                }
+                const bySender = matchMailSender(db0, addr).supplier;
+                if (ctx.quotesOn && isQuoteMail(like, db0.suppliers) && !hasInboxMail(db0, { fromDetail: addr, receivedAt: at })) {
+                  heavy.push({ type: "quote", uid: m.uid, at, mail, auth, ident, fileNames, supplierId: bySender?.id, supplierName: bySender?.name || mail.fromName || addr, addr });
+                  continue;
+                }
+                // 言葉のない PDF (PDF の文字で見積書・請求書かを確かめる)。通知の記録もする
+                const words = (ctx.quotesOn || ctx.financeOn) && !like.bulk && fileNames.some((n) => /\.pdf$/i.test(n)) && !customerAddrs.has(addr);
+                if (words) heavy.push({ type: "quote", uid: m.uid, at, mail, auth, ident, fileNames, supplierId: bySender?.id, supplierName: bySender?.name || mail.fromName || addr, addr, needsWords: true });
+                keep.push({ uid: m.uid, at, mail, auth, ident, feedOnly: false, fileNames, ...(words ? { routed: true } : {}) });
+                continue;
+              }
               if (ctx.financeOn) {
                 // PayPay・タイムズペイは送信元の確認が通ったものだけ (迷惑メールには偽のお知らせが多い)。
                 // 請求書は登録した仕入先の送信元で、送信元を確かめられたものだけ (仕入先を名乗る偽の請求書・振込先の変更を取り込まない)
                 const kind: FinanceMailKind | undefined = auth.result === "pass" && isPayPayMail(like) ? "paypay" : auth.result === "pass" && isTimesPayMail(like) ? "timespay" : supplier && verified ? billMailKind(like, db0.suppliers) : undefined;
                 if (kind) {
-                  heavy.push({ type: "finance", uid: m.uid, at, mail, auth, ident, kind, links: htmlLinks(typeof p.html === "string" ? p.html : undefined), supplierId: supplier?.id });
+                  heavy.push({ type: "finance", uid: m.uid, at, mail, auth, ident, fileNames, kind, links: htmlLinks(typeof p.html === "string" ? p.html : undefined), supplierId: supplier?.id });
                   continue;
                 }
               }
               const sender = matchMailSender(db0, addr);
               // 見積書も送信元を確かめられたものだけ (仕入先として案件の候補・差出人の覚えに使うため)
               if (ctx.quotesOn && sender.supplier && verified && isQuoteMail(like, db0.suppliers) && !hasInboxMail(db0, { fromDetail: addr, receivedAt: at })) {
-                heavy.push({ type: "quote", uid: m.uid, at, mail, auth, ident, supplierId: sender.supplier.id, supplierName: sender.supplier.name, addr });
+                heavy.push({ type: "quote", uid: m.uid, at, mail, auth, ident, fileNames, supplierId: sender.supplier.id, supplierName: sender.supplier.name, addr });
                 continue;
               }
               if (sender.customer || sender.supplier || sender.entry || sender.staff) {
-                if (verified || JUNK_UNVERIFIED_FEED) keep.push({ uid: m.uid, at, mail, auth, ident, feedOnly: !verified });
-              }
+                if (verified || JUNK_UNVERIFIED_FEED) keep.push({ uid: m.uid, at, mail, auth, ident, feedOnly: !verified, fileNames });
+              } else if (verified) keep.push({ uid: m.uid, at, mail, auth, ident, feedOnly: false, fileNames }); // 「メールの確認」へ (差出人に根拠のあるものだけ = mail-record.ts)
             } catch (err) {
               console.warn("[inbound-mail] junk parse failed:", m.uid, (err as Error).message);
             }
@@ -553,20 +637,20 @@ async function readJunkFolder(
               }
               // 何度読んでも添付ファイルを読めない: 仕入先の見積書・請求書は届いたメッセージの一覧に出して先へ進む (メールソフトで確かめていただく)
               console.warn("[inbound-mail] junk attachments failed, giving up:", h.uid);
-              if (h.type === "quote" || h.kind === "bill") keep.push({ uid: h.uid, at: h.at, mail: h.mail, auth: h.auth, ident: h.ident, feedOnly: false });
+              if ((h.type === "quote" && !h.needsWords) || (h.type === "finance" && h.kind === "bill")) keep.push({ uid: h.uid, at: h.at, mail: h.mail, auth: h.auth, ident: h.ident, feedOnly: false, fileNames: h.fileNames });
               continue;
             }
             if (h.type === "quote") {
               quoteCount++;
               // 取り込める添付ファイルがない (大きすぎるなど): 届いたメッセージの一覧に出す
               if (!full?.files.length) {
-                keep.push({ uid: h.uid, at: h.at, mail: h.mail, auth: h.auth, ident: h.ident, feedOnly: false });
+                if (!h.needsWords) keep.push({ uid: h.uid, at: h.at, mail: h.mail, auth: h.auth, ident: h.ident, feedOnly: false, fileNames: h.fileNames });
                 continue;
               }
-              quoteJobs.push({ uid: h.uid, ident: h.ident, job: { via: "mail", sourceKey: `mailj_${uidValidity}_${h.uid}`, receivedAt: h.at, from: h.supplierName, fromDetail: h.addr, supplierId: h.supplierId, senderKey: `m:${h.addr}`, subject: h.mail.subject, body: mailBodyPreview(h.mail.text), files: full.files } });
+              quoteJobs.push({ uid: h.uid, ident: h.ident, job: { via: "mail", sourceKey: `${prefix(uidValidity)}_${h.uid}`, receivedAt: h.at, ...(h.needsWords ? { needsWords: true } : {}), from: h.supplierName, fromDetail: h.addr, supplierId: h.supplierId, senderKey: `m:${h.addr}`, subject: h.mail.subject, body: mailBodyPreview(h.mail.text), files: full.files } });
             } else {
               financeCount++;
-              const job: FinanceMailJob = { kind: h.kind, sourceKey: `mailj_${uidValidity}_${h.uid}`, receivedAt: h.at, fromAddress: (h.mail.fromAddress ?? "").trim().toLowerCase() || undefined, fromName: h.mail.fromName, subject: h.mail.subject, text: (h.mail.text ?? "").slice(0, 20000), links: h.links, files: [], auth: h.auth, ...(h.supplierId ? { supplierId: h.supplierId } : {}) };
+              const job: FinanceMailJob = { kind: h.kind, sourceKey: `${prefix(uidValidity)}_${h.uid}`, receivedAt: h.at, fromAddress: (h.mail.fromAddress ?? "").trim().toLowerCase() || undefined, fromName: h.mail.fromName, subject: h.mail.subject, text: (h.mail.text ?? "").slice(0, 20000), links: h.links, files: [], auth: h.auth, ...(h.supplierId ? { supplierId: h.supplierId } : {}) };
               if (full) {
                 job.files = full.files;
                 if (!job.links.length) job.links = htmlLinks(full.html);
@@ -587,22 +671,28 @@ async function readJunkFolder(
   for (const q of quoteJobs) if (done(q.uid)) ctx.quoteJobs.push(q.job);
   for (const f of financeJobs) if (done(f.uid)) ctx.financeJobs.push(f.job);
   let recorded = 0;
+  let ignored = 0;
   await mutate((db) => {
     recorded = 0;
+    ignored = 0;
     const remember = [...forms, ...quoteJobs, ...financeJobs].filter((x) => done(x.uid)).map((x) => ("ident" in x ? x.ident : x.job.mailKey ?? ""));
     for (const k of keep.filter((x) => done(x.uid)).sort((a, b) => a.uid - b.uid)) {
       // メールソフトで受信箱から迷惑メールに移したメール (この仕組みより前に受信箱で記録済み = 同じ差出人・同じ受け取った日時・同じ件名) は重ねない
       if (hasMailItem(db, k.mail.fromAddress, k.at, k.mail.subject)) continue;
-      const res = recordMail(db, k.mail, { id: `mailj_${uidValidity}_${k.uid}`, at: k.at, selfAddresses: self, suppliersOnly: !ctx.notify, pushes: ctx.pushes, auth: k.auth, ownDomains, junk: true, ...(k.feedOnly ? { feedOnly: true } : {}) });
+      const res = recordMail(db, k.mail, { id: `${prefix(uidValidity)}_${k.uid}`, at: k.at, selfAddresses: self, suppliersOnly: !ctx.notify, pushes: ctx.pushes, auth: k.auth, ownDomains, ident: k.ident, fileNames: k.fileNames, ...(junk ? { junk: true } : { folder: folder.name }), ...(k.feedOnly ? { feedOnly: true } : {}) });
       if (res === "recorded") recorded++;
+      else if (!junk && (res === "unregistered" || res === "forged")) ignored++;
       if (res === "recorded" || res === "duplicate") remember.push(k.ident);
     }
     rememberSeenMails(db, remember);
-    const cur = inboundMailState(db).junk;
-    if (cur && cur.mailbox === box && cur.uidValidity === uidValidity && cur.lastUid > next) return; // ほかのサーバーが先に進めていたら戻さない
-    setInboundMailState(db, { junk: { mailbox: box, uidValidity, lastUid: next, ...(retry ? { retry } : {}) } });
+    const now = inboundMailState(db);
+    const cur = prevOf(now);
+    if (cur && cur.uidValidity === uidValidity && cur.lastUid > next) return; // ほかのサーバーが先に進めていたら戻さない
+    const mark = { uidValidity, lastUid: next, ...(retry ? { retry } : {}) };
+    if (main) setInboundMailState(db, { junk: { mailbox: box, ...mark } });
+    else setInboundMailState(db, { folders: { ...(now.folders ?? {}), [box]: mark } });
   });
-  return recorded;
+  return { recorded, ignored };
 }
 
 /** 経理のメールをそれぞれの取り込みに渡す */

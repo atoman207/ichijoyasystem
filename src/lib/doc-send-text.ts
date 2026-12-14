@@ -54,6 +54,8 @@ export interface DocTextInput {
   validUntil?: string;
   /** 請求書の支払期限 (YYYY-MM-DD) */
   dueDate?: string;
+  /** 前払いの請求書 (納品・施工の前に送る。src/lib/prepay.ts) */
+  prepay?: boolean;
 }
 
 export interface DocTexts {
@@ -105,7 +107,13 @@ function detailLines(i: DocTextInput): string[] {
 }
 
 /** 種類ごとの書き出し (お礼) と、送る帳票の案内 */
-function leadOf(kind: SendDocKind): { thanks: string; send: string; close: string } {
+function leadOf(kind: SendDocKind, prepay = false): { thanks: string; send: string; close: string } {
+  if (kind === "invoice" && prepay)
+    return {
+      thanks: "このたびはご用命いただき、誠にありがとうございます。",
+      send: "お支払いは前払いにてお願いしておりますので、下記のとおりご請求書をお送りいたします。",
+      close: "お振込先は、ご請求書に記載しております。お支払期限までにお手続きくださいますよう、お願い申し上げます。ご入金を確認いたしましたら、納品・施工を進めさせていただきます。",
+    };
   switch (kind) {
     case "quote":
       return { thanks: "このたびはお見積りのご依頼をいただき、誠にありがとうございます。", send: "下記のとおり御見積書をお送りいたします。", close: "ご不明な点やご要望がございましたら、お気軽にお問い合わせください。" };
@@ -120,7 +128,7 @@ function leadOf(kind: SendDocKind): { thanks: string; send: string; close: strin
 
 export function docSendTexts(i: DocTextInput): DocTexts {
   const label = SEND_DOC_LABEL[i.kind];
-  const lead = leadOf(i.kind);
+  const lead = leadOf(i.kind, i.prepay);
   const head = [i.addressee, i.personName].filter((x) => x && x.trim()).join("\n");
   const company = i.companyName || "株式会社一畳屋";
   const mailBody = [

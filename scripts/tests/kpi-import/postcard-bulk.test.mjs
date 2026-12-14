@@ -92,14 +92,26 @@ section("2. はがきの担当の順番");
 {
   const base = { users, schedule: [], quotes: [], inquiries: [] };
   const s1 = SB.postcardStaff(base, { salesName: "鈴木", craftsmanName: "菅" }, confirmed, "koshi");
-  eq([s1.salesUserId, s1.deliveryUserIds, s1.from], ["u_ueno", ["u_yamada"], "saved"], "確定した作業の担当が優先 (手書きより)");
+  eq([s1.salesUserId, s1.deliveryUserIds, s1.from], ["u_ueno", ["u_suga"], "written"], "はがきの「工事担当」の記入が優先、書かれていない (当たらない) 欄は確定した作業の担当");
+  const w = SB.postcardStaff(base, { salesName: "髙", craftsmanName: "山田、上野" }, confirmed, "koshi");
+  eq([w.salesUserId, [...w.deliveryUserIds].sort(), w.from], ["u_taka", ["u_ueno", "u_yamada"], "written"], "③ = はがきの「工事担当」に書かれた全員 (確定した作業の担当より先)");
+  ok(w.differs.some((d) => d.startsWith("② 営業担当")) && w.differs.some((d) => d.startsWith("③ 工事担当")), `作業の担当と違うときは知らせる (${w.differs.join(" / ")})`);
+  eq(SB.postcardStaff(base, { craftsmanName: "山田" }, confirmed, "koshi").differs, [], "作業の担当にいる人だけなら知らせない");
   eq(s1.unmatched, ["鈴木"], "社員に当たらない手書きの名前を知らせる");
   const s2 = SB.postcardStaff(base, { salesName: "髙", craftsmanName: "山" }, plain, "tamana");
-  eq([s2.salesUserId, s2.deliveryUserIds, s2.from], ["u_taka", ["u_taka", "u_yamaguchi"], "written"], "確定していない受注は手書き (略字も) を使う");
+  eq([s2.salesUserId, s2.deliveryUserIds, s2.from], ["u_taka", ["u_yamaguchi"], "written"], "略字も読む。「営業担当」の人は「工事担当」に書かれていなければ ③ に入れない");
   const s3 = SB.postcardStaff(base, {}, plain, "tamana");
   eq([s3.salesUserId, s3.deliveryUserIds, s3.from], [undefined, ["u_yamaguchi"], "auto"], "手書きがなければ予定の担当者 (受注の施工担当)");
   const s4 = SB.postcardStaff(base, {}, undefined, "koshi");
   eq([s4.salesUserId, s4.deliveryUserIds, s4.from], [undefined, [], "none"], "案件も手書きもなければ空");
+}
+
+section("2b. 写真から登録済みのはがきを、はがきの「工事担当」の記入にそろえる手直し");
+{
+  const DF = await imp("lib/data-fix/survey-staff-1214.ts");
+  const sv = (id, extra) => ({ id, storeId: "koshi", source: "capture", craftsmanName: "山田", craftsmanUserId: "u_ueno", deliveryUserIds: ["u_ueno"], ...extra });
+  const plan = DF.planWrittenStaff({ users, surveys: [sv("a", {}), sv("b", { deliveryUserIds: ["u_yamada"] }), sv("c", { source: "manual" }), sv("d", { craftsmanName: "山田、鈴木" }), sv("e", { craftsmanName: "" }), sv("f", { source: "import" })] });
+  eq(plan.map((r) => [r.survey.id, r.before, r.after]), [["a", ["u_ueno"], ["u_yamada"]]], "違うはがきだけ (手入力・移行・社員に当たらない名前のあるはがきは変えない)");
 }
 
 const admin = { id: "u_admin", name: "管理 者", role: "admin", storeId: "hq", active: true };

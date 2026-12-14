@@ -136,6 +136,7 @@ export function normalizeTerms(t: Partial<CustomerBillingTerms> | undefined): Cu
     sendTo: t?.sendTo?.trim() ? t.sendTo.trim().slice(0, 200) : undefined,
     sendMemo: t?.sendMemo?.trim() ? t.sendMemo.trim().slice(0, 500) : undefined,
     duesRate: duesRateOf(t?.duesRate),
+    prepay: t?.prepay ? true : undefined,
   };
 }
 
@@ -337,6 +338,9 @@ export function settleInvoiceOrders(db: Pick<Database, "orders">, inv: Invoice, 
   const done: string[] = [];
   for (const o of db.orders) {
     if (!ids.has(o.id) || o.status === "cancelled" || o.status === "paid") continue;
+    // 売上確定の前に受け取った入金 (前受金) では受注の状態を変えない。「入金済」にすると売上確定ができず、売上に計上されないままになる
+    // (お客様のご要望 2026-12-14「■10 前払い」で直した)。売上確定のときに、入金が済んでいれば「入金済」になる (actions/sales.ts・completeOrder)
+    if (AWAITING.has(o.status) && o.source !== "import") continue;
     const full = isBatchInvoice(inv) ? (alloc.get(o.id) ?? 0) >= o.total : inv.status === "paid";
     if (!full) continue;
     o.status = "paid";

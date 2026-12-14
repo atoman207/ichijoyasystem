@@ -241,7 +241,8 @@ export function planPayeeMaster(suppliers: Supplier[], rows: PayeeRow[], map: Re
     const fills: string[] = [];
     if (!pp.bank) fills.push("口座");
     if (!pp.feeBearer) fills.push("振込手数料の負担");
-    if (!s.kana) fills.push("読み");
+    // 人が選んだ対応は、口座の名義 (代表者のお名前など) が会社名と違うことがあるので、読みには入れない
+    if (!s.kana && !manualOf.has(s.id)) fills.push("読み");
     const action = !pp.bank ? "fill" : sameBank(pp.bank, p) ? "same" : "differs";
     out.push({ ...base, action, bankFeeBearer: p.feeBearer, fills: action === "differs" ? fills.filter((f) => f !== "口座") : fills });
   }
@@ -279,7 +280,7 @@ export function applyPayeeMaster(suppliers: Supplier[], plan: PayeeMasterPlan, n
       pp.bankFeeBearer = p.feeBearer;
       fills.push("銀行の登録の手数料区分");
     }
-    if (!s.kana) {
+    if (!s.kana && !sp.manual) {
       const k = payeeKanaReading(p.kana);
       if (k) {
         s.kana = k;

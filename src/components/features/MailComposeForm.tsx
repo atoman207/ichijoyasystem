@@ -20,7 +20,7 @@ type Draft = { to: string; subject: string; body: string; at: number };
  * 一部の宛先に送れなかったときは、宛先の欄を送れなかった宛先だけにして画面に残る (もう一度押すと、その宛先にだけ送る)。
  * 送る前に入力を下書きとして残し、結果が返ってきたら消す (通信が切れた・ログインし直したときは、次にこの画面を開くと戻る)
  */
-export function MailComposeForm(props: { from: string; to?: string; subject?: string; body?: string; replyId?: string; returnTo: string }) {
+export function MailComposeForm(props: { from: string; to?: string; subject?: string; body?: string; replyId?: string; returnTo: string; caseId?: string }) {
   const router = useRouter();
   const formRef = useRef<HTMLFormElement>(null);
   const [files, setFiles] = useState<File[]>([]);
@@ -29,7 +29,7 @@ export function MailComposeForm(props: { from: string; to?: string; subject?: st
   const [note, setNote] = useState("");
   const [toText, setToText] = useState(props.to ?? "");
   const parsed = parseMailRecipients(toText);
-  const draftKey = `${DRAFT_PREFIX}${props.replyId ? `r:${props.replyId}` : `n:${props.to ?? ""}`}`;
+  const draftKey = `${DRAFT_PREFIX}${props.replyId ? `r:${props.replyId}` : `n:${props.caseId ? `${props.caseId}:` : ""}${props.to ?? ""}`}`;
 
   useEffect(() => {
     let d: Draft | undefined;
@@ -128,6 +128,7 @@ export function MailComposeForm(props: { from: string; to?: string; subject?: st
   return (
     <form ref={formRef} onSubmit={submit} className="space-y-3" data-testid="mail-compose">
       <NoEnterSubmit />
+      {props.caseId && <input type="hidden" name="caseId" value={props.caseId} />}
       {props.replyId && <input type="hidden" name="replyId" value={props.replyId} />}
       <div className="text-xs text-ink-3">
         送信元: <span className="font-medium text-ink-2">{props.from}</span>

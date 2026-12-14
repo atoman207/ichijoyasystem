@@ -8,7 +8,14 @@ import { canManageIntegrations, canManageMailSenders } from "@/lib/auth/permissi
 import { INBOUND_SETTINGS_ID, inboundSettings, financeMailOn, formMailOn, quoteMailOn, type InboundSettings } from "@/lib/inbound/feed";
 import { inboundMailConfig, pollInboundMail } from "@/lib/inbound/mail";
 import { normSender } from "@/lib/bills/senders";
-import { MAIL_SENDERS_ID, MAIL_SENDERS_MAX, MAIL_SENDER_KIND_LABEL, dropSeenSenders, isMailSenderKind, mailSenders, parseSenderPaste, writeMailSenders, type MailSender, type MailSenderKind } from "@/lib/inbound/senders";
+import { MAIL_SENDERS_ID, MAIL_SENDERS_MAX, MAIL_SENDER_BLOCKED_ID, MAIL_SENDER_KIND_LABEL, MAIL_SENDER_SEEN_ID, blockedSenders, dropSeenSenders, isMailSenderKind, mailSenderOf, mailSenders, ownDomainsOf, parseSenderPaste, seenSenders, triageOfSeen, writeBlockedSenders, writeMailSenders, type MailSender, type MailSenderKind, type SeenMail } from "@/lib/inbound/senders";
+import { MAIL_TRIAGE_LABEL, MAIL_TRIAGES, type MailTriage } from "@/lib/inbound/triage";
+import { mailAccess } from "@/lib/inbound/mail-access";
+import { loadMailMessage } from "@/lib/inbound/mail-view";
+import { recordMail, type MailPush } from "@/lib/inbound/mail-record";
+import { intakeWebFormMail } from "@/lib/inbound/web-form";
+import { pushLater } from "@/lib/notify/push";
+import { receptionHref } from "@/lib/reception";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
 
 /**
@@ -166,12 +173,47 @@ function senderFields(db: Database, formData: FormData, back: string): Omit<Mail
 
 const senderLabel = (s: Pick<MailSender, "name" | "address">) => `${s.name} <${s.address}>`;
 
+/** 「メールの確認」に並んでいた、その差出人の最近のメール (新しい順に 3 通まで) */
+function waitingMails(db: Database, address: string): { address: string; mail: SeenMail }[] {
+  return seenSenders(db)
+    .filter((x) => mailSenderOf([{ address }], x.address))
+    .flatMap((x) => (x.mails ?? []).map((mail) => ({ address: x.address, mail })))
+    .sort((a, b) => b.mail.at.localeCompare(a.mail.at))
+    .slice(0, 3);
+}
+
+/** 登録した差出人の、これまでに届いていたメールを「届いたメッセージ」に入れる (メールボックスから読む)。戻り値 = 入れた数 */
+async function importWaitingMails(list: { address: string; mail: SeenMail }[]): Promise<{ added: number; failed: number }> {
+  let added = 0;
+  let failed = 0;
+  const cfg = inboundMailConfig();
+  if (!list.length || !cfg) return { added, failed: list.length };
+  const ownDomains = ownDomainsOf([cfg.user, process.env.MAIL_FROM]);
+  for (const x of [...list].reverse()) {
+    const got = await loadMailMessage(x.mail.id, { fromAddress: x.address, at: x.mail.at });
+    if (!got.ok) {
+      failed++;
+      continue;
+    }
+    const m = got.mail;
+    const pushes: MailPush[] = [];
+    const res = await mutate((db) => {
+      pushes.length = 0;
+      return recordMail(db, { fromAddress: m.fromAddress, fromName: m.fromName, subject: m.subject, text: m.text }, { id: x.mail.id, at: x.mail.at, auth: m.auth, ownDomains, pushes });
+    });
+    if (res === "recorded") added++;
+    if (pushes.length) pushLater(pushes);
+  }
+  return { added, failed };
+}
+
 /** 差出人を 1 件登録する・変更する (original = 変更する前のアドレス) */
 export async function saveMailSender(formData: FormData) {
   const user = await requireActionUser();
   const back = safeReturn(str(formData, "returnTo"), SENDERS_BACK);
   if (!canManageMailSenders(user)) fail(back, "メールを表示する差出人を登録できるのは本部・管理者です。");
   const original = normSender(str(formData, "original"));
+  let waiting: { address: string; mail: SeenMail }[] = [];
   const label = await mutate((db) => {
     const next = senderFields(db, formData, back);
     const list = mailSenders(db);
@@ -191,12 +233,19 @@ export async function saveMailSender(formData: FormData) {
       changes.push({ field: "mailSender", before: "", after: senderLabel(next) });
     }
     writeMailSenders(db, list, user.id);
+    waiting = waitingMails(db, next.address);
+    // 「今後表示しない」にしていた差出人を登録したら、そちらからは外す
+    const blocked = blockedSenders(db);
+    const keepBlocked = blocked.filter((x) => x.address !== next.address && !mailSenderOf([{ address: next.address }], x.address));
+    if (keepBlocked.length !== blocked.length) writeBlockedSenders(db, keepBlocked, user.id);
     dropSeenSenders(db, [next.address]);
     addAudit(db, { userId: user.id, action: "update", entity: "settings", entityId: MAIL_SENDERS_ID, entityLabel: "メールを表示する差出人", summary: `${i >= 0 ? "差出人を変更" : "差出人を登録"}: ${senderLabel(next)} (${MAIL_SENDER_KIND_LABEL[next.kind]})`, changes });
     return { label: senderLabel(next), edited: i >= 0 };
   });
+  const got = label.edited ? { added: 0, failed: 0 } : await importWaitingMails(waiting);
   revalidatePath("/", "layout");
-  redirect(withMsg(back, label.edited ? `${label.label} を変更しました。` : `${label.label} を登録しました。これから届くメールから表示します。`));
+  const note = got.added ? `届いていたメール ${got.added} 通を「届いたメッセージ」に入れました。これから届くメールも表示します。` : "これから届くメールから表示します。";
+  redirect(withMsg(back, label.edited ? `${label.label} を変更しました。` : `${label.label} を登録しました。${note}${got.failed ? ` (${got.failed} 通はメールサーバーから読めませんでした。メールソフトでご確認ください)` : ""}`));
 }
 
 /** 差出人を削除する (これから届くメールを表示しなくなる。これまでの記録は残る) */
@@ -250,4 +299,94 @@ export async function addMailSendersPaste(formData: FormData) {
   });
   revalidatePath("/", "layout");
   redirect(withMsg(back, `${res.added} 件を登録しました${res.same ? ` (登録済み ${res.same} 件はそのまま)` : ""}${bad.length ? `。読み取れなかった行 ${bad.length} 件: ${bad.slice(0, 3).join(" / ")}` : ""}。仕入先マスタにある会社は、各行の「変更」で仕入先を選ぶと、発注のトーク・やりとり履歴にも残ります。`));
+}
+
+/* ------------------------------------------------------------------ */
+/* メールの確認 (登録のない差出人のメールの振り分け。お客様のご要望 2026-12-14「■2」。本部・管理者) */
+/* ------------------------------------------------------------------ */
+
+const CHECK_BACK = "/notices/inbound/check";
+
+/** この差出人のメールを今後「メールの確認」に並べない (domain = 1 なら会社のドメインごと)。メールボックスのメールはそのまま */
+export async function blockMailSender(formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), CHECK_BACK);
+  if (!canManageMailSenders(user)) fail(back, "メールの確認ができるのは本部・管理者です。");
+  const address = normSender(str(formData, "address"));
+  if (!address) fail(back, "差出人のアドレスが正しくありません。");
+  const target = str(formData, "domain") === "1" && !address!.startsWith("@") ? `@${address!.slice(address!.lastIndexOf("@") + 1)}` : address!;
+  await mutate((db) => {
+    if (mailSenderOf(mailSenders(db), target) || mailSenders(db).some((x) => x.address === target)) fail(back, `${target} は「メールを表示する差出人」に登録しています。先に登録を外してください。`);
+    const list = blockedSenders(db);
+    if (!list.some((x) => x.address === target)) {
+      const name = seenSenders(db).find((x) => x.address === address)?.name;
+      writeBlockedSenders(db, [...list, { address: target, name, by: user.id, at: new Date().toISOString() }], user.id);
+    }
+    dropSeenSenders(db, [target]);
+    addAudit(db, { userId: user.id, action: "update", entity: "settings", entityId: MAIL_SENDER_BLOCKED_ID, entityLabel: "メールの確認", summary: `今後表示しない差出人にしました: ${target}`, changes: [{ field: "mailSenderBlocked", before: "", after: target }] });
+  });
+  revalidatePath("/", "layout");
+  redirect(withMsg(back, `${target} のメールは、今後「メールの確認」に表示しません (メールソフトにはこれまでどおり届きます)。`));
+}
+
+/** 「今後表示しない」を取り消す */
+export async function unblockMailSender(formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), CHECK_BACK);
+  if (!canManageMailSenders(user)) fail(back, "メールの確認ができるのは本部・管理者です。");
+  const address = str(formData, "address");
+  await mutate((db) => {
+    const list = blockedSenders(db);
+    if (!list.some((x) => x.address === address)) fail(back, "取り消す差出人が見つかりません。");
+    writeBlockedSenders(db, list.filter((x) => x.address !== address), user.id);
+    addAudit(db, { userId: user.id, action: "update", entity: "settings", entityId: MAIL_SENDER_BLOCKED_ID, entityLabel: "メールの確認", summary: `「今後表示しない」を取り消しました: ${address}`, changes: [{ field: "mailSenderBlocked", before: address, after: "" }] });
+  });
+  revalidatePath("/", "layout");
+  redirect(withMsg(back, `${address} の「今後表示しない」を取り消しました。次に届いたメールから「メールの確認」に並びます。`));
+}
+
+/** 一覧を空にする (group = 分け方。差出人 1 件だけなら address)。また届いたら並ぶ */
+export async function clearSeenSenders(formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), CHECK_BACK);
+  if (!canManageMailSenders(user)) fail(back, "メールの確認ができるのは本部・管理者です。");
+  const address = normSender(str(formData, "address"));
+  const group = MAIL_TRIAGES.find((t) => t === str(formData, "group")) as MailTriage | undefined;
+  if (!address && !group) fail(back, "外す差出人を選んでください。");
+  const n = await mutate((db) => {
+    const list = seenSenders(db);
+    const keep = list.filter((x) => (address ? x.address !== address : triageOfSeen(db, x).triage !== group));
+    const row = db.settings.find((x) => x.id === MAIL_SENDER_SEEN_ID);
+    if (!row || keep.length === list.length) return 0;
+    row.value = { list: keep };
+    row.updatedAt = new Date().toISOString();
+    row.updatedBy = user.id;
+    addAudit(db, { userId: user.id, action: "update", entity: "settings", entityId: MAIL_SENDER_SEEN_ID, entityLabel: "メールの確認", summary: address ? `確認済みにして一覧から外しました: ${address}` : `「${MAIL_TRIAGE_LABEL[group!]}」の一覧を空にしました (${list.length - keep.length} 件)` });
+    return list.length - keep.length;
+  });
+  revalidatePath("/", "layout");
+  redirect(withMsg(back, n ? `${n} 件を一覧から外しました。新しいメールが届くと、また並びます。` : "一覧から外す差出人はありませんでした。"));
+}
+
+/** 届いたメールを問合せ登録の確認待ちにする (AI が内容を読み取る。お客様・問い合わせの登録は担当者が確かめてから) */
+export async function receptionFromMail(formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), CHECK_BACK);
+  const id = str(formData, "id");
+  const acc = mailAccess(getDb(), user, id);
+  if (!acc) fail(back, "このメールが見つからないか、見る権限がありません。");
+  const got = await loadMailMessage(id, { fromAddress: acc!.fromAddress, at: acc!.at });
+  if (!got.ok) fail(back, got.error);
+  const m = got.ok ? got.mail : undefined;
+  if (!m) return;
+  const res = await intakeWebFormMail({ sourceKey: id, origin: "mail", receivedAt: m.at, fromAddress: m.fromAddress, fromName: m.fromName, replyTo: m.replyTo || m.fromAddress, subject: m.subject, text: m.text.slice(0, 20_000) });
+  if (res === "skipped") fail(back, "本文が短いため、問い合わせとして読み取れませんでした。「新規」→「問合せ登録」から入力してください。");
+  if (acc!.waiting) {
+    await mutate((db) => {
+      dropSeenSenders(db, [acc!.fromAddress ?? ""]);
+      addAudit(db, { userId: user.id, action: "update", entity: "settings", entityId: MAIL_SENDER_SEEN_ID, entityLabel: "メールの確認", summary: `届いたメールを問合せ登録にしました: ${acc!.fromAddress ?? ""}「${(m.subject ?? "").slice(0, 40)}」` });
+    });
+  }
+  revalidatePath("/", "layout");
+  redirect(withMsg(receptionHref(`doc_${id}`.slice(0, 80)), res === "duplicate" ? "このメールはすでに問合せ登録に入っています。" : "メールの内容を読み取りました。お客様とご用件を確かめて登録してください。"));
 }

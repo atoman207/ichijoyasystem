@@ -66,8 +66,10 @@ export function splitByDateHeadings(section: Section): (Section & { recordDate?:
   let preamble = "";
   for (const line of lines) {
     const plain = line.replace(/^\|\s*/, "").trim();
-    const date = !line.startsWith("|") && plain.length <= 60 ? dateFromName(plain) : undefined;
-    if (date && /\d{4}[.\-/年]\d{1,2}[.\-/月]\d{1,2}|R\d{1,2}\.\d{1,2}\.\d{1,2}/.test(plain.normalize("NFKC"))) {
+    // 見出しは行の最初のセル (右のセルに予定・参考が書かれた見出しの行も読む)。「[B列] …」「| …」は表の途中の行
+    const first = plain.split(" | ")[0].trim();
+    const date = !/^[|[]/.test(line) && first.length <= 60 ? dateFromName(first) : undefined;
+    if (date && /\d{4}[.\-/年]\d{1,2}[.\-/月]\d{1,2}|R\d{1,2}\.\d{1,2}\.\d{1,2}/.test(first.normalize("NFKC"))) {
       if (cur) out.push(cur);
       cur = { title: plain.replace(/\s*\|.*$/, "").slice(0, 80), text: `${plain}\n`, recordDate: date };
       continue;

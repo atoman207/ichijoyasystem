@@ -5,6 +5,8 @@ import { canDeleteCommLog } from "@/lib/auth/permissions";
 import { CASE_COMM_CHANNELS, isHandWrittenComm } from "@/lib/case-comms";
 import { addCaseCommLog, deleteCaseCommLog } from "@/lib/actions/case-comms";
 import { Badge, Button, Card, CardHeader, ChannelTag, Field, Input, Select, Textarea } from "@/components/ui";
+import Link from "@/components/ui/Link";
+import { sentMailHref } from "@/lib/sent-mails";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { ConfirmSubmit } from "@/components/costing/ConfirmSubmit";
 
@@ -85,6 +87,7 @@ export function CaseCommsCard({
                   {c.direction === "inbound" ? "お客様から" : "こちらから"}
                 </Badge>
                 {c.contactName && <span>相手: {c.contactName}</span>}
+                {c.deliveryId && c.channel === "email" && <Link href={sentMailHref(c.deliveryId, returnTo)} className="text-accent hover:underline">送ったメールを見る</Link>}
                 <span>{userName(c.userId) || (c.userId === "system" ? "システム" : "")}</span>
                 {isHandWrittenComm(c) && canDeleteCommLog(user, c) && (
                   <form action={deleteCaseCommLog.bind(null, c.id)} className="ml-auto">

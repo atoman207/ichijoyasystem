@@ -40,7 +40,8 @@ import { seenKey } from "@/lib/notify-seen";
 import { faxAttention } from "@/lib/fax/attention";
 import { attendanceTodo } from "@/lib/hr/attendance-auto";
 import { materialRows } from "@/lib/material-orders/plan";
-import { canViewMaterialOrders } from "@/lib/auth/permissions";
+import { canManageMailSenders, canViewMaterialOrders } from "@/lib/auth/permissions";
+import { mailsToCheck } from "@/lib/inbound/senders";
 import { INBOUND_BELL_DAYS, INBOUND_CHANNEL_LABEL, inboundBellGroups, inboundForUser, inboundLine, inboundListHref } from "@/lib/inbound/feed";
 import { chatState } from "@/lib/chat/inbox";
 import { prefsOf } from "@/lib/chat/repo";
@@ -91,6 +92,9 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const payLateKeys = payLate.map((p) => seenKey("pyl", p.id, payDateOf(p)));
   const billKeys = billMissing.map((x) => seenKey("bil", x.row.supplier.id, x.month));
   const payKeys = [...payLateKeys, ...billKeys];
+  // 登録のない差出人の、業務のメールの可能性があるメール (本部・管理者。src/lib/inbound/triage.ts)
+  const mailCheck = canManageMailSenders(user) ? mailsToCheck(getDb()) : [];
+  const mailCheckKeys = mailCheck.slice(0, 100).map((x) => seenKey("mtr", x.address.replace("@", "＠"), x.lastAt));
   // チャットのアイコン (要対応 = 業務依頼・未確認の重要メッセージ・未読のメンション / 未読)。チャットのデータ (SQLite) が読めなくても画面は出す
   let chat: ChatSummary | undefined;
   try {
@@ -141,6 +145,8 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     // pinned: ロゴの右 (予定表の隣) に常に出す (お客様のご要望 2026-11-25「チャットをヘッダーに常に表示・目立たせる」)
     { href: "/chat", label: "チャット・業務依頼 (チャンネル・DM・社内連絡)", short: "チャット", icon: "chat", group: "業務支援", badge: (chat ? chat.action : n.mentions.length + n.taskCount) || undefined, pinned: true },
     { href: "/fax", label: "FAX 送受信 (店舗ごとの受信・発注書と資料の送信)", short: "FAX", icon: "fax", group: "業務支援", badge: faxOpen + faxSort + faxFailed || undefined, seenKeys: [...faxStoreKeys, ...faxSortKeys, ...faxFailedKeys] },
+    // メール (届いたメール・メールの確認・送ったメール・作成。お客様のご要望 2026-12-14「■2」「■11」)。数字 = 登録のない差出人の、業務のメールの可能性があるメール (本部・管理者)
+    { href: "/mail", label: "メール (届いたメール・送ったメール・メールの確認)", short: "メール", icon: "mail", group: "業務支援", badge: mailCheckKeys.length || undefined, seenKeys: mailCheckKeys },
     { href: "/contacts", label: "連絡履歴 (お客様・協力業者)", short: "連絡履歴", icon: "contacts", group: "業務支援" },
     { href: "/ai", label: "AIアシスタント (質問・検索・文書の作成)", short: "AI", icon: "ai", group: "業務支援" },
     { href: "/knowledge", label: "社内資料 (ナレッジ・AI の回答の根拠)", short: "社内資料", icon: "knowledge", group: "業務支援" },
@@ -357,6 +363,10 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
       href: g.items.length === 1 && latest.href ? latest.href : inboundListHref(g.channel, g.party),
       keys: g.items.slice(0, 100).map((i) => seenKey("in", i.id)),
     });
+  }
+  // 登録のない差出人の、業務のメールの可能性があるメール (本部・管理者。src/lib/inbound/triage.ts)
+  if (mailCheck.length > 0) {
+    notifications.push({ kind: "inbound", channel: "email", title: `確認が必要なメール ${mailCheck.length} 件 (登録のない差出人)`, detail: mailCheck.slice(0, 2).map((x) => `${x.name || x.address}: ${x.subject ?? "(件名なし)"}`).join(" / ").slice(0, 120), href: "/notices/inbound/check", keys: mailCheckKeys });
   }
   if (signups.length > 0) {
     notifications.push({ kind: "signup", title: `新規登録の申請 ${signups.length} 件`, detail: `${signups.slice(0, 3).map((u) => `${u.name} (${ROLE_LABEL[u.role]})`).join("・")}${signups.length > 3 ? " ほか" : ""}。承認または却下してください`, href: "/staff#signups", keys: signupKeys });

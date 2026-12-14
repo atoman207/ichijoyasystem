@@ -389,7 +389,7 @@ export const VIEWS: ViewDef[] = [
   {
     name: "v_surveys",
     label: "お客様アンケート (はがき。評価・担当者・コメント)",
-    description: "アンケート 1 枚 = 1 行。answered_on (回答日)・store_id・store_name・order_number・customer_name・phone_score (①電話対応)・sales_score (②営業対応)・craftsman_score (③職人対応)・finish_score (④仕上がり) (いずれも 5 段階)・sales_name (営業担当)・craftsman_name (担当職人)・would_use_again (また利用したいか)・priorities (重視したこと)・media (知ったきっかけ)・comment (お客様の声)・comment_tone (praise=お褒め/request=要望/complaint=不満/neutral)",
+    description: "アンケート 1 枚 = 1 行。answered_on (回答日)・store_id・store_name・order_number・customer_name・phone_score (①電話対応)・sales_score (②営業対応)・craftsman_score (③職人対応)・finish_score (④仕上がり) (いずれも 5 段階)・sales_name (営業担当)・craftsman_name (工事担当)・would_use_again (また利用したいか)・priorities (重視したこと)・media (知ったきっかけ)・comment (お客様の声)・comment_tone (praise=お褒め/request=要望/complaint=不満/neutral)",
     sql: `
       select sv.id survey_id, coalesce(sv.answered_on, substr(sv.received_at, 1, 10)) answered_on, sv.store_id, s.name store_name, o.number order_number, c.name customer_name,
              sv.phone_score, sv.sales_score, sv.craftsman_score, sv.finish_score,

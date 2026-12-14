@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { getDb } from "@/lib/db/store";
 import { notificationsFor, type NotificationSummary } from "@/lib/db/queries";
 import { pendingReceptionCount } from "@/lib/reception";
-import { canApproveSignup, isLeaveApprover } from "@/lib/auth/permissions";
+import { canApproveSignup, canManageMailSenders, isLeaveApprover } from "@/lib/auth/permissions";
+import { mailsToCheck } from "@/lib/inbound/senders";
 import { managerDecidedHr } from "@/lib/hr/approval-notice";
 import { faxAttention } from "@/lib/fax/attention";
 import type { Database, User } from "@/lib/db/types";
@@ -42,6 +43,8 @@ export function liveSignature(user: User, summary?: NotificationSummary): { sig:
     canApproveSignup(user) ? String(db.users.filter((u) => u.signupStatus === "pending").length) : "",
     // 外部から届いたメッセージ (LINE・メール・Slack・Chatwork。src/lib/inbound/feed.ts): 新しいものが届いたら読み直す
     inboundForUser(db, user, { days: INBOUND_BELL_DAYS }).slice(0, 5).map((i) => i.id).join(","),
+    // 登録のない差出人の、業務のメールの可能性があるメール (本部・管理者。「メールの確認」)
+    canManageMailSenders(user) ? mailsToCheck(db).map((x) => `${x.address}@${x.lastAt}`).slice(0, 20).join(",") : "",
   ];
   return { sig: createHash("sha1").update(parts.join("|")).digest("hex").slice(0, 16), approvals: n.pendingApprovals.length };
 }
