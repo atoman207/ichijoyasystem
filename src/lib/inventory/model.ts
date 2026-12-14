@@ -26,18 +26,29 @@ export type StocktakeStatus = "counting" | "reviewing" | "confirmed";
 export const STOCKTAKE_STATUS_LABEL: Record<StocktakeStatus, string> = { counting: "記入中", reviewing: "確認中", confirmed: "確定" };
 
 /**
- * 単価の出どころ: 手で直した単価 → 仕入先の請求書の明細 (purchase = 登録した仕入請求書 / inbox = 読み取ってまだ登録していない請求書)
+ * 単価の出どころ: 手で直した単価 → 棚卸表に手書きした単価 (written) → 仕入先の請求書の明細 (purchase = 登録した仕入請求書 / inbox = 読み取ってまだ登録していない請求書)
  * → 管理会計の原価表 → 前回の棚卸。import = 以前の棚卸表 (スプレッドシート) の単価
  */
-export type StocktakePriceSource = "manual" | "purchase" | "inbox" | "material" | "previous" | "import";
+export type StocktakePriceSource = "manual" | "written" | "purchase" | "inbox" | "material" | "previous" | "import";
 export const PRICE_SOURCE_LABEL: Record<StocktakePriceSource, string> = {
   manual: "手で入力",
+  written: "棚卸表に書かれた単価",
   purchase: "仕入請求書",
   inbox: "読み取った請求書 (仕入請求書は未登録)",
   material: "原価表 (管理会計)",
   previous: "前回の棚卸",
   import: "以前の棚卸表",
 };
+
+/** 覚えた仕入の明細の決まり (同じ名前の明細でも、仕入先・数え方の単位を決めて使う) */
+export interface PriceRule {
+  /** 明細の名前 (priceKeys の 1 つ。nameKey で比べる) */
+  key: string;
+  /** この仕入先の請求書の明細だけ (空 = どの仕入先でも) */
+  supplierId?: string;
+  /** 明細の 1 単位 (反・箱など) が棚卸の数え方でいくつ分か (単価 = 明細の単価 ÷ per。空 = 1) */
+  per?: number;
+}
 
 export interface StocktakeItem {
   id: string;
@@ -53,6 +64,8 @@ export interface StocktakeItem {
   materialId?: string;
   /** 仕入請求書の明細の名前の覚え (照合のキー。nameKey で比べる) */
   priceKeys: string[];
+  /** 覚えた明細の仕入先・数え方の単位 (ない覚えは どの仕入先でも・そのままの単価) */
+  priceRules?: PriceRule[];
   /** いつもの仕入先 (決まっていれば同じ仕入先の請求書だけを見る) */
   supplierId?: string;
   /** 分類の中の並び */
@@ -75,6 +88,8 @@ export interface StocktakePrice {
   supplier?: string;
   /** 画面の説明 (「INV-… 2026/11/20 ○○商店 税込 1,100 円 → 税抜 1,000 円」など) */
   label?: string;
+  /** 確かめてほしいこと (前回の単価と大きく違う明細を使わなかった・請求書の単価と違う など) */
+  note?: string;
 }
 
 export interface StocktakeLine {
@@ -95,6 +110,16 @@ export interface StocktakeLine {
   /** 手で直した単価 (本部スタッフ・管理者。空 = 自動) */
   manualPrice?: number;
   manualBy?: string;
+  /** 棚卸表に手書きした単価 (税抜。撮影の読み取り・「表にない品目を足す」の欄。請求書の明細より先に使う) */
+  writtenPrice?: number;
+  /** 書かれた仕入先・農家の名前 (仕入先マスタに当たれば supplierId も) */
+  supplier?: string;
+  /** この仕入先の請求書だけで単価を探す */
+  supplierId?: string;
+  /** 二重線で消した行 (数量 0 と同じ。在庫なし = 次の棚卸表に載せない) */
+  struck?: boolean;
+  /** 空欄のまま「0 にして確定」した行 (書き忘れのことがあるので、次の棚卸表から外さない。確定を取り消すと空欄に戻る) */
+  blankZero?: boolean;
   note?: string;
   countedBy?: string;
   countedAt?: string;
@@ -126,6 +151,12 @@ export interface ScanReadRow {
   /** 手書きで足した行の分類 */
   category?: string;
   unit?: string;
+  /** 手書きの単価 (税抜) */
+  price?: number;
+  /** 手書きの仕入先・農家の名前 */
+  supplier?: string;
+  /** 行に二重線 (取り消し線) が引かれている = 在庫なし */
+  struck?: boolean;
   isNew: boolean;
   /** AI が自信をもって読めたか */
   sure: boolean;
@@ -146,6 +177,8 @@ export interface ScanPage {
   provider?: string;
   /** 反映した行の ID */
   applied?: string[];
+  /** 読み取りのあとに自動で反映した行の ID (applied の一部) */
+  auto?: string[];
   appliedAt?: string;
   appliedBy?: string;
 }
@@ -161,6 +194,13 @@ export interface StocktakeScan {
   uploadedAt: string;
 }
 
+export interface OmittedItem {
+  itemId?: string;
+  category: StocktakeCategory;
+  name: string;
+  unit: string;
+}
+
 export interface Stocktake {
   date: string;
   storeId: string;
@@ -169,6 +209,8 @@ export interface Stocktake {
   scans: StocktakeScan[];
   /** 次に使う行番号 */
   seq: number;
+  /** 前回が在庫なし (0・二重線) のため、この棚卸表に載せなかった品目 */
+  omitted?: OmittedItem[];
   /** import = 以前の棚卸表 (スプレッドシート) の取込 */
   source?: "system" | "import";
   importedFrom?: string;
@@ -261,11 +303,14 @@ export function parseQty(v: unknown): number | undefined {
 export function parsePrice(v: unknown): number | undefined {
   if (typeof v === "number") return Number.isFinite(v) && v >= 0 && v < 1e10 ? round2(v) : undefined;
   if (typeof v !== "string") return undefined;
-  const t = v.normalize("NFKC").replace(/[,\s¥円]/g, "");
+  const t = v.normalize("NFKC").replace(/[,\s¥\\円@]/g, "").replace(/(?:\(?(?:税抜き?|税別|単価)\)?|-)$/, "");
   if (!/^\d+(\.\d+)?$/.test(t)) return undefined;
   const n = Number(t);
   return Number.isFinite(n) && n < 1e10 ? round2(n) : undefined;
 }
+
+/** 在庫なしの行 (数量 0・二重線)。新しい棚卸表 (集計・Excel・次の棚卸) に載せない */
+export const isGoneLine = (l: Pick<StocktakeLine, "qty">): boolean => l.qty === 0;
 
 export const lineAmount = (qty: number | undefined, unitPrice: number | undefined): number => (qty === undefined || unitPrice === undefined ? 0 : round2(qty * unitPrice));
 
@@ -328,6 +373,14 @@ const str = (v: unknown) => (typeof v === "string" ? v : undefined);
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const strs = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim() !== "") : []);
 
+function priceRulesOf(v: unknown): PriceRule[] {
+  if (!Array.isArray(v)) return [];
+  return (v as Partial<PriceRule>[])
+    .filter((x) => x && typeof x.key === "string" && x.key.trim())
+    .map((x) => ({ key: x.key!, ...(str(x.supplierId) ? { supplierId: x.supplierId } : {}), ...(num(x.per) && x.per! > 0 && x.per !== 1 ? { per: x.per } : {}) }))
+    .filter((x) => x.supplierId || x.per);
+}
+
 function cleanItem(raw: unknown): StocktakeItem | undefined {
   const x = raw as Partial<StocktakeItem> | null;
   if (!x || typeof x.id !== "string" || typeof x.name !== "string" || typeof x.storeId !== "string") return undefined;
@@ -340,6 +393,7 @@ function cleanItem(raw: unknown): StocktakeItem | undefined {
     unit: str(x.unit) ?? "",
     materialId: str(x.materialId) || undefined,
     priceKeys: strs(x.priceKeys),
+    ...(priceRulesOf(x.priceRules).length ? { priceRules: priceRulesOf(x.priceRules) } : {}),
     supplierId: str(x.supplierId) || undefined,
     order: num(x.order) ?? 0,
     active: x.active !== false,
@@ -394,6 +448,7 @@ function cleanLine(raw: unknown): StocktakeLine | undefined {
     qty: num(x.qty),
     unitPrice: num(x.unitPrice),
     manualPrice: num(x.manualPrice),
+    writtenPrice: num(x.writtenPrice),
   } as StocktakeLine;
 }
 

@@ -1651,6 +1651,14 @@ export function canManageStocktake(user: User): boolean {
   return Boolean(user.active) && (user.role === "admin" || user.role === "hq_staff");
 }
 
+/**
+ * 仕入単価を調べる (棚卸 →「仕入単価を調べる」。仕入先の請求書の明細の商品名・仕入先・単価と、これまでの棚卸の単価。全店舗の請求書):
+ * 店長・本部スタッフ・管理者。請求書そのもの (金額・支払) を開けるのは canViewPurchase のまま
+ */
+export function canLookupPurchasePrice(user: User): boolean {
+  return canManageStocktake(user) || (Boolean(user.active) && user.role === "store_manager");
+}
+
 /* ---- 共有の表 ---- */
 
 /**

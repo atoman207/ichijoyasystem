@@ -6,9 +6,10 @@ import { getDb } from "@/lib/db/store";
 import { canCountStocktake, canManageStocktake, canViewStocktake } from "@/lib/auth/permissions";
 import { fmtDateTime } from "@/lib/format";
 import { aiEnabled } from "@/lib/ai/provider";
-import { nameKey, PRICE_SOURCE_LABEL, qtyText, readStocktake, STOCKTAKE_CATEGORIES, STOCKTAKE_STATUS_LABEL, storeLabel, type ScanPage, type StocktakeStatus } from "@/lib/inventory/model";
-import { buildPriceIndex, priceCandidates } from "@/lib/inventory/price";
-import { stocktakeView, type LineView, type StocktakeView } from "@/lib/inventory/report";
+import { isGoneLine, nameKey, previousConfirmed, PRICE_SOURCE_LABEL, qtyText, readStocktake, STOCKTAKE_CATEGORIES, STOCKTAKE_STATUS_LABEL, storeLabel, type ScanPage, type StocktakeStatus } from "@/lib/inventory/model";
+import { buildPriceIndex, previousPrice, priceCandidates, searchPurchaseLines, type PriceCandidate, type PriceIndex } from "@/lib/inventory/price";
+import { pendingScanRows } from "@/lib/inventory/ops";
+import { printPages, stocktakeView, type LineView, type StocktakeView } from "@/lib/inventory/report";
 import {
   addStocktakeLine,
   applyStocktakeScan,
@@ -55,7 +56,7 @@ export default async function StocktakeSheetPage({ searchParams }: { searchParam
   const tabs = ["entry", "scan", "check", ...(manage ? ["prices"] : [])];
   const tab = tabs.includes(sp.tab ?? "") ? sp.tab! : "entry";
   const store = storeLabel(db.stores, storeId);
-  const pendingScan = st.scans.reduce((n, s) => n + s.pages.reduce((m, p) => m + p.rows.filter((r) => !(p.applied ?? []).includes(r.id)).length * (p.status === "read" ? 1 : 0), 0), 0);
+  const pendingScan = st.status === "confirmed" ? 0 : pendingScanRows(st);
 
   return (
     <div>
@@ -70,6 +71,9 @@ export default async function StocktakeSheetPage({ searchParams }: { searchParam
           <>
             <LinkButton href={`/print/stocktake?date=${date}&store=${encodeURIComponent(storeId)}`} variant="secondary" size="sm" target="_blank">
               <Printer /> 棚卸表を印刷
+            </LinkButton>
+            <LinkButton href={`/print/stocktake?date=${date}&store=${encodeURIComponent(storeId)}&blank=1`} variant="ghost" size="sm" target="_blank">
+              <Printer /> 追加の用紙
             </LinkButton>
             <LinkButton href={`/print/stocktake-summary?date=${date}&store=${encodeURIComponent(storeId)}`} variant="secondary" size="sm" target="_blank">
               <Printer /> 集計と明細
@@ -89,8 +93,8 @@ export default async function StocktakeSheetPage({ searchParams }: { searchParam
       {st.status === "counting" && count && (
         <Note tone="accent">
           <p>
-            「棚卸表を印刷」で記入用の表を印刷し、数を書いたら「撮影・スキャン」で読み取るか、「記入」で数を入れてください。全部入れたら
-            「記入を終える」を押すと本部が確かめて確定します。
+            「棚卸表を印刷」で記入用の表を印刷し、数えた数量を書いて「撮影・スキャン」で読み取ります (数量は自動で入ります)。在庫がなくなった品目は行に二重線を引くか「0」、
+            表にない品目は空いた行に書き足してください。全部入れたら「記入を終える」を押すと、本部が確かめて確定します。
           </p>
           <form action={submitStocktakeAction} className="mt-2">
             <input type="hidden" name="date" value={date} />
@@ -189,7 +193,9 @@ function EntryTab({ sp, view, editable, manage, base }: { sp: Sp; view: Stocktak
                       <span className="mr-2 font-mono text-xs text-ink-3">{l.code}</span>
                       <span className="font-medium">{l.name}</span>
                       {l.unit && <span className="ml-1 text-xs text-ink-3">({l.unit})</span>}
+                      {l.supplier && <span className="ml-1 text-xs text-ink-2">{l.supplier}</span>}
                       {l.added && <Badge tone="info" dot={false} className="ml-1">{l.oneOff ? "今回だけ" : "追加"}</Badge>}
+                      {isGoneLine(l) && <Badge tone="neutral" dot={false} className="ml-1">{l.struck ? "二重線・在庫なし" : "在庫なし"}</Badge>}
                     </div>
                     {lotHint(l) && <div className="text-[11px] text-ink-3">{lotHint(l)}</div>}
                   </div>
@@ -214,7 +220,7 @@ function EntryTab({ sp, view, editable, manage, base }: { sp: Sp; view: Stocktak
             {view.lines.filter((l) => l.added).map((l) => (
               <li key={l.id} className="flex flex-wrap items-center gap-3 py-1.5">
                 <span className="font-mono text-xs text-ink-3">{l.code}</span>
-                <span className="min-w-0 flex-1">{l.name}<span className="ml-1 text-xs text-ink-3">{l.category}{l.oneOff ? "・今回だけ" : ""}</span></span>
+                <span className="min-w-0 flex-1">{l.name}<span className="ml-1 text-xs text-ink-3">{l.category}{l.supplier ? `・${l.supplier}` : ""}{l.writtenPrice !== undefined ? `・単価 ${yen(l.writtenPrice)}` : ""}{l.oneOff ? "・今回だけ" : ""}</span></span>
                 <form action={removeStocktakeLine}>
                   <Hidden view={view} />
                   <input type="hidden" name="lineId" value={l.id} />
@@ -228,7 +234,7 @@ function EntryTab({ sp, view, editable, manage, base }: { sp: Sp; view: Stocktak
       )}
       {editable && (
         <Card id="add-line">
-          <CardHeader title="表にない品目を足す" description="印刷した表にない品目 (手書きで足した品目) を入れます。仕掛品 (お客様ごとの材料・金額) は「今回だけ」にします。足した品目は確定のときに品目の一覧に入り、次の棚卸表から印刷されます" />
+          <CardHeader title="表にない品目を足す" description="印刷した表にない品目を入れます。単価は、仕入先の請求書や前回の棚卸から自動で入ります。請求書がまだ入っていない品目や以前に仕入れた品目は、分かれば単価 (税抜) と仕入先を入れてください。畳表は農家の名前を仕入先に入れると「やすらぎ　○○」のように農家ごとの行になります。仕掛品 (お客様ごとの材料・金額) は「今回だけ」にします。足した品目は確定のときに品目の一覧に入り、次の棚卸表から印刷されます" />
           <form action={addStocktakeLine} className="grid grid-cols-1 gap-3 @3xl:grid-cols-6">
             <Hidden view={view} />
             <input type="hidden" name="returnTo" value={`${back}#add-line`} />
@@ -240,7 +246,9 @@ function EntryTab({ sp, view, editable, manage, base }: { sp: Sp; view: Stocktak
             <Field label="商品名" required className="@3xl:col-span-2"><Input name="name" required maxLength={80} /></Field>
             <Field label="単位"><Input name="unit" maxLength={10} /></Field>
             <Field label="今回数量"><Input name="qty" inputMode="decimal" /></Field>
-            <Field label="備考"><Input name="note" maxLength={200} /></Field>
+            <Field label="単価 (税抜・分かれば)"><Input name="price" inputMode="decimal" /></Field>
+            <Field label="仕入先・農家 (分かれば)" className="@3xl:col-span-2"><Input name="supplier" maxLength={40} /></Field>
+            <Field label="備考" className="@3xl:col-span-3"><Input name="note" maxLength={200} /></Field>
             <div className="flex flex-wrap items-center gap-4 @3xl:col-span-6">
               <label className="flex items-center gap-1.5 text-sm"><input type="checkbox" name="oneOff" value="1" className="h-4 w-4" />今回だけの行 (品目の一覧に入れない)</label>
               {manage && <label className="flex items-center gap-1.5 text-sm"><input type="checkbox" name="allowSame" value="1" className="h-4 w-4" />同じ品目でも行を分ける (単価を分けるとき)</label>}
@@ -249,7 +257,46 @@ function EntryTab({ sp, view, editable, manage, base }: { sp: Sp; view: Stocktak
           </form>
         </Card>
       )}
+      <OmittedCard view={view} editable={editable} back={back} />
     </div>
+  );
+}
+
+/** 前回が在庫なし (0・二重線) のため、この棚卸表に載せていない品目。在庫が見つかったら棚卸表に戻せる */
+function OmittedCard({ view, editable, back }: { view: StocktakeView; editable: boolean; back: string }) {
+  const list = view.st.omitted ?? [];
+  if (!list.length) return null;
+  const db = getDb();
+  const idx = buildPriceIndex(db, view.st.date);
+  const since = previousConfirmed(db, view.st.storeId, view.st.date)?.date ?? "";
+  // 前回のあとの請求書に近い名前・同じ農家の明細がある品目は、仕入れ直したかもしれないので知らせる
+  const bought = new Map(list.map((o) => [o, priceCandidates(idx, { name: o.name }, undefined, 1).find((c) => c.score >= 0.6 && c.date > since)]));
+  return (
+    <Card id="omitted">
+      <details open={list.some((o) => bought.get(o))}>
+        <summary className="cursor-pointer text-sm font-semibold">前回が在庫なしのため、載せていない品目 ({list.length} 件)</summary>
+        <p className="mt-1 text-xs text-ink-2">前回の棚卸で数量が 0 (二重線) だった品目です。そのあとに仕入先の請求書が入っている品目は自動で載せています。在庫が見つかった品目は「棚卸表に載せる」を押してください。</p>
+        <ul className="mt-2 divide-y divide-line text-sm">
+          {list.map((o, i) => (
+            <li key={o.itemId ?? `${o.name}-${i}`} className="flex flex-wrap items-center gap-3 py-1.5">
+              <span className="min-w-0 flex-1">{o.name}<span className="ml-1 text-xs text-ink-3">{o.category}</span>
+                {bought.get(o) && <span className="block text-[11px] text-warn-ink">請求書に近い明細があります: 「{bought.get(o)!.name}{bought.get(o)!.spec ? ` ${bought.get(o)!.spec}` : ""}」{bought.get(o)!.supplierName} {ymd(bought.get(o)!.date)}</span>}
+              </span>
+              {editable && (
+                <form action={addStocktakeLine}>
+                  <Hidden view={view} />
+                  <input type="hidden" name="category" value={o.category} />
+                  <input type="hidden" name="name" value={o.name} />
+                  <input type="hidden" name="unit" value={o.unit} />
+                  <input type="hidden" name="returnTo" value={`${back}#omitted`} />
+                  <button type="submit" className="text-xs font-medium text-accent-ink hover:underline">棚卸表に載せる</button>
+                </form>
+              )}
+            </li>
+          ))}
+        </ul>
+      </details>
+    </Card>
   );
 }
 
@@ -259,8 +306,17 @@ function EntryTab({ sp, view, editable, manage, base }: { sp: Sp; view: Stocktak
 
 function ScanTab({ view, editable, base }: { view: StocktakeView; editable: boolean; base: string }) {
   const st = view.st;
-  const pages = st.scans.flatMap((s) => s.pages.map((p) => ({ scan: s, page: p })));
+  const left = (p: ScanPage) => (p.status === "read" ? p.rows.filter((r) => !(p.applied ?? []).includes(r.id)).length : p.status === "pending" || p.status === "failed" ? 1 : 0);
+  // 確かめる行の残っているページを先に
+  const pages = st.scans.flatMap((s) => s.pages.map((p) => ({ scan: s, page: p }))).sort((a, b) => Number(left(b.page) > 0) - Number(left(a.page) > 0));
   const imgSrc = (scanId: string, page: number) => `/api/inventory/scans?date=${st.date}&store=${encodeURIComponent(st.storeId)}&scan=${scanId}&page=${page}`;
+  const rest = pendingScanRows(st);
+  const autoRows = st.scans.reduce((n, s) => n + s.pages.reduce((m, p) => m + (p.auto?.length ?? 0), 0), 0);
+  // 用紙のページ番号 (印刷した「2 / 7」) から、まだ読み取っていない用紙を知らせる
+  const heads = pages.filter((p) => p.page.status === "read").map((p) => /(\d{1,3})\s*\/\s*(\d{1,3})/.exec((p.page.header?.page ?? "").normalize("NFKC"))).filter((m): m is RegExpExecArray => Boolean(m));
+  const sheetTotal = heads.length ? Math.max(...heads.map((m) => Number(m[2]))) : printPages(st).length;
+  const got = new Set(heads.map((m) => Number(m[1])));
+  const notYet = Array.from({ length: sheetTotal }, (_, i) => i + 1).filter((n) => !got.has(n));
   return (
     <div className="space-y-4">
       {editable ? (
@@ -268,12 +324,26 @@ function ScanTab({ view, editable, base }: { view: StocktakeView; editable: bool
           {!aiEnabled() && <Note tone="warn">AI の読み取りが設定されていないため、写真・スキャンは保存だけします。画像を見ながら「記入」のタブで数量を入れてください。</Note>}
           <ScanUploader date={st.date} storeId={st.storeId} />
           <Note>
-            読み取った行は、すぐには数量に入りません。元の画像と見比べて、数量・行番号を確かめてから「選んだ行を反映する」を押してください。
-            <span className="font-semibold"> 要確認</span> の行 (読みにくい・行番号が合わない・商品名が違う) は、最初は選んでいません。
+            はっきり読めた数量は、そのまま棚卸表に入ります。二重線を引いた行と「0」の行は在庫なしになり、新しい棚卸表から外れます。
+            <span className="font-semibold"> 確かめる行</span> (読みにくい・前回と大きく違う・商品名が違う・手書きで足した品目) だけ、元の画像と見比べて「選んだ行を反映する」を押してください。
           </Note>
         </>
       ) : (
         <Note>{st.status === "confirmed" ? "確定した棚卸です。" : "記入を終えた棚卸です。"} 読み取ったファイルを見ることだけできます。</Note>
+      )}
+      {pages.length > 0 && (
+        <Card>
+          <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm" data-testid="stocktake-scan-summary">
+            <span>自動で入れた行 <b className="tnum">{autoRows}</b></span>
+            <span>確かめる行 <b className={`tnum ${rest ? "text-warn-ink" : ""}`}>{rest}</b></span>
+            <span>数量の入っていない行 <b className={`tnum ${view.missing ? "text-warn-ink" : ""}`}>{view.missing}</b></span>
+          </div>
+          {got.size > 0 && notYet.length > 0 && st.status !== "confirmed" && (
+            <p className="mt-1 text-xs text-warn-ink">
+              まだ読み取っていない用紙: {notYet.slice(0, 20).join("・")} ページ目 (全 {sheetTotal} ページ)
+            </p>
+          )}
+        </Card>
       )}
       {pages.length === 0 && <Card><p className="text-sm text-ink-2">まだ読み取ったファイルはありません。</p></Card>}
       {pages.map(({ scan, page }) => (
@@ -311,6 +381,7 @@ function ScanTab({ view, editable, base }: { view: StocktakeView; editable: bool
   );
 }
 
+/** 1 ページの読み取り: 確かめる行 (要確認・手書きで足した品目) と、棚卸表に入れた行 */
 function ScanRows({ view, scanId, page, editable, back }: { view: StocktakeView; scanId: string; page: ScanPage; editable: boolean; back: string }) {
   const st = view.st;
   if (page.status === "pending" || page.status === "failed") {
@@ -323,64 +394,80 @@ function ScanRows({ view, scanId, page, editable, back }: { view: StocktakeView;
   }
   if (page.status === "noai") return <p className="text-sm text-ink-2">{page.error ?? "読み取っていません。"} </p>;
   const applied = new Set(page.applied ?? []);
+  const auto = new Set(page.auto ?? []);
   const byId = new Map(st.lines.map((l) => [l.code, l]));
   if (!page.rows.length) return <p className="text-sm text-ink-2">このページには手で書かれた数量が見つかりませんでした。</p>;
+  const todo = page.rows.filter((r) => !applied.has(r.id));
+  const doneRows = page.rows.filter((r) => applied.has(r.id));
+  const valueText = (r: (typeof page.rows)[number]) => `${r.struck ? "二重線 → " : ""}${r.qty === undefined ? "−" : qtyText(r.qty)}${r.price !== undefined ? `・単価 ${yen(r.price)}` : ""}${r.note ? `・${r.note}` : ""}`;
   return (
-    <form action={applyStocktakeScan} className="space-y-2">
-      <NoEnterSubmit />
-      <Hidden view={view} />
-      <input type="hidden" name="scan" value={scanId} />
-      <input type="hidden" name="page" value={page.page} />
-      <input type="hidden" name="returnTo" value={back} />
-      <Table minWidth="min-w-[560px]">
-        <thead>
-          <tr>
-            <Th className="w-10">反映</Th>
-            <Th>行番号・商品名</Th>
-            <Th align="right">今の数量</Th>
-            <Th>読み取った数量</Th>
-            <Th>備考</Th>
-          </tr>
-        </thead>
-        <tbody>
-          {page.rows.map((r) => {
+    <div className="space-y-3">
+      {todo.length > 0 ? (
+        <form action={applyStocktakeScan} className="space-y-2">
+          <NoEnterSubmit />
+          <Hidden view={view} />
+          <input type="hidden" name="scan" value={scanId} />
+          <input type="hidden" name="page" value={page.page} />
+          <input type="hidden" name="returnTo" value={back} />
+          <p className="text-sm font-semibold">確かめる行 ({todo.length} 行)</p>
+          {todo.map((r) => {
             const line = r.code ? byId.get(r.code) : undefined;
-            const done = applied.has(r.id);
             return (
-              <Tr key={r.id} className={done ? "opacity-60" : !r.sure ? "bg-warn-soft/40" : undefined}>
-                <Td>{done ? <span className="text-xs text-good-ink">反映済み</span> : <input type="checkbox" name="pick" value={r.id} defaultChecked={r.sure && r.qty !== undefined} disabled={!editable} className="h-4 w-4" aria-label={`${r.code ?? r.name ?? r.id} を反映する`} />}</Td>
-                <Td>
+              <div key={r.id} className={`rounded-xl border border-line p-3 ${r.sure ? "" : "bg-warn-soft/40"}`} data-testid="stocktake-scan-row">
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <label className="flex items-center gap-1.5">
+                    <input type="checkbox" name="pick" value={r.id} defaultChecked={r.sure && r.qty !== undefined} disabled={!editable} className="h-5 w-5" aria-label={`${r.code ?? r.name ?? r.id} を反映する`} />
+                    <span className="text-xs text-ink-2">反映する</span>
+                  </label>
+                  {r.isNew ? <Badge tone="info" dot={false}>手書きで足した品目</Badge> : <span className="min-w-0 font-medium">{line?.name ?? r.name}</span>}
+                  {r.struck && <Badge tone="neutral" dot={false}>二重線 (在庫なし)</Badge>}
+                </div>
+                {r.issue && <div className="mt-1 text-xs text-warn-ink">要確認: {r.issue}</div>}
+                {r.qtyText && <div className="mt-0.5 text-[11px] text-ink-3">書かれた文字: {r.qtyText}</div>}
+                <div className="mt-2 grid grid-cols-2 gap-2 @xl:grid-cols-4">
                   {r.isNew ? (
-                    <div className="space-y-1">
-                      <Badge tone="info" dot={false}>表にない品目</Badge>
-                      <Input name={`name:${r.id}`} defaultValue={r.name ?? ""} disabled={!editable || done} className="!h-8 text-sm" aria-label="商品名" />
-                      <Select name={`cat:${r.id}`} defaultValue={r.category ?? ""} disabled={!editable || done} className="!h-8 text-sm" aria-label="分類">
-                        <option value="">分類を選ぶ</option>
-                        {STOCKTAKE_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
-                      </Select>
-                    </div>
-                  ) : (
                     <>
-                      <div className="flex flex-wrap items-center gap-1.5 text-sm">
-                        <Input name={`code:${r.id}`} defaultValue={r.code ?? ""} disabled={!editable || done} className="!h-8 !w-24 font-mono text-xs" aria-label="行番号" />
-                        <span>{line?.name ?? r.name}</span>
-                      </div>
-                      {line && r.name && nameKey(r.name) !== nameKey(line.name) && <div className="text-[11px] text-ink-3">用紙の商品名: {r.name}</div>}
+                      <Field label="商品名" className="col-span-2"><Input name={`name:${r.id}`} defaultValue={r.name ?? ""} disabled={!editable} maxLength={80} /></Field>
+                      <Field label="分類">
+                        <Select name={`cat:${r.id}`} defaultValue={r.category ?? ""} disabled={!editable}>
+                          <option value="">分類を選ぶ</option>
+                          {STOCKTAKE_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                        </Select>
+                      </Field>
+                      <Field label="仕入先・農家"><Input name={`sup:${r.id}`} defaultValue={r.supplier ?? ""} disabled={!editable} maxLength={40} /></Field>
                     </>
+                  ) : (
+                    <Field label="行番号"><Input name={`code:${r.id}`} defaultValue={r.code ?? ""} disabled={!editable} className="font-mono" /></Field>
                   )}
-                  {r.issue && <div className="mt-0.5 text-[11px] text-warn-ink">要確認: {r.issue}</div>}
-                  {r.qtyText && <div className="text-[11px] text-ink-3">書かれた文字: {r.qtyText}</div>}
-                </Td>
-                <Td align="right" className="text-sm tnum">{line ? qtyText(line.qty) || "−" : ""}</Td>
-                <Td><Input name={`q:${r.id}`} inputMode="decimal" defaultValue={r.qty === undefined ? "" : String(r.qty)} disabled={!editable || done} className="!h-8 !w-24 text-right" aria-label="読み取った数量" /></Td>
-                <Td><Input name={`n:${r.id}`} defaultValue={r.note ?? ""} disabled={!editable || done} className="!h-8 text-sm" aria-label="備考" maxLength={200} /></Td>
-              </Tr>
+                  <Field label={line && line.qty !== undefined ? `数量 (今は ${qtyText(line.qty)})` : "数量"}><Input name={`q:${r.id}`} inputMode="decimal" defaultValue={r.qty === undefined ? "" : String(r.qty)} disabled={!editable} className="text-right" /></Field>
+                  <Field label="単価 (税抜)"><Input name={`p:${r.id}`} inputMode="decimal" defaultValue={r.price === undefined ? "" : String(r.price)} disabled={!editable} className="text-right" /></Field>
+                  <Field label="備考" className={r.isNew ? "col-span-2" : undefined}><Input name={`n:${r.id}`} defaultValue={r.note ?? ""} disabled={!editable} maxLength={200} /></Field>
+                </div>
+                {line?.prevQty !== undefined && <div className="mt-1 text-[11px] text-ink-3">前回 {qtyText(line.prevQty)}</div>}
+              </div>
             );
           })}
-        </tbody>
-      </Table>
-      {editable && page.rows.some((r) => !applied.has(r.id)) && <Button type="submit">選んだ行を反映する</Button>}
-    </form>
+          {editable && <Button type="submit">選んだ行を反映する</Button>}
+        </form>
+      ) : (
+        <p className="text-sm text-good-ink">このページの {page.rows.length} 行はすべて棚卸表に入っています。</p>
+      )}
+      {doneRows.length > 0 && (
+        <details>
+          <summary className="cursor-pointer text-sm text-ink-2">棚卸表に入れた行 ({doneRows.length} 行{auto.size ? `・うち自動 ${auto.size}` : ""})</summary>
+          <ul className="mt-1 divide-y divide-line text-sm">
+            {doneRows.map((r) => (
+              <li key={r.id} className="flex flex-wrap gap-x-3 py-1">
+                <span className="font-mono text-xs text-ink-3">{r.code ?? "追加"}</span>
+                <span className="min-w-0 flex-1">{r.name}</span>
+                <span className="tnum">{valueText(r)}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1 text-[11px] text-ink-3">数を直すときは「記入」のタブで直してください。</p>
+        </details>
+      )}
+    </div>
   );
 }
 
@@ -415,6 +502,8 @@ function CheckTab({ view, manage, base }: { view: StocktakeView; manage: boolean
   const unpriced = view.lines.filter((l) => (l.qty ?? 0) > 0 && l.effPrice === undefined);
   const changed = view.lines.filter((l) => l.qty !== undefined && (l.diff ?? 0) !== 0).sort((a, b) => Math.abs(b.diff ?? 0) - Math.abs(a.diff ?? 0));
   const added = view.lines.filter((l) => l.added);
+  const gone = view.lines.filter(isGoneLine);
+  const waiting = st.status === "confirmed" ? 0 : pendingScanRows(st);
   return (
     <div className="space-y-4">
       <Card padded={false} className="overflow-hidden">
@@ -446,18 +535,20 @@ function CheckTab({ view, manage, base }: { view: StocktakeView; manage: boolean
         <LineList title="数量の入っていない行" rows={missing} extra={(l) => (l.prevQty !== undefined ? `前回 ${qtyText(l.prevQty)}` : "")} />
         <LineList title="前回と数量が違う行" rows={changed} extra={(l) => `前回 ${qtyText(l.prevQty) || "0"} → 今回 ${qtyText(l.qty)} (${(l.diff ?? 0) > 0 ? "+" : ""}${qtyText(l.diff)})`} />
         <LineList title="単価の決まらない行" rows={unpriced} extra={(l) => `数量 ${qtyText(l.qty)}`} />
-        <LineList title="この回に足した行" rows={added} extra={(l) => `${l.category}${l.oneOff ? "・今回だけ" : ""}`} />
+        <LineList title="在庫なし (0・二重線)。新しい棚卸表から外れる行" rows={gone} extra={(l) => `前回 ${qtyText(l.prevQty) || "0"}${l.struck ? "・二重線" : ""}`} />
+        <LineList title="この回に足した行" rows={added} extra={(l) => `${l.category}${l.supplier ? `・${l.supplier}` : ""}${l.oneOff ? "・今回だけ" : ""}`} />
       </div>
       {manage && st.status !== "confirmed" && (
         <Card>
-          <CardHeader title="確定する" description="単価と出どころを行に写し、手で足した品目を品目の一覧に足します。確定すると数量・単価は変わりません (仕入請求書が増えても)。次の棚卸の前回数量になります" />
+          <CardHeader title="確定する" description="単価と出どころを行に写し、手で足した品目を品目の一覧に足します。確定すると数量・単価は変わりません (仕入請求書が増えても)。次の棚卸の前回数量になります。在庫なし (0) の行は、表紙と明細・Excel と次の棚卸表に載せません" />
+          {waiting > 0 && <Note tone="warn">読み取った行のうち、まだ確かめていない行が {waiting} 行あります。「<Link href={`${base}&tab=scan`} className="underline">撮影・スキャン</Link>」のタブで確かめてください。</Note>}
           {unpriced.length > 0 && <Note tone="warn">単価の決まらない行が {unpriced.length} 行あります。「<Link href={`${base}&tab=prices&show=unpriced`} className="underline">単価</Link>」のタブで単価を入れてから確定してください。</Note>}
           <form action={confirmStocktakeAction} className="mt-3 flex flex-wrap items-center gap-4">
             <Hidden view={view} />
             {missing.length > 0 && (
               <label className="flex items-center gap-1.5 text-sm">
                 <input type="checkbox" name="blankAsZero" value="1" className="h-4 w-4" />
-                数量の入っていない {missing.length} 行を 0 にして確定する
+                数量の入っていない {missing.length} 行を 0 (在庫なし) にして確定する
               </label>
             )}
             <Button type="submit">確定する</Button>
@@ -497,19 +588,20 @@ function PricesTab({ sp, view, base }: { sp: Sp; view: StocktakeView; base: stri
   const st = view.st;
   const db = getDb();
   const idx = buildPriceIndex(db, st.date);
-  const SHOWS = { all: "すべて", unpriced: "単価なし", inbox: "読み取った請求書 (未登録)", previous: "前回の棚卸の単価", manual: "手で入れた単価" } as const;
+  const SHOWS = { all: "すべて", unpriced: "単価なし", inbox: "読み取った請求書 (未登録)", previous: "前回の棚卸の単価", written: "棚卸表に書かれた単価", manual: "手で入れた単価", check: "確かめる単価" } as const;
   type Show = keyof typeof SHOWS;
   const show: Show = sp.show && sp.show in SHOWS ? (sp.show as Show) : "all";
-  const inShow = (k: Show, l: (typeof view.lines)[number]) => (k === "all" ? true : k === "unpriced" ? l.effPrice === undefined : l.effSource?.source === k);
+  const inShow = (k: Show, l: (typeof view.lines)[number]) => (k === "all" ? true : k === "unpriced" ? l.effPrice === undefined : k === "check" ? Boolean(l.effSource?.note) : l.effSource?.source === k);
   const rows = view.lines.filter((l) => inShow(show, l));
   const editable = st.status !== "confirmed";
   const back = `${base}&tab=prices${show !== "all" ? `&show=${show}` : ""}`;
+  const finding = sp.find ? view.lines.find((l) => l.id === sp.find && !l.oneOff) : undefined;
   const counts = Object.fromEntries((Object.keys(SHOWS) as Show[]).map((k) => [k, view.lines.filter((l) => inShow(k, l)).length])) as Record<Show, number>;
   return (
     <div className="space-y-4">
       <Note>
-        単価 (税抜) は 手で入れた単価 → 棚卸日までの仕入先の請求書の明細 (同じ名前・覚えた名前のうち一番新しいもの。登録した仕入請求書と、支払の管理の受信箱で読み取ってまだ登録していない請求書。税込の明細は税抜にします) → 原価表 (管理会計) → 前回の棚卸 の順に決まります。
-        請求書の明細の名前が違うときは、候補の「この明細の単価を使う」で名前を覚えさせると、次から自動で入ります。請求書を受信箱に入れると、読み取った単価が使われます。
+        単価 (税抜) は 手で入れた単価 → 棚卸表に書かれた単価 → 棚卸日までの仕入先の請求書の明細 (同じ名前・覚えた名前のうち一番新しいもの。登録した仕入請求書と、支払の管理の受信箱で読み取ってまだ登録していない請求書。税込の明細は税抜にします) → 原価表 (管理会計) → 前回の棚卸 の順に決まります。
+        請求書の明細の名前が違うとき (「やすらぎ　○○」⇄「本間綿々 ○○」など) は、候補か「請求書から探す」で「この明細の単価を使う」を押すと、明細の名前と仕入先を覚え、次から自動で入ります。反・箱の単価は「いくつ分」を入れると 1 つ分の単価になります。
         {!editable && " 確定した棚卸は確定のときの単価です。"}
       </Note>
       <div className="flex flex-wrap gap-2 text-sm">
@@ -519,6 +611,7 @@ function PricesTab({ sp, view, base }: { sp: Sp; view: StocktakeView; base: stri
           </Link>
         ))}
       </div>
+      {editable && finding && <FindPanel view={view} idx={idx} line={finding} q={sp.q} back={back} />}
       <Table minWidth="min-w-[860px]">
         <thead>
           <tr>
@@ -533,48 +626,40 @@ function PricesTab({ sp, view, base }: { sp: Sp; view: StocktakeView; base: stri
         <tbody>
           {rows.length === 0 && <EmptyRow colSpan={editable ? 6 : 5}>該当する行はありません</EmptyRow>}
           {rows.map((l) => {
-            const cands = editable && (l.effSource?.source === "previous" || l.effSource?.source === "inbox" || l.effPrice === undefined) && !l.oneOff && !(l.lot && !l.lot.last) ? priceCandidates(idx, l, l.item, 4) : [];
+            const before = l.lot?.prevPrice ?? previousPrice(idx, st.storeId, l)?.line.unitPrice;
+            const searchable = editable && !l.oneOff && !(l.lot && !l.lot.last) && l.qty !== 0;
+            const weak = l.effPrice === undefined || Boolean(l.effSource?.note) || ["previous", "material", "written"].includes(l.effSource?.source ?? "");
+            const cands = searchable && weak ? priceCandidates(idx, l, l.item, 3, before) : [];
             return (
               <Tr key={l.id}>
                 <Td>
                   <div className="text-sm">
                     <span className="mr-1 font-mono text-xs text-ink-3">{l.code}</span>
                     {l.name}
+                    {l.supplier && <span className="ml-1 text-xs text-ink-2">{l.supplier}</span>}
                   </div>
-                  <div className="text-[11px] text-ink-3">{l.category}{lotHint(l) ? `・${lotHint(l)}` : ""}</div>
+                  <div className="text-[11px] text-ink-3">{l.category}{lotHint(l) ? `・${lotHint(l)}` : ""}{isGoneLine(l) ? "・在庫なし" : ""}</div>
                   {cands.length > 0 && (
                     <div className="mt-1 space-y-1">
-                      {cands.map((c) => {
-                        const key = c.key === nameKey(c.name) ? c.name : `${c.name}${c.spec ?? ""}`;
-                        return (
-                          <form key={`${c.purchaseId}-${c.key}`} action={rememberStocktakePrice} className="flex flex-wrap items-center gap-2 rounded-lg bg-subtle px-2 py-1 text-[11px]">
-                            <Hidden view={view} />
-                            <input type="hidden" name="lineId" value={l.id} />
-                            <input type="hidden" name="key" value={key} />
-                            <input type="hidden" name="returnTo" value={back} />
-                            <span>
-                              候補: 「{c.name}{c.spec ? ` ${c.spec}` : ""}」{c.supplierName} {ymd(c.date)}{c.via === "inbox" ? " (読み取った請求書・未登録)" : ""} 税抜 {yen(c.unitPrice)}
-                            </span>
-                            <button type="submit" className="font-medium text-accent-ink hover:underline">この明細の単価を使う</button>
-                          </form>
-                        );
-                      })}
+                      {cands.map((c) => <UseLineForm key={`${c.purchaseId}-${c.key}-${c.spec ?? ""}`} view={view} line={l} c={c} back={back} />)}
                     </div>
                   )}
+                  {searchable && <Link href={`${back}&find=${l.id}#find-price`} className="text-[11px] font-medium text-accent-ink hover:underline">請求書から探す</Link>}
                 </Td>
                 <Td align="right" className="tnum">{qtyText(l.qty) || "−"}</Td>
-                <Td align="right" className="tnum">{yen(l.effPrice)}</Td>
+                <Td align="right" className="tnum whitespace-nowrap">{yen(l.effPrice)}</Td>
                 <Td className="text-xs">
                   {l.effSource ? (
                     <>
                       <span className="font-medium">{PRICE_SOURCE_LABEL[l.effSource.source]}</span>
                       {l.effSource.label && <div className="text-ink-3">{l.effSource.label}</div>}
+                      {l.effSource.note && <div className="text-warn-ink">確かめる: {l.effSource.note}</div>}
                     </>
                   ) : (
                     <span className="text-warn-ink">決まっていません</span>
                   )}
                 </Td>
-                <Td align="right" className="tnum">{yen0(l.amount)}</Td>
+                <Td align="right" className="tnum whitespace-nowrap">{yen0(l.amount)}</Td>
                 {editable && (
                   <Td>
                     <form action={setStocktakePrice} className="flex items-center gap-1">
@@ -595,5 +680,58 @@ function PricesTab({ sp, view, base }: { sp: Sp; view: StocktakeView; base: stri
         </tbody>
       </Table>
     </div>
+  );
+}
+
+/** 仕入の明細 1 件を、その行の単価に使う (明細の名前・仕入先・数え方の単位を品目に覚える) */
+function UseLineForm({ view, line, c, back }: { view: StocktakeView; line: LineView; c: PriceCandidate; back: string }) {
+  return (
+    <form action={rememberStocktakePrice} className="flex flex-wrap items-center gap-2 rounded-lg bg-subtle px-2 py-1 text-[11px]" data-testid="stocktake-use-line">
+      <NoEnterSubmit />
+      <Hidden view={view} />
+      <input type="hidden" name="lineId" value={line.id} />
+      <input type="hidden" name="key" value={c.remember} />
+      <input type="hidden" name="supplierId" value={c.supplierId} />
+      <input type="hidden" name="returnTo" value={back} />
+      <span>
+        「{c.name}{c.spec ? ` ${c.spec}` : ""}」{c.supplierName} {ymd(c.date)}{c.via === "inbox" ? " (読み取った請求書・未登録)" : ""} 税抜 <b className="tnum">{yen(c.unitPrice)}</b>{c.unit ? ` / ${c.unit}` : ""}
+      </span>
+      <label className="flex items-center gap-1">
+        1{c.unit || "単位"} =
+        <input name="per" inputMode="decimal" defaultValue={c.perHint ? String(c.perHint) : ""} placeholder="1" className="h-7 w-14 rounded border border-line bg-white px-1 text-right" aria-label="いくつ分" />
+        つ分
+      </label>
+      {c.perHint && <span className="text-ink-3">→ 1 つ {yen(Math.round((c.unitPrice / c.perHint) * 100) / 100)}</span>}
+      <button type="submit" className="font-medium text-accent-ink hover:underline">この明細の単価を使う</button>
+    </form>
+  );
+}
+
+/** 請求書から探す (行を選んで、商品名・仕入先・農家の言葉で明細を探す) */
+function FindPanel({ view, idx, line, q, back }: { view: StocktakeView; idx: PriceIndex; line: LineView; q?: string; back: string }) {
+  const before = line.lot?.prevPrice ?? previousPrice(idx, view.st.storeId, line)?.line.unitPrice;
+  const word = q?.trim();
+  const rows = word ? searchPurchaseLines(idx, word, { limit: 30, before, lineName: line.name }).rows : priceCandidates(idx, line, line.item, 15, before);
+  return (
+    <Card id="find-price">
+      <CardHeader title={`「${line.name}」の単価を請求書から探す`} description={`${line.code}${before !== undefined ? `・前回の単価 ${yen(before)}` : ""}・棚卸日 ${ymd(view.st.date)} までの請求書`} />
+      <form method="get" className="mb-3 flex flex-wrap items-end gap-2">
+        <input type="hidden" name="date" value={view.st.date} />
+        <input type="hidden" name="store" value={view.st.storeId} />
+        <input type="hidden" name="tab" value="prices" />
+        <input type="hidden" name="find" value={line.id} />
+        <Field label="商品名・仕入先・農家"><Input name="q" defaultValue={word ?? ""} placeholder="例: 本間綿々 山内" /></Field>
+        <Button type="submit" variant="secondary">探す</Button>
+        <LinkButton href={back} variant="ghost">閉じる</LinkButton>
+      </form>
+      {rows.length === 0 ? (
+        <p className="text-sm text-ink-2">当てはまる明細がありません。請求書がまだ入っていない品目は、単価を手で入れてください。</p>
+      ) : (
+        <div className="space-y-1">
+          {!word && <p className="text-xs text-ink-2">名前・農家の近い明細です。ほかの言葉でも探せます。</p>}
+          {rows.map((c, i) => <UseLineForm key={`${c.purchaseId}-${c.key}-${i}`} view={view} line={line} c={c} back={back} />)}
+        </div>
+      )}
+    </Card>
   );
 }

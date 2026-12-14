@@ -3,8 +3,8 @@ import { requireUser } from "@/lib/auth/session";
 import { syncDb } from "@/lib/db/store";
 import { canManageStocktake, canViewStocktake } from "@/lib/auth/permissions";
 import { toDateKey } from "@/lib/format";
-import { isStocktakeDate, qtyText } from "@/lib/inventory/model";
-import { dateSummary, priceSourceText } from "@/lib/inventory/report";
+import { isGoneLine, isStocktakeDate, qtyText } from "@/lib/inventory/model";
+import { dateSummary, goneCount, priceSourceText } from "@/lib/inventory/report";
 import { PrintToolbar } from "@/components/features/PrintToolbar";
 
 export const dynamic = "force-dynamic";
@@ -13,7 +13,7 @@ const yen = (n: number | undefined) => (n === undefined ? "" : n.toLocaleString(
 
 /**
  * 棚卸の表紙 (分類 × 店舗の金額・店舗の合計・総合計) と明細 (棚卸入力と同じ列) の印刷 (A4 横)。
- * 全店舗は本部スタッフ・管理者、店舗の社員は自店舗だけ (?store=)。?details=0 = 表紙だけ
+ * 全店舗は本部スタッフ・管理者、店舗の社員は自店舗だけ (?store=)。?details=0 = 表紙だけ。在庫なし (0) の行は載せない (?zero=1 = 載せる)
  */
 export default async function StocktakeSummaryPrintPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
@@ -27,6 +27,8 @@ export default async function StocktakeSummaryPrintPage({ searchParams }: { sear
   const ymd = date.replaceAll("-", "/");
   const unconfirmed = sum.stores.filter((s) => s.status !== "confirmed");
   const details = sp.details !== "0";
+  const zero = sp.zero === "1";
+  const gone = goneCount(sum.views);
   const backHref = store ? `/inventory/sheet?date=${date}&store=${encodeURIComponent(store)}` : `/inventory?date=${date}`;
 
   return (
@@ -64,8 +66,9 @@ export default async function StocktakeSummaryPrintPage({ searchParams }: { sear
           </tbody>
         </table>
         <p className="mb-2 text-right text-[14px] font-bold">総合計 {yen(sum.total)} 円</p>
+        {details && !zero && gone > 0 && <p className="mb-2 text-[10px] text-ink-2">在庫なし (数量 0・二重線) の {gone} 行は、明細に載せていません。</p>}
         {details &&
-          sum.views.map((v) => (
+          sum.views.map((v) => ({ ...v, lines: zero ? v.lines : v.lines.filter((l) => !isGoneLine(l)) })).map((v) => (
             <div key={v.st.storeId} className="st-break">
               <h2 className="mb-1 mt-3 text-[12px] font-semibold">
                 明細 {v.storeName} ({v.lines.length} 行・合計 {yen(v.total)} 円・{v.st.status === "confirmed" ? "確定" : "確定の前"})
@@ -83,7 +86,7 @@ export default async function StocktakeSummaryPrintPage({ searchParams }: { sear
                     <tr key={l.id}>
                       <td className="border border-ink/50 px-1 font-mono">{l.code}</td>
                       <td className="border border-ink/50 px-1">{l.category}</td>
-                      <td className="border border-ink/50 px-1">{l.name}{l.unit ? ` (${l.unit})` : ""}</td>
+                      <td className="border border-ink/50 px-1">{l.name}{l.supplier ? ` / ${l.supplier}` : ""}{l.unit ? ` (${l.unit})` : ""}</td>
                       <td className="border border-ink/50 px-1 text-right">{qtyText(l.qty)}</td>
                       <td className="border border-ink/50 px-1">{l.priceClass ?? (l.lot && !l.lot.last ? "旧" : "現行")}</td>
                       <td className="border border-ink/50 px-1 text-right">{yen(l.effPrice)}</td>

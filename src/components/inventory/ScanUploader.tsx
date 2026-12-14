@@ -10,7 +10,7 @@ import { readStocktakeScanPage } from "@/lib/actions/inventory";
 
 /**
  * 手書きの棚卸表の撮影・スキャン (写真は何枚でも・複合機でスキャンした PDF はページごと)。
- * ファイルを /api/inventory/scans に預け → 1 ページずつ AI で読み取る (同時に 2 ページ) → 下の確認の欄で確かめて反映する
+ * ファイルを /api/inventory/scans に預け → 1 ページずつ AI で読み取る (同時に 2 ページ) → はっきり読めた行は自動で棚卸表に入り、残りは下の「確かめる行」で確かめて反映する
  */
 
 const ACCEPT = "application/pdf,.pdf,image/jpeg,image/png,image/webp";
@@ -33,6 +33,7 @@ export function ScanUploader({ date, storeId }: { date: string; storeId: string 
     let done = 0;
     let total = files.length;
     let rows = 0;
+    let applied = 0;
     setBusy({ done, total, file: files[0].name });
     for (const f of files) {
       let scanId = "";
@@ -72,6 +73,7 @@ export function ScanUploader({ date, storeId }: { date: string; storeId: string 
             const r = await readStocktakeScanPage(date, storeId, scanId, p);
             if (!r.ok) notes.push(`${f.name}${pages > 1 ? ` (${p} ページ目)` : ""}: ${r.message}`);
             rows += r.rows ?? 0;
+            applied += r.applied ?? 0;
           } catch {
             notes.push(`${f.name}${pages > 1 ? ` (${p} ページ目)` : ""}: 読み取りの途中で止まりました。下の「もう一度読み取る」を押してください`);
           }
@@ -83,7 +85,7 @@ export function ScanUploader({ date, storeId }: { date: string; storeId: string 
     }
     setBusy(null);
     if (notes.length) toast.warn(notes.slice(0, 4).join(" / "));
-    if (rows) toast.success(`${rows} 行を読み取りました。下の欄で確かめてから「反映する」を押してください。`);
+    if (rows) toast.success(`${rows} 行を読み取り、${applied} 行を棚卸表に入れました。${rows > applied ? `残りの ${rows - applied} 行は、下の「確かめる行」で確かめてください。` : ""}`);
     if (pick.current) pick.current.value = "";
     if (shoot.current) shoot.current.value = "";
     router.refresh();

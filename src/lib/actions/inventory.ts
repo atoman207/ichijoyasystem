@@ -11,10 +11,11 @@ import { putObject, readObject, removeObjects } from "@/lib/storage";
 import { pdfPageToPng } from "@/lib/maps/render";
 import { AiError, aiEnabled } from "@/lib/ai/provider";
 import { readStocktakePage } from "@/lib/ai/stocktake";
-import { codePrefix, isStocktakeDate, nameKey, parsePrice, parseQty, readStocktake, readStocktakeItems, stocktakeId, storeLabel, writeStocktake, type ScanReadRow, type Stocktake } from "@/lib/inventory/model";
+import { codePrefix, isStocktakeDate, nameKey, parsePrice, parseQty, readStocktake, readStocktakeItems, stocktakeId, storeLabel, writeStocktake, type ScanReadRow, type Stocktake, type StocktakeLine } from "@/lib/inventory/model";
 import {
   addLine,
   applyScanRows,
+  autoScanRows,
   backToCounting,
   confirmStocktake,
   deleteStocktake,
@@ -30,8 +31,9 @@ import {
   submitStocktake,
   unconfirmStocktake,
   type CountEntry,
+  type ScanRowEdit,
 } from "@/lib/inventory/ops";
-import { normalizeScanRows, scanDir, scanReaderHooks, SCAN_ID_RE } from "@/lib/inventory/scan";
+import { headerProblem, normalizeScanRows, scanDir, scanReaderHooks, SCAN_ID_RE } from "@/lib/inventory/scan";
 import { applyStocktakeImport, planStocktakeImport } from "@/lib/inventory/import";
 import { IMPORT_KEY_RE, IMPORT_MAX, importFileKey, readImportFile } from "@/lib/inventory/import-file";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
@@ -204,16 +206,19 @@ export async function addStocktakeLine(fd: FormData) {
   if (!canCountStocktake(user, storeId)) fail(backTo, "この店舗の棚卸を記入する権限がありません。");
   const q = qtyField(str(fd, "qty"));
   if (q === "bad") fail(backTo, "数量は数字で入れてください。");
+  const priceRaw = str(fd, "price");
+  const price = priceRaw === "" ? undefined : parsePrice(priceRaw);
+  if (priceRaw !== "" && price === undefined) fail(backTo, "単価は数字で入れてください (税抜・円)。");
   const manage = canManageStocktake(user);
   let code = "";
   await mutate((db) => {
     try {
       const st = readStocktake(db, date, storeId);
       if (!st) throw new StocktakeError("この棚卸は見つかりません。");
-      const l = addLine(db, st, { category: str(fd, "category"), name: str(fd, "name"), unit: str(fd, "unit"), qty: q ?? undefined, note: str(fd, "note"), oneOff: str(fd, "oneOff") === "1", allowSame: manage && str(fd, "allowSame") === "1" }, { userId: user.id, at: nowIso(), manage });
+      const l = addLine(db, st, { category: str(fd, "category"), name: str(fd, "name"), unit: str(fd, "unit"), qty: q ?? undefined, note: str(fd, "note"), price, supplier: str(fd, "supplier"), oneOff: str(fd, "oneOff") === "1", allowSame: price !== undefined || (manage && str(fd, "allowSame") === "1") }, { userId: user.id, at: nowIso(), manage });
       code = l.code;
       writeStocktake(db, st, user.id, nowIso());
-      audit(db, user, st, "update", `行を追加: ${l.code} ${l.category} ${l.name}${l.qty !== undefined ? ` ${l.qty}` : ""}`, [{ field: `${l.code} ${l.name}`, before: null, after: { category: l.category, qty: l.qty, note: l.note, oneOff: l.oneOff } }]);
+      audit(db, user, st, "update", `行を追加: ${l.code} ${l.category} ${l.name}${l.qty !== undefined ? ` ${l.qty}` : ""}`, [{ field: `${l.code} ${l.name}`, before: null, after: { category: l.category, qty: l.qty, price: l.writtenPrice, supplier: l.supplier, note: l.note, oneOff: l.oneOff } }]);
     } catch (e) {
       rethrow(e, backTo);
     }
@@ -292,9 +297,17 @@ export interface ScanReadResult {
   ok: boolean;
   message: string;
   rows?: number;
+  /** そのまま棚卸表に入れた行 */
+  applied?: number;
 }
 
-const PAGE_WIDTH = 1600;
+/** 変更履歴に残す行の値 */
+const lineValue = (l: StocktakeLine) => ({ qty: l.qty, note: l.note, ...(l.writtenPrice !== undefined ? { price: l.writtenPrice } : {}), ...(l.struck ? { struck: true } : {}) });
+const beforeOf = (st: Stocktake) => new Map(st.lines.map((l) => [l.id, lineValue(l)]));
+const lineChanges = (lines: StocktakeLine[], before: ReturnType<typeof beforeOf>): AuditChange[] => lines.slice(0, 60).map((l) => ({ field: `${l.code} ${l.name}`, before: before.get(l.id) ?? null, after: lineValue(l) }));
+
+/** PDF のページの幅 (細かい手書きの数字も読めるように。大きすぎるときだけ縮める) */
+const PAGE_WIDTHS = [2000, 1600, 1200];
 const IMAGE_MAX = 3.9 * 1024 * 1024;
 const MIME: Record<string, string> = { jpg: "image/jpeg", png: "image/png", webp: "image/webp" };
 
@@ -322,8 +335,10 @@ export async function readStocktakeScanPage(date: string, storeId: string, scanI
     if (cached) bytes = cached;
     else {
       try {
-        bytes = await pdfPageToPng(src, page, PAGE_WIDTH);
-        if (bytes.length > IMAGE_MAX) bytes = await pdfPageToPng(src, page, 1200);
+        for (const w of PAGE_WIDTHS) {
+          bytes = await pdfPageToPng(src, page, w);
+          if (bytes.length <= IMAGE_MAX) break;
+        }
         await putObject(imageKey, bytes);
       } catch (err) {
         console.warn("[inventory] render failed:", (err as Error).message);
@@ -338,7 +353,9 @@ export async function readStocktakeScanPage(date: string, storeId: string, scanI
   const codes = st.lines.map((l) => ({ code: l.code, name: l.name }));
   try {
     const read = reader ? await reader({ mediaType, base64: bytes.toString("base64"), codes }) : await readStocktakePage({ userId: user.id, mediaType, base64: bytes.toString("base64"), storeName: storeLabel(db.stores, storeId), date, codes });
-    const rows = normalizeScanRows(st, prefix, read.rows);
+    const store = storeLabel(db.stores, storeId);
+    const pageIssue = headerProblem(read.header, { store, date, otherStores: db.stores.filter((s) => s.id !== storeId).map((s) => storeLabel(db.stores, s.id)) });
+    const rows = normalizeScanRows(st, prefix, read.rows, pageIssue);
     return save({ status: "read", rows, header: { store: read.header.store ?? undefined, date: read.header.date ?? undefined, page: read.header.page ?? undefined }, provider: read.provider });
   } catch (err) {
     const msg = err instanceof AiError ? err.message : "読み取りの途中で止まりました。もう一度読み取ってください。";
@@ -347,6 +364,7 @@ export async function readStocktakeScanPage(date: string, storeId: string, scanI
   }
 
   async function save(patch: { status: "read" | "failed" | "noai"; rows?: ScanReadRow[]; header?: { store?: string; date?: string; page?: string }; provider?: string; error?: string }): Promise<ScanReadResult> {
+    let autoCount = 0;
     await mutate((d) => {
       const cur = readStocktake(d, date, storeId);
       const sc = cur?.scans.find((s) => s.id === scanId);
@@ -360,13 +378,26 @@ export async function readStocktakeScanPage(date: string, storeId: string, scanI
       if (patch.provider) p.provider = patch.provider;
       if (patch.error) p.error = patch.error;
       else delete p.error;
+      // はっきり読めた行はそのまま棚卸表に入れる (要確認の行・手書きで足した行・ほかの数量が入っている行は人が確かめて反映する)
+      if (patch.status === "read") {
+        delete p.applied;
+        delete p.auto;
+        const before = beforeOf(cur);
+        const ids = cur.status === "counting" || (cur.status === "reviewing" && canManageStocktake(user!)) ? autoScanRows(cur, p, codePrefix(storeId, d.stores)) : [];
+        if (ids.length) {
+          const r = applyScanRows(d, cur, scanId, page, ids, new Map(), { userId: user!.id, at: nowIso(), manage: canManageStocktake(user!), auto: true });
+          autoCount = r.applied.length;
+          audit(d, user!, cur, "update", `読み取った数量を棚卸表に反映 (${sc.fileName}${sc.pages.length > 1 ? ` ${page} ページ目` : ""}・${autoCount} 行)`, lineChanges(r.applied.map((a) => a.line), before));
+        }
+      }
       writeStocktake(d, cur, user!.id, nowIso());
       audit(d, user!, cur, "update", `棚卸表を読み取り: ${sc.fileName}${sc.pages.length > 1 ? ` ${page} ページ目` : ""} (${patch.status === "read" ? `${patch.rows?.length ?? 0} 行` : patch.error})`);
     });
     revalidatePath("/inventory/sheet");
     if (patch.status === "read") {
-      const unsure = (patch.rows ?? []).filter((r) => !r.sure).length;
-      return { ok: true, rows: patch.rows?.length ?? 0, message: `${patch.rows?.length ?? 0} 行を読み取りました${unsure ? ` (要確認 ${unsure} 行)` : ""}。` };
+      const total = patch.rows?.length ?? 0;
+      const rest = total - autoCount;
+      return { ok: true, rows: total, applied: autoCount, message: `${total} 行を読み取り、${autoCount} 行を棚卸表に入れました${rest ? ` (確かめる行 ${rest} 行)` : ""}。` };
     }
     return { ok: patch.status === "noai", message: patch.error ?? "読み取れませんでした。" };
   }
@@ -382,9 +413,9 @@ export async function applyStocktakeScan(fd: FormData) {
   const page = Number(str(fd, "page"));
   const picked = [...new Set(fd.getAll("pick").map(String))];
   if (!picked.length) fail(backTo, "反映する行を選んでください。");
-  const edits = new Map<string, Partial<Pick<ScanReadRow, "code" | "name" | "qty" | "note" | "category" | "unit">>>();
+  const edits = new Map<string, ScanRowEdit>();
   for (const id of picked) {
-    const e: Partial<Pick<ScanReadRow, "code" | "name" | "qty" | "note" | "category" | "unit">> = {};
+    const e: ScanRowEdit = {};
     if (fd.has(`q:${id}`)) {
       const q = qtyField(str(fd, `q:${id}`));
       if (q === "bad") fail(backTo, "数量は数字で入れてください。");
@@ -394,6 +425,12 @@ export async function applyStocktakeScan(fd: FormData) {
     if (fd.has(`code:${id}`) && str(fd, `code:${id}`)) e.code = str(fd, `code:${id}`);
     if (fd.has(`name:${id}`) && str(fd, `name:${id}`)) e.name = str(fd, `name:${id}`);
     if (fd.has(`cat:${id}`) && str(fd, `cat:${id}`)) e.category = str(fd, `cat:${id}`);
+    if (fd.has(`sup:${id}`)) e.supplier = str(fd, `sup:${id}`).slice(0, 40);
+    if (fd.has(`p:${id}`) && str(fd, `p:${id}`)) {
+      const price = parsePrice(str(fd, `p:${id}`));
+      if (price === undefined) fail(backTo, "単価は数字で入れてください (税抜・円)。");
+      e.price = price;
+    }
     edits.set(id, e);
   }
   let res: { applied: number; added: number; skipped: string[] } = { applied: 0, added: 0, skipped: [] };
@@ -401,7 +438,7 @@ export async function applyStocktakeScan(fd: FormData) {
     try {
       const st = readStocktake(db, date, storeId);
       if (!st) throw new StocktakeError("この棚卸は見つかりません。");
-      const before = new Map(st.lines.map((l) => [l.id, { qty: l.qty, note: l.note }]));
+      const before = beforeOf(st);
       const r = applyScanRows(db, st, scanId, page, picked, edits, { userId: user.id, at: nowIso(), manage: canManageStocktake(user) });
       res = { applied: r.applied.length, added: r.applied.filter((a) => a.added).length, skipped: r.skipped.map((s) => `${s.row.code ?? s.row.name ?? s.row.id}: ${s.reason}`) };
       if (!r.applied.length) return;
@@ -412,7 +449,7 @@ export async function applyStocktakeScan(fd: FormData) {
         st,
         "update",
         `撮影・スキャンの読み取りを反映 (${r.applied.length} 行${res.added ? `・行を追加 ${res.added}` : ""})`,
-        r.applied.slice(0, 60).map((a) => ({ field: `${a.line.code} ${a.line.name}`, before: a.added ? null : before.get(a.line.id), after: { qty: a.line.qty, note: a.line.note } })),
+        lineChanges(r.applied.map((a) => a.line), before),
       );
     } catch (e) {
       rethrow(e, backTo);
@@ -488,23 +525,26 @@ export async function rememberStocktakePrice(fd: FormData) {
   const backTo = back(fd, date, storeId, "prices");
   if (!canManageStocktake(user)) fail(backTo, "仕入の明細を覚えさせるのは本部スタッフ・管理者です。");
   const key = str(fd, "key");
+  const perRaw = str(fd, "per");
+  const per = perRaw === "" ? undefined : parseQty(perRaw);
+  if (perRaw !== "" && !per) fail(backTo, "「いくつ分」は 0 より大きい数字で入れてください (例 1反が 10 なら 10)。");
   let label = "";
   await mutate((db) => {
     try {
       const st = readStocktake(db, date, storeId);
       if (!st) throw new StocktakeError("この棚卸は見つかりません。");
+      if (st.status === "confirmed") throw new StocktakeError("確定した棚卸は変更できません。");
       const lineId = str(fd, "lineId");
-      const hadItem = Boolean(st.lines.find((l) => l.id === lineId)?.itemId);
-      const item = rememberPriceKey(db, st, lineId, key, user.id, nowIso());
+      const item = rememberPriceKey(db, st, lineId, key, user.id, nowIso(), { supplierId: str(fd, "supplierId") || undefined, per });
       label = item.name;
-      if (!hadItem) writeStocktake(db, st, user.id, nowIso());
-      addAudit(db, { userId: user.id, action: "update", entity: "stocktake_item", entityId: item.id, entityLabel: item.name, summary: `仕入の明細の名前を覚えた: 「${key}」`, storeId: item.storeId, changes: [{ field: "priceKeys", before: item.priceKeys.filter((k) => nameKey(k) !== nameKey(key)), after: item.priceKeys }] });
+      writeStocktake(db, st, user.id, nowIso());
+      addAudit(db, { userId: user.id, action: "update", entity: "stocktake_item", entityId: item.id, entityLabel: item.name, summary: `仕入の明細の名前を覚えた: 「${key}」${per && per !== 1 ? ` (1 単位 = ${per})` : ""}`, storeId: item.storeId, changes: [{ field: "priceKeys", before: item.priceKeys.filter((k) => nameKey(k) !== nameKey(key)), after: item.priceKeys }] });
     } catch (e) {
       rethrow(e, backTo);
     }
   });
   refresh();
-  redirect(withMsg(backTo, `「${label}」に仕入の明細「${key}」を覚えました。次から自動で単価が入ります。`));
+  redirect(withMsg(backTo, `「${label}」に仕入の明細「${key}」を覚えました。次の請求書からも自動で単価が入ります。`));
 }
 
 export async function forgetStocktakePrice(fd: FormData) {

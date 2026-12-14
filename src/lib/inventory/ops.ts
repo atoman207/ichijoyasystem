@@ -18,13 +18,16 @@ import {
   storeLabel,
   writeStocktake,
   writeStocktakeItems,
+  type OmittedItem,
+  type ScanPage,
   type ScanReadRow,
   type Stocktake,
   type StocktakeCategory,
   type StocktakeItem,
   type StocktakeLine,
 } from "./model";
-import { buildPriceIndex, resolvePrice, type PriceDb } from "./price";
+import { buildPriceIndex, purchasePrice, resolvePrice, type PriceDb, type PriceIndex } from "./price";
+import { companyKey, nameScore } from "@/lib/bills/inbox";
 import { stocktakeItemId } from "./item-id";
 
 /**
@@ -55,9 +58,13 @@ interface PrevLot {
   unit: string;
   qty: number;
   price?: number;
+  supplier?: string;
+  supplierId?: string;
+  /** 空欄のまま 0 にした行を含む (書き忘れのことがあるので、棚卸表から外さない) */
+  blank?: boolean;
 }
 
-/** 前回の確定した棚卸の行を 品目 × 単価 ごとにまとめる (旧・新単価の行を分けたまま引き継ぐ) */
+/** 前回の確定した棚卸の行を 品目 × 仕入先 × 単価 ごとにまとめる (旧・新単価の行を分けたまま引き継ぐ) */
 function prevLots(prev: Stocktake | undefined): Map<string, PrevLot[]> {
   const out = new Map<string, PrevLot[]>();
   if (!prev) return out;
@@ -65,27 +72,51 @@ function prevLots(prev: Stocktake | undefined): Map<string, PrevLot[]> {
     if (l.oneOff) continue;
     const key = l.itemId ?? `name:${l.category}|${nameKey(l.name)}`;
     const list = out.get(key) ?? [];
-    const same = list.find((x) => x.price === l.unitPrice);
-    if (same) same.qty = round2(same.qty + (l.qty ?? 0));
-    else list.push({ itemId: l.itemId, name: l.name, category: l.category, unit: l.unit, qty: l.qty ?? 0, price: l.unitPrice });
+    const same = list.find((x) => x.price === l.unitPrice && nameKey(x.supplier) === nameKey(l.supplier));
+    if (same) {
+      same.qty = round2(same.qty + (l.qty ?? 0));
+      if (l.blankZero) same.blank = true;
+    } else list.push({ itemId: l.itemId, name: l.name, category: l.category, unit: l.unit, qty: l.qty ?? 0, price: l.unitPrice, ...(l.supplier ? { supplier: l.supplier } : {}), ...(l.supplierId ? { supplierId: l.supplierId } : {}), ...(l.blankZero ? { blank: true } : {}) });
     out.set(key, list);
   }
   return out;
 }
 
 /**
- * 品目の行 (前回の単価が 2 つ以上なら単価ごとの行。数量の残っていない旧単価の行は出さない)
+ * 品目の行 (前回の単価・仕入先が 2 つ以上なら、その単価・仕入先ごとの行)。前回 0 (在庫なし・二重線) の単価の行は出さない。
+ * すべて 0 なら 1 行 (呼ぶ側が、前回のあとに仕入れのあった品目だけを載せる)
  */
 function linesForItem(item: Pick<StocktakeItem, "id" | "category" | "name" | "unit">, lots: PrevLot[] | undefined): Omit<StocktakeLine, "id" | "code">[] {
   const base = { itemId: item.id, category: item.category, name: item.name, unit: item.unit };
   if (!lots?.length) return [{ ...base }];
-  const priced = lots.filter((x) => x.price !== undefined);
-  if (priced.length <= 1) return [{ ...base, prevQty: round2(lots.reduce((s, x) => s + x.qty, 0)) }];
-  const last = priced[priced.length - 1];
-  const unpricedQty = round2(lots.filter((x) => x.price === undefined).reduce((s, x) => s + x.qty, 0));
-  return priced
-    .filter((x) => x === last || x.qty > 0)
-    .map((x) => ({ ...base, prevQty: x === last ? round2(x.qty + unpricedQty) : x.qty, lot: { prevPrice: x.price!, last: x === last } }));
+  const live = lots.filter((x) => x.qty > 0);
+  if (!live.length) return [{ ...base, prevQty: 0 }];
+  const supplierOf = (x: PrevLot) => ({ ...(x.supplier ? { supplier: x.supplier } : {}), ...(x.supplierId ? { supplierId: x.supplierId } : {}) });
+  // 仕入先ごとの行 (仕入先の書かれた行) はそのまま分けて引き継ぐ。ほかは単価ごと
+  const bySupplier = live.filter((x) => x.supplier);
+  const rest = live.filter((x) => !x.supplier);
+  const out: Omit<StocktakeLine, "id" | "code">[] = [];
+  const priced = rest.filter((x) => x.price !== undefined);
+  if (rest.length && priced.length <= 1) out.push({ ...base, prevQty: round2(rest.reduce((s, x) => s + x.qty, 0)) });
+  else if (rest.length) {
+    const last = priced[priced.length - 1];
+    const unpricedQty = round2(rest.filter((x) => x.price === undefined).reduce((s, x) => s + x.qty, 0));
+    for (const x of priced) out.push({ ...base, prevQty: x === last ? round2(x.qty + unpricedQty) : x.qty, lot: { prevPrice: x.price!, last: x === last } });
+  }
+  const names = [...new Set(bySupplier.map((x) => nameKey(x.supplier)))];
+  for (const n of names) {
+    const own = bySupplier.filter((x) => nameKey(x.supplier) === n);
+    const ownPriced = own.filter((x) => x.price !== undefined);
+    if (ownPriced.length <= 1) out.push({ ...base, ...supplierOf(own[0]), prevQty: round2(own.reduce((s, x) => s + x.qty, 0)) });
+    else ownPriced.forEach((x, i) => out.push({ ...base, ...supplierOf(x), prevQty: x.qty, lot: { prevPrice: x.price!, last: i === ownPriced.length - 1 } }));
+  }
+  return out;
+}
+
+/** 前回のあとに仕入れのあった品目か (前回 0 の品目を棚卸表に載せるかの判定。同じ名前・覚えた明細) */
+function restockedSince(idx: PriceIndex, item: StocktakeItem | undefined, name: string, since: string | undefined): boolean {
+  const hit = purchasePrice(idx, { name }, item);
+  return Boolean(hit && (!since || hit.date > since));
 }
 
 /** 棚卸を始める (品目マスターの行 + 前回数量。本部スタッフ・管理者) */
@@ -98,12 +129,24 @@ export function startStocktake(db: Db, p: { date: string; storeId: string; userI
   const prefix = codePrefix(p.storeId, db.stores);
   const prev = previousConfirmed(db, p.storeId, p.date);
   const lots = prevLots(prev);
+  const idx = buildPriceIndex(db, p.date);
+  // 前回が 0 (在庫なし・二重線) の品目は載せない。前回載せなかった品目も、そのあと仕入れがなければ載せない
+  const wasOmitted = new Set((prev?.omitted ?? []).map((o) => o.itemId ?? `name:${o.category}|${nameKey(o.name)}`));
+  const omitted: OmittedItem[] = [];
+  const isOut = (key: string, list: PrevLot[] | undefined, item: StocktakeItem | undefined, name: string): boolean => {
+    const none = list?.length ? list.every((x) => x.qty <= 0 && !x.blank) : wasOmitted.has(key) || Boolean(item && wasOmitted.has(item.id));
+    return none && !restockedSince(idx, item, name, prev?.date);
+  };
   const items = readStocktakeItems(db).filter((x) => x.storeId === p.storeId && x.active).sort(compareItems);
   const drafts: Omit<StocktakeLine, "id" | "code">[] = [];
   const used = new Set<string>();
   for (const it of items) {
     const key = lots.has(it.id) ? it.id : `name:${it.category}|${nameKey(it.name)}`;
     used.add(key);
+    if (isOut(key, lots.get(key), it, it.name)) {
+      omitted.push({ itemId: it.id, category: it.category, name: it.name, unit: it.unit });
+      continue;
+    }
     drafts.push(...linesForItem(it, lots.get(key)));
   }
   // 品目マスターにない前回の行 (マスターを作る前の棚卸など) も引き継ぐ
@@ -112,6 +155,10 @@ export function startStocktake(db: Db, p: { date: string; storeId: string; userI
     const l = list[0];
     // 品目マスターにある品目は上で作った (使わないにした品目は出さない)
     if (used.has(key) || (l.itemId && knownIds.has(l.itemId))) continue;
+    if (isOut(key, list, undefined, l.name)) {
+      omitted.push({ ...(l.itemId ? { itemId: l.itemId } : {}), category: l.category, name: l.name, unit: l.unit });
+      continue;
+    }
     drafts.push(...linesForItem({ id: l.itemId ?? "", category: l.category, name: l.name, unit: l.unit }, list).map((d) => ({ ...d, itemId: l.itemId })));
   }
   if (!drafts.length) throw new StocktakeError(`${storeLabel(db.stores, p.storeId)} の品目がありません。先に「品目」で品目を登録するか、以前の棚卸表を取り込んでください。`);
@@ -122,7 +169,7 @@ export function startStocktake(db: Db, p: { date: string; storeId: string; userI
     if (l.prevQty === undefined) delete l.prevQty;
     return l;
   });
-  const st: Stocktake = { date: p.date, storeId: p.storeId, status: "counting", lines, scans: [], seq: lines.length + 1, source: "system", createdAt: p.at, createdBy: p.userId };
+  const st: Stocktake = { date: p.date, storeId: p.storeId, status: "counting", lines, scans: [], seq: lines.length + 1, source: "system", ...(omitted.length ? { omitted } : {}), createdAt: p.at, createdBy: p.userId };
   writeStocktake(db, st, p.userId, p.at);
   return st;
 }
@@ -142,8 +189,9 @@ export function refreshPrevQty(db: Db, st: Stocktake, userId: string, at: string
     const total = list ? round2(list.reduce((s, x) => s + x.qty, 0)) : undefined;
     // 単価ごとの行はそれぞれ・ほかは品目の合計を最初の行に
     ls.forEach((l, i) => {
-      const lot = l.lot && list?.find((x) => x.price === l.lot!.prevPrice);
-      const v = l.lot ? lot?.qty : i === 0 ? total : undefined;
+      const mine = l.supplier ? list?.filter((x) => nameKey(x.supplier) === nameKey(l.supplier)) : undefined;
+      const lot = l.lot && (mine ?? list)?.find((x) => x.price === l.lot!.prevPrice);
+      const v = l.lot ? lot?.qty : mine ? (mine.length ? round2(mine.reduce((s, x) => s + x.qty, 0)) : undefined) : i === 0 ? total : undefined;
       if (l.added && !l.itemId) return;
       if (v !== l.prevQty) {
         if (v === undefined) delete l.prevQty;
@@ -190,6 +238,7 @@ export function saveCounts(st: Stocktake, entries: CountEntry[], p: { userId: st
     else l.qty = nextQty;
     if (nextNote === undefined) delete l.note;
     else l.note = nextNote;
+    if (nextQty !== 0) delete l.struck;
     l.countedBy = p.userId;
     l.countedAt = p.at;
     l.via = p.via ?? "screen";
@@ -210,6 +259,10 @@ export interface NewLineInput {
   unit?: string;
   qty?: number;
   note?: string;
+  /** 書かれた単価 (税抜) */
+  price?: number;
+  /** 書かれた仕入先・農家の名前 */
+  supplier?: string;
   /** 今回だけの行 (仕掛品・案件ごとの材料) */
   oneOff?: boolean;
   /** 同じ品目でも行を足す (単価を分けるとき。本部スタッフ・管理者) */
@@ -217,17 +270,42 @@ export interface NewLineInput {
   via?: "screen" | "scan";
 }
 
+type LineDb = Pick<Database, "settings" | "stores"> & Partial<Pick<Database, "suppliers">>;
+
+/** 書かれた名前の仕入先 (仕入先マスタに 1 社だけ当たるとき。農家の名前などは当たらない) */
+export function supplierByName(db: Partial<Pick<Database, "suppliers">>, text: string | undefined): { id: string; name: string } | undefined {
+  if (!text || companyKey(text).length < 2) return undefined;
+  const scored = (db.suppliers ?? []).map((s) => ({ id: s.id, name: s.name, score: nameScore(text, s.name) })).filter((x) => x.score >= 0.85).sort((a, b) => b.score - a.score);
+  if (!scored.length || (scored[1] && scored[1].score === scored[0].score)) return undefined;
+  return { id: scored[0].id, name: scored[0].name };
+}
+
+/**
+ * 商品名と仕入先の組: 仕入先マスタの会社 → その仕入先の行。農家の名前など (マスタにない) で畳材料なら、
+ * いまの棚卸表の書き方「やすらぎ　山内」のとおり商品名のうしろに付ける (同じ商品名でも農家ごとに 1 行・単価も別)
+ */
+export function productOf(db: LineDb, category: StocktakeCategory, name: string, supplier: string | undefined): { name: string; supplier?: string; supplierId?: string } {
+  const sup = supplier?.trim().replace(/\s+/g, " ").slice(0, 40);
+  if (!sup) return { name };
+  const known = supplierByName(db, sup);
+  if (known) return { name, supplier: known.name, supplierId: known.id };
+  if (category === "畳材料") return { name: nameKey(name).includes(nameKey(sup)) ? name : `${name}　${sup}` };
+  return { name, supplier: sup };
+}
+
 /** 行を足す (表にない品目の手書き・画面での追加) */
-export function addLine(db: Pick<Database, "settings" | "stores">, st: Stocktake, input: NewLineInput, p: { userId: string; at: string; manage: boolean }): StocktakeLine {
+export function addLine(db: LineDb, st: Stocktake, input: NewLineInput, p: { userId: string; at: string; manage: boolean }): StocktakeLine {
   mustEditCounts(st, p.manage);
-  const name = input.name.trim().replace(/\s+/g, " ");
-  if (!name) throw new StocktakeError("商品名を入れてください。");
-  if (name.length > 80) throw new StocktakeError("商品名は 80 文字までにしてください。");
+  const written = input.name.trim().replace(/[ \t]+/g, " ");
+  if (!written) throw new StocktakeError("商品名を入れてください。");
   const category: StocktakeCategory = isStocktakeCategory(input.category) ? input.category : "その他";
-  const same = st.lines.find((l) => l.category === category && nameKey(l.name) === nameKey(name));
-  if (same && !input.allowSame) throw new StocktakeError(`「${name}」の行はもうあります (${same.code})。その行に数量を入れてください。`);
-  const item = masterItemFor(db, st.storeId, category, name);
+  const prod = productOf(db, category, written, input.supplier);
+  const name = prod.name;
+  if (name.length > 80) throw new StocktakeError("商品名は 80 文字までにしてください。");
   const oneOff = input.oneOff || category === ONE_OFF_CATEGORY;
+  const item = oneOff ? undefined : masterItemFor(db, st.storeId, category, name);
+  const same = st.lines.find((l) => l.category === category && (nameKey(l.name) === nameKey(name) || (item && l.itemId === item.id)) && nameKey(l.supplier) === nameKey(prod.supplier));
+  if (same && !input.allowSame) throw new StocktakeError(`「${name}」の行はもうあります (${same.code})。その行に数量を入れてください。`);
   const prefix = codePrefix(st.storeId, db.stores);
   const used = new Set(st.lines.map((l) => codeNumber(l.code, prefix)));
   while (used.has(st.seq)) st.seq++;
@@ -235,20 +313,25 @@ export function addLine(db: Pick<Database, "settings" | "stores">, st: Stocktake
     id: newLineId(p.at),
     code: lineCode(prefix, st.seq),
     category,
-    name: item && !oneOff ? item.name : name,
+    name: item ? item.name : name,
     unit: (input.unit ?? item?.unit ?? "").trim().slice(0, 10),
     added: true,
     via: input.via ?? "screen",
   };
   st.seq++;
-  if (item && !oneOff) line.itemId = item.id;
+  if (item) line.itemId = item.id;
   if (oneOff) line.oneOff = true;
+  if (prod.supplier) line.supplier = prod.supplier;
+  if (prod.supplierId) line.supplierId = prod.supplierId;
+  if (input.price !== undefined) line.writtenPrice = round2(input.price);
   if (input.qty !== undefined) {
     line.qty = input.qty;
     line.countedBy = p.userId;
     line.countedAt = p.at;
   }
   if (input.note?.trim()) line.note = input.note.trim();
+  // 前回が在庫なしで載せなかった品目を書き足したら、載せていない一覧から外す
+  if (st.omitted) st.omitted = st.omitted.filter((o) => !(o.category === category && (nameKey(o.name) === nameKey(line.name) || (o.itemId && o.itemId === line.itemId))));
   st.lines.push(line);
   st.lines.sort(compareLines);
   return line;
@@ -261,6 +344,8 @@ export function removeLine(st: Stocktake, lineId: string, manage: boolean): Stoc
   if (!l) throw new StocktakeError("行が見つかりません。");
   if (!l.added) throw new StocktakeError("品目マスターの行は外せません (在庫がなければ 0 を入れてください。今後使わない品目は「品目」で使わないにします)。");
   st.lines = st.lines.filter((x) => x.id !== lineId);
+  // 品目の一覧にある品目 (前回が在庫なしで載せなかった品目を書き足した行) は、載せていない一覧に戻す
+  if (l.itemId && !l.oneOff && !st.lines.some((x) => x.itemId === l.itemId)) st.omitted = [...(st.omitted ?? []), { itemId: l.itemId, category: l.category, name: l.name, unit: l.unit }];
   return l;
 }
 
@@ -273,11 +358,23 @@ export interface ScanApplyResult {
   skipped: { row: ScanReadRow; reason: string }[];
 }
 
+export type ScanRowEdit = Partial<Pick<ScanReadRow, "code" | "name" | "qty" | "note" | "category" | "unit" | "price" | "supplier">>;
+
+/** 手書きの行と同じ商品 (同じ分類・名前・仕入先) の行。分類が読めていなければ名前だけで 1 行に決まるとき */
+export function sameProductLine(db: LineDb, st: Pick<Stocktake, "lines" | "storeId">, row: Pick<ScanReadRow, "name" | "category" | "supplier">): StocktakeLine | undefined {
+  if (!row.name) return undefined;
+  const cat = row.category && isStocktakeCategory(row.category) ? row.category : undefined;
+  const prod = productOf(db, cat ?? "その他", row.name.trim().replace(/[ \t]+/g, " "), row.supplier);
+  const item = cat ? masterItemFor(db, st.storeId, cat, prod.name) : undefined;
+  const list = st.lines.filter((l) => (!cat || l.category === cat) && (nameKey(l.name) === nameKey(prod.name) || (item && l.itemId === item.id)) && (!prod.supplier || nameKey(l.supplier) === nameKey(prod.supplier)));
+  return cat || list.length === 1 ? list.find((l) => l.qty === undefined) ?? list[0] : undefined;
+}
+
 /**
  * 読み取った行を棚卸の行に反映する (選んだ行だけ。edits = 確認の画面で直した値)。
- * 行番号の行 → その行の数量・備考。手で足した行 → 同じ名前の行があればその行、なければ新しい行
+ * 行番号の行 → その行の数量・単価・備考 (二重線 = 0)。手で足した行 → 同じ商品の未記入の行があればその行、単価が違えば別の行、なければ新しい行
  */
-export function applyScanRows(db: Pick<Database, "settings" | "stores">, st: Stocktake, scanId: string, page: number, rowIds: string[], edits: Map<string, Partial<Pick<ScanReadRow, "code" | "name" | "qty" | "note" | "category" | "unit">>>, p: { userId: string; at: string; manage: boolean }): ScanApplyResult {
+export function applyScanRows(db: LineDb, st: Stocktake, scanId: string, page: number, rowIds: string[], edits: Map<string, ScanRowEdit>, p: { userId: string; at: string; manage: boolean; auto?: boolean }): ScanApplyResult {
   mustEditCounts(st, p.manage);
   const scan = st.scans.find((s) => s.id === scanId);
   const pg = scan?.pages.find((x) => x.page === page);
@@ -287,8 +384,10 @@ export function applyScanRows(db: Pick<Database, "settings" | "stores">, st: Sto
   const want = new Set(rowIds);
   for (const raw of pg.rows) {
     if (!want.has(raw.id)) continue;
-    const row: ScanReadRow = { ...raw, ...Object.fromEntries(Object.entries(edits.get(raw.id) ?? {}).filter(([, v]) => v !== undefined)) };
-    if (row.qty === undefined && !row.note) {
+    const edit = Object.fromEntries(Object.entries(edits.get(raw.id) ?? {}).filter(([, v]) => v !== undefined)) as ScanRowEdit;
+    const row: ScanReadRow = { ...raw, ...edit };
+    if (row.struck && row.qty === undefined) row.qty = 0;
+    if (row.qty === undefined && !row.note && row.price === undefined) {
       out.skipped.push({ row, reason: "数量が読めていません" });
       continue;
     }
@@ -299,11 +398,15 @@ export function applyScanRows(db: Pick<Database, "settings" | "stores">, st: Sto
     }
     let added = false;
     if (!line && row.name) {
-      const k = nameKey(row.name);
-      const cat = row.category && isStocktakeCategory(row.category) ? row.category : undefined;
-      line = st.lines.find((l) => (!cat || l.category === cat) && nameKey(l.name) === k);
-      if (!line) {
-        line = addLine(db, st, { category: cat ?? "その他", name: row.name, unit: row.unit, qty: row.qty, note: row.note, via: "scan" }, p);
+      const same = sameProductLine(db, st, row);
+      const otherPrice = same && row.price !== undefined && same.qty !== undefined && same.writtenPrice !== row.price;
+      if (same && !otherPrice && same.qty !== undefined && same.qty !== row.qty) {
+        out.skipped.push({ row, reason: `同じ商品名の行 ${same.code} に数量 ${same.qty} が入っています (足した数にするときは ${same.code} の行を直してください。単価の違う品なら単価を入れて反映してください)` });
+        continue;
+      }
+      if (same && !otherPrice) line = same;
+      else {
+        line = addLine(db, st, { category: row.category && isStocktakeCategory(row.category) ? row.category : "その他", name: row.name, unit: row.unit, qty: row.qty, note: row.note, price: row.price, supplier: row.supplier, allowSame: Boolean(same), via: "scan" }, p);
         added = true;
       }
     }
@@ -313,6 +416,9 @@ export function applyScanRows(db: Pick<Database, "settings" | "stores">, st: Sto
     }
     if (!added) {
       if (row.qty !== undefined) line.qty = row.qty;
+      if (row.struck && row.qty === 0) line.struck = true;
+      else if (row.qty !== undefined) delete line.struck;
+      if (row.price !== undefined) line.writtenPrice = row.price;
       if (row.note) line.note = row.note;
       line.countedBy = p.userId;
       line.countedAt = p.at;
@@ -320,12 +426,31 @@ export function applyScanRows(db: Pick<Database, "settings" | "stores">, st: Sto
     }
     out.applied.push({ row, line, added });
   }
-  const done = new Set([...(pg.applied ?? []), ...out.applied.map((a) => a.row.id)]);
-  pg.applied = [...done];
+  const ids = out.applied.map((a) => a.row.id);
+  pg.applied = [...new Set([...(pg.applied ?? []), ...ids])];
+  if (p.auto) pg.auto = [...new Set([...(pg.auto ?? []), ...ids])];
   pg.appliedAt = p.at;
   pg.appliedBy = p.userId;
   return out;
 }
+
+/**
+ * 読み取りのあとに自動で反映してよい行: はっきり読めた (sure) 印刷の行で、まだ数量が入っていないか、入っている数量と同じもの。
+ * 手書きで足した行 (名前が品目の一覧に残る)・要確認の行・ほかの数量が入っている行は、人が確かめて反映する
+ */
+export function autoScanRows(st: Stocktake, pg: Pick<ScanPage, "rows" | "applied">, prefix: string): string[] {
+  const done = new Set(pg.applied ?? []);
+  return pg.rows
+    .filter((r) => {
+      if (done.has(r.id) || r.isNew || !r.sure || r.qty === undefined || !r.code) return false;
+      const line = findLineByCode(st, r.code, prefix);
+      return Boolean(line) && (line!.qty === undefined || line!.qty === r.qty) && (r.price === undefined || line!.writtenPrice === undefined || line!.writtenPrice === r.price);
+    })
+    .map((r) => r.id);
+}
+
+/** まだ反映していない読み取りの行の数 (確定の前の確かめ) */
+export const pendingScanRows = (st: Pick<Stocktake, "scans">): number => st.scans.reduce((n, s) => n + s.pages.reduce((m, p) => m + (p.status === "read" ? p.rows.filter((r) => !(p.applied ?? []).includes(r.id)).length : 0), 0), 0);
 
 /* ------------------------------------------------------------------ */
 /* 記入を終える・確認・確定                                              */
@@ -388,6 +513,7 @@ export function confirmStocktake(db: Db, st: Stocktake, p: { userId: string; at:
   for (const l of st.lines) {
     if (l.qty === undefined) {
       l.qty = 0;
+      l.blankZero = true;
       zeroed++;
     }
     const r = resolvePrice(idx, st.storeId, l, l.itemId ? byId.get(l.itemId) : undefined);
@@ -441,6 +567,11 @@ export function unconfirmStocktake(db: Pick<Database, "settings" | "stores">, st
   for (const l of st.lines) {
     delete l.unitPrice;
     delete l.price;
+    // 空欄のまま 0 にした行は空欄に戻す
+    if (l.blankZero) {
+      delete l.qty;
+      delete l.blankZero;
+    }
   }
   st.status = "reviewing";
   delete st.confirmedAt;
@@ -509,7 +640,7 @@ export function saveItem(db: Db, id: string | undefined, input: ItemInput, userI
  * 仕入の明細の名前を品目に覚える (次から自動で単価が決まる)。
  * 行が品目マスターにない (手で足した) ときは品目マスターに足してから覚える
  */
-export function rememberPriceKey(db: Db, st: Stocktake, lineId: string, key: string, userId: string, at: string): StocktakeItem {
+export function rememberPriceKey(db: Db, st: Stocktake, lineId: string, key: string, userId: string, at: string, rule: { supplierId?: string; per?: number } = {}): StocktakeItem {
   const l = st.lines.find((x) => x.id === lineId);
   if (!l) throw new StocktakeError("行が見つかりません。");
   if (l.oneOff) throw new StocktakeError("今回だけの行 (仕掛品など) には覚えられません。単価を手で入れてください。");
@@ -524,6 +655,16 @@ export function rememberPriceKey(db: Db, st: Stocktake, lineId: string, key: str
     l.itemId = item.id;
   }
   if (!item.priceKeys.some((x) => nameKey(x) === nameKey(k))) item.priceKeys.push(k);
+  if (rule.supplierId && !db.suppliers.some((s) => s.id === rule.supplierId)) throw new StocktakeError("仕入先が見つかりません。");
+  if (rule.per !== undefined && !(rule.per > 0)) throw new StocktakeError("数え方の単位は 0 より大きい数で入れてください。");
+  const rules = (item.priceRules ?? []).filter((x) => nameKey(x.key) !== nameKey(k));
+  if (rule.supplierId || (rule.per && rule.per !== 1)) rules.push({ key: k, ...(rule.supplierId ? { supplierId: rule.supplierId } : {}), ...(rule.per && rule.per !== 1 ? { per: rule.per } : {}) });
+  if (rules.length) item.priceRules = rules;
+  else delete item.priceRules;
+  // 覚えた単価を使うため、この行に手で入れた単価・書かれた単価は外す
+  delete l.manualPrice;
+  delete l.manualBy;
+  delete l.writtenPrice;
   item.updatedAt = at;
   item.updatedBy = userId;
   writeStocktakeItems(db, items, userId, at);
@@ -535,6 +676,7 @@ export function forgetPriceKey(db: Pick<Database, "settings">, itemId: string, k
   const item = items.find((x) => x.id === itemId);
   if (!item) throw new StocktakeError("品目が見つかりません。");
   item.priceKeys = item.priceKeys.filter((x) => nameKey(x) !== nameKey(key));
+  if (item.priceRules) item.priceRules = item.priceRules.filter((x) => nameKey(x.key) !== nameKey(key));
   item.updatedAt = at;
   item.updatedBy = userId;
   writeStocktakeItems(db, items, userId, at);

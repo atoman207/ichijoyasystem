@@ -2,12 +2,13 @@ import Link from "@/components/ui/Link";
 import { Boxes, Download, FileSpreadsheet, Printer } from "lucide-react";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canManageStocktake, canViewStocktake } from "@/lib/auth/permissions";
+import { canLookupPurchasePrice, canManageStocktake, canViewPurchase, canViewStocktake } from "@/lib/auth/permissions";
 import { toDateKey } from "@/lib/format";
 import {
   compareItems,
   defaultStocktakeDate,
   listStocktakes,
+  nameKey,
   readStocktakeItems,
   STOCKTAKE_CATEGORIES,
   STOCKTAKE_STATUS_LABEL,
@@ -15,6 +16,7 @@ import {
   type StocktakeStatus,
 } from "@/lib/inventory/model";
 import { dateSummary } from "@/lib/inventory/report";
+import { buildPriceIndex, searchPurchaseLines, searchStocktakePrices } from "@/lib/inventory/price";
 import { planStocktakeImport } from "@/lib/inventory/import";
 import { readImportFile } from "@/lib/inventory/import-file";
 import { applyStocktakeImportAction, cancelStocktakeImport, forgetStocktakePrice, saveStocktakeItem, startStocktakeAction, uploadStocktakeImport } from "@/lib/actions/inventory";
@@ -36,7 +38,8 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   const sp = await searchParams;
   const user = await requireUser();
   const manage = canManageStocktake(user);
-  const tabs = ["list", ...(manage ? ["items", "import"] : [])];
+  const lookup = canLookupPurchasePrice(user);
+  const tabs = ["list", ...(lookup ? ["prices"] : []), ...(manage ? ["items", "import"] : [])];
   const tab = tabs.includes(sp.tab ?? "") ? sp.tab! : "list";
   return (
     <div>
@@ -44,13 +47,14 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
       <PageHeader
         title="棚卸"
         icon={<Boxes />}
-        description="年 2 回 (6 月末・12 月末) の在庫の数量と金額をまとめます。印刷した棚卸表に数を書いて撮影するか、画面で数を入れます。単価は仕入請求書・原価表・前回の棚卸から自動で入り、本部で確かめて確定します"
+        description="年 2 回 (6 月末・12 月末) の在庫の数量と金額をまとめます。印刷した棚卸表に数を書いて撮影すると、数量が自動で入ります (画面でも入れられます)。単価は仕入請求書・原価表・前回の棚卸から自動で入り、本部で確かめて確定します"
       />
       <LinkTabs
         current={`/inventory?tab=${tab}`}
-        items={[{ href: "/inventory?tab=list", label: "棚卸" }, ...(manage ? [{ href: "/inventory?tab=items", label: "品目" }, { href: "/inventory?tab=import", label: "以前の棚卸表の取込" }] : [])]}
+        items={[{ href: "/inventory?tab=list", label: "棚卸" }, ...(lookup ? [{ href: "/inventory?tab=prices", label: "仕入単価を調べる" }] : []), ...(manage ? [{ href: "/inventory?tab=items", label: "品目" }, { href: "/inventory?tab=import", label: "以前の棚卸表の取込" }] : [])]}
       />
       {tab === "list" && <ListTab sp={sp} manage={manage} userStore={user.storeId} canView={(s) => canViewStocktake(user, s)} />}
+      {tab === "prices" && lookup && <PricesTab sp={sp} manage={manage} canOpen={(storeId) => canViewPurchase(user, { storeId })} />}
       {tab === "items" && manage && <ItemsTab sp={sp} />}
       {tab === "import" && manage && <ImportTab sp={sp} userId={user.id} />}
     </div>
@@ -159,6 +163,117 @@ function ListTab({ sp, manage, userStore, canView }: { sp: Sp; manage: boolean; 
 }
 
 /* ================================================================== */
+/* 仕入単価を調べる                                                       */
+/* ================================================================== */
+
+function PricesTab({ sp, manage, canOpen }: { sp: Sp; manage: boolean; canOpen: (storeId: string) => boolean }) {
+  const db = getDb();
+  const today = toDateKey(new Date());
+  const idx = buildPriceIndex(db, today);
+  const q = (sp.q ?? "").trim().slice(0, 80);
+  const sup = sp.supplier ?? "";
+  const asked = Boolean(q || sup);
+  const found = asked ? searchPurchaseLines(idx, q, { supplierId: sup || undefined, limit: 200 }) : { total: 0, rows: [] };
+  const past = q ? searchStocktakePrices(idx, q) : [];
+  const withLines = new Set(idx.lines.map((l) => l.supplierId).filter(Boolean));
+  const suppliers = [...(db.suppliers ?? [])].filter((s) => withLines.has(s.id)).sort((a, b) => a.name.localeCompare(b.name, "ja"));
+  const dates = idx.lines.map((l) => l.date).sort();
+  const storeOf = new Map((db.purchases ?? []).map((p) => [p.id, p.storeId]));
+  const yen2 = (n: number) => `${n.toLocaleString("ja-JP", { maximumFractionDigits: 2 })} 円`;
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader title="仕入単価を調べる" description="仕入先の請求書の明細 (登録した仕入請求書と、請求書の受信箱で読み取ってまだ登録していない請求書) と、これまでの棚卸の単価を、商品名・品番・仕入先・農家の名前で探します。単価は税抜です" />
+        <form method="get" className="flex flex-wrap items-end gap-2">
+          <input type="hidden" name="tab" value="prices" />
+          <Field label="商品名・品番・農家の名前" hint="空白で区切ると、すべての言葉を含む明細"><Input name="q" defaultValue={q} placeholder="例: 本間綿々 / S-686 / アラベスク" className="@3xl:!w-80" /></Field>
+          <Field label="仕入先">
+            <Select name="supplier" defaultValue={sup}>
+              <option value="">すべて</option>
+              {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </Select>
+          </Field>
+          <Button type="submit">調べる</Button>
+        </form>
+        <p className="mt-2 text-xs text-ink-3">
+          {idx.lines.length ? `請求書の明細 ${idx.lines.length.toLocaleString("ja-JP")} 行 (${ymd(dates[0])}〜${ymd(dates[dates.length - 1])})。請求書を受信箱に入れるほど、調べられる単価が増えます。` : "まだ請求書の明細がありません。支払の管理の「請求書の受信箱」に請求書を入れると、ここで調べられます。"}
+        </p>
+      </Card>
+      {asked && (
+        <Card padded={false} className="overflow-hidden">
+          <div className="border-b border-line px-4 py-3">
+            <h2 className="text-[15px] font-semibold">請求書の明細 ({found.total} 行{found.total > found.rows.length ? `・新しい ${found.rows.length} 行を表示` : ""})</h2>
+          </div>
+          <Table minWidth="min-w-[760px]">
+            <thead>
+              <tr>
+                <Th>請求日</Th>
+                <Th>仕入先</Th>
+                <Th>商品名・仕様</Th>
+                <Th align="right">数量</Th>
+                <Th align="right">単価 (税抜)</Th>
+                <Th>請求書</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {found.rows.length === 0 && <EmptyRow colSpan={6}>当てはまる明細がありません</EmptyRow>}
+              {found.rows.map((h, i) => {
+                const href = h.via === "purchase" ? (canOpen(storeOf.get(h.purchaseId) ?? "") ? `/purchases/${h.purchaseId}` : undefined) : manage ? `/payables/inbox?doc=${h.purchaseId}` : undefined;
+                return (
+                  <Tr key={`${h.purchaseId}-${i}`}>
+                    <Td className="whitespace-nowrap">{ymd(h.date)}{h.dateUnsure && <div className="text-[11px] text-ink-3">受け取った日</div>}</Td>
+                    <Td>{h.supplierName || "−"}</Td>
+                    <Td className="font-medium">{h.name}{h.spec && <span className="ml-1 font-normal text-ink-2">{h.spec}</span>}</Td>
+                    <Td align="right" className="whitespace-nowrap tnum">{h.qty ? h.qty.toLocaleString("ja-JP") : "−"}{h.unit}</Td>
+                    <Td align="right" className="whitespace-nowrap font-semibold tnum">
+                      {yen2(h.unitPrice)}
+                      {h.taxIncluded && <div className="text-[11px] font-normal text-ink-3">税込 {yen2(h.unitPriceIncl)}</div>}
+                      {h.basisUnsure && <div className="text-[11px] font-normal text-warn-ink">税込か税抜か要確認</div>}
+                    </Td>
+                    <Td className="text-xs">
+                      {href ? <Link href={href} className="font-medium text-accent-ink hover:underline">{h.number}</Link> : h.number}
+                      {h.via === "inbox" && <div className="text-ink-3">読み取り (未登録)</div>}
+                    </Td>
+                  </Tr>
+                );
+              })}
+            </tbody>
+          </Table>
+        </Card>
+      )}
+      {q && (
+        <Card padded={false} className="overflow-hidden">
+          <div className="border-b border-line px-4 py-3"><h2 className="text-[15px] font-semibold">これまでの棚卸の単価 ({past.length} 件)</h2></div>
+          <Table minWidth="min-w-[560px]">
+            <thead>
+              <tr>
+                <Th>棚卸日</Th>
+                <Th>店舗</Th>
+                <Th>分類</Th>
+                <Th>商品名</Th>
+                <Th align="right">単価 (税抜)</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {past.length === 0 && <EmptyRow colSpan={5}>当てはまる品目がありません</EmptyRow>}
+              {past.map((x, i) => (
+                <Tr key={i}>
+                  <Td className="whitespace-nowrap">{ymd(x.date)}</Td>
+                  <Td>{storeLabel(db.stores, x.storeId)}</Td>
+                  <Td className="whitespace-nowrap">{x.category}</Td>
+                  <Td className="font-medium">{x.name}{x.supplier && <span className="ml-1 font-normal text-ink-2">{x.supplier}</span>}</Td>
+                  <Td align="right" className="whitespace-nowrap font-semibold tnum">{yen2(x.unitPrice)}</Td>
+                </Tr>
+              ))}
+            </tbody>
+          </Table>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+/* ================================================================== */
 /* 品目マスター                                                         */
 /* ================================================================== */
 
@@ -257,6 +372,11 @@ function ItemsTab({ sp }: { sp: Sp }) {
                   <input type="hidden" name="key" value={k} />
                   <input type="hidden" name="returnTo" value={`${back}&edit=${form.id}#item-form`} />
                   {k}
+                  {(() => {
+                    const rule = form.priceRules?.find((x) => nameKey(x.key) === nameKey(k));
+                    const sup = rule?.supplierId ? db.suppliers.find((x) => x.id === rule.supplierId)?.name : undefined;
+                    return rule ? <span className="text-ink-3">({[sup, rule.per ? `1 単位 = ${rule.per}` : ""].filter(Boolean).join("・")})</span> : null;
+                  })()}
                   <button type="submit" className="text-critical hover:underline" aria-label={`${k} の覚えを外す`}>外す</button>
                 </form>
               ))}

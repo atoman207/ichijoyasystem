@@ -9,7 +9,7 @@ import { toDateKey } from "@/lib/format";
 export const dynamic = "force-dynamic";
 
 /**
- * 棚卸の Excel (/api/inventory/xlsx?date=YYYY-MM-DD[&store=])。シート = 表紙 (分類 × 店舗の金額・店舗の合計・総合計) と 棚卸入力 (明細)。
+ * 棚卸の Excel (/api/inventory/xlsx?date=YYYY-MM-DD[&store=][&zero=1])。在庫なし (0) の行は載せない (zero=1 = 載せる)。シート = 表紙 (分類 × 店舗の金額・店舗の合計・総合計) と 棚卸入力 (明細)。
  * 全店舗は本部スタッフ・管理者、店舗の社員は自店舗だけ (store を付ける)
  */
 export async function GET(req: Request) {
@@ -24,7 +24,7 @@ export async function GET(req: Request) {
   const db = await syncDb();
   const sum = dateSummary(db, date, store ? [store] : undefined);
   if (!sum.stores.length) return new Response("この棚卸日の棚卸はありません。", { status: 404 });
-  const buf = writeXlsx(stocktakeSheets(sum, toDateKey(new Date())));
+  const buf = writeXlsx(stocktakeSheets(sum, toDateKey(new Date()), { zero: q.get("zero") === "1" }));
   const label = store ? storeLabel(db.stores, store) : "全店";
   await mutate((d) => {
     addAudit(d, { userId: user.id, action: "export", entity: "data", entityId: "stocktake", entityLabel: "棚卸", summary: `データを書き出し: 棚卸 (${date}・${label}・Excel)`, storeId: store || undefined });

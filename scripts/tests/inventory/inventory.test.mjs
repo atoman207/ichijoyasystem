@@ -366,7 +366,8 @@ section("6. 行の追加・確定・確定の取消し");
   const job = OPS.addLine(db, st, { category: "仕掛品", name: "山田様", qty: 1 }, { userId: "u2", at, manage: false });
   ok(job.oneOff, "仕掛品は今回だけの行");
   throws(() => OPS.addLine(db, st, { category: "その他", name: "新しい品" }, { userId: "u2", at, manage: false }), /もうあります/, "同じ品目の行は 2 つ作らない");
-  const known = OPS.addLine(db, st, { category: "畳材料", name: "藁床", qty: 1 }, { userId: "u2", at, manage: true, allowSame: true });
+  throws(() => OPS.addLine(db, st, { category: "畳材料", name: "藁床", qty: 1 }, { userId: "u2", at, manage: true }), /もうあります/, "別表記で書いた品目も同じ品目の行と分かる");
+  const known = OPS.addLine(db, st, { category: "畳材料", name: "藁床", qty: 1, allowSame: true }, { userId: "u2", at, manage: true });
   ok(known.name === "畳床（ワラ）" && known.itemId, "別表記で書いた品目は品目の一覧の名前にそろえる");
   OPS.removeLine(st, known.id, true);
   throws(() => OPS.removeLine(st, st.lines.find((l) => l.name === "草履").id, true), /外せません/, "品目の一覧の行は外さない");
@@ -396,7 +397,8 @@ section("6. 行の追加・確定・確定の取消し");
   M.writeStocktake(db, st, "hq1", at);
   const next = OPS.startStocktake(db, { date: "2031-06-30", storeId: "koshi", userId: "u1", at });
   ok(next.lines.some((l) => l.name === "新しい品" && l.prevQty === 3), "足した品目は次の棚卸の行 (前回数量つき)");
-  ok(next.lines.filter((l) => l.name === "襖紙 A").length === 1, "旧単価の行に数量がなくなれば 1 行に戻る");
+  ok(next.lines.filter((l) => l.name === "襖紙 A").length === 1, "空欄のまま 0 にした品目は次の棚卸表に残す (旧・新単価は 1 行に戻る)");
+  ok(!next.omitted, "空欄のまま 0 にした品目は「載せていない品目」にしない");
   throws(() => OPS.unconfirmStocktake(db, st), /棚卸があるため/, "次の棚卸があれば確定を取り消さない");
   const keys = OPS.deleteStocktake(db, next);
   ok(!M.readStocktake(db, "2031-06-30", "koshi") && Array.isArray(keys), "間違えて始めた棚卸を消せる");
@@ -465,7 +467,8 @@ section("9. 権限");
   eq([P.canViewStocktake(hq, "chuo"), P.canManageStocktake(hq), P.canManageStocktake(admin)], [true, true, true], "本部スタッフ・管理者は全店舗・始める・確定");
   eq([P.canViewStocktake(u("store_staff", "koshi", false), "koshi"), P.canManageStocktake(u("admin", "hq", false))], [false, false], "無効のアカウントは使えない");
   const table = fs.readFileSync(path.join(root, "src/lib/auth/permission-table.ts"), "utf8");
-  ok((table.match(/r\("棚卸"/g) ?? []).length === 3, "設定画面の権限一覧に棚卸の 3 行");
+  ok((table.match(/r\("棚卸"/g) ?? []).length === 4, "設定画面の権限一覧に棚卸の 4 行");
+  eq([P.canLookupPurchasePrice(staff), P.canLookupPurchasePrice(mgr), P.canLookupPurchasePrice(hq), P.canLookupPurchasePrice(admin)], [false, true, true, true], "仕入単価を調べるのは店長・本部・管理者");
 }
 
 /* ================================================================== */
@@ -551,10 +554,12 @@ section("10. 画面の操作 (Server Action・ファイル)");
   const read = await A.readStocktakeScanPage("2030-12-31", home.id, up.scanId, 1);
   globalThis.__testUser = undefined;
   SC.scanReaderHooks.reader = undefined;
-  ok(read.ok && read.rows === 2 && /要確認 1 行/.test(read.message), "読み取り (要確認の件数)");
+  ok(read.ok && read.rows === 2 && read.applied === 1 && /1 行/.test(read.message), `読み取り (そのまま入れた行・確かめる行の件数) ${read.message}`);
   const pg = M.readStocktake(sdb(), "2030-12-31", home.id).scans[0].pages[0];
-  ok(pg.status === "read" && pg.rows.length === 2 && pg.header.page === "1", "読み取った行を保存 (まだ反映しない)");
-  ok(M.readStocktake(sdb(), "2030-12-31", home.id).lines.find((l) => l.id === l2.id).qty === undefined, "読み取っただけでは数量は変わらない");
+  ok(pg.status === "read" && pg.rows.length === 2 && pg.header.page === "1", "読み取った行を保存");
+  const auto1 = M.readStocktake(sdb(), "2030-12-31", home.id);
+  eq([auto1.lines.find((l) => l.id === l2.id).qty, auto1.lines.some((l) => l.name === "ノリ 大"), pg.auto], [7, false, ["r1"]], "はっきり読めた印刷の行は数量が入り、手書きで足した品は確かめてから");
+  ok(sdb().auditLogs.some((l) => l.entity === "stocktake" && l.changes?.some((c) => c.after?.qty === 7)), "自動で入れた数量も変更履歴に残す");
   r = await act(staff, () => A.applyStocktakeScan(form({ ...base, scan: up.scanId, page: "1", "q:r1": "8", "name:r2": "ノリ 大缶", "cat:r2": "その他" }, { pick: ["r1", "r2"] })));
   const st1 = M.readStocktake(sdb(), "2030-12-31", home.id);
   ok(r.msg && st1.lines.find((l) => l.id === l2.id).qty === 8 && st1.lines.some((l) => l.name === "ノリ 大缶"), "確かめて直した値で反映");
@@ -593,7 +598,7 @@ section("10. 画面の操作 (Server Action・ファイル)");
   ok(xOwn.status === 200 && /spreadsheetml/.test(xOwn.headers.get("content-type") ?? ""), "店舗の社員は自店舗の Excel を出せる");
   eq([xAll.status, xOther.status], [403, 403], "全店舗・ほかの店舗の Excel は本部・管理者だけ");
   const sheets = XR.readXlsx(Buffer.from(await xOwn.arrayBuffer()));
-  ok(sheets[1].rows.size === done.lines.length + 1, "Excel の明細は確定した行");
+  ok(sheets[1].rows.size === done.lines.filter((l) => l.qty > 0).length + 1, "Excel の明細は確定した行 (在庫なしの行は載せない)");
 }
 
 /* ================================================================== */

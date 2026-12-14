@@ -1,6 +1,7 @@
 import type { XCell, XSheet } from "@/lib/xlsx-write";
 import {
   codePrefix,
+  isGoneLine,
   lineAmount,
   listStocktakes,
   PRICE_SOURCE_LABEL,
@@ -107,6 +108,9 @@ export function dateSummary(db: PriceDb, date: string, storeIds?: string[]): Dat
   };
 }
 
+/** 新しい棚卸表に載せない行 (在庫なし = 0・二重線) の数 */
+export const goneCount = (views: Pick<StocktakeView, "lines">[]): number => views.reduce((n, v) => n + v.lines.filter(isGoneLine).length, 0);
+
 /** 単価の出どころの短い文 (Excel・印刷) */
 export function priceSourceText(p: StocktakePrice | undefined): string {
   if (!p) return "";
@@ -125,12 +129,13 @@ const N = (v: number | null | undefined, extra: Record<string, unknown> = {}): X
 const Q = (v: number | null | undefined): XCell => ({ v: v ?? "", border: true, align: "right" });
 
 /** 表紙 + 棚卸入力 (+ 確定していない店舗があれば注意) のシート */
-export function stocktakeSheets(sum: DateSummary, today: string): XSheet[] {
+export function stocktakeSheets(sum: DateSummary, today: string, opts: { zero?: boolean } = {}): XSheet[] {
   const stores = sum.stores;
+  const gone = opts.zero ? 0 : goneCount(sum.views);
   const unconfirmed = stores.filter((s) => s.status !== "confirmed");
   const cover: XCell[][] = [
     [{ v: `棚卸集計 ${slash(sum.date)}`, bold: true, size: 14 }],
-    [{ v: `金額は税抜 (今回数量 × 単価)・出力 ${slash(today)}${unconfirmed.length ? `・確定していない店舗 (${unconfirmed.map((s) => `${s.label} ${s.statusLabel}`).join("・")}) は確定の前の目安` : ""}`, size: 9 }],
+    [{ v: `金額は税抜 (今回数量 × 単価)・出力 ${slash(today)}${unconfirmed.length ? `・確定していない店舗 (${unconfirmed.map((s) => `${s.label} ${s.statusLabel}`).join("・")}) は確定の前の目安` : ""}${gone ? `・在庫なし (0) の ${gone} 行は載せていません` : ""}`, size: 9 }],
     [],
     [{ v: "品目別集計", bold: true }],
     [H("品目"), ...stores.map((s) => H(s.label)), H("品目合計")],
@@ -146,12 +151,12 @@ export function stocktakeSheets(sum: DateSummary, today: string): XSheet[] {
   const detail: XCell[][] = [["棚卸日", "店舗", "分類", "商品名", "今回数量", "単価区分", "単価", "金額", "前回数量", "数量増減", "備考", "単価の出どころ", "行番号"].map(H)];
   for (const v of sum.views) {
     for (const c of v.byCategory) {
-      for (const l of c.lines) {
+      for (const l of opts.zero ? c.lines : c.lines.filter((x) => !isGoneLine(x))) {
         detail.push([
           T(slash(sum.date)),
           T(v.storeName),
           T(l.category),
-          T(l.name + (l.unit ? ` (${l.unit})` : "")),
+          T(l.name + (l.supplier ? ` / ${l.supplier}` : "") + (l.unit ? ` (${l.unit})` : "")),
           Q(l.qty),
           T(l.priceClass ?? (l.lot && !l.lot.last ? "旧" : "現行")),
           N(l.effPrice),
@@ -179,11 +184,11 @@ export type PrintRow = { kind: "head"; category: string } | { kind: "line"; line
 
 export const PRINT_ROWS_PER_PAGE = 34;
 export const BLANK_ROWS_PER_CATEGORY = 3;
-export const EXTRA_BLANK_ROWS = 6;
+export const EXTRA_BLANK_ROWS = 8;
 export const EXTRA_SECTION = "表にない品目";
 
 /**
- * 記入用の棚卸表の行 (分類の見出し → 行 → 手書き用の空の行 3 行。最後に「表にない品目」の空の行 6 行)。
+ * 記入用の棚卸表の行 (分類の見出し → 行 → 手書き用の空の行 3 行。最後に「表にない品目」の空の行 8 行)。
  * ページの最後に見出しだけが残らないように、見出しは次のページへ送る
  */
 export function printPages(st: Pick<Stocktake, "lines">, perPage = PRINT_ROWS_PER_PAGE): PrintRow[][] {
@@ -214,4 +219,9 @@ export function printPages(st: Pick<Stocktake, "lines">, perPage = PRINT_ROWS_PE
   }
   if (cur.length) pages.push(cur);
   return pages;
+}
+
+/** 手書きで足す品目の用紙 (空の行だけ 1 枚。足す品目が多いとき) */
+export function blankPages(perPage = PRINT_ROWS_PER_PAGE): PrintRow[][] {
+  return [[{ kind: "head", category: EXTRA_SECTION }, ...Array.from({ length: perPage - 1 }, (_, n): PrintRow => ({ kind: "blank", category: EXTRA_SECTION, n }))]];
 }
