@@ -6,6 +6,7 @@ import { createSurvey } from "@/lib/actions/kpi";
 import { kpiSettings } from "@/lib/kpi-settings";
 import { recentOrderOptions, staffOptions } from "@/lib/kpi-options";
 import { SurveyForm } from "@/components/kpi/SurveyForm";
+import { isSurveyStore } from "@/lib/survey-link";
 import { Card, Flash, Note, PageHeader } from "@/components/ui";
 
 export default async function NewSurveyPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
@@ -27,8 +28,8 @@ export default async function NewSurveyPage({ searchParams }: { searchParams: Pr
           orderRef={order?.number}
           orderOptions={recentOrderOptions(db, user)}
           users={staffOptions(db, storeId)}
-          stores={db.stores.filter((s) => canAccessStore(user, s.id))}
-          defaults={{ storeId, clerkUserId: kpiSettings(db).clerkByStore[storeId], salesUserId: ws?.survey[0] ?? order?.createdBy, deliveryUserIds: ws ? deliveryStaffOf(ws) : order?.workerIds }}
+          stores={db.stores.filter((s) => isSurveyStore(db, s.id) && canAccessStore(user, s.id))}
+          defaults={{ storeId: order && isSurveyStore(db, order.storeId) ? order.storeId : "", clerkUserId: kpiSettings(db).clerkByStore[storeId], salesUserId: ws?.survey[0] ?? order?.createdBy, deliveryUserIds: ws ? deliveryStaffOf(ws) : order?.workerIds }}
           cancelHref={order ? `/orders/${order.id}` : "/kpi/surveys"}
           submitLabel="登録する"
         />

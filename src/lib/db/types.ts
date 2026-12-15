@@ -71,7 +71,10 @@ export interface User {
   role: Role;
   storeId: StoreId;
   title: string;
+  /** 個人の携帯電話 (以前の「電話」) */
   phone?: string;
+  /** 会社支給の携帯電話 (お客様のご要望 2026-12-15「■7」) */
+  companyPhone?: string;
   active: boolean;
   /** 入社日 */
   hiredOn?: string;

@@ -1,6 +1,7 @@
 import type { Customer, Database, Inquiry, User } from "@/lib/db/types";
 import { canEditCaseStore } from "@/lib/auth/permissions";
-import { customerPhoneDigits, customerPhoneIncludes, phoneDigits } from "@/lib/customer-contacts";
+import { customerPhoneDigits, customerPhoneIncludes, notesPhones, phoneDigits } from "@/lib/customer-contacts";
+import { bestPhoneRank, phoneQueryDigits, type PhoneRank } from "@/lib/phone-rank";
 import { canLinkToCustomer, isPlaceholderCustomer } from "@/lib/customer-link";
 import { addressMatch } from "@/lib/customer-match";
 import { INQUIRY_STATUS } from "@/lib/constants";
@@ -29,6 +30,8 @@ export interface CustomerHit {
   open: number;
 }
 
+const phonesOfCustomer = (c: Customer): string[] => [c.phone, ...(c.contacts ?? []).map((x) => x.phone), ...notesPhones(c.notes)].filter((p): p is string => Boolean(p));
+
 const OPEN_INQ = new Set(["new", "in_progress", "quoted"]);
 const OPEN_ORDER = new Set(["pending_approval", "returned", "confirmed", "scheduled", "in_progress"]);
 
@@ -45,6 +48,9 @@ export function searchCustomers(db: Pick<Database, "customers" | "stores" | "inq
   // 会社名 ((株)・株式会社・字体のゆれ) と事業名 (「クレバリーホーム」のような屋号) でも探す
   const corpKey = companyKey(q);
   const corpHit = companyMatcher(q);
+  // 電話番号らしい言葉: 完全一致 → 下 4 桁 → 途中の一致 の順 (途中の一致はお名前などの一致より下。お客様のご要望 2026-12-15「■4」)
+  const pq = phoneQueryDigits(q);
+  let rank: PhoneRank = 3;
   for (const c of db.customers) {
     // 顧客の一覧で見られるお客様 (ほかの店舗・本部で登録したお客様も。紐付けはお客様の記録を変えない)
     if (!canLinkToCustomer(db, user, c)) continue;
@@ -55,7 +61,8 @@ export function searchCustomers(db: Pick<Database, "customers" | "stores" | "inq
     else if (name.startsWith(term) || kana.startsWith(term)) score = 80;
     else if (name.includes(term) || kana.includes(term)) score = 60;
     else if (compact(c.code) === term) score = 90;
-    else if (digits.length >= 3 && customerPhoneIncludes(c, digits)) score = digits.length >= 9 ? 95 : 55;
+    else if (pq && (rank = bestPhoneRank(phonesOfCustomer(c), pq)) < 3) score = rank === 0 ? 98 : rank === 1 ? 92 : 30;
+    else if (!pq && digits.length >= 3 && customerPhoneIncludes(c, digits)) score = digits.length >= 9 ? 95 : 55;
     else if (addrQuery && c.address && addressMatch(q, c.address) === "exact") score = 85;
     else if (addrQuery && c.address && (addressMatch(q, c.address) === "partial" || addressMatch(q, c.address) === "building")) score = 70;
     else if (corpKey.length >= 2 && isCompany(c) && (companyKey(c.name).includes(corpKey) || brandsOf(c).some((b) => b.words.some((w) => companyKey(w).includes(corpKey) || corpKey.includes(companyKey(w)))))) score = 75;
@@ -113,6 +120,7 @@ export interface InquiryHit {
 export function linkableInquiries(db: Pick<Database, "inquiries" | "customers" | "stores" | "quotes" | "schedule">, user: User, customer: Customer, q: string, limit = 20): InquiryHit[] {
   const term = compact(q);
   const digits = phoneDigits(q);
+  const pq = phoneQueryDigits(q);
   const myPhones = new Set(customerPhoneDigits(customer));
   const customers = new Map(db.customers.map((c) => [c.id, c]));
   const storeName = new Map(db.stores.map((s) => [s.id, s.shortName || s.name]));
@@ -131,7 +139,9 @@ export function linkableInquiries(db: Pick<Database, "inquiries" | "customers" |
     let reason: string | undefined;
     if (term) {
       const hay = compact([inq.number, inq.contactName, inq.intake?.name, inq.intake?.kana, inq.summary, inq.detail, inq.intake?.address, inq.area, cur?.name].filter(Boolean).join(" "));
-      if (digits.length >= 3 && phones.some((p) => p.includes(digits))) score = 90;
+      const pr = pq ? bestPhoneRank(phones, pq) : 3;
+      if (pr < 3) score = pr === 0 ? 95 : pr === 1 ? 90 : 40;
+      else if (!pq && digits.length >= 3 && phones.some((p) => p.includes(digits))) score = 90;
       else if (hay.includes(term)) score = 60;
       if (!score) continue;
     }

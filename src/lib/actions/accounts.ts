@@ -181,9 +181,11 @@ export async function updateUserProfile(id: string, formData: FormData) {
     u.email = email;
     u.title = str(formData, "title") || u.title;
     u.phone = str(formData, "phone") || undefined;
-    const changes = diffChanges(before, u, ["name", "kana", "email", "title", "phone"]);
+    // 会社支給の携帯電話 (欄のない以前の画面から送られたときは今の値を残す)
+    if (formData.has("companyPhone")) u.companyPhone = str(formData, "companyPhone").slice(0, 30) || undefined;
+    const changes = diffChanges(before, u, ["name", "kana", "email", "title", "phone", "companyPhone"]);
     if (changes.length === 0) fail(back, "変更はありませんでした。");
-    addAudit(db, { userId: actor.id, action: "update", entity: "user", entityId: u.id, entityLabel: u.name, summary: `アカウント情報を変更 (${changes.map((c) => ({ name: "氏名", kana: "フリガナ", email: "ログイン ID", title: "役職", phone: "電話" })[c.field as "name"] ?? c.field).join("・")})`, storeId: u.storeId, changes });
+    addAudit(db, { userId: actor.id, action: "update", entity: "user", entityId: u.id, entityLabel: u.name, summary: `アカウント情報を変更 (${changes.map((c) => ({ name: "氏名", kana: "フリガナ", email: "ログイン ID", title: "役職", phone: "個人の携帯電話", companyPhone: "会社支給の携帯電話" })[c.field as "name"] ?? c.field).join("・")})`, storeId: u.storeId, changes });
   });
   revalidatePath("/settings");
   redirect(withMsg(back, "アカウント情報を変更しました。ログイン ID を変えた場合は、新しい ID を本人に伝えてください。"));

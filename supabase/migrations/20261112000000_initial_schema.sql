@@ -56,6 +56,7 @@ create table if not exists users (
   store_id text not null references stores(id),
   title text not null default '',
   phone text,
+  company_phone text,
   active boolean not null default true,
   hired_on date,
   notify_email text,
@@ -2024,6 +2025,7 @@ alter table users add column if not exists role text not null check (role in ('a
 alter table users add column if not exists store_id text not null references stores(id);
 alter table users add column if not exists title text not null default '';
 alter table users add column if not exists phone text;
+alter table users add column if not exists company_phone text;
 alter table users add column if not exists active boolean not null default true;
 alter table users add column if not exists hired_on date;
 alter table users add column if not exists notify_email text;

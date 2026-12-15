@@ -33,10 +33,16 @@ export function shortTown(address: string | undefined | null): string {
 const AREA_HEAD = /^[(（]([^()（）]{1,20})[)）]\s*/;
 const HOLD_HEAD = /^(\[仮[^\]]*\]\s*)/;
 
-/** 件名の頭の地区「(清水万石) 田中」→ { area: 清水万石, rest: 田中 } */
+/**
+ * 会社の種類の略号「(株)」「（有）」「(一社)」など。件名の頭にあっても地区ではない
+ * (お客様のご連絡 2026-12-15「■5」: 「（株）KSライン」の「株」を地区として出し、業者様の案件の地域名が出ていなかった)
+ */
+const LEGAL_ABBR = /^(株|有|合|資|名|社|医|財|学|宗|福|特|協|組|監|税|司|弁|一社|一財|公社|公財|社福|医法|特非|学法|宗法|有限|合同|合資|合名|株式|NPO|ＮＰＯ)$/;
+
+/** 件名の頭の地区「(清水万石) 田中」→ { area: 清水万石, rest: 田中 }。「(株)〇〇」は地区にしない */
 export function splitAreaTitle(title: string): { area?: string; rest: string } {
   const m = AREA_HEAD.exec(title);
-  if (!m) return { rest: title };
+  if (!m || LEGAL_ABBR.test(m[1].normalize("NFKC").trim())) return { rest: title };
   return { area: m[1].trim(), rest: title.slice(m[0].length).trim() };
 }
 

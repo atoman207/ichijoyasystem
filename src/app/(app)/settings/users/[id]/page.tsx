@@ -63,7 +63,7 @@ export default async function UserAccountPage({ params, searchParams }: { params
       />
       {locked && (
         <div className="mb-4">
-          <Note tone="warn">現在、アカウントの変更を停止しています。アカウントの情報 (氏名・ログイン ID・電話・有効と無効) の変更・削除と、パスワードの再設定はできません。{roleEdit ? "ロール・所属・役職 (権限) と通知の受け取り方は変更できます。" : "通知の受け取り方は変更できます。"}</Note>
+          <Note tone="warn">現在、アカウントの変更を停止しています。アカウントの情報 (氏名・ログイン ID・携帯電話・有効と無効) の変更・削除と、パスワードの再設定はできません。{roleEdit ? "ロール・所属・役職 (権限) と通知の受け取り方は変更できます。" : "通知の受け取り方は変更できます。"}</Note>
         </div>
       )}
 
@@ -77,7 +77,8 @@ export default async function UserAccountPage({ params, searchParams }: { params
               <Field label="フリガナ"><Input name="kana" defaultValue={u.kana} /></Field>
               <Field label="ログイン ID (メールアドレス可)" required><Input name="email" defaultValue={u.email} required autoCapitalize="none" spellCheck={false} /></Field>
               <Field label="役職・担当"><Input name="title" defaultValue={u.title} /></Field>
-              <Field label="電話"><Input name="phone" defaultValue={u.phone} /></Field>
+              <Field label="個人の携帯電話"><Input name="phone" type="tel" defaultValue={u.phone} placeholder="例: 090-1234-5678" /></Field>
+              <Field label="会社支給の携帯電話"><Input name="companyPhone" type="tel" defaultValue={u.companyPhone} placeholder="例: 080-1234-5678" maxLength={30} /></Field>
               <div className="flex items-end">{locked ? lockBtn("変更する") : <Button type="submit" size="sm">変更する</Button>}</div>
             </form>
           </Card>

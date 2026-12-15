@@ -46,13 +46,17 @@ export function SurveyForm({
         </Field>
       </div>
       {edit && <label className="flex items-center gap-2 text-xs text-ink-2"><input type="checkbox" name="unlinkOrder" className="h-4 w-4" /> 案件との紐づけを外す (受注番号を空欄にしたとき)</label>}
-      {!edit && (
-        <Field label="店舗 (案件が見つからないとき)" className="max-w-xs">
-          <Select name="storeId" defaultValue={defaults?.storeId}>
-            {stores.map((st) => <option key={st.id} value={st.id}>{st.name}</option>)}
-          </Select>
-        </Field>
-      )}
+      {/* 店舗は 合志店・中央店・西店・玉名店 のどれか (本部はインセンティブの対象外。お客様のご連絡 2026-12-15「■3」) */}
+      <Field
+        label="はがきの店舗"
+        className="max-w-md"
+        hint={edit ? "店舗が違うときだけ選び直してください (変更履歴に残ります)" : "空欄なら 案件の店舗 → はがき No. (14,000 番台 = 合志店・13,000 番台と M = 西店・H = 中央店・T = 玉名店) で決めます"}
+      >
+        <Select name="storeId" defaultValue={edit ? (stores.some((st) => st.id === s?.storeId) ? s?.storeId : "") : (defaults?.storeId ?? "")}>
+          {(!edit || !stores.some((st) => st.id === s?.storeId)) && <option value="">{edit ? "(選んでください)" : "案件・はがき No. から自動で決める"}</option>}
+          {stores.map((st) => <option key={st.id} value={st.id}>{st.name}</option>)}
+        </Select>
+      </Field>
 
       <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @3xl:grid-cols-4">
         {SCORE_QUESTIONS.map((q) => (

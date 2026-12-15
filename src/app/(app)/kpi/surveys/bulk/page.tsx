@@ -3,6 +3,7 @@ import { getDb } from "@/lib/db/store";
 import { canAccessStore, canSeeAllStores } from "@/lib/auth/permissions";
 import { aiStatus } from "@/lib/ai/provider";
 import { markListDuplicates, pendingPostcards, postcardRow } from "@/lib/survey-bulk";
+import { isSurveyStore } from "@/lib/survey-link";
 import { Badge, Card, CardHeader, LinkButton, Note, PageHeader } from "@/components/ui";
 import { KpiTabs } from "@/components/kpi/KpiTabs";
 import { PostcardBulk } from "@/components/kpi/PostcardBulk";
@@ -22,8 +23,17 @@ export default async function PostcardBulkPage({ searchParams }: { searchParams:
   const rows = markListDuplicates(pendingPostcards(db, user).map((d) => postcardRow(db, user, d)));
   const names = Object.fromEntries(db.users.map((u) => [u.id, u.name]));
   const storeNames = Object.fromEntries(db.stores.map((s) => [s.id, s.name]));
-  const stores = canSeeAllStores(user) ? db.stores.filter((s) => canAccessStore(user, s.id)).map((s) => ({ id: s.id, name: s.name })) : undefined;
-  const defaultStoreId = stores?.find((s) => s.id === user.storeId)?.id ?? stores?.find((s) => s.id !== "hq")?.id ?? user.storeId;
+  // 読み取るときの店舗: 本部の社員は「はがき No. から自動で決める」が既定 (本部ははがきの店舗にしない。お客様のご連絡 2026-12-15「■3」)
+  const ownIsSurveyStore = isSurveyStore(db, user.storeId);
+  const stores = canSeeAllStores(user)
+    ? [
+        ...(ownIsSurveyStore ? [] : [{ id: user.storeId, name: "はがき No. から自動で決める" }]),
+        ...db.stores.filter((s) => s.kind !== "hq" && canAccessStore(user, s.id)).map((s) => ({ id: s.id, name: s.name })),
+      ]
+    : undefined;
+  const defaultStoreId = user.storeId;
+  // 一覧の行で選び直せる店舗 (合志店・中央店・西店・玉名店など。本部は除く)
+  const rowStores = db.stores.filter((s) => s.kind !== "hq" && canAccessStore(user, s.id)).map((s) => ({ id: s.id, name: s.name }));
 
   return (
     <div>
@@ -45,7 +55,7 @@ export default async function PostcardBulkPage({ searchParams }: { searchParams:
           title="1. はがきを読み取る → 2. 確かめる → 3. まとめて登録"
           description="「登録できます」のはがきは、はじめから選んだ状態です。「要確認」は理由を見て「確認・修正」で直すか、そのまま選んで登録できます。登録すると返信率・評価・KPI・インセンティブの集計に入ります。"
         />
-        <PostcardBulk rows={rows} names={names} storeNames={storeNames} stores={stores} defaultStoreId={defaultStoreId} />
+        <PostcardBulk rows={rows} names={names} storeNames={storeNames} stores={stores} rowStores={rowStores} defaultStoreId={defaultStoreId} />
       </Card>
     </div>
   );

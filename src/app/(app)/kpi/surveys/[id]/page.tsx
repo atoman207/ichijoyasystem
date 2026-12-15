@@ -14,6 +14,7 @@ import { userName } from "@/lib/db/queries";
 import { toView } from "@/lib/attachments";
 import { RotatableImage } from "@/components/attachments/RotateTools";
 import { SurveyForm } from "@/components/kpi/SurveyForm";
+import { isSurveyStore } from "@/lib/survey-link";
 import { Badge, Button, Card, CardHeader, Dl, Field, Flash, Input, PageHeader, StoreTag } from "@/components/ui";
 
 export default async function SurveyDetailPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string | undefined>> }) {
@@ -79,7 +80,7 @@ export default async function SurveyDetailPage({ params, searchParams }: { param
                 orderRef={order?.number}
                 orderOptions={recentOrderOptions(db, user)}
                 users={staffOptions(db, s.storeId)}
-                stores={db.stores}
+                stores={db.stores.filter((x) => isSurveyStore(db, x.id) && canAccessStore(user, x.id))}
                 cancelHref={`/kpi/surveys/${s.id}`}
                 submitLabel="修正を保存"
                 edit

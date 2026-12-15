@@ -12,6 +12,7 @@ import { calcSheet, compareTranscription } from "@/lib/quote-sheet-calc";
 import { REGISTER_TARGETS } from "@/lib/capture-fields";
 import { DOCUMENT_KIND_LABEL } from "@/lib/constants";
 import { registerSurveyFromDoc, SurveyRegisterError } from "@/lib/survey-register";
+import { isSurveyStore } from "@/lib/survey-link";
 import { assertCaseStore, assertStore, choice, fail, requireActionUser, resolveStoreId, safeReturn, str, withErr, withMsg } from "./guards";
 import { canAccessStore, canEditCaseStore } from "@/lib/auth/permissions";
 import { customerHasPhone } from "@/lib/customer-contacts";
@@ -265,7 +266,8 @@ function parseEdited(formData: FormData, kind: DocumentKind, back: string): Reco
   return Object.fromEntries(Object.entries(data as Record<string, unknown>).filter(([k]) => allowed.has(k)).map(([k, v]) => [k, clip(v)]));
 }
 
-const META_KEYS = ["_case", "_provider", "_model", "_aiWarnings", "_error", "_ms", "_readAt", "_sample", "_ai", "_accountCandidates", "_mode", "_calc", "_calcCheck", "_patternQuotes", "_carryIgnored"];
+const META_KEYS = ["_case", "_provider", "_model", "_aiWarnings", "_error", "_ms", "_readAt", "_sample", "_ai", "_accountCandidates", "_mode", "_calc", "_calcCheck", "_patternQuotes", "_carryIgnored", "_store", "_bulk", "_split"];
+// _store = 一覧で選んだはがきの店舗・_bulk / _split = まとめて読み取ったはがきの印 (1 枚ずつの確認の画面で「修正を保存」しても残す)
 
 /** 確認の画面で明細を直しても、AI が読み取った明細のパターン (src/lib/quote-patterns.ts) を行の順に引き継ぐ (行の数が同じとき) */
 function keepPatterns(prev: unknown, next: unknown): unknown {
@@ -308,7 +310,9 @@ function customerQuery(name: unknown): string {
 export async function saveExtraction(formData: FormData) {
   const user = await requireActionUser();
   const id = str(formData, "id");
-  const back = `/capture?doc=${id}`;
+  // はがきをまとめて読み取る画面などから開いたときの戻り先 (保存・登録のあとそこへ戻る。お客様のご要望 2026-12-15「■3」)
+  const returnTo = safeReturn(str(formData, "returnTo"), "");
+  const back = `/capture?doc=${id}${returnTo ? `&returnTo=${encodeURIComponent(returnTo)}` : ""}`;
   const intent = choice(formData, "intent", ["save", "confirm", "quote", "expense", "purchase", "survey"] as const, "save");
   const db = getDb();
   const doc0 = findDoc(db, user, id);
@@ -333,6 +337,13 @@ export async function saveExtraction(formData: FormData) {
     const doc = findDoc(d, user, id);
     assertEditable(doc, back);
     applyEdits(doc, extracted, warnings, user, confirmed);
+    // はがきの店舗 (空 = 自動で決める)。修正の保存でも残し、まとめて読み取る画面の一覧と同じ値にする
+    if (doc.kind === "survey_postcard" && formData.has("surveyStoreId")) {
+      const sid = str(formData, "surveyStoreId");
+      if (sid && (!isSurveyStore(d, sid) || !canAccessStore(user, sid))) fail(back, "その店舗は選べません。");
+      if (sid) doc.extracted = { ...(doc.extracted ?? {}), _store: sid };
+      else if (doc.extracted) delete doc.extracted._store;
+    }
     if (intent === "confirm") doc.status = "confirmed";
     addAudit(d, { userId: user.id, action: "update", entity: "document", entityId: id, entityLabel: doc.fileName, summary: intent === "confirm" ? "取込書類の読取内容を確認・確定" : "取込書類の読取内容を確認・修正", storeId: doc.storeId });
     if (intent === "survey") {
@@ -343,6 +354,7 @@ export async function saveExtraction(formData: FormData) {
           clerkUserId: str(formData, "clerkUserId"),
           salesUserId: str(formData, "salesUserId"),
           deliveryUserIds: formData.getAll("deliveryUserIds").map(String),
+          storeId: str(formData, "surveyStoreId") || undefined,
           canAccess: (storeId) => canAccessStore(user, storeId),
         });
         surveyId = sv.id;
@@ -355,7 +367,8 @@ export async function saveExtraction(formData: FormData) {
   revalidatePath("/capture");
   if (intent === "survey") {
     revalidatePath("/kpi");
-    redirect(withMsg(`/kpi/surveys/${surveyId}`, "アンケートを登録しました。返信率・評価・KPI に反映されています。"));
+    revalidatePath("/kpi/surveys/bulk");
+    redirect(withMsg(returnTo || `/kpi/surveys/${surveyId}`, "アンケートを登録しました。返信率・評価・KPI に反映されています。"));
   }
   const customerId = str(formData, "customerId");
   switch (intent) {
@@ -380,9 +393,10 @@ export async function saveExtraction(formData: FormData) {
     case "purchase":
       redirect(`/purchases/new?documentId=${id}`);
     case "confirm":
-      redirect(withMsg(back, "読取内容を確定して保存しました。"));
+      redirect(withMsg(doc0.kind === "survey_postcard" && returnTo ? returnTo : back, "読取内容を確定して保存しました。"));
     default:
-      redirect(withMsg(back, warnings.length ? `修正を保存しました (確認事項 ${warnings.length} 件)。` : "修正を保存しました。"));
+      // はがきをまとめて読み取る画面から開いたはがきは、修正を保存したら一覧に戻る (一覧が直した内容で判定し直す)
+      redirect(withMsg(doc0.kind === "survey_postcard" && returnTo ? returnTo : back, warnings.length ? `修正を保存しました (確認事項 ${warnings.length} 件)。` : "修正を保存しました。"));
   }
 }
 

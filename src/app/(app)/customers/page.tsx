@@ -7,7 +7,7 @@ import { openCaseCustomerIds } from "@/lib/case-access";
 import { userName } from "@/lib/db/queries";
 import { fmtDate, yen } from "@/lib/format";
 import { CHANNEL_LABEL } from "@/lib/constants";
-import { customerPhoneIncludes, customerPhonesText } from "@/lib/customer-contacts";
+import { customerPhoneIncludes, customerPhonesText, notesPhones } from "@/lib/customer-contacts";
 import { customerMapMark } from "@/lib/maps/list-marks";
 import { mapIndex } from "@/lib/maps/resolve";
 import { MapMarkIcon } from "@/components/maps/MapMarkIcon";
@@ -15,6 +15,7 @@ import { Badge, Button, EmptyRow, Flash, Input, LinkButton, PageHeader, Select, 
 import { companyKey, isCompany } from "@/lib/company-name";
 import { activePersons, otherPhonesOf, PERSON_NO_NAME } from "@/lib/customer-contacts";
 import { matchesSearch } from "@/lib/search-text";
+import { sortByPhoneRank } from "@/lib/phone-rank";
 
 export default async function CustomersPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
@@ -40,6 +41,8 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
     rows = rows.filter((c) => matchesSearch([c.name, c.kana, customerPhonesText(c), c.address, c.code, c.email, ...c.tags], q) || (qDigits.length >= 3 && customerPhoneIncludes(c, qDigits)) || (corpKey.length >= 2 && isCompany(c) && companyKey(c.name).includes(corpKey)));
   }
   rows = [...rows].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  // 電話番号で探したときは 完全一致 → 下 4 桁 → 途中の一致 の順 (お客様のご要望 2026-12-15「■4」。同じ度合いの中は新しい順)
+  if (q) rows = sortByPhoneRank(rows, q, (c) => [c.phone, ...(c.contacts ?? []).map((x) => x.phone), ...notesPhones(c.notes)]);
   const paged = paginate(rows, sp.page);
   const storeMap = new Map(db.stores.map((s) => [s.id, s]));
   // 住宅地図の印 (この画面に出す行だけ。お客様のご要望 2026-11-29)

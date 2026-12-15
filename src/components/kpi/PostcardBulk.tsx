@@ -7,7 +7,7 @@ import { prepareFile } from "@/components/attachments/image-prep";
 import { toast } from "@/components/ui/toast";
 import { Badge, buttonClass } from "@/components/ui";
 import Link from "@/components/ui/Link";
-import { cancelPostcardUpload, discardPostcards, readPostcardPage, registerPostcards, splitPostcardPage } from "@/lib/actions/survey-bulk";
+import { cancelPostcardUpload, discardPostcards, readPostcardPage, registerPostcards, setPostcardStore, splitPostcardPage } from "@/lib/actions/survey-bulk";
 import type { PostcardRow, PostcardStatus } from "@/lib/survey-bulk";
 
 /**
@@ -49,7 +49,42 @@ const STATUS: Record<PostcardStatus, { label: string; tone: "good" | "warn" | "n
 const HOW: Record<PostcardRow["orderHow"], string> = { ref: "受注番号", order_number: "はがきの受注番号", postcard_no: "はがきの受注番号", ledger: "はがき No. と売上台帳", none: "" };
 const FROM: Record<PostcardRow["staffFrom"], string> = { saved: "作業の担当 (確定)", written: "はがきの手書き", auto: "予定の担当者", none: "" };
 
-export function PostcardBulk({ rows, names, storeNames, stores, defaultStoreId }: { rows: PostcardRow[]; names: Record<string, string>; storeNames: Record<string, string>; stores?: { id: string; name: string }[]; defaultStoreId: string }) {
+const STORE_FROM: Record<PostcardRow["storeFrom"], string> = { chosen: "選んだ店舗", order: "案件の店舗", number: "はがき No. から", upload: "読み取るときに選んだ店舗", none: "" };
+
+/** 1 枚ずつの店舗の選び直し (お客様のご要望 2026-12-15「■3」) */
+function RowStore({ r, rowStores, storeNames }: { r: PostcardRow; rowStores: { id: string; name: string }[]; storeNames: Record<string, string> }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  if (!rowStores.length || r.status === "failed" || r.status === "blocked") return <>{storeNames[r.storeId] ?? (r.storeId || "未定")}</>;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <select
+        value={r.storeFrom === "chosen" ? r.storeId : ""}
+        disabled={busy}
+        aria-label="はがきの店舗"
+        data-testid="postcard-row-store"
+        className={`field h-7 w-auto py-0 text-xs ${r.storeId ? "" : "border-warn text-warn-ink"}`}
+        onChange={async (e) => {
+          setBusy(true);
+          const res = await setPostcardStore(r.docId, e.target.value).catch(() => ({ ok: false, message: "変えられませんでした。通信を確かめてください。" }));
+          setBusy(false);
+          if (!res.ok) toast.error(res.message);
+          router.refresh();
+        }}
+      >
+        <option value="">{r.storeFrom !== "chosen" && r.storeId ? `自動: ${storeNames[r.storeId] ?? r.storeId}` : "選んでください"}</option>
+        {rowStores.map((s) => (
+          <option key={s.id} value={s.id}>
+            {s.name}
+          </option>
+        ))}
+      </select>
+      {STORE_FROM[r.storeFrom] && r.storeFrom !== "chosen" && <span className="text-ink-3">({STORE_FROM[r.storeFrom]})</span>}
+    </span>
+  );
+}
+
+export function PostcardBulk({ rows, names, storeNames, stores, rowStores = [], defaultStoreId }: { rows: PostcardRow[]; names: Record<string, string>; storeNames: Record<string, string>; stores?: { id: string; name: string }[]; rowStores?: { id: string; name: string }[]; defaultStoreId: string }) {
   const router = useRouter();
   const pick = useRef<HTMLInputElement>(null);
   const shoot = useRef<HTMLInputElement>(null);
@@ -318,7 +353,7 @@ export function PostcardBulk({ rows, names, storeNames, stores, defaultStoreId }
                   <span className="font-medium">No.{r.postcardNo ?? "—"}</span>
                   <span className="text-xs text-ink-3">{r.answeredOn ? `回答 ${r.answeredOn}` : ""}</span>
                   <span className="flex-1" />
-                  <Link href={`/capture?doc=${r.docId}`} className="inline-flex items-center gap-1 text-xs text-accent-ink hover:underline">
+                  <Link href={`/capture?doc=${r.docId}&returnTo=${encodeURIComponent("/kpi/surveys/bulk")}`} className="inline-flex items-center gap-1 text-xs text-accent-ink hover:underline" data-testid="postcard-row-edit">
                     <Pencil className="h-3.5 w-3.5" aria-hidden /> 確認・修正
                   </Link>
                 </div>
@@ -340,7 +375,7 @@ export function PostcardBulk({ rows, names, storeNames, stores, defaultStoreId }
                   )}
                   {r.orderId && HOW[r.orderHow] && <span className="text-ink-3"> ({HOW[r.orderHow]}から)</span>}
                   <span className="text-ink-3"> · 店舗 </span>
-                  {storeNames[r.storeId] ?? r.storeId}
+                  <RowStore r={r} rowStores={rowStores} storeNames={storeNames} />
                 </p>
                 <p className="text-xs">
                   <span className="text-ink-3">② 営業 </span>

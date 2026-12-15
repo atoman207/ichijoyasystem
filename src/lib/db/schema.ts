@@ -72,6 +72,8 @@ export const TABLES: TableDef[] = [
       ["storeId", "text not null references stores(id)"],
       ["title", "text not null default ''"],
       ["phone", "text"],
+      // 会社支給の携帯電話 (phone = 個人の携帯電話。お客様のご要望 2026-12-15「■7」)
+      ["companyPhone", "text"],
       ["active", "boolean not null default true"],
       ["hiredOn", "date"],
       // Phase 4: 通知の受け取り

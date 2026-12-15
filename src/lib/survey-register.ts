@@ -2,7 +2,7 @@ import "server-only";
 import type { CapturedDocument, Database, StoreId, SurveyResponse, User } from "@/lib/db/types";
 import { addAudit, newId, nowIso } from "@/lib/db/store";
 import { relinkDocumentAttachments } from "@/lib/attachments";
-import { fillSurveyStaff, storeFromPostcard, surveyFromExtracted, surveyOrderOf } from "@/lib/survey-link";
+import { chosenPostcardStore, fillSurveyStaff, postcardStoreOf, surveyFromExtracted, surveyOrderOf } from "@/lib/survey-link";
 
 /**
  * 読み取ったはがき (取込書類) をアンケートとして登録する (書類取込の確認の画面「アンケートとして登録」と、はがきをまとめて読み取る画面で共通)。
@@ -19,6 +19,8 @@ export interface SurveyRegisterInput {
   clerkUserId?: string;
   salesUserId?: string;
   deliveryUserIds?: string[];
+  /** 画面で選んだはがきの店舗 (空なら 一覧で選んだ店舗 → 案件 → はがき No. の決まり → 取り込んだときの店舗) */
+  storeId?: string;
   /** 案件の店舗を操作できるか (assertStore と同じ判定) */
   canAccess: (storeId: StoreId) => boolean;
   /** 変更履歴の「どこから」(例: はがきの写真から / はがきをまとめて読み取り) */
@@ -26,17 +28,23 @@ export interface SurveyRegisterInput {
 }
 
 export function registerSurveyFromDoc(d: Database, user: User, doc: CapturedDocument, extracted: Record<string, unknown>, input: SurveyRegisterInput): SurveyResponse {
-  const found = surveyOrderOf(d, extracted, input.orderRef);
+  const chosenStore = input.storeId || chosenPostcardStore(doc.extracted) || chosenPostcardStore(extracted);
+  // 店舗を選んでいれば、売上台帳のはがき No. はその店舗の案件だけ
+  const found = surveyOrderOf(d, extracted, input.orderRef, chosenStore);
   if (found.refMissing) throw new SurveyRegisterError(`受注番号「${(input.orderRef ?? "").trim()}」が見つかりません。番号を確認してください。`);
   const order = found.order;
   if (order && !input.canAccess(order.storeId)) throw new SurveyRegisterError("この案件の店舗のアンケートを登録する権限がありません。");
   const users = new Set(d.users.map((u) => u.id));
   const pickUser = (v: string | undefined) => (v && users.has(v) ? v : undefined);
   const no = extracted.postcardNo as string | undefined;
+  // 店舗 (本部は使わない。お客様のご連絡 2026-12-15「■3」)
+  const st = postcardStoreOf(d, { chosen: chosenStore, order, no, uploadStore: doc.storeId });
+  if (!st.storeId) throw new SurveyRegisterError("はがきの店舗が決まりません。はがきの店舗 (合志店・中央店・西店・玉名店) を選んでから登録してください。");
+  if (!input.canAccess(st.storeId)) throw new SurveyRegisterError("この店舗のアンケートを登録する権限がありません。");
   const sv = surveyFromExtracted(d, {
     extracted,
     order,
-    storeId: order?.storeId ?? storeFromPostcard(no) ?? doc.storeId,
+    storeId: st.storeId,
     clerkUserId: pickUser(input.clerkUserId),
     // 担当を選んでいない欄は受注の作業の担当から (はがきに担当者の名前がなくても ②③ の担当と KPI に入る)
     ...fillSurveyStaff(d, order, { salesUserId: pickUser(input.salesUserId), deliveryUserIds: (input.deliveryUserIds ?? []).filter((v) => users.has(v)) }),

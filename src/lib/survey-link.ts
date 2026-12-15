@@ -13,14 +13,45 @@ import { toKatakana } from "@/lib/kana";
  * - 担当者: はがきの手書きの名前 (名字だけのことが多い) と社員の名前を照合する
  */
 
-/** はがき No. の頭の英字から店舗を推定 (H = 中央、N = 西、T = 玉名。数字だけは合志または西) */
+/**
+ * はがき No. から店舗を推定 (お客様のご連絡 2026-12-15「■3」の決まり):
+ * 14,000 番台 = 合志店 / 13,000 番台・頭が M (以前の N も) = 西店 / 頭が H = 中央店 / 頭が T = 玉名店。
+ * 本部はインセンティブの対象でないので、はがきの店舗にはしない。数字が 5 桁でない・ほかの英字は決めない
+ */
 export function storeFromPostcard(no: string | undefined): StoreId | undefined {
   const n = normPostcardNo(no);
-  if (/^H/.test(n)) return "chuo";
-  if (/^N/.test(n)) return "nishi";
-  if (/^T/.test(n)) return "tamana";
+  if (/^H\d/.test(n)) return "chuo";
+  if (/^[MN]\d/.test(n)) return "nishi";
+  if (/^T\d/.test(n)) return "tamana";
+  if (/^14\d{3}$/.test(n)) return "koshi";
+  if (/^13\d{3}$/.test(n)) return "nishi";
   return undefined;
 }
+
+/** はがきの店舗に選べる店舗 (本部はインセンティブの対象でないので除く) */
+export function isSurveyStore(db: Pick<Database, "stores">, id: string | undefined): id is StoreId {
+  return Boolean(id) && db.stores.some((s) => s.id === id && s.kind !== "hq" && s.id !== "hq");
+}
+
+export type PostcardStoreFrom = "chosen" | "order" | "number" | "upload" | "none";
+
+/**
+ * はがきの店舗 (お客様のご連絡 2026-12-15「■3」): 人が選んだ店舗 → 案件の店舗 → はがき No. の決まり (storeFromPostcard) → 取り込んだときに選んだ店舗。
+ * どれも本部は使わない。決まらなければ storeId なし (一覧で店舗を選ぶまで登録しない)。
+ * numberStore = はがき No. の決まりの店舗 (案件の店舗と違えば確かめてもらう)
+ */
+export function postcardStoreOf(db: Pick<Database, "stores">, opts: { chosen?: string; order?: Pick<Order, "storeId">; no?: string; uploadStore?: string }): { storeId?: StoreId; from: PostcardStoreFrom; numberStore?: StoreId } {
+  const numberStore = storeFromPostcard(opts.no);
+  const num = isSurveyStore(db, numberStore) ? numberStore : undefined;
+  if (isSurveyStore(db, opts.chosen)) return { storeId: opts.chosen, from: "chosen", numberStore: num };
+  if (opts.order && isSurveyStore(db, opts.order.storeId)) return { storeId: opts.order.storeId, from: "order", numberStore: num };
+  if (num) return { storeId: num, from: "number", numberStore: num };
+  if (isSurveyStore(db, opts.uploadStore)) return { storeId: opts.uploadStore, from: "upload" };
+  return { from: "none" };
+}
+
+/** 一覧・取込書類の画面で選んだはがきの店舗 (取込書類の extracted._store) */
+export const chosenPostcardStore = (ex: Record<string, unknown> | undefined): string | undefined => (typeof ex?._store === "string" && ex._store ? ex._store : undefined);
 
 const daysBetween = (a: string, b: string) => Math.abs(Date.parse(a.slice(0, 10)) - Date.parse(b.slice(0, 10))) / 86400000;
 const caseDate = (o: Order) => (o.salesDate ?? o.completedAt ?? o.contractDate).slice(0, 10);
@@ -29,14 +60,14 @@ const caseDate = (o: Order) => (o.salesDate ?? o.completedAt ?? o.contractDate).
  * はがき No. から案件を探す。No. は年度や店舗をまたいで重複するため、店舗 (分かれば) と回答日に近い案件 (回答日より前・1 年以内) に絞る。
  * 候補が 1 件に決まらないときは見つからない扱い (担当者が受注番号を入力する)
  */
-export function findOrderByPostcard(db: Pick<Database, "orders">, no: string | undefined, hint: { storeId?: StoreId; date?: string } = {}): Order | undefined {
+export function findOrderByPostcard(db: Pick<Database, "orders">, no: string | undefined, hint: { storeId?: StoreId; date?: string; strict?: boolean } = {}): Order | undefined {
   const n = normPostcardNo(no);
   if (!n) return undefined;
   const date = hint.date ?? new Date().toISOString().slice(0, 10);
   const storeId = hint.storeId ?? storeFromPostcard(n);
   const pick = (list: Order[]): Order | undefined => {
     let c = list.filter((o) => o.status !== "cancelled");
-    if (storeId && c.some((o) => o.storeId === storeId)) c = c.filter((o) => o.storeId === storeId);
+    if (storeId && (hint.strict || c.some((o) => o.storeId === storeId))) c = c.filter((o) => o.storeId === storeId);
     c = c.filter((o) => caseDate(o) <= date && daysBetween(caseDate(o), date) <= 400);
     if (c.length <= 1) return c[0];
     c.sort((a, b) => caseDate(b).localeCompare(caseDate(a)));
@@ -65,7 +96,7 @@ export function findOrderByNumber(db: Pick<Database, "orders">, raw: string | un
 }
 
 /** はがきの案件: 入力された受注番号 → はがきに書いた受注番号 → はがき No. → 売上台帳の「ハガキ」欄 (確認だけ。書き込まない。書類取込とまとめて読み取る画面で共通) */
-export function surveyOrderOf(db: Pick<Database, "orders">, extracted: Record<string, unknown>, orderRef?: string): { order?: Order; how: "ref" | "order_number" | "postcard_no" | "ledger" | "none"; refMissing?: boolean } {
+export function surveyOrderOf(db: Pick<Database, "orders">, extracted: Record<string, unknown>, orderRef?: string, storeHint?: string): { order?: Order; how: "ref" | "order_number" | "postcard_no" | "ledger" | "none"; refMissing?: boolean } {
   const ref = (orderRef ?? "").normalize("NFKC").trim().split(/\s+/)[0]?.toUpperCase() ?? "";
   const no = extracted.postcardNo as string | undefined;
   if (ref) {
@@ -76,7 +107,12 @@ export function surveyOrderOf(db: Pick<Database, "orders">, extracted: Record<st
   if (byNumber) return { order: byNumber, how: "order_number" };
   const byNo = findOrderByNumber(db, no);
   if (byNo) return { order: byNo, how: "postcard_no" };
-  const ledger = findOrderByPostcard(db, no, { storeId: storeFromPostcard(no), date: extracted.answeredOn as string | undefined });
+  // 売上台帳のはがき No. は店舗ごとの番号: 選んだ店舗・No. の英字 (H・M・N・T)・14,000 番台で店舗が決まれば、その店舗の案件だけ
+  // (以前は別の店舗の同じ番号の案件を拾い、中央店のはがきが西店の案件になった。13,000 番台は以前の合志店の番号もあるので、西店を先に探すだけ)
+  const chosen = typeof extracted._store === "string" && extracted._store ? extracted._store : storeHint;
+  const byRule = storeFromPostcard(no);
+  const strict = Boolean(chosen) || /^([HMNT]\d|14\d{3}$)/.test(normPostcardNo(no));
+  const ledger = findOrderByPostcard(db, no, { storeId: chosen || byRule, strict, date: extracted.answeredOn as string | undefined });
   return ledger ? { order: ledger, how: "ledger" } : { how: "none" };
 }
 
@@ -116,6 +152,8 @@ export function findSurveyByPostcard(db: Pick<Database, "surveys">, no: string |
 
 const clean = (s: string) => s.normalize("NFKC").replace(/[\s　]/g, "").replace(/(様|さん|君|くん)$/, "");
 const KANA_NAME = /^[ァ-ヺー]+$/u;
+/** カタカナ 1 文字の略字と形の似た漢字・記号 (手書きの「ハ」を「八」と読むことがある) */
+const LOOKALIKE_KANA: Record<string, string> = { "八": "ハ", "力": "カ", "工": "エ", "口": "ロ", "夕": "タ", "卜": "ト", "二": "ニ" };
 
 /**
  * 手書きの名前 (「、」区切りで複数可) から社員の ID を探す (お客様のご要望 2026-12-10「■9」: 略字も認識する)。
@@ -163,11 +201,25 @@ export function matchStaff(users: User[], names: string | undefined, storeId?: S
       pick = pickOne(t);
       break;
     }
-    // 1 文字の略字 (「緒」「マ」「社」など)。名前で当たらなかったときだけ
-    if (!pick && !tiers.some((t) => t.length) && [...name].length === 1) {
+    // 1 文字の略字 (「緒」「マ」「ハ」「社」など)。名前で当たらなかったときだけ
+    // (お客様のご要望 2026-12-15「■3」: 「ハ」= 橋本・「マ」= 松沢 のようなカタカナ 1 文字。ひらがな「ま」・漢字に見える「八」もカタカナとして読む)
+    const initialOf = (ch: string): string | undefined => {
       initials ??= staffInitials(active);
-      const id = initials(name, storeId).userId;
+      const k = /^[ぁ-ゖ]$/.test(ch) ? toKatakana(ch) : ch;
+      return initials(k, storeId).userId ?? (LOOKALIKE_KANA[k] ? initials(LOOKALIKE_KANA[k], storeId).userId : undefined);
+    };
+    const chars = [...name];
+    if (!pick && !tiers.some((t) => t.length) && chars.length === 1) {
+      const id = initialOf(name);
       pick = id ? active.find((u) => u.id === id) : undefined;
+    }
+    // 区切らずに続けて書いた略字 (「上マ」= 上原・松沢、「髙ま」)。どの文字も 1 人に決まるときだけ
+    if (!pick && !tiers.some((t) => t.length) && chars.length >= 2 && chars.length <= 3) {
+      const ids = chars.map(initialOf);
+      if (ids.every(Boolean) && new Set(ids).size === ids.length) {
+        for (const id of ids as string[]) if (!out.includes(id)) out.push(id);
+        continue;
+      }
     }
     if (pick && !out.includes(pick.id)) out.push(pick.id);
   }

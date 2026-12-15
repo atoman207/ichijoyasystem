@@ -26,6 +26,7 @@ import { HandledButton } from "@/components/inquiries/HandledButton";
 import { DeleteInquiryButton } from "@/components/inquiries/DeleteInquiry";
 import { buildCaseMap } from "@/lib/case-group";
 import { matchesSearch } from "@/lib/search-text";
+import { sortByPhoneRank } from "@/lib/phone-rank";
 
 export default async function InquiriesPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
@@ -78,6 +79,11 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
   const leadOnly = sp.lead === "1";
   if (leadOnly) rows = rows.filter((i) => !i.caseId);
   rows = [...rows].sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
+  // 電話番号で探したときは 完全一致 → 下 4 桁 → 途中の一致 の順 (お客様のご要望 2026-12-15「■4」)
+  if (q) {
+    const custOf = (i: (typeof rows)[number]) => (i.customerId ? customerMap.get(i.customerId) : undefined);
+    rows = sortByPhoneRank(rows, q, (i) => [contactOf(i).phone, i.contactPhone, i.intake?.phone, i.intake?.callbackPhone, custOf(i)?.phone, ...(custOf(i)?.contacts ?? []).map((x) => x.phone)]);
+  }
   const paged = paginate(rows, sp.page);
   const mediaOf = inquiryMediaMap(db, paged.items);
   // 住宅地図の印 (この画面に出す行だけ。お客様のご要望 2026-11-29)

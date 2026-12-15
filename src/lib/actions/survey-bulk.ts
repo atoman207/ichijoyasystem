@@ -16,6 +16,7 @@ import type { Attachment, User } from "@/lib/db/types";
 import { POSTCARD_KEY_RE, postcardUploadKey, type PostcardUpload } from "@/lib/survey-bulk-upload";
 import { postcardRow, staffNameHint } from "@/lib/survey-bulk";
 import { registerSurveyFromDoc, SurveyRegisterError } from "@/lib/survey-register";
+import { isSurveyStore } from "@/lib/survey-link";
 
 /**
  * アンケートはがきをまとめて読み取る (お客様のご要望 2026-12-10「■9」。画面 /kpi/surveys/bulk)。
@@ -310,6 +311,38 @@ export async function registerPostcards(ids: string[]): Promise<RegisterPostcard
   revalidatePath("/capture");
   const message = registered ? `${registered} 枚のアンケートを登録しました。返信率・評価・KPI に反映されています。${skipped.length ? ` (${skipped.length} 枚は登録していません)` : ""}` : "登録したはがきはありません。理由を確かめてください。";
   return { ok: registered > 0, message, registered, skipped };
+}
+
+/**
+ * はがきの店舗を選ぶ・選び直す (お客様のご要望 2026-12-15「■3」: 読み取りのあとに店舗も変えられるように)。
+ * 取込書類の extracted._store に残し、一覧・登録はこの店舗を最優先にする (案件の店舗・はがき No. の決まりより先)。空 = 自動に戻す
+ */
+export async function setPostcardStore(docId: string, storeId: string): Promise<{ ok: boolean; message: string }> {
+  const user = await actionUser();
+  if (!user) return { ok: false, message: "ログインし直してください。" };
+  let message = "";
+  await mutate((d) => {
+    const doc = d.documents.find((x) => x.id === docId);
+    if (!doc || doc.kind !== "survey_postcard" || doc.status === "confirmed" || doc.status === "discarded" || !canAccessStore(user, doc.storeId)) {
+      message = "はがきが見つかりません (登録済み・外したはがきは選び直せません)。";
+      return;
+    }
+    if (storeId && (!isSurveyStore(d, storeId) || !canAccessStore(user, storeId))) {
+      message = "この店舗は選べません (本部はインセンティブの対象でないため、はがきの店舗にしません)。";
+      return;
+    }
+    const before = typeof doc.extracted?._store === "string" ? doc.extracted._store : null;
+    if ((before ?? "") === storeId) return;
+    const ex = { ...(doc.extracted ?? {}) };
+    if (storeId) ex._store = storeId;
+    else delete ex._store;
+    doc.extracted = ex;
+    addAudit(d, { userId: user.id, action: "update", entity: "document", entityId: docId, entityLabel: doc.fileName, summary: storeId ? `はがきの店舗を選びました: ${d.stores.find((s) => s.id === storeId)?.name ?? storeId}` : "はがきの店舗を自動 (案件・はがき No.) に戻しました", storeId: doc.storeId, changes: [{ field: "store", before, after: storeId || null }] });
+  });
+  if (message) return { ok: false, message };
+  revalidatePath("/kpi/surveys/bulk");
+  revalidatePath("/capture");
+  return { ok: true, message: storeId ? "店舗を変えました。" : "店舗を自動に戻しました。" };
 }
 
 /** 選んだはがきを破棄する (撮り直し・はがきでないもの。書類取込の「破棄」と同じ) */

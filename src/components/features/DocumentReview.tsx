@@ -25,6 +25,12 @@ export interface SurveyLinkProps {
   /** はがきの記入と受注の作業の担当の違い・社員に当てられない名前 */
   staffNotes?: string[];
   duplicate?: string;
+  /** はがきの店舗 (選んだ店舗。空 = 自動で決める)・自動で決めた店舗の表示・選べる店舗 (本部を除く 4 店舗) */
+  storeId: string;
+  autoStoreLabel: string;
+  storeOptions: { id: string; label: string }[];
+  /** はがきをまとめて読み取る画面から開いたときの戻り先 (保存・登録のあと戻る) */
+  returnTo?: string;
 }
 
 const yen = (n: number) => `¥${Math.round(n).toLocaleString("ja-JP")}`;
@@ -412,10 +418,19 @@ export function DocumentReview({
           <form action={saveAction} className="space-y-3 rounded-xl border border-line bg-subtle/50 p-3">
             <input type="hidden" name="id" value={id} />
             <input type="hidden" name="data" value={payload} />
+            {survey?.returnTo && <input type="hidden" name="returnTo" value={survey.returnTo} />}
             {survey && registerTargets.includes("survey") && (
               <div className="space-y-3 rounded-lg border border-line bg-panel p-3">
                 <div className="text-xs font-medium text-ink">案件・担当者との紐づけ (KPI・インセンティブの集計に使います)</div>
                 {survey.duplicate && <p className="rounded-lg bg-warn-soft px-3 py-2 text-xs text-warn-ink">{survey.duplicate}</p>}
+                <label className="block">
+                  <span className="label">はがきの店舗</span>
+                  <select name="surveyStoreId" defaultValue={survey.storeId} className="field" data-testid="survey-store">
+                    <option value="">{survey.autoStoreLabel ? `自動: ${survey.autoStoreLabel}` : "選んでください"}</option>
+                    {survey.storeOptions.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+                  </select>
+                  <span className="mt-1 block text-[11px] text-ink-3">店舗名が読みにくいときは はがき No. で決めます (14,000 番台 = 合志店・13,000 番台と「M」= 西店・「H」= 中央店・「T」= 玉名店)。違うときはここで選んでください。</span>
+                </label>
                 <label className="block">
                   <span className="label">案件 (受注番号)</span>
                   <input name="orderRef" list={`orders_${id}`} value={link.orderRef} onChange={(e) => setLink((l) => ({ ...l, orderRef: e.target.value }))} className="field" placeholder="はがきに書いた受注番号・売上台帳のはがき No. から自動で入ります" autoComplete="off" />

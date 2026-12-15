@@ -4,7 +4,8 @@ import { receptionHref } from "@/lib/reception";
 import { isBillInboxDoc } from "@/lib/bills/inbox";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canSeeAllStores, scopeByStore } from "@/lib/auth/permissions";
+import { canAccessStore, canSeeAllStores, scopeByStore } from "@/lib/auth/permissions";
+import { isSitePath } from "@/lib/site-path";
 import { userName } from "@/lib/db/queries";
 import { attachDocument, discardDocument, retryExtraction, saveExtraction, uploadDocument } from "@/lib/actions/capture";
 import { aiStatus } from "@/lib/ai/provider";
@@ -16,7 +17,7 @@ import { DOCUMENT_KIND_LABEL, DOCUMENT_STATUS } from "@/lib/constants";
 import type { CapturedDocument, Customer, DocumentKind } from "@/lib/db/types";
 import { CaptureUploader } from "@/components/features/CaptureUploader";
 import { DocumentReview, type SurveyLinkProps } from "@/components/features/DocumentReview";
-import { findOrderByNumber, findOrderByPostcard, findSurveyByPostcard, storeFromPostcard } from "@/lib/survey-link";
+import { chosenPostcardStore, findSurveyByPostcard, isSurveyStore, postcardStoreOf, surveyOrderOf } from "@/lib/survey-link";
 import { postcardStaff } from "@/lib/survey-bulk";
 import { kpiSettings } from "@/lib/kpi-settings";
 import { userCanCreateCustomer } from "@/lib/ops-settings";
@@ -120,10 +121,13 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
     const no = ex.postcardNo as string | undefined;
     const answeredOn = ex.answeredOn as string | undefined;
     // 案件: はがきに書いた受注番号 (No. の欄に書いたときも) → はがき No. と売上台帳の「ハガキ」欄
-    const order = findOrderByNumber(db, ex.orderNumber as string | undefined) ?? findOrderByNumber(db, no) ?? findOrderByPostcard(db, no, { storeId: storeFromPostcard(no), date: answeredOn });
-    const storeId = order?.storeId ?? storeFromPostcard(no) ?? selected.storeId;
-    const dup = findSurveyByPostcard(db, no, { storeId, date: answeredOn });
-    const staff = postcardStaff(db, ex, order, storeId);
+    // 店舗: 選んだ店舗 → 案件 → はがき No. の決まり (14,000 番台 = 合志店・13,000 番台と M = 西店・H = 中央店・T = 玉名店) → 取り込んだ人の店舗。本部は使わない (まとめて読み取る画面と同じ)
+    const chosen = chosenPostcardStore(ex);
+    const order = surveyOrderOf(db, ex, undefined, chosen).order;
+    const st = postcardStoreOf(db, { chosen, order, no, uploadStore: selected.storeId });
+    const storeId = st.storeId ?? "";
+    const dup = storeId ? findSurveyByPostcard(db, no, { storeId, date: answeredOn }) : undefined;
+    const staff = postcardStaff(db, ex, order, storeId || selected.storeId);
     const recent = scopeByStore(user, db.orders)
       .filter((o) => ["completed", "invoiced", "paid"].includes(o.status))
       .sort((a, b) => (b.salesDate ?? b.contractDate).localeCompare(a.salesDate ?? a.contractDate))
@@ -142,6 +146,10 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
       deliveryUserIds: staff.deliveryUserIds,
       staffNotes: [...staff.differs.map((d) => `${d}。はがきの記入を初期値にしています。`), ...staff.unmatched.map((n) => `はがきの担当「${n}」を社員に当てられません。`)],
       clerkUserId: kpiSettings(db).clerkByStore[storeId] ?? "",
+      storeId: chosen ?? "",
+      autoStoreLabel: st.storeId && st.from !== "chosen" ? `${db.stores.find((x) => x.id === st.storeId)?.name ?? st.storeId}${st.from === "order" ? " (案件の店舗)" : st.from === "number" ? " (はがき No. から)" : " (取り込んだ人の店舗)"}` : "",
+      storeOptions: db.stores.filter((x) => isSurveyStore(db, x.id) && canAccessStore(user, x.id)).map((x) => ({ id: x.id, label: x.name })),
+      returnTo: sp.returnTo && isSitePath(sp.returnTo) ? sp.returnTo : undefined,
       duplicate: dup ? `はがき No.${dup.postcardNo} (同じ店舗・1 年以内) のアンケートはすでに登録されています (二重に集計しないよう、登録できません)。` : undefined,
     };
   }
@@ -169,6 +177,9 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
           {!selected && <p className="py-8 text-center text-sm text-ink-3">左の手順で書類を取り込むと、ここに読取結果が表示されます</p>}
           {selected && (
             <div className="space-y-4">
+              {selected.kind === "survey_postcard" && sp.returnTo === "/kpi/surveys/bulk" && (
+                <div data-testid="back-to-bulk"><LinkButton href="/kpi/surveys/bulk" variant="secondary" size="sm">← はがきの一覧に戻る</LinkButton></div>
+              )}
               {selected.status === "failed" && (
                 <p role="alert" className="rounded-lg bg-critical-soft px-3 py-2 text-xs text-critical-ink">
                   AI で読み取れませんでした: {String(ex._error ?? "原因不明のエラー")} — 下の欄に手入力して登録するか、「もう一度読み取る」を押してください。

@@ -1,12 +1,14 @@
 import type { CapturedDocument, Database, Order, StoreId, User } from "@/lib/db/types";
 import { canAccessStore } from "@/lib/auth/permissions";
-import { findSurveyByPostcard, matchStaff, orderSurveyStaff, storeFromPostcard, surveyOrderOf } from "@/lib/survey-link";
+import { chosenPostcardStore, findSurveyByPostcard, matchStaff, orderSurveyStaff, postcardStoreOf, surveyOrderOf, type PostcardStoreFrom } from "@/lib/survey-link";
+
+const storeLabel = (db: Pick<Database, "stores">, id: string) => db.stores.find((s) => s.id === id)?.name ?? id;
 import { kpiSettings } from "@/lib/kpi-settings";
 
 /**
  * アンケートはがきをまとめて読み取る画面 (/kpi/surveys/bulk。お客様のご要望 2026-12-10「■9」) の一覧の 1 行。
  * 読み取ったはがき (取込書類 kind = survey_postcard・まだ登録していないもの) ごとに、
- * 案件 (受注番号 → はがき No. → 売上台帳の「ハガキ」欄)・店舗・担当 (確定した作業の担当 > 手書きの名前 (略字も) > 予定の担当者)・
+ * 案件 (受注番号 → はがき No. → 売上台帳の「ハガキ」欄)・店舗 (選んだ店舗 → 案件 → はがき No. の決まり)・担当 (手書きの名前 (略字も) > 確定した作業の担当 > 予定の担当者)・
  * 二重登録を、書類取込の確認の画面と同じ決まりで決め、そのまま登録できるか (ready) / 確かめが要るか (check) を出す
  */
 
@@ -28,7 +30,10 @@ export interface PostcardRow {
   orderLabel?: string;
   /** 案件をどう決めたか */
   orderHow: "ref" | "order_number" | "postcard_no" | "ledger" | "none";
+  /** はがきの店舗 (決まらなければ "" = 一覧で選んでもらう) */
   storeId: StoreId;
+  /** 店舗をどこから決めたか (chosen = 人が選んだ / order = 案件 / number = はがき No. の決まり / upload = 取り込んだときに選んだ店舗) */
+  storeFrom: PostcardStoreFrom;
   salesName?: string;
   craftsmanName?: string;
   salesUserId?: string;
@@ -79,12 +84,15 @@ export function postcardStaff(db: Pick<Database, "users" | "schedule" | "quotes"
 
 export function postcardRow(db: Database, user: User, doc: CapturedDocument): PostcardRow {
   const ex = doc.extracted ?? {};
-  const found = surveyOrderOf(db, ex);
+  const chosen = chosenPostcardStore(ex);
+  const found = surveyOrderOf(db, ex, undefined, chosen);
   const order = found.order;
   const no = text(ex.postcardNo);
   const answeredOn = text(ex.answeredOn);
-  const storeId = order?.storeId ?? storeFromPostcard(no) ?? doc.storeId;
-  const staff = postcardStaff(db, ex, order, storeId);
+  // 店舗: 選んだ店舗 → 案件 → はがき No. の決まり → 取り込んだときの店舗。本部にはしない (お客様のご連絡 2026-12-15「■3」)
+  const st = postcardStoreOf(db, { chosen, order, no, uploadStore: doc.storeId });
+  const storeId = (st.storeId ?? "") as StoreId;
+  const staff = postcardStaff(db, ex, order, st.storeId ?? doc.storeId);
   const original = db.attachments.find((a) => a.parentType === "document" && a.parentId === doc.id);
   const scores = SCORE_KEYS.map((k) => (typeof ex[k] === "number" ? (ex[k] as number) : null));
   const reasons: string[] = [];
@@ -93,17 +101,19 @@ export function postcardRow(db: Database, user: User, doc: CapturedDocument): Po
   if (doc.status === "failed") {
     status = "failed";
     reasons.push(`読み取れませんでした${typeof ex._error === "string" && ex._error ? ` (${ex._error})` : ""}。「確認・修正」で手入力するか、撮り直してください`);
-  } else if (order && !canAccessStore(user, order.storeId)) {
+  } else if ((order && !canAccessStore(user, order.storeId)) || (st.storeId && !canAccessStore(user, st.storeId))) {
     status = "blocked";
     reasons.push("この案件の店舗のアンケートを登録する権限がありません");
   } else {
-    const dup = findSurveyByPostcard(db, no, { storeId, date: answeredOn });
+    const dup = st.storeId ? findSurveyByPostcard(db, no, { storeId: st.storeId, date: answeredOn }) : undefined;
     if (dup) {
       status = "duplicate";
       reasons.push(`はがき No.${dup.postcardNo} (同じ店舗・1 年以内) はすでに登録されています`);
     } else {
       scores.forEach((s, i) => s === null && reasons.push(`${SCORE_LABEL[i]} の評価が読めていません (空欄なら 0 点で集計します)`));
-      if (!order) reasons.push(no || text(ex.orderNumber) ? "はがき No.・受注番号に当たる案件が見つかりません" : "はがき No.・受注番号が読めていません");
+      if (!st.storeId) reasons.push("はがきの店舗が決まりません。右の「店舗」で選んでください (本部はインセンティブの対象でないため、はがきの店舗にしません)");
+      else if (st.from === "order" && st.numberStore && st.numberStore !== st.storeId) reasons.push(`はがき No. の決まりでは${storeLabel(db, st.numberStore)}ですが、案件は${storeLabel(db, st.storeId)}です。違うときは「店舗」で選び直してください`);
+      if (!order) reasons.push(no || text(ex.orderNumber) ? "はがき No.・受注番号に当たる案件が見つかりません (店舗が決まっていれば、案件なしでも登録できます)" : "はがき No.・受注番号が読めていません");
       for (const n of staff.unmatched) reasons.push(`手書きの担当「${n}」を社員に当てられません`);
       for (const d of staff.differs) reasons.push(`${d}。はがきの記入を使います (違うときは「確認・修正」で直してください)`);
       if (!staff.salesUserId) reasons.push("② 営業担当が決まりません");
@@ -129,12 +139,13 @@ export function postcardRow(db: Database, user: User, doc: CapturedDocument): Po
     orderLabel: order ? `${order.number} ${customer?.name ?? ""} 様 · ${order.title}` : undefined,
     orderHow: found.how,
     storeId,
+    storeFrom: st.from,
     salesName: text(ex.salesName),
     craftsmanName: text(ex.craftsmanName),
     salesUserId: staff.salesUserId,
     deliveryUserIds: staff.deliveryUserIds,
     staffFrom: staff.from,
-    clerkUserId: kpiSettings(db).clerkByStore[storeId] || undefined,
+    clerkUserId: (st.storeId && kpiSettings(db).clerkByStore[st.storeId]) || undefined,
     confidence: doc.confidence,
     status,
     reasons,
@@ -169,6 +180,9 @@ export function staffNameHint(users: User[]): string {
   const names = users.filter((u) => u.active && u.id !== "system" && !u.id.startsWith("u_review")).map((u) => u.name.trim()).filter(Boolean);
   return [
     "■ 下部の営業担当・工事担当の名前は、書かれた文字のとおりに書いてください。1 文字の略字 (名字や名前の 1 文字)・名字だけ・名前だけ・カタカナの書き方もそのまま書き、別の名前に直さないでください。",
+    "■ カタカナ 1 文字の略字がよく使われます (例:「ハ」「マ」)。「ハ」を漢字の「八」、「カ」を「力」、「エ」を「工」、「ロ」を「口」と読まず、カタカナとして書いてください。",
+    "■ 2 人の略字が続けて書かれているとき (例:「上マ」) は、1 人ずつ「・」で区切って書いてください (例:「上・マ」)。",
+    "■ はがき No. の先頭の英字 (H・M・N・T) は数字の 1・0 と読み違えないでください。",
     names.length ? `崩した字で読みにくいときだけ、次の社員の名前 (またはその 1 文字) と照らし合わせてください: ${names.join("、")}` : "",
     "■ はがき No. の欄や余白に「O-2026-0123」「2026-123」のような受注番号が書き足されていれば orderNumber に書いてください。",
   ]

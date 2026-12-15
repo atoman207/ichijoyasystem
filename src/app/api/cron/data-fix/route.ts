@@ -5,6 +5,7 @@ import { payablesSetupFix, payeeMasterFix } from "@/lib/data-fix/payables-1205";
 import { mandayAllowanceFix, postingTargetsFix } from "@/lib/data-fix/kpi-1210";
 import { cashlessRematchFix, duesRateFix } from "@/lib/data-fix/client-1207";
 import { surveyWrittenStaffFix } from "@/lib/data-fix/survey-staff-1214";
+import { surveyStoreFix } from "@/lib/data-fix/survey-store-1215";
 import { mailSendersFix } from "@/lib/data-fix/mail-senders";
 import { attendanceTrialFix } from "@/lib/data-fix/client-1210";
 import { knowledgePromoteFix } from "@/lib/data-fix/knowledge-1211";
@@ -177,6 +178,7 @@ export const maxDuration = 60;
  *   task = purchase-fields: 仕入請求書の請求日・店舗・支払期限の訂正 (受領・照会中だけ。src/lib/data-fix/purchase-fields.ts)。本文 (JSON) = { purchases: [{ purchase, invoiceDate?, storeId?, dueDate?, reason }] }。確認 → apply=1。
  *   task = carry-withdraw: 繰越だけの請求書を登録した仕入請求書の取り下げ (支払却下。二重払いを防ぐ。src/lib/payables/carry-only.ts)。本文 (JSON) = { purchases: [{ purchase (ID か番号), note? }] }。確認 → apply=1。
  *   task = survey-written-staff: 写真から登録したはがきの ③ の相手を、はがきの「工事担当」の記入にそろえる (src/lib/data-fix/survey-staff-1214.ts)。本文なし
+ *   task = survey-store: 本部で登録したアンケートはがきの店舗を 案件 → はがき No. の決まり の店舗に (src/lib/data-fix/survey-store-1215.ts)。本文なし
  *   task = customer-persons: 過去の顧客情報・案件履歴の担当者名・携帯電話番号・メールアドレスを、法人の顧客の「先方の担当者」に移す
  *     (お客様のご要望 2026-12-03。src/lib/person-migrate.ts)。本文 (JSON) = { persons: [{ code, name, phone, email, title, cases, evidence }], representatives, skipNotes }
  *     (名前はコードに書かない)。既定は確認だけ、csv=1 で一覧、apply=1 で書き込み (顧客・案件ごとに変更履歴)。何度実行しても同じ
@@ -279,6 +281,7 @@ export async function POST(req: Request) {
   if (task === "purchase-fields") return purchaseFieldsFix(url, req);
   if (task === "carry-withdraw") return carryWithdrawFix(url, req);
   if (task === "survey-written-staff") return surveyWrittenStaffFix(url);
+  if (task === "survey-store") return surveyStoreFix(url);
   if (task === "customer-persons") return customerPersonsFix(url, req);
   if (task === "supplier-master") return supplierMasterFix(url, req);
   if (task === "supplier-contacts") return supplierContactsFix(url, req);

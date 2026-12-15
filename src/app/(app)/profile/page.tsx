@@ -105,7 +105,11 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
               </div>
               <div className="flex items-start gap-2.5">
                 <Phone className="mt-0.5 h-4 w-4 shrink-0 text-ink-3" aria-hidden />
-                <div><dt className="text-xs text-ink-3">電話</dt><dd className="text-ink tnum">{user.phone ?? "-"}</dd></div>
+                <div><dt className="text-xs text-ink-3">個人の携帯電話</dt><dd className="text-ink tnum">{user.phone ?? "-"}</dd></div>
+              </div>
+              <div className="flex items-start gap-2.5">
+                <Phone className="mt-0.5 h-4 w-4 shrink-0 text-ink-3" aria-hidden />
+                <div><dt className="text-xs text-ink-3">会社支給の携帯電話</dt><dd className="text-ink tnum">{user.companyPhone ?? "-"}</dd></div>
               </div>
               <div className="flex items-start gap-2.5">
                 <Building className="mt-0.5 h-4 w-4 shrink-0 text-ink-3" aria-hidden />
