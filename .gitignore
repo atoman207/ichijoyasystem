@@ -79,3 +79,7 @@ next-env.d.ts
 # Python のキャッシュ (deploy/testweek-data.py の確認などで作られる)
 __pycache__/
 *.pyc
+
+# Google OAuth client JSON (use GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET in .env.local)
+client_secret_*.json
+*.apps.googleusercontent.com.json
