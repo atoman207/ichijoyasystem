@@ -531,7 +531,9 @@ export function AppShell({
   };
 
   return (
-    <div className="min-h-screen">
+    // overflow-x-clip: 画面の幅を超えた部品があっても画面全体を横に広げない (広がるとスマートフォンが画面全体を縮小し、
+    // 左下の「質問する」「予定表」などの画面に固定した部品が付いてこなくなる。お客様のご連絡 2026-12-16)。表は各自の横スクロールの枠で見る
+    <div className="min-h-screen overflow-x-clip">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:rounded-lg focus:bg-panel focus:px-3 focus:py-2 focus:text-sm focus:shadow-pop"

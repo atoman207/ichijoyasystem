@@ -50,7 +50,7 @@ export function SurveyForm({
       <Field
         label="はがきの店舗"
         className="max-w-md"
-        hint={edit ? "店舗が違うときだけ選び直してください (変更履歴に残ります)" : "空欄なら 案件の店舗 → はがき No. (14,000 番台 = 合志店・13,000 番台と M = 西店・H = 中央店・T = 玉名店) で決めます"}
+        hint={edit ? "店舗が違うときだけ選び直してください (変更履歴に残ります)" : "空欄なら 案件の店舗 → はがき No. (14,000 番台 = 合志店・13,000 番台と N = 西店・H = 中央店・T = 玉名店) で決めます"}
       >
         <Select name="storeId" defaultValue={edit ? (stores.some((st) => st.id === s?.storeId) ? s?.storeId : "") : (defaults?.storeId ?? "")}>
           {(!edit || !stores.some((st) => st.id === s?.storeId)) && <option value="">{edit ? "(選んでください)" : "案件・はがき No. から自動で決める"}</option>}

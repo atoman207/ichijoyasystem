@@ -14,14 +14,14 @@ import { toKatakana } from "@/lib/kana";
  */
 
 /**
- * はがき No. から店舗を推定 (お客様のご連絡 2026-12-15「■3」の決まり):
- * 14,000 番台 = 合志店 / 13,000 番台・頭が M (以前の N も) = 西店 / 頭が H = 中央店 / 頭が T = 玉名店。
+ * はがき No. から店舗を推定 (お客様のご連絡 2026-12-15「■3」の決まり。西店の頭文字は 2026-12-16 のご連絡で M → N に訂正):
+ * 14,000 番台 = 合志店 / 13,000 番台・頭が N = 西店 / 頭が H = 中央店 / 頭が T = 玉名店。
  * 本部はインセンティブの対象でないので、はがきの店舗にはしない。数字が 5 桁でない・ほかの英字は決めない
  */
 export function storeFromPostcard(no: string | undefined): StoreId | undefined {
   const n = normPostcardNo(no);
   if (/^H\d/.test(n)) return "chuo";
-  if (/^[MN]\d/.test(n)) return "nishi";
+  if (/^N\d/.test(n)) return "nishi";
   if (/^T\d/.test(n)) return "tamana";
   if (/^14\d{3}$/.test(n)) return "koshi";
   if (/^13\d{3}$/.test(n)) return "nishi";
@@ -75,9 +75,26 @@ export function findOrderByPostcard(db: Pick<Database, "orders">, no: string | u
   };
   const exact = pick(db.orders.filter((o) => o.postcardNo && normPostcardNo(o.postcardNo) === n));
   if (exact) return exact;
-  const digits = n.replace(/^[A-Z]+/, "");
-  if (!digits) return undefined;
-  return pick(db.orders.filter((o) => o.postcardNo && normPostcardNo(o.postcardNo).replace(/^[A-Z]+/, "") === digits));
+  if (!/\d/.test(splitPostcardNo(n).digits)) return undefined;
+  return pick(db.orders.filter((o) => o.postcardNo && samePostcardNo(o.postcardNo, n)));
+}
+
+/** はがき No. を頭の英字 (店舗の頭文字) と残りに分ける */
+export function splitPostcardNo(no: string | undefined | null): { letter: string; digits: string } {
+  const n = normPostcardNo(no);
+  const m = n.match(/^([A-Z]*)(.*)$/);
+  return { letter: m?.[1] ?? "", digits: m?.[2] ?? "" };
+}
+
+/**
+ * 同じはがき No. とみなすか: 書き方が同じ、または数字が同じで頭の英字が同じか片方にない。
+ * 中央店の売上管理のスプレッドシートは頭の「H」を省いて入力していることがある (お客様のご連絡 2026-12-16)。
+ * 英字が違う番号 (中央店の以前の「S」の番号と「H」の番号など) は別のはがき
+ */
+export function samePostcardNo(a: string | undefined | null, b: string | undefined | null): boolean {
+  const x = splitPostcardNo(a), y = splitPostcardNo(b);
+  if (!x.digits || !/\d/.test(x.digits) || x.digits !== y.digits) return false;
+  return x.letter === y.letter || !x.letter || !y.letter;
 }
 
 /**
@@ -107,11 +124,12 @@ export function surveyOrderOf(db: Pick<Database, "orders">, extracted: Record<st
   if (byNumber) return { order: byNumber, how: "order_number" };
   const byNo = findOrderByNumber(db, no);
   if (byNo) return { order: byNo, how: "postcard_no" };
-  // 売上台帳のはがき No. は店舗ごとの番号: 選んだ店舗・No. の英字 (H・M・N・T)・14,000 番台で店舗が決まれば、その店舗の案件だけ
+  // 売上台帳のはがき No. は店舗ごとの番号: 選んだ店舗・No. の英字 (H・N・T)・14,000 番台で店舗が決まれば、その店舗の案件だけ
+  // (中央店の売上台帳は「H」を省いた番号のこともあるので、英字のない同じ数字の番号も同じはがきとみなす = samePostcardNo)
   // (以前は別の店舗の同じ番号の案件を拾い、中央店のはがきが西店の案件になった。13,000 番台は以前の合志店の番号もあるので、西店を先に探すだけ)
   const chosen = typeof extracted._store === "string" && extracted._store ? extracted._store : storeHint;
   const byRule = storeFromPostcard(no);
-  const strict = Boolean(chosen) || /^([HMNT]\d|14\d{3}$)/.test(normPostcardNo(no));
+  const strict = Boolean(chosen) || /^([HNT]\d|14\d{3}$)/.test(normPostcardNo(no));
   const ledger = findOrderByPostcard(db, no, { storeId: chosen || byRule, strict, date: extracted.answeredOn as string | undefined });
   return ledger ? { order: ledger, how: "ledger" } : { how: "none" };
 }
@@ -144,7 +162,7 @@ export function findSurveyByPostcard(db: Pick<Database, "surveys">, no: string |
     (s) =>
       s.id !== opts.exceptId &&
       s.postcardNo &&
-      normPostcardNo(s.postcardNo) === n &&
+      (normPostcardNo(s.postcardNo) === n || (Boolean(opts.storeId) && samePostcardNo(s.postcardNo, n))) &&
       (!opts.storeId || s.storeId === opts.storeId) &&
       daysBetween((s.answeredOn ?? s.receivedAt).slice(0, 10), date) <= 300,
   );

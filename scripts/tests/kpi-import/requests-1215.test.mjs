@@ -1,7 +1,8 @@
 /**
  * お客様のご連絡 2026-12-15 (■3 はがきの店舗・略字 / ■4 電話番号の検索の並び / ■5 業者の予定の地域名 / ■7 社員の 2 つの携帯電話)
  *   node scripts/tests/kpi-import/requests-1215.test.mjs   (npm run test:kpi-import)
- * 1. はがき No. の決まり (14,000 番台 = 合志店・13,000 番台と M = 西店・H = 中央店・T = 玉名店)
+ * 1. はがき No. の決まり (14,000 番台 = 合志店・13,000 番台と N = 西店・H = 中央店・T = 玉名店。西店の頭文字は 2026-12-16 に M → N に訂正)
+ * 1b. 中央店の売上台帳は頭の「H」を省いた番号のことがある (2026-12-16)
  * 2. はがきの店舗 (選んだ店舗 → 案件 → No. → 取り込んだ人の店舗。本部は使わない)
  * 3. カタカナ 1 文字の略字・続けて書いた略字・読み違いやすい漢字
  * 4. まとめて読み取る一覧の店舗と登録 (店舗が決まらなければ登録しない・選んだ店舗で登録・No. の店舗の案件だけ)
@@ -63,10 +64,30 @@ section("1. はがき No. の決まり");
 {
   const f = SL.storeFromPostcard;
   eq([f("14611"), f("１４６４０")], ["koshi", "koshi"], "14,000 番台 = 合志店 (全角も)");
-  eq([f("13338"), f("M120"), f("N186")], ["nishi", "nishi", "nishi"], "13,000 番台・M (以前の N も) = 西店");
+  eq([f("13338"), f("N186"), f("n96")], ["nishi", "nishi", "nishi"], "13,000 番台・N = 西店");
+  eq(f("M120"), undefined, "「M」は西店にしない (2026-12-16 の訂正)");
   eq(f("H187"), "chuo", "H = 中央店");
   eq(f("T706"), "tamana", "T = 玉名店");
   eq([f("15001"), f(""), f(undefined), f("140")], [undefined, undefined, undefined, undefined], "ほかの番号・空は決めない");
+}
+
+section("1b. 中央店の売上台帳の「H」を省いた番号");
+{
+  eq([SL.samePostcardNo("H187", "187"), SL.samePostcardNo("187", "h-187"), SL.samePostcardNo("H187", "H187"), SL.samePostcardNo("H187", "S187"), SL.samePostcardNo("H187", "H188"), SL.samePostcardNo("H", "")], [true, true, true, false, false, false], "同じはがき = 数字が同じで英字が同じか片方にない (S と H は別)");
+  const o = (id, storeId, postcardNo, salesDate = "2031-05-10") => ({ id, number: id, customerId: "c1", storeId, title: "畳表替え", status: "completed", contractDate: salesDate, salesDate, postcardNo, workerIds: [] });
+  const db = { orders: [o("o_c", "chuo", "187"), o("o_s", "chuo", "S190"), o("o_w", "nishi", "190")] };
+  eq(SL.surveyOrderOf(db, { postcardNo: "H187", answeredOn: "2031-05-20" }).order?.id, "o_c", "はがき H187 → 中央店の台帳の「187」の案件");
+  eq(SL.surveyOrderOf(db, { postcardNo: "H190", answeredOn: "2031-05-20" }).order?.id, undefined, "中央店の「S190」・西店の「190」には紐付けない");
+  const sv = { surveys: [{ id: "s_old", postcardNo: "187", storeId: "chuo", answeredOn: "2031-05-01", receivedAt: "2031-05-01T00:00:00.000Z" }] };
+  eq(SL.findSurveyByPostcard(sv, "H187", { storeId: "chuo", date: "2031-05-20" })?.id, "s_old", "登録済みの「187」と同じはがき (二重に登録しない)");
+  eq(SL.findSurveyByPostcard(sv, "H187", { storeId: "nishi", date: "2031-05-20" })?.id, undefined, "別の店舗なら別のはがき");
+  const rows = SB.markListDuplicates([
+    { docId: "a", status: "ready", storeId: "chuo", postcardNo: "H187", reasons: [] },
+    { docId: "b", status: "ready", storeId: "chuo", postcardNo: "187", reasons: [] },
+    { docId: "c", status: "ready", storeId: "chuo", postcardNo: "S190", reasons: [] },
+    { docId: "d", status: "ready", storeId: "chuo", postcardNo: "H190", reasons: [] },
+  ]);
+  eq(rows.map((r) => r.status), ["check", "check", "ready", "ready"], "一覧の中の「H187」と「187」は同じはがきとして確かめる (「S190」と「H190」は別)");
 }
 
 section("2. はがきの店舗 (本部は使わない)");

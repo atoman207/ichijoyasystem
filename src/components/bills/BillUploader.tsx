@@ -144,7 +144,7 @@ export function BillUploader({ stores, defaultStoreId, noticeId, compact = false
           <input ref={input} type="file" accept={ACCEPT} multiple className="sr-only" disabled={Boolean(busy)} onChange={(e) => e.target.files && void send([...e.target.files])} />
         </label>
         {stores && stores.length > 0 && (
-          <select value={storeId} onChange={(e) => setStoreId(e.target.value)} className="field h-8 w-auto py-0.5 text-sm" aria-label="店舗">
+          <select value={storeId} onChange={(e) => setStoreId(e.target.value)} className="field h-8 w-auto max-w-full py-0.5 text-sm" aria-label="店舗">
             <option value="">店舗: 仕入先のいつもの店舗 (分からなければ本部)</option>
             {stores.map((s) => (
               <option key={s.id} value={s.id}>

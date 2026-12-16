@@ -8,7 +8,7 @@ import { isSurveyStore, storeFromPostcard } from "@/lib/survey-link";
 /**
  * 開発担当用の手直し (/api/cron/data-fix?task=survey-store。お客様のご連絡 2026-12-15「■3」):
  * 写真・手入力で登録したアンケートはがきのうち、店舗が本部 (合志店・中央店・西店・玉名店のどれでもない) で登録されたアンケートはがきを、案件の店舗 → はがき No. の決まり
- * (14,000 番台 = 合志店・13,000 番台と M = 西店・H = 中央店・T = 玉名店) の店舗にする。決まらないはがきは変えずに一覧に出す。
+ * (14,000 番台 = 合志店・13,000 番台と N = 西店・H = 中央店・T = 玉名店) の店舗にする。決まらないはがきは変えずに一覧に出す。
  * 確認だけ → apply=1 で書く。何度実行しても同じ
  */
 export function planSurveyStores(db: Pick<Database, "surveys" | "stores" | "orders">): { survey: SurveyResponse; to?: StoreId; from: "order" | "number" | "none" }[] {

@@ -121,7 +121,7 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
     const no = ex.postcardNo as string | undefined;
     const answeredOn = ex.answeredOn as string | undefined;
     // 案件: はがきに書いた受注番号 (No. の欄に書いたときも) → はがき No. と売上台帳の「ハガキ」欄
-    // 店舗: 選んだ店舗 → 案件 → はがき No. の決まり (14,000 番台 = 合志店・13,000 番台と M = 西店・H = 中央店・T = 玉名店) → 取り込んだ人の店舗。本部は使わない (まとめて読み取る画面と同じ)
+    // 店舗: 選んだ店舗 → 案件 → はがき No. の決まり (14,000 番台 = 合志店・13,000 番台と N = 西店・H = 中央店・T = 玉名店) → 取り込んだ人の店舗。本部は使わない (まとめて読み取る画面と同じ)
     const chosen = chosenPostcardStore(ex);
     const order = surveyOrderOf(db, ex, undefined, chosen).order;
     const st = postcardStoreOf(db, { chosen, order, no, uploadStore: selected.storeId });

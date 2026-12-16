@@ -1,6 +1,6 @@
 import type { CapturedDocument, Database, Order, StoreId, User } from "@/lib/db/types";
 import { canAccessStore } from "@/lib/auth/permissions";
-import { chosenPostcardStore, findSurveyByPostcard, matchStaff, orderSurveyStaff, postcardStoreOf, surveyOrderOf, type PostcardStoreFrom } from "@/lib/survey-link";
+import { chosenPostcardStore, findSurveyByPostcard, matchStaff, orderSurveyStaff, postcardStoreOf, samePostcardNo, surveyOrderOf, type PostcardStoreFrom } from "@/lib/survey-link";
 
 const storeLabel = (db: Pick<Database, "stores">, id: string) => db.stores.find((s) => s.id === id)?.name ?? id;
 import { kpiSettings } from "@/lib/kpi-settings";
@@ -157,11 +157,11 @@ export function postcardRow(db: Database, user: User, doc: CapturedDocument): Po
  * 同じはがきを 2 回撮った・何枚か並べた写真を 2 回読み取ったときに、二重に登録しないように (どちらかを外してもらう)
  */
 export function markListDuplicates(rows: PostcardRow[]): PostcardRow[] {
-  const key = (r: PostcardRow) => (r.postcardNo ? `${r.storeId}|${r.postcardNo.normalize("NFKC").replace(/\s+/g, "").toUpperCase()}` : "");
-  const count = new Map<string, number>();
-  for (const r of rows) if ((r.status === "ready" || r.status === "check") && key(r)) count.set(key(r), (count.get(key(r)) ?? 0) + 1);
+  // 同じ店舗で同じはがき No. (中央店の「H187」と「187」のように頭の英字の有無だけ違うものも = samePostcardNo)
+  const live = (r: PostcardRow) => Boolean(r.postcardNo) && (r.status === "ready" || r.status === "check");
   return rows.map((r) => {
-    const n = key(r) && (r.status === "ready" || r.status === "check") ? (count.get(key(r)) ?? 0) : 0;
+    if (!live(r)) return r;
+    const n = rows.filter((o) => live(o) && o.storeId === r.storeId && samePostcardNo(o.postcardNo, r.postcardNo)).length;
     if (n < 2) return r;
     return { ...r, status: "check", reasons: [`この一覧に同じはがき No.${r.postcardNo} が ${n} 枚あります (同じはがきを 2 回読み取った可能性があります)。写真を見比べて、重なっている分を「選んだはがきを外す」で外してください`, ...r.reasons] };
   });
@@ -182,7 +182,7 @@ export function staffNameHint(users: User[]): string {
     "■ 下部の営業担当・工事担当の名前は、書かれた文字のとおりに書いてください。1 文字の略字 (名字や名前の 1 文字)・名字だけ・名前だけ・カタカナの書き方もそのまま書き、別の名前に直さないでください。",
     "■ カタカナ 1 文字の略字がよく使われます (例:「ハ」「マ」)。「ハ」を漢字の「八」、「カ」を「力」、「エ」を「工」、「ロ」を「口」と読まず、カタカナとして書いてください。",
     "■ 2 人の略字が続けて書かれているとき (例:「上マ」) は、1 人ずつ「・」で区切って書いてください (例:「上・マ」)。",
-    "■ はがき No. の先頭の英字 (H・M・N・T) は数字の 1・0 と読み違えないでください。",
+    "■ はがき No. の先頭の英字 (H・N・T) は数字の 1・0 と読み違えないでください。",
     names.length ? `崩した字で読みにくいときだけ、次の社員の名前 (またはその 1 文字) と照らし合わせてください: ${names.join("、")}` : "",
     "■ はがき No. の欄や余白に「O-2026-0123」「2026-123」のような受注番号が書き足されていれば orderNumber に書いてください。",
   ]

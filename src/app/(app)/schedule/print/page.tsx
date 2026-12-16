@@ -215,7 +215,7 @@ export default async function SchedulePrintPage({ searchParams }: { searchParams
             );
           })}
           <div className="sticky bottom-3 z-10 flex flex-wrap items-center gap-3 rounded-2xl border border-line bg-panel/95 px-4 py-3 shadow-pop backdrop-blur">
-            <Button type="submit" data-testid="day-docs-submit">
+            <Button type="submit" data-testid="day-docs-submit" className="h-auto! min-h-9 max-w-full py-1.5 text-left whitespace-normal!">
               <Printer />
               選んだ帳票をまとめる (請求書・領収書がなければ発行)
             </Button>

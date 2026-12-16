@@ -429,7 +429,7 @@ export function DocumentReview({
                     <option value="">{survey.autoStoreLabel ? `自動: ${survey.autoStoreLabel}` : "選んでください"}</option>
                     {survey.storeOptions.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
                   </select>
-                  <span className="mt-1 block text-[11px] text-ink-3">店舗名が読みにくいときは はがき No. で決めます (14,000 番台 = 合志店・13,000 番台と「M」= 西店・「H」= 中央店・「T」= 玉名店)。違うときはここで選んでください。</span>
+                  <span className="mt-1 block text-[11px] text-ink-3">店舗名が読みにくいときは はがき No. で決めます (14,000 番台 = 合志店・13,000 番台と「N」= 西店・「H」= 中央店・「T」= 玉名店)。違うときはここで選んでください。</span>
                 </label>
                 <label className="block">
                   <span className="label">案件 (受注番号)</span>
