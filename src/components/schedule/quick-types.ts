@@ -237,6 +237,23 @@ export interface QuickWork {
   posting?: PostingEntry;
   /** カード・PayPay の決済の確認 (決済会社の明細・お知らせで確かめた = confirmed。src/lib/cashless/match.ts) と、カードの加盟店控えを撮影して記録する請求書 */
   cashless?: { state?: "confirmed" | "unconfirmed"; label?: string; detail?: string; slipInvoiceId?: string; /** 請求書のまだない受注 (控えを保存して、請求書の発行のときに記録) */ slipOrderId?: string };
+  /**
+   * クレーム・手直しの登録 (お客様のご要望 2026-12-17 夜「■2」: 予定表から案件を開いたいちばん下に クレーム / 手直し / クレーム＋手直し のボタン)。
+   * recordId = 案件のいちばん進んだ記録 (受注 → 見積 → 問い合わせ)。登録すると KPI の一覧・クレーム率・ポイント・インセンティブに反映
+   */
+  quality?: QuickQuality;
+}
+
+export interface QuickQuality {
+  recordId: string;
+  /** 区分ごとの点数 (設定) */
+  points: { claim: number; rework: number; claim_rework: number };
+  /** 対象の担当者の選択肢 (施工店舗の社員が先) と初期値 (予定の担当者・施工担当) */
+  staff: { id: string; name: string; own: boolean }[];
+  defaultStaff: string[];
+  today: string;
+  /** この案件の登録済みのクレーム・手直し */
+  issues: { id: string; number: string; kind: string; occurredOn: string; origin?: string; counted: boolean; description: string; href: string }[];
 }
 
 export interface QuickDocs {

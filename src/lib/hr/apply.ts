@@ -593,6 +593,11 @@ function settingsRow(db: Database, actor: User): AppSetting {
   return row;
 }
 
+/** 雇い入れ日 (入社日) だけを変える (KPI → インセンティブ の入社日の欄。有給の設定と同じ値。お客様のご要望 2026-12-17 夜「■1」) */
+export function setHireDate(db: Database, actor: User, userId: string, hiredOn: string | undefined): void {
+  writeProfile(db, actor, userId, (p) => ({ ...p, hiredOn: hiredOn || undefined }));
+}
+
 function writeProfile(db: Database, actor: User, userId: string, f: (p: LeaveProfile) => LeaveProfile, audit = true): void {
   const row = settingsRow(db, actor);
   const profiles = { ...((row.value.profiles as Record<string, LeaveProfile> | undefined) ?? {}) };

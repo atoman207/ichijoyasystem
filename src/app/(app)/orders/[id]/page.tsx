@@ -45,6 +45,7 @@ import { formStores, formUsers } from "@/components/schedule/form-data";
 import { CasePlanCard } from "@/components/scheduling/CasePlanCard";
 import { AttachmentsCard } from "@/components/attachments/AttachmentsCard";
 import { createQualityIssue } from "@/lib/actions/kpi";
+import { QualityOriginSelect } from "@/components/kpi/QualityOriginSelect";
 import { updateSiteInfo } from "@/lib/actions/cases";
 import { CaseStatusCard } from "@/components/features/CaseStatusCard";
 import { SiteInfoCard } from "@/components/features/SiteInfo";
@@ -565,6 +566,7 @@ export default async function OrderDetailPage({ params, searchParams }: { params
                       <Select name="category" defaultValue=""><option value="">(未選択)</option>{QUALITY_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}</Select>
                     </Field>
                   </div>
+                  <Field label="発生由来" hint="点検電話・点検DM などがきっかけのものは記録だけ残し、クレーム率・ポイント・インセンティブに入れません"><QualityOriginSelect /></Field>
                   <fieldset>
                     <legend className="label">対象の担当者 (複数可)</legend>
                     <div className="flex flex-wrap gap-1.5">

@@ -17,6 +17,9 @@ import { KpiTabs } from "@/components/kpi/KpiTabs";
 import { PeriodSelect } from "@/components/kpi/PeriodSelect";
 import { Button, Card, CardHeader, Flash, LinkButton, Note, PageHeader, StoreTag, Textarea } from "@/components/ui";
 import { compareStoreIds } from "@/lib/store-order";
+import { leaveProfile } from "@/lib/hr/leave";
+import { HIRE_PAY_FROM_MONTH, hireNote } from "@/lib/incentive-hire";
+import { RankingBoard } from "@/components/kpi/RankingBoard";
 
 const COLUMNS: [string, string][] = [
   ["reply", "返信率"],
@@ -79,6 +82,14 @@ export default async function IncentivesPage({ searchParams }: { searchParams: P
       <KpiTabs current="/kpi/incentives" sp={sp} user={user} />
       <PeriodSelect action="/kpi/incentives" value={`fy:${fy}`} startMonth={settings.fiscalStartMonth} today={today} />
 
+      {/* 部門ごとのベスト 5 (お客様のご要望 2026-12-17 夜「■1」。対象期間の累計点数。支給の対象の社員だけ) */}
+      <RankingBoard
+        title={`部門別ランキング ベスト ${5} (${fy}年度の累計点数)`}
+        description={`${period.from.replace(/-/g, "/")}〜${today < period.to ? `${today.replace(/-/g, "/")} 時点` : period.to.replace(/-/g, "/")} · ② 営業対応・③ 職人対応 = アンケートはがきの点数の合計、Google 口コミ = ポイントの合計。支給の対象外の社員は順位に入れません`}
+        rankings={result.rankings.map((k) => ({ key: k.key, label: k.label, unit: "点", rows: k.rows.map((x) => ({ rank: x.rank, name: x.name ?? userName(x.userId), storeId: users.get(x.userId)?.storeId, points: x.points, detail: x.detail })) }))}
+        stores={db.stores}
+      />
+
       <Card padded={false}>
         <div className="px-5 pt-5"><CardHeader title="店舗・事務の評価値" description={`はがき返信率が ${settings.incentive.replyGate}% 未満の店舗は、はがきの項目 (返信率・②③④・関連の MVP) を支給しません`} /></div>
         <ul className="space-y-0.5 px-5 pb-3 text-[11px] text-ink-3">
@@ -134,7 +145,12 @@ export default async function IncentivesPage({ searchParams }: { searchParams: P
                   const line = new Map(r.lines.map((l) => [l.key, l]));
                   return (
                     <tr key={r.userId} className="border-t border-line align-top">
-                      <td className="px-3 py-2"><div className="font-medium text-ink">{nameOf(r)}</div><div className="text-[10px] text-ink-3">{r.prorated ? `${formatAssign(r.segments, db.stores)} か月 (月割り)` : r.role === "clerk" ? "事務" : r.role === "craftsman" ? db.stores.find((s) => s.id === r.storeId)?.shortName : "その他"}</div></td>
+                      <td className="px-3 py-2">
+                        <div className="font-medium text-ink">{nameOf(r)}</div>
+                        <div className="text-[10px] text-ink-3">{r.prorated ? `${formatAssign(r.segments, db.stores)} か月 (月割り)` : r.role === "clerk" ? "事務" : r.role === "craftsman" ? db.stores.find((s) => s.id === r.storeId)?.shortName : "その他"}</div>
+                        {r.withheld && <div className="mt-0.5 inline-block rounded bg-subtle px-1 text-[10px] text-ink-2">{r.withheld}</div>}
+                        {hireNote(r.hire, period.to) && <div className="mt-0.5 max-w-[12rem] text-[10px] leading-snug text-ink-3">{hireNote(r.hire, period.to)}</div>}
+                      </td>
                       {COLUMNS.map(([k]) => {
                         const l = line.get(k);
                         return <td key={k} className={`px-1.5 py-2 text-right tnum ${l && l.yen < 0 ? "text-critical" : l && l.yen > 0 ? "text-ink" : "text-ink-3"}`} title={l?.note}>{l ? signed(l.yen) : ""}</td>;
@@ -150,7 +166,7 @@ export default async function IncentivesPage({ searchParams }: { searchParams: P
                         )}
                       </td>
                       <td className="px-3 py-2 text-right text-sm font-semibold tnum">{r.total.toLocaleString("ja-JP")}{r.subtotal + r.adjust < 0 && <div className="text-[10px] font-normal text-ink-3">計 {signed(r.subtotal + r.adjust)} → 0</div>}</td>
-                      <td className="px-3 py-2 text-right tnum text-ink-2">{reviewYen.get(r.userId) ? yen(reviewYen.get(r.userId)!) : ""}</td>
+                      <td className="px-3 py-2 text-right tnum text-ink-2">{r.zeroPay ? (r.reviewCount ? <span className="text-[10px] text-ink-3">{r.reviewCount} 件 · 0 円</span> : "") : reviewYen.get(r.userId) ? yen(reviewYen.get(r.userId)!) : ""}</td>
                     </tr>
                   );
                 })}
@@ -167,7 +183,8 @@ export default async function IncentivesPage({ searchParams }: { searchParams: P
         <ul className="space-y-0.5 px-5 pb-4 text-[11px] text-ink-3">
           <li>・金額の上にカーソルを置くと、評価値 (平均・率・順位) を表示します。ルールは 設定 → KPI・インセンティブ で変更できます (管理者)。</li>
           <li>・① 電話対応は全社の平均で事務の全員に、② は営業担当本人、③ は工事担当本人、④・返信率・クレーム率は店舗の職人全員に付きます。事務は事務のクレーム率で判定します。</li>
-          <li>・MVP の順位は同点を同じ順位にし、次の順位を飛ばします。支給対象外 (設定) の社員は順位・支給から外します。</li>
+          <li>・MVP の順位は同点を同じ順位にし、次の順位を飛ばします。「点数は表示し、支給額を 0 円にする社員」(設定) は点数だけを表示し、支給額は 0 円・MVP とランキングの順位には入れません。「集計・順位・支給から外す社員」はこの一覧にも出しません。</li>
+          <li>・入社した月を 1 か月目と数え、締めの月 (年度の最後の月) で入社 {HIRE_PAY_FROM_MONTH} か月目以降の社員に支給します。年度の途中の入社は、在籍の月数で月割りします (例: 5 月入社 → 11 月の締めで 7 か月目 → 12 か月分 × 7/12)。入社日は下の「対象者と所属の月割り」で入れます。</li>
           <li>・店舗・事務で決まる項目 (返信率・④・クレーム率・それぞれの MVP・① 電話対応) は、所属の月割り (所属ごとの金額 × 月数 ÷ 12、円未満は四捨五入) です。② 営業・③ 職人・口コミの MVP は本人の値なので月割りしません。</li>
           <li>・Google 口コミは月ごとに翌月末に別払い (1 ポイント {yen(settings.reviewYenPerPoint)})。月間人日・伝票件数の手当は月ごとの別払いで、下の「月次の手当」で決めます。</li>
         </ul>
@@ -175,11 +192,11 @@ export default async function IncentivesPage({ searchParams }: { searchParams: P
 
       {admin && (
         <Card className="mt-4" id="members">
-          <CardHeader title="対象者と所属の月割り" description="年度の途中で店舗を移った・途中から入った社員は「合志 8, 中央 4」「事務 7」のように所属ごとの月数を入れます (空欄 = 今の所属で 12 か月)。事務担当・支給の対象外は 設定 → KPI・インセンティブ で選びます" />
+          <CardHeader title="対象者と所属の月割り" description={`入社日を入れると、入社 ${HIRE_PAY_FROM_MONTH} か月目からの支給と在籍の月数での月割りを自動で計算します (有給休暇の設定の雇い入れ日と同じ値です)。年度の途中で店舗を移った社員は「合志 8, 中央 4」「事務 7」のように所属ごとの月数を入れます (空欄 = 今の所属・入社からの月数)。事務担当・支給の対象外は 設定 → KPI・インセンティブ で選びます`} />
           <form action={saveIncentiveMembers.bind(null, fy)} className="space-y-4">
             <div className="overflow-x-auto">
               <table className="w-full min-w-[560px] text-xs">
-                <thead><tr className="bg-subtle text-ink-2"><th className="px-3 py-2 text-left font-medium">対象者</th><th className="px-2 py-2 text-left font-medium">今の所属</th><th className="px-2 py-2 text-left font-medium">所属の月割り (店舗・事務 + 月数)</th><th className="px-3 py-2 text-right font-medium">いまの計算</th></tr></thead>
+                <thead><tr className="bg-subtle text-ink-2"><th className="px-3 py-2 text-left font-medium">対象者</th><th className="px-2 py-2 text-left font-medium">今の所属</th><th className="px-2 py-2 text-left font-medium">入社日</th><th className="px-2 py-2 text-left font-medium">所属の月割り (店舗・事務 + 月数)</th><th className="px-3 py-2 text-right font-medium">いまの計算</th></tr></thead>
                 <tbody>
                   {memberRows.map((m) => {
                     const r = personOf.get(m.key);
@@ -187,8 +204,9 @@ export default async function IncentivesPage({ searchParams }: { searchParams: P
                       <tr key={m.key} className="border-t border-line">
                         <td className="px-3 py-1.5">{m.name}<input type="hidden" name="keys" value={m.key} /></td>
                         <td className="px-2 py-1.5 text-ink-2">{m.clerk ? "事務" : (db.stores.find((x) => x.id === m.storeId)?.shortName ?? "-")}</td>
+                        <td className="px-2 py-1.5">{users.get(m.key) ? <input type="date" name={`hire_${m.key}`} defaultValue={leaveProfile(db, users.get(m.key)!).hiredOn ?? ""} className="field h-7 w-36 py-0.5 text-xs" aria-label={`${m.name} の入社日`} /> : <span className="text-ink-3">-</span>}</td>
                         <td className="px-2 py-1.5"><input name={`as_${m.key}`} defaultValue={formatAssign(year.assign[m.key], db.stores)} placeholder="例: 合志 8, 中央 4" className="field h-7 w-56 py-0.5 text-xs" aria-label={`${m.name} の所属の月割り`} /></td>
-                        <td className="px-3 py-1.5 text-right tnum text-ink-2">{r ? `${formatAssign(r.segments, db.stores) || "所属の項目なし"}${r.segments.length ? " か月" : ""}` : "対象外"}</td>
+                        <td className="px-3 py-1.5 text-right tnum text-ink-2">{r ? `${formatAssign(r.segments, db.stores) || "所属の項目なし"}${r.segments.length ? " か月" : ""}${r.withheld ? ` · ${r.withheld}` : ""}` : "対象外"}</td>
                       </tr>
                     );
                   })}

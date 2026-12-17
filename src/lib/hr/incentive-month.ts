@@ -1,7 +1,7 @@
 import type { Database, StoreId, User } from "@/lib/db/types";
-import { isCountedReview, reviewMonthCheck } from "@/lib/google-reviews";
+import { googleReviewSettings, isCountedReview, reviewMonthCheck } from "@/lib/google-reviews";
 import { monthlyAllowances, readMonthlyEntries } from "@/lib/kpi-monthly";
-import { kpiSettings } from "@/lib/kpi-settings";
+import { isZeroPay, kpiSettings } from "@/lib/kpi-settings";
 import { visitedInspectionCounts } from "@/lib/inspections/visit";
 import { attendancePeriod, attendanceSettings, shiftMonth, staffCategory, type AttendanceSettings, type IncentivePay, type IncentivePeriod } from "./timecard";
 
@@ -135,12 +135,13 @@ export function monthIncentives(db: IncDb, yearMonth: string, users: User[], tod
     const pts = reviewPoints(db, rr.from, rr.to);
     for (const u of users) {
       const a = adjust[u.id]?.review;
-      const got = pts.get(u.id);
+      // 支給額を 0 円にする社員・集計から外す社員 (KPI の設定。お客様のご要望 2026-12-17 夜「■3」) は、手入力の置き換えのときだけ
+      const got = isZeroPay(u.id, kpi) || kpi.excludedUserIds.includes(u.id) ? undefined : pts.get(u.id);
       const points = a ?? got?.points ?? 0;
       if (points > 0) add(u.id, { key: "review", label: "口コミ", yen: points * rules.review.yen, pay: rules.review.pay, detail: `Google 口コミ ${points} 点${a !== undefined ? " (手入力)" : got ? ` (${got.count} 件)` : ""} × ${rules.review.yen.toLocaleString()} 円 (${rr.label})` });
     }
     // 集計の時点で、担当者未確定・返信のない口コミを知らせる (支給に入らない。お客様のご要望 2026-12-11「■12 ⑤」)
-    const chk = reviewMonthCheck(db.reviews ?? [], rr.from, rr.to);
+    const chk = reviewMonthCheck(db.reviews ?? [], rr.from, rr.to, googleReviewSettings({ settings: db.settings ?? [] }));
     const open = chk.unassigned.filter((r) => r.staffBy !== "manual");
     if (open.length) notes.push(`口コミ (${rr.label}) に担当者未確定が ${open.length} 件あります (支給に入っていません)。KPI → Google 口コミ で担当者を確かめてください。`);
     if (chk.unreplied.length) notes.push(`口コミ (${rr.label}) に返信していない口コミが ${chk.unreplied.length} 件あります。返信で担当者の名前を書くと支給に入ります。`);

@@ -48,6 +48,9 @@ import { VISIT_KINDS } from "@/lib/visit-adopt";
 import { casePanel } from "@/lib/case-panel";
 import { caseChangeRule } from "@/lib/case-delete";
 import { casePersonOf } from "@/lib/case-person";
+import { QUALITY_KIND_LABEL, kpiSettings } from "@/lib/kpi-settings";
+import { countedIssue } from "@/lib/kpi-core";
+import { compareStoreIds } from "@/lib/store-order";
 import { otherPhonesOf, personName } from "@/lib/customer-contacts";
 import { buildCaseMap } from "@/lib/case-group";
 import { folderSummary, parentRefText, type ParentRef } from "@/lib/attachment-folders";
@@ -418,6 +421,27 @@ function quickWork(db: Database, user: User, e: ScheduleEvent): QuickWork | unde
     const slip = slipTo?.invoiceId;
     const slipOrder = slipTo?.orderId;
     if (cl || slip || slipOrder) out.cashless = { ...(cl ? { state: cl.state, label: cl.label, detail: cl.detail } : {}), ...(slip ? { slipInvoiceId: slip } : {}), ...(slipOrder ? { slipOrderId: slipOrder } : {}) };
+  }
+  // クレーム・手直し (お客様のご要望 2026-12-17 夜「■2」: 予定表から開いた案件のいちばん下で登録。KPI の一覧・クレーム率・インセンティブへ)
+  const recordId = o?.id ?? q?.id ?? chain?.inquiry?.id;
+  if (recordId && canCase) {
+    const qs = kpiSettings(db);
+    const storeOf = o?.storeId ?? storeId;
+    const staff = db.users
+      .filter((u) => u.active && u.id !== "system")
+      .sort((a, b) => Number(b.storeId === storeOf) - Number(a.storeId === storeOf) || compareStoreIds(a.storeId, b.storeId))
+      .map((u) => ({ id: u.id, name: u.name, own: u.storeId === storeOf }));
+    const ids = new Set(staff.map((x) => x.id));
+    const defaults = [...new Set([...e.assigneeIds, ...(o?.workerIds ?? [])])].filter((id) => ids.has(id));
+    const issues = o ? db.qualityIssues.filter((x) => x.orderId === o.id).sort((a, b) => b.occurredOn.localeCompare(a.occurredOn) || b.number.localeCompare(a.number)) : [];
+    out.quality = {
+      recordId,
+      points: qs.qualityPoints,
+      staff,
+      defaultStaff: defaults,
+      today,
+      issues: issues.map((x) => ({ id: x.id, number: x.number, kind: QUALITY_KIND_LABEL[x.kind], occurredOn: x.occurredOn, origin: x.origin, counted: countedIssue(x), description: x.description, href: `/kpi/quality/${x.id}` })),
+    };
   }
   return out;
 }

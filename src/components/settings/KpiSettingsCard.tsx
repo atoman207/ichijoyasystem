@@ -26,8 +26,13 @@ export function KpiSettingsCard({ db, admin }: { db: Database; admin: boolean })
             <div className="flex flex-wrap gap-1.5">{users.map((u) => <label key={u.id} className={chip}><input type="checkbox" name="clerkUserIds" value={u.id} defaultChecked={s.clerkUserIds.includes(u.id)} className="sr-only" />{u.name} ({short(u.storeId)})</label>)}</div>
           </div>
           <div>
-            <div className="label">集計・順位・支給から外す社員 (経営者の家族など。記録は残ります)</div>
+            <div className="label">集計・順位・支給から外す社員 (点数も支給額も対象外。インセンティブの一覧にも出しません。記録は残ります)</div>
             <div className="flex flex-wrap gap-1.5">{users.map((u) => <label key={u.id} className={chip}><input type="checkbox" name="excludedUserIds" value={u.id} defaultChecked={s.excludedUserIds.includes(u.id)} className="sr-only" />{u.name} ({short(u.storeId)})</label>)}</div>
+          </div>
+          <div>
+            <input type="hidden" name="zeroPaySent" value="1" />
+            <div className="label">点数は表示し、支給額を 0 円にする社員 (役員など。年間インセンティブ・口コミとも 0 円。MVP・ランキングの順位には入れません)</div>
+            <div className="flex flex-wrap gap-1.5">{users.map((u) => <label key={u.id} className={chip}><input type="checkbox" name="zeroPayUserIds" value={u.id} defaultChecked={s.zeroPayUserIds.includes(u.id)} className="sr-only" />{u.name} ({short(u.storeId)})</label>)}</div>
           </div>
           <div>
             <div className="label">はがき登録時の事務担当の初期値 (店舗ごと)</div>

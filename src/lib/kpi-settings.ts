@@ -57,8 +57,13 @@ export interface IncentiveRules {
 export interface KpiSettings {
   /** 事務担当 (① 電話対応・事務のクレーム率の支給対象) */
   clerkUserIds: string[];
-  /** 集計・順位・支給から外す社員 (経営者の家族など。記録は残る) */
+  /** 集計・順位・支給から外す社員 (経営者の家族など。記録は残る。インセンティブの一覧にも出さない) */
   excludedUserIds: string[];
+  /**
+   * 点数は表示し、支給額を 0 円にする社員 (役員など。お客様のご要望 2026-12-17 夜「■1」「■3」)。
+   * 年間インセンティブ・口コミの支給額が 0 円で、順位 (MVP・ランキング) には入れない (ほかの社員の順位・賞金がずれないように)
+   */
+  zeroPayUserIds: string[];
   /** 店舗ごとの事務担当 (はがき登録時の ① の担当の初期値) */
   clerkByStore: Partial<Record<StoreId, string>>;
   /** クレーム・手直しのポイント */
@@ -134,6 +139,7 @@ export function defaultKpiSettings(): KpiSettings {
   return {
     clerkUserIds: [],
     excludedUserIds: [],
+    zeroPayUserIds: [],
     clerkByStore: {},
     qualityPoints: { rework: 1, claim: 2, claim_rework: 3 },
     qualityCaseMax: 3,
@@ -174,6 +180,7 @@ export function kpiSettings(db: Pick<Database, "settings"> & Partial<Pick<Databa
   return {
     clerkUserIds,
     excludedUserIds: ids(v.excludedUserIds),
+    zeroPayUserIds: ids(v.zeroPayUserIds).filter((x) => !ids(v.excludedUserIds).includes(x)),
     clerkByStore: Object.fromEntries(Object.entries(clerks).filter(([, x]) => typeof x === "string" && x)) as Partial<Record<StoreId, string>>,
     qualityPoints: {
       rework: num(qp.rework, 0, 100) ?? d.qualityPoints.rework,
@@ -246,6 +253,11 @@ export function qualityCaseMax(db: Partial<Pick<Database, "settings">>): number 
 /** 支給の対象か (無効・除外の社員を除く) */
 export function isPayable(u: Pick<User, "id" | "active">, s: KpiSettings): boolean {
   return u.active && !s.excludedUserIds.includes(u.id);
+}
+
+/** 点数は表示し、支給額は 0 円の社員 (支給の対象外) */
+export function isZeroPay(id: string, s: Pick<KpiSettings, "zeroPayUserIds">): boolean {
+  return s.zeroPayUserIds.includes(id);
 }
 
 /** 日付 (YYYY-MM-DD) が属する年度。年度は開始月の 1 日から 12 か月 (例: 12 月始まり → 2025-12-01〜2026-11-30 が「2026 年度」) */

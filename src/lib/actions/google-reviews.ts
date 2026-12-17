@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { addAudit, getDb, mutate, nowIso } from "@/lib/db/store";
 import { canAccessStore, canManageIntegrations, canManageKpi } from "@/lib/auth/permissions";
 import type { AuditChange, StoreId } from "@/lib/db/types";
-import { GOOGLE_REVIEWS_ID, applyCountFrom, applyReplyStaff, googleReviewSettings, isGoogleCreated, refileLocationReviews, reviewPointsOf, reviewStaffUsers, unlinkedHandReviews, writeGoogleReviewSettings } from "@/lib/google-reviews";
+import { GOOGLE_REVIEWS_ID, isDeptLocation, applyCountFrom, applyReplyStaff, googleReviewSettings, isGoogleCreated, refileLocationReviews, reviewPointsOf, reviewStaffUsers, unlinkedHandReviews, writeGoogleReviewSettings } from "@/lib/google-reviews";
 import { disconnectGbp, syncGoogleReviews } from "@/lib/google/business-reviews";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
 
@@ -34,12 +34,16 @@ export async function saveGoogleReviewSetup(formData: FormData) {
     const stores = new Set(db.stores.map((s) => s.id));
     const locations = cur.locations.map((l) => {
       const v = str(formData, `loc:${l.name}`);
-      return { ...l, storeId: v && stores.has(v) ? (v as StoreId) : undefined };
+      // 部署の口コミ (ショールームなど。返信に名前がなくても担当者未確定にしない)。欄のない古い画面は今のまま
+      const dept = formData.has("deptSent") ? formData.get(`dept:${l.name}`) === "on" : l.dept;
+      return { ...l, storeId: v && stores.has(v) ? (v as StoreId) : undefined, dept };
     });
     const at = nowIso();
     const changes: AuditChange[] = [];
     for (const l of locations) {
       const before = cur.locations.find((x) => x.name === l.name)?.storeId;
+      const prev = cur.locations.find((x) => x.name === l.name);
+      if (prev && isDeptLocation(prev) !== isDeptLocation(l)) changes.push({ field: `部署の口コミ ${l.title}`, before: isDeptLocation(prev) ? "部署の口コミ" : "店舗の口コミ", after: isDeptLocation(l) ? "部署の口コミ" : "店舗の口コミ" });
       if (before === l.storeId) continue;
       changes.push({ field: `店舗の対応 ${l.title}`, before: before ?? null, after: l.storeId ?? null });
       // 店舗の対応を変えた Google の店舗の口コミは、新しい店舗に付け替える (取り込まないにしたときは今の店舗のまま)

@@ -1,6 +1,8 @@
 import Link from "@/components/ui/Link";
 import { notFound, redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
+import { QualityOriginSelect } from "@/components/kpi/QualityOriginSelect";
+import { countedIssue, isInspectionOrigin } from "@/lib/kpi-core";
 import { getDb } from "@/lib/db/store";
 import { canAccessStore, canManageKpi, canReadStoreRecords } from "@/lib/auth/permissions";
 import { policyReader } from "@/lib/access-policy";
@@ -36,7 +38,7 @@ export default async function QualityDetailPage({ params, searchParams }: { para
       <Flash msg={sp.msg} err={sp.err} />
       <PageHeader
         title={`${q.number} ${QUALITY_KIND_LABEL[q.kind]}`}
-        badge={<><Badge tone={q.kind === "rework" ? "warn" : "critical"}>{q.points} 点</Badge><Badge tone={q.status === "resolved" ? "good" : "neutral"}>{q.status === "resolved" ? "解決済み" : "対応中"}</Badge>{q.counted === false && <Badge tone="neutral" dot={false}>記録のみ (集計しない)</Badge>}</>}
+        badge={<><Badge tone={q.kind === "rework" ? "warn" : "critical"}>{q.points} 点</Badge><Badge tone={q.status === "resolved" ? "good" : "neutral"}>{q.status === "resolved" ? "解決済み" : "対応中"}</Badge>{!countedIssue(q) && <Badge tone="neutral" dot={false}>記録のみ (集計しない)</Badge>}</>}
         description={<span className="inline-flex flex-wrap items-center gap-2"><StoreTag store={db.stores.find((s) => s.id === q.storeId)} /> · 発生 {fmtDate(q.occurredOn)} · 登録 {userName(q.reportedBy)} {fmtDateTime(q.createdAt)}</span>}
         back={{ href: "/kpi/quality", label: "クレーム・手直し一覧" }}
       />
@@ -44,7 +46,7 @@ export default async function QualityDetailPage({ params, searchParams }: { para
         <div className="space-y-4 @4xl:col-span-2">
           <Card>
             <CardHeader title="内容" />
-            <Dl columns={1} items={[["案件", order ? <Link key="o" href={`/orders/${order.id}`} className="text-accent hover:underline">{order.number} {customer?.name} 様 · {order.title}</Link> : <span key="o" className="text-warn-ink">未設定 (下の「案件 (受注番号)」でひも付けてください)</span>], ["現場名", q.siteName ?? "-"], ["発生のきっかけ", q.origin ?? "-"], ["登録のもと", q.sourceRef ? "スプレッドシート「お客様アンケート集計表」から取込 (シートの行が変わると、次の取込で内容が更新されます)" : "システムで登録"], ["対象の担当者", q.responsibleUserIds.map((u) => userName(u)).join("・") || "-"], ["ポイントの単位", q.attribution === "office" ? "事務" : "店舗"], ["カテゴリー", q.category ?? "-"], ["内容", <span key="d" className="whitespace-pre-wrap">{q.description}</span>], ["原因", <span key="c" className="whitespace-pre-wrap">{q.cause ?? "未入力"}</span>], ["対策・再発防止", <span key="m" className="whitespace-pre-wrap">{q.countermeasure ?? "未入力"}</span>]]} />
+            <Dl columns={1} items={[["案件", order ? <Link key="o" href={`/orders/${order.id}`} className="text-accent hover:underline">{order.number} {customer?.name} 様 · {order.title}</Link> : <span key="o" className="text-warn-ink">未設定 (下の「案件 (受注番号)」でひも付けてください)</span>], ["現場名", q.siteName ?? "-"], ["発生由来", q.origin ? `${q.origin}${isInspectionOrigin(q.origin) ? " (点検がきっかけ = 記録のみ)" : ""}` : "-"], ["登録のもと", q.sourceRef ? "スプレッドシート「お客様アンケート集計表」から取込 (シートの行が変わると、次の取込で内容が更新されます)" : "システムで登録"], ["対象の担当者", q.responsibleUserIds.map((u) => userName(u)).join("・") || "-"], ["ポイントの単位", q.attribution === "office" ? "事務" : "店舗"], ["カテゴリー", q.category ?? "-"], ["内容", <span key="d" className="whitespace-pre-wrap">{q.description}</span>], ["原因", <span key="c" className="whitespace-pre-wrap">{q.cause ?? "未入力"}</span>], ["対策・再発防止", <span key="m" className="whitespace-pre-wrap">{q.countermeasure ?? "未入力"}</span>]]} />
           </Card>
           {canEdit && (
             <Card>
@@ -67,7 +69,7 @@ export default async function QualityDetailPage({ params, searchParams }: { para
                 <div className="grid grid-cols-1 gap-3 @xl:grid-cols-3">
                   <Field label="案件 (受注番号)" hint={manage ? "空欄にするとひも付けを外します" : undefined}><Input name="orderRef" defaultValue={order?.number ?? ""} placeholder="O-2026-0012" /></Field>
                   <Field label="現場名"><Input name="siteName" defaultValue={q.siteName ?? ""} placeholder="（地区）お客様名" /></Field>
-                  <Field label="発生のきっかけ"><Input name="origin" defaultValue={q.origin ?? ""} placeholder="電話・アンケート・LINE・点検DM など" /></Field>
+                  <Field label="発生由来" hint="点検電話・点検DM などは記録のみ (集計しない)"><QualityOriginSelect value={q.origin ?? ""} /></Field>
                 </div>
                 <div className="grid grid-cols-1 gap-3 @xl:grid-cols-3">
                   <Field label="発生日"><Input type="date" name="occurredOn" defaultValue={q.occurredOn} /></Field>

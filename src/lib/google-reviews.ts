@@ -31,6 +31,12 @@ export interface GoogleReviewLocation {
   title: string;
   address?: string;
   storeId?: StoreId;
+  /**
+   * 部署の口コミ (お客様のご要望 2026-12-17 夜「■3」: ショールーム = 営業エリアは中央店・担当は本部)。返信に担当者の名前がなくても
+   * 「担当者未確定」にしない (支給はしない・口コミの件数には入れる)。名前があればその社員の口コミとして数える。
+   * 空 = 名前に「ショールーム」を含む Google の店舗 (isDeptLocation)
+   */
+  dept?: boolean;
 }
 
 export interface GoogleReviewSettings {
@@ -190,6 +196,25 @@ export function isGoogleCreated(r: Pick<GoogleReview, "googleId" | "source">): b
 
 export function isReviewUnassigned(r: Pick<GoogleReview, "userId">): boolean {
   return !r.userId;
+}
+
+/** 部署の口コミを受ける Google の店舗か (設定 dept。空 = 名前に「ショールーム」) */
+export function isDeptLocation(l: Pick<GoogleReviewLocation, "dept" | "title">): boolean {
+  return l.dept ?? /ショールーム/.test(String(l.title ?? "").normalize("NFKC"));
+}
+
+/** 部署 (ショールームなど) の Google の店舗に投稿された口コミ */
+export function isDeptReview(r: Pick<GoogleReview, "googleId">, s: Pick<GoogleReviewSettings, "locations">): boolean {
+  if (!r.googleId) return false;
+  return s.locations.some((l) => isDeptLocation(l) && r.googleId!.startsWith(`${l.name}/`));
+}
+
+/**
+ * 担当者を確かめる必要のある口コミ (担当者がいない・人が「担当者なし」を選んでいない・部署の口コミでない)。
+ * 部署の口コミは返信に名前がなくてよい (支給しない・件数には入れる)
+ */
+export function reviewNeedsStaff(r: Pick<GoogleReview, "userId" | "staffBy" | "googleId">, s: Pick<GoogleReviewSettings, "locations">): boolean {
+  return isReviewUnassigned(r) && r.staffBy !== "manual" && !isDeptReview(r, s);
 }
 
 /** 返信がない (Google から取り込んだ口コミだけ。手入力の口コミは返信の有無が分からない。Google で消えた口コミは除く) */
@@ -488,7 +513,8 @@ export interface ReviewMonthCheck {
   unreplied: GoogleReview[];
 }
 
-export function reviewMonthCheck(reviews: GoogleReview[], from: string, to: string): ReviewMonthCheck {
+export function reviewMonthCheck(reviews: GoogleReview[], from: string, to: string, s?: Pick<GoogleReviewSettings, "locations">): ReviewMonthCheck {
   const inRange = reviews.filter((r) => isCountedReview(r) && r.postedOn >= from && r.postedOn <= to);
-  return { unassigned: inRange.filter(isReviewUnassigned), unreplied: inRange.filter(isReviewUnreplied) };
+  // 部署 (ショールーム) の口コミは担当者がいなくてよい
+  return { unassigned: inRange.filter((r) => isReviewUnassigned(r) && !(s && isDeptReview(r, s))), unreplied: inRange.filter(isReviewUnreplied) };
 }

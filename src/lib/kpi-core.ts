@@ -38,8 +38,27 @@ export const countedOrder = (o: Pick<Order, "status">): boolean => o.status !== 
  */
 export const isCard = (s: Pick<SurveyResponse, "postcardNo" | "source">): boolean => Boolean(s.postcardNo) || s.source === "capture" || s.source === "manual";
 
-/** 集計に入れるクレーム・手直し (記録のみのものを除く) */
-export const countedIssue = (q: Pick<QualityIssue, "counted">): boolean => q.counted !== false;
+/**
+ * クレーム・手直しの発生由来 (きっかけ)。点検 (点検電話・点検 DM など) は当社からの点検で分かったもの = 記録のみ (集計・ポイント・インセンティブに入れない)
+ * (お客様のご要望 2026-12-17 夜「■2」。クレーム手直し処理オペレーションの定義・KPI シートの「点検DM・点検電話はカウントしない」と同じ)
+ */
+export const QUALITY_ORIGINS: { value: string; label: string; inspection?: boolean }[] = [
+  { value: "電話", label: "お客様からのご連絡 (電話)" },
+  { value: "来店", label: "お客様からのご連絡 (来店)" },
+  { value: "LINE", label: "お客様からのご連絡 (LINE・メール)" },
+  { value: "アンケート", label: "アンケートはがき" },
+  { value: "現場", label: "現場で発見 (施工・納品のとき)" },
+  { value: "その他", label: "その他" },
+  { value: "点検電話", label: "点検電話 (集計しない)", inspection: true },
+  { value: "点検DM", label: "点検DM (集計しない)", inspection: true },
+  { value: "点検", label: "そのほかの点検 (集計しない)", inspection: true },
+];
+
+/** 発生由来が当社からの点検 (点検電話・点検 DM など) = 記録のみ */
+export const isInspectionOrigin = (origin: string | undefined): boolean => /点検/.test(String(origin ?? "").normalize("NFKC"));
+
+/** 集計に入れるクレーム・手直し (記録のみのもの・発生由来が点検のものを除く) */
+export const countedIssue = (q: Pick<QualityIssue, "counted" | "origin">): boolean => q.counted !== false && !isInspectionOrigin(q.origin);
 
 /** クレームが発生した記録か (クレーム・クレーム＋手直し) */
 export const isClaimIssue = (q: Pick<QualityIssue, "kind">): boolean => q.kind === "claim" || q.kind === "claim_rework";

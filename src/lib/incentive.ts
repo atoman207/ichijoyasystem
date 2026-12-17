@@ -1,7 +1,9 @@
 import type { Customer, Database, StoreId } from "@/lib/db/types";
 import { countedIssue, inPeriod, issueCounts, issuePoints, type IssueCounts, type Period } from "@/lib/kpi-core";
 import { kpiBasis, kpiCards, kpiDenominators, personScores, scoreAverage, type Denominators, type KpiBasis } from "@/lib/kpi-basis";
-import { isPayable, tierAtLeast, tierAtMost, type KpiSettings } from "@/lib/kpi-settings";
+import { isPayable, isZeroPay, tierAtLeast, tierAtMost, type KpiSettings } from "@/lib/kpi-settings";
+import { hireInfo, type HireInfo } from "@/lib/incentive-hire";
+import { leaveProfile } from "@/lib/hr/leave";
 import type { AssignSegment, IncentiveUnit, IncentiveYear } from "@/lib/incentive-year";
 import { isCountedReview } from "@/lib/google-reviews";
 
@@ -19,6 +21,11 @@ import { isCountedReview } from "@/lib/google-reviews";
  *  - 合計がマイナスの人は 0 (マイナスにはならない)
  *  - 年度の途中で店舗を移った・途中から入った社員は、店舗・事務で決まる項目を月割り (所属ごとの金額 × 月数 ÷ 12。年度の設定 src/lib/incentive-year.ts)
  * 順位は同点を同じ順位にし、次の順位を飛ばす (2 位が 2 人なら 3 位はなし)。
+ * 支給の対象 (お客様のご要望 2026-12-17 夜「■1」):
+ *  - 支給額を 0 円にする社員 (設定の zeroPayUserIds。役員など) は点数を出し、支給額は 0 円。MVP の順位・ランキングには入れない
+ *  - 集計から外す社員 (excludedUserIds) は一覧にも出さない
+ *  - 入社した月を 1 か月目とし、締めの月で 4 か月目以降から支給。年度の途中の入社は在籍の月数で月割り (src/lib/incentive-hire.ts)
+ *  - ランキング (rankings) は部門ごとのベスト 5 = 対象期間の累計点数 (② 営業対応・③ 職人対応 = はがきの点数の合計、口コミ = ポイントの合計)
  * 分母 (個人件数・全案件数)・はがきの数え方・平均の計算は KPI の画面と同じ (src/lib/kpi-basis.ts。シートの基準が既定)
  */
 
@@ -81,6 +88,29 @@ export interface PersonIncentive {
   craftsmanCount: number;
   reviewCount: number;
   reviewPoints: number;
+  /** ②③ のはがきの点数の合計 (ランキングの累計点数) */
+  salesSum: number;
+  craftsmanSum: number;
+  /** 点数は表示し、支給額は 0 円 (設定の支給対象外) */
+  zeroPay: boolean;
+  /** 入社の時期 (年度の途中の入社だけ hire.prorated) */
+  hire: HireInfo;
+  /** 支給しない理由 (支給対象外・入社 3 か月目まで) */
+  withheld?: string;
+}
+
+export interface RankingRow {
+  rank: number;
+  userId: string;
+  name?: string;
+  points: number;
+  detail: string;
+}
+
+export interface Ranking {
+  key: "sales" | "craft" | "reviews";
+  label: string;
+  rows: RankingRow[];
 }
 
 export interface IncentiveResult {
@@ -90,9 +120,14 @@ export interface IncentiveResult {
   /** ① の平均の分母 (シートの基準ははがきの枚数) */
   companyPhoneCount: number;
   people: PersonIncentive[];
+  /** 部門ごとのベスト 5 (対象期間の累計点数。支給の対象の社員だけ) */
+  rankings: Ranking[];
   total: number;
   basis: KpiBasis;
 }
+
+/** 部門ごとのランキングの人数 */
+export const RANKING_SIZE = 5;
 
 export type Adjustments = Record<string, { amount: number; note?: string }>;
 
@@ -201,22 +236,34 @@ export function computeIncentives(db: Pick<Database, "orders" | "customers" | "s
     name?: string;
     storeId: StoreId;
     segments: AssignSegment[];
+    hire: HireInfo;
   }
-  const defaultSegments = (key: string, storeId: StoreId | undefined, unit?: IncentiveUnit): AssignSegment[] => {
+  // 入社の時期 (有給の設定の雇い入れ日 → アカウントの入社日)。年度の設定で所属の月割りを決めた社員はその月数のまま
+  const hireOf = (key: string): HireInfo => {
+    const u = db.users.find((x) => x.id === key);
+    return hireInfo(u ? leaveProfile({ settings: db.settings ?? [] }, u).hiredOn : undefined, p);
+  };
+  const defaultSegments = (key: string, storeId: StoreId | undefined, hire: HireInfo, unit?: IncentiveUnit): AssignSegment[] => {
     if (assign[key]) return assign[key];
-    if (unit) return [{ unit, months: 12 }];
-    if (clerkSet.has(key)) return [{ unit: "office", months: 12 }];
-    return storeId && scoredStores.includes(storeId) ? [{ unit: storeId, months: 12 }] : [];
+    const months = hire.prorated ? hire.months : 12;
+    if (unit) return [{ unit, months }];
+    if (clerkSet.has(key)) return [{ unit: "office", months }];
+    return storeId && scoredStores.includes(storeId) ? [{ unit: storeId, months }] : [];
   };
   const targets: Target[] = [
     ...payable
       // 年度の設定で「対象外」(所属の月割りが空) の社員は入れない (入社前・退職後の年度)
       .filter((u) => !(assign[u.id] && assign[u.id].length === 0))
       .filter((u) => clerkSet.has(u.id) || scoredStores.includes(u.storeId) || assign[u.id]?.length || (salesOf(u.id)?.n ?? 0) > 0 || (craftOf(u.id)?.n ?? 0) > 0 || reviewCounts.has(u.id))
-      .map((u) => ({ key: u.id, storeId: u.storeId, segments: defaultSegments(u.id, u.storeId) })),
-    ...extras.filter((e) => !payable.some((u) => u.id === e.key) && !(assign[e.key] && assign[e.key].length === 0)).map((e) => ({ key: e.key, name: e.name, storeId: (e.unit === "office" ? "hq" : e.unit) as StoreId, segments: defaultSegments(e.key, undefined, e.unit) })),
+      .map((u) => ({ key: u.id, storeId: u.storeId, hire: hireOf(u.id) }))
+      // 締めの日より後に入社した社員 (この年度は在籍なし) は入れない
+      .filter((t) => t.hire.employed || assign[t.key]?.length)
+      .map((t) => ({ ...t, segments: defaultSegments(t.key, t.storeId, t.hire) })),
+    ...extras.filter((e) => !payable.some((u) => u.id === e.key) && !(assign[e.key] && assign[e.key].length === 0)).map((e) => ({ key: e.key, name: e.name, storeId: (e.unit === "office" ? "hq" : e.unit) as StoreId, hire: hireInfo(undefined, p), segments: defaultSegments(e.key, undefined, hireInfo(undefined, p), e.unit) })),
   ];
-  const keys = targets.map((t) => t.key);
+  // 順位 (MVP・ランキング) は支給の対象の社員だけ (支給額 0 円の社員・入社 3 か月目までの社員は入れない)
+  const withheldOf = (t: Target): string | undefined => (isZeroPay(t.key, s) ? "支給対象外 (点数のみ表示)" : !t.hire.eligible ? "入社 4 か月目から支給のため対象外" : undefined);
+  const keys = targets.filter((t) => !withheldOf(t)).map((t) => t.key);
   const salesAvg = (id: string) => salesOf(id)?.avg ?? null;
   const craftAvg = (id: string) => craftOf(id)?.avg ?? null;
   const salesRank = competitionRanks(keys, salesAvg);
@@ -255,6 +302,10 @@ export function computeIncentives(db: Pick<Database, "orders" | "customers" | "s
   const rows: PersonIncentive[] = targets.map((t) => {
     const segs = t.segments;
     const lines: IncentiveLine[] = [];
+    const withheld = withheldOf(t);
+    // 年度の途中の入社: 本人の項目 (②③ の金額) も在籍の月数で月割り (所属の項目は所属の月数で月割り)。MVP の賞金は順位の賞金のため月割りしない
+    const hireShare = t.hire.prorated && !assign[t.key] ? t.hire.months / 12 : 1;
+    const hireText = t.hire.prorated && !assign[t.key] ? ` · 入社 ${t.hire.months} か月分 (× ${t.hire.months}/12)` : "";
     const storeSegs = segs.filter((x) => x.unit !== "office");
     const storeMonths = storeSegs.reduce((a, x) => a + x.months, 0);
     const gatedMonths = storeSegs.filter((x) => units.find((u) => u.unit === x.unit)?.gated).reduce((a, x) => a + x.months, 0);
@@ -290,14 +341,14 @@ export function computeIncentives(db: Pick<Database, "orders" | "customers" | "s
     const sa = salesAvg(t.key);
     if (sa !== null) {
       const base = tierAtLeast(sa, rules.score);
-      personal("sales", "② 営業対応 (本人)", Math.round(base * cardShare), `平均 ${sa.toFixed(2)} (${salesOf(t.key)!.sum} 点 ÷ ${salesOf(t.key)!.n} 枚)${cardShare < 1 ? ` · 返信率が基準未満の店舗の月を除く (${Math.round(cardShare * 100)}%)` : ""}`);
+      personal("sales", "② 営業対応 (本人)", Math.round(base * cardShare * hireShare), `平均 ${sa.toFixed(2)} (${salesOf(t.key)!.sum} 点 ÷ ${salesOf(t.key)!.n} 枚)${cardShare < 1 ? ` · 返信率が基準未満の店舗の月を除く (${Math.round(cardShare * 100)}%)` : ""}${hireText}`);
       const r = salesRank.get(t.key);
       personal("salesMvp", "② 営業対応 MVP", prize(rules.mvp.sales, r), r ? `${r} 位` : undefined);
     }
     const ca = craftAvg(t.key);
     if (ca !== null) {
       const base = tierAtLeast(ca, rules.score);
-      personal("craft", "③ 職人対応 (本人)", Math.round(base * cardShare), `平均 ${ca.toFixed(2)} (${craftOf(t.key)!.sum} 点 ÷ ${craftOf(t.key)!.n} 枚)${cardShare < 1 ? ` · 返信率が基準未満の店舗の月を除く (${Math.round(cardShare * 100)}%)` : ""}`);
+      personal("craft", "③ 職人対応 (本人)", Math.round(base * cardShare * hireShare), `平均 ${ca.toFixed(2)} (${craftOf(t.key)!.sum} 点 ÷ ${craftOf(t.key)!.n} 枚)${cardShare < 1 ? ` · 返信率が基準未満の店舗の月を除く (${Math.round(cardShare * 100)}%)` : ""}${hireText}`);
       const r = craftRank.get(t.key);
       personal("craftMvp", "③ 職人対応 MVP", prize(rules.mvp.craftsman, r), r ? `${r} 位` : undefined);
     }
@@ -311,6 +362,8 @@ export function computeIncentives(db: Pick<Database, "orders" | "customers" | "s
     unitLine("quality");
     unitLine("fewestMvp");
     unitLine("rateMvp");
+    // 支給しない社員: 点数 (説明) は残し、金額を 0 円に
+    if (withheld) for (const l of lines) l.yen = 0;
     const subtotal = lines.reduce((a, l) => a + l.yen, 0);
     const adj = adjustments[t.key];
     const adjust = adj?.amount ?? 0;
@@ -334,7 +387,31 @@ export function computeIncentives(db: Pick<Database, "orders" | "customers" | "s
       craftsmanCount: craftOf(t.key)?.n ?? 0,
       reviewCount: rv?.n ?? 0,
       reviewPoints: rv?.points ?? 0,
+      salesSum: salesOf(t.key)?.sum ?? 0,
+      craftsmanSum: craftOf(t.key)?.sum ?? 0,
+      zeroPay: isZeroPay(t.key, s),
+      hire: t.hire,
+      withheld,
     };
   });
-  return { units, office, companyPhoneAvg, companyPhoneCount, people: rows, total: rows.reduce((a, r) => a + r.total, 0), basis };
+  // 部門ごとのベスト 5 (お客様のご要望 2026-12-17 夜「■1」): 対象期間の累計点数。支給の対象の社員だけ
+  const eligibleRows = rows.filter((r) => keys.includes(r.userId));
+  const ranking = (key: Ranking["key"], label: string, value: (r: PersonIncentive) => number, detail: (r: PersonIncentive) => string): Ranking => {
+    const list = eligibleRows.filter((r) => value(r) > 0);
+    const ranks = competitionRanks(list, value);
+    return {
+      key,
+      label,
+      rows: list
+        .map((r) => ({ rank: ranks.get(r)!, userId: r.userId, name: r.name, points: value(r), detail: detail(r) }))
+        .filter((x) => x.rank <= RANKING_SIZE)
+        .sort((a, b) => a.rank - b.rank || b.points - a.points),
+    };
+  };
+  const rankings: Ranking[] = [
+    ranking("sales", "② 営業対応", (r) => r.salesSum, (r) => `${r.salesCount} 枚 · 平均 ${r.salesAvg?.toFixed(2) ?? "-"}`),
+    ranking("craft", "③ 職人対応", (r) => r.craftsmanSum, (r) => `${r.craftsmanCount} 枚 · 平均 ${r.craftsmanAvg?.toFixed(2) ?? "-"}`),
+    ranking("reviews", "Google 口コミ", (r) => r.reviewPoints, (r) => `${r.reviewCount} 件`),
+  ];
+  return { units, office, companyPhoneAvg, companyPhoneCount, people: rows, rankings, total: rows.reduce((a, r) => a + r.total, 0), basis };
 }

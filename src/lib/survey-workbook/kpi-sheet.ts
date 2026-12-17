@@ -239,12 +239,12 @@ export function reconcileKpi(db: ReconDb, years: KpiYear[], match: (name: string
       return { value: counted ? sum / counted : null, cause: `シートの合計点に ハガキ№ のない行 ${noNo.length} 行 (入力日 ${days}) の ${extra} 点が入り、枚数には入っていないためです (${sum} 点 ÷ ${counted} 枚)。№ のない行を除くとシステムの値になります` };
     };
     const allUsers = { ...db, users: db.users.map((u) => ({ ...u, active: true })) };
-    const inc = computeIncentives(allUsers, period, { ...settings, excludedUserIds: [] }, {}, basis);
+    const inc = computeIncentives(allUsers, period, { ...settings, excludedUserIds: [], zeroPayUserIds: [] }, {}, basis);
     const people = personScores(db.surveys, period, basis);
     // シートのピボットは「担当の名前が一つでも未記入の場合ノーカウント」を当てていない: 名前が空欄のはがきも数えたときの値
     const unnamed = basis.requireStaffNames ? db.surveys.filter((s) => unnamedCard(s, basis) && inPeriod(surveyKpiDate(s), period)) : [];
     const loose = { ...basis, requireStaffNames: false };
-    const incLoose = unnamed.length ? computeIncentives(allUsers, period, { ...settings, excludedUserIds: [] }, {}, loose) : undefined;
+    const incLoose = unnamed.length ? computeIncentives(allUsers, period, { ...settings, excludedUserIds: [], zeroPayUserIds: [] }, {}, loose) : undefined;
     const peopleLoose = unnamed.length ? personScores(db.surveys, period, loose) : undefined;
     const unnamedCause = (storeId?: StoreId): string => {
       const list = unnamed.filter((s) => !storeId || s.storeId === storeId);

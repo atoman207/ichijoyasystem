@@ -7,6 +7,7 @@ import { matchOrder, orderIndex } from "@/lib/survey-workbook/claims";
 import { findLineGroup, lineGroupName, parseLineMessageRef } from "@/lib/line-groups";
 import { fmtDateTime, toDateKey } from "@/lib/format";
 import { QualityGuide } from "@/components/kpi/QualityGuide";
+import { QualityOriginSelect } from "@/components/kpi/QualityOriginSelect";
 import { Button, Card, CardHeader, Field, Flash, Input, Note, PageHeader, Select, Textarea } from "@/components/ui";
 
 /**
@@ -87,10 +88,7 @@ export default async function NewQualityPage({ searchParams }: { searchParams: P
             </Field>
             <Field label="ポイントの単位 (原因)"><Select name="attribution" defaultValue="store"><option value="store">店舗 (施工・見積の原因)</option><option value="office">事務 (事務の原因)</option></Select></Field>
             <Field label="カテゴリー"><Select name="category" defaultValue=""><option value="">(未選択)</option>{QUALITY_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}</Select></Field>
-            <Field label="発生のきっかけ">
-              <Input name="origin" list="quality-origins" defaultValue={message ? "LINE" : ""} placeholder="電話・アンケート・LINE など" />
-              <datalist id="quality-origins">{["電話", "アンケート", "LINE", "現場", "点検DM", "点検電話"].map((o) => <option key={o} value={o} />)}</datalist>
-            </Field>
+            <Field label="発生由来"><QualityOriginSelect value={message ? "LINE" : ""} /></Field>
           </div>
           <fieldset>
             <legend className="label">対象の担当者 (分かれば)</legend>

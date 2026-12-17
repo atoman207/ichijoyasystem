@@ -4,7 +4,8 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { BACKEND, addAudit, getDb, mutate, newId, nextNumber, nowIso } from "@/lib/db/store";
 import { missingTables, recheckMissingTables } from "@/lib/db/supabase";
-import { canAccessStore, canManageKpi, canManageSettings } from "@/lib/auth/permissions";
+import { canAccessStore, canEditCaseStore, canManageKpi, canManageSettings } from "@/lib/auth/permissions";
+import { caseChainOf } from "@/lib/case-store";
 import type { QualityKind, StoreId, SurveyResponse } from "@/lib/db/types";
 import { KPI_SETTINGS_ID, QUALITY_CATEGORIES, QUALITY_KIND_LABEL, kpiSettings, parseTiers } from "@/lib/kpi-settings";
 import { extraKey, incentiveYearId, parseAssign, readIncentiveYear, writeIncentiveYearPart, type AssignSegment, type IncentiveExtra } from "@/lib/incentive-year";
@@ -15,6 +16,9 @@ import { analyzeVoices } from "@/lib/ai/voice";
 import { findLineGroup, markLineMessageHandled, parseLineMessageRef } from "@/lib/line-groups";
 import { assertStore, choice, fail, numField, requireActionUser, safeReturn, str, withMsg } from "./guards";
 import { googleCountsReview, googleDuplicateOf, googleReviewSettings } from "@/lib/google-reviews";
+import { leaveProfile } from "@/lib/hr/leave";
+import { isInspectionOrigin } from "@/lib/kpi-core";
+import { setHireDate } from "@/lib/hr/apply";
 
 const isDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
 const isMonth = (v: string) => /^\d{4}-(0[1-9]|1[0-2])$/.test(v);
@@ -68,7 +72,9 @@ export async function createQualityIssue(orderId: string, formData: FormData) {
       countermeasure: str(formData, "countermeasure") || undefined,
       attribution: str(formData, "attribution") === "office" ? "office" : "store",
       category: (QUALITY_CATEGORIES as readonly string[]).includes(str(formData, "category")) ? str(formData, "category") : undefined,
-      counted: formData.get("notCounted") !== "on",
+      origin: str(formData, "origin").slice(0, 40) || undefined,
+      // 発生由来が点検電話・点検 DM などは記録のみ (クレーム率・ポイント・インセンティブに入れない。お客様のご要望 2026-12-17 夜「■2」)
+      counted: formData.get("notCounted") !== "on" && !isInspectionOrigin(str(formData, "origin")),
       status: str(formData, "cause") && str(formData, "countermeasure") && formData.get("resolved") === "on" ? "resolved" : "open",
       resolvedOn: formData.get("resolved") === "on" ? occurredOn : undefined,
       reportedBy: user.id,
@@ -83,6 +89,76 @@ export async function createQualityIssue(orderId: string, formData: FormData) {
   revalidatePath(`/orders/${orderId}`);
   revalidatePath("/kpi");
   redirect(withMsg(back, `${QUALITY_KIND_LABEL[kind]} ${number} を登録しました。KPI に反映されます。原因・対策は「クレーム・手直し」の画面で追記できます。`));
+}
+
+/**
+ * 予定表の小さな画面の「この案件で」から登録する (お客様のご要望 2026-12-17 夜「■2」: いちばん下の クレーム / 手直し / クレーム＋手直し のボタン)。
+ * recordId = 案件のどの記録の ID でも (受注 → 見積 → 問い合わせ の順に一番進んだ記録)。受注があれば受注にひも付け、なければ現場名 (お客様) で残す。
+ * 内容・原因・対策・発生由来を入れ、発生由来が点検電話・点検 DM などは記録のみ (集計しない)。登録した人は案件を変更できる社員 (canEditCaseStore)
+ */
+export async function createCaseQualityIssue(formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), "/schedule");
+  await assertTable("quality_issues", back);
+  const kind = choice(formData, "kind", QUALITY_KINDS, "rework") as QualityKind;
+  const occurredOn = str(formData, "occurredOn");
+  const description = str(formData, "description");
+  const origin = str(formData, "origin").slice(0, 40);
+  if (!isDate(occurredOn)) fail(back, "発生日を入力してください。");
+  if (!description) fail(back, "内容を入力してください。");
+  if (!origin) fail(back, "発生由来を選んでください (点検電話・点検DM などがきっかけのものは、クレーム率・インセンティブに入れません)。");
+  let number = "";
+  let recorded = false;
+  await mutate((db) => {
+    const chain = caseChainOf(db, str(formData, "recordId"));
+    if (!chain) fail(back, "案件が見つかりません。");
+    const o = chain.order && chain.order.status !== "cancelled" ? chain.order : undefined;
+    const storeId = o?.storeId ?? chain.head.storeId;
+    if (!canEditCaseStore(user, storeId)) fail(back, "この案件のクレーム・手直しを登録する権限がありません。");
+    const customerId = o?.customerId ?? chain.quote?.customerId ?? chain.inquiry?.customerId;
+    const customer = customerId ? db.customers.find((c) => c.id === customerId) : undefined;
+    const users = new Set(db.users.map((u) => u.id));
+    const responsible = [...new Set(formData.getAll("responsibleUserIds").map(String).filter((v) => users.has(v)))];
+    const points = kpiSettings(db).qualityPoints[kind];
+    const now = nowIso();
+    const cause = str(formData, "cause") || undefined;
+    const countermeasure = str(formData, "countermeasure") || undefined;
+    const resolved = formData.get("resolved") === "on" && Boolean(cause && countermeasure);
+    recorded = isInspectionOrigin(origin);
+    number = nextNumber(db, "QC", db.qualityIssues, occurredOn);
+    const id = newId("qc");
+    db.qualityIssues.push({
+      id,
+      number,
+      orderId: o?.id,
+      customerId,
+      siteName: o ? undefined : `${chain.head.number} ${customer ? `${customer.name} 様` : ""}`.trim(),
+      origin,
+      storeId,
+      kind,
+      points,
+      occurredOn,
+      responsibleUserIds: responsible,
+      description,
+      cause,
+      countermeasure,
+      attribution: str(formData, "attribution") === "office" ? "office" : "store",
+      counted: !recorded,
+      status: resolved ? "resolved" : "open",
+      resolvedOn: resolved ? occurredOn : undefined,
+      reportedBy: user.id,
+      createdAt: now,
+      updatedAt: now,
+    });
+    if (o) {
+      o.progressNotes.push({ id: newId("pn"), at: now, userId: user.id, kind: "change", body: `${QUALITY_KIND_LABEL[kind]}を登録 (${number} / ${recorded ? "記録のみ" : `${points} 点`} / 発生由来: ${origin})\n${description}` });
+      o.updatedAt = now;
+    }
+    addAudit(db, { userId: user.id, action: "create", entity: "quality", entityId: id, entityLabel: o?.number ?? chain.head.number, summary: `${QUALITY_KIND_LABEL[kind]}を登録 (${number} / ${recorded ? "記録のみ" : `${points} 点`} / 発生由来: ${origin} / 予定表から)`, storeId });
+  });
+  revalidatePath("/kpi");
+  revalidatePath("/schedule");
+  redirect(withMsg(back, recorded ? `${QUALITY_KIND_LABEL[kind]} ${number} を記録しました (発生由来が点検のため、クレーム率・インセンティブには入れません)。` : `${QUALITY_KIND_LABEL[kind]} ${number} を登録しました。KPI のクレーム・手直しの一覧・クレーム率・インセンティブに反映されます。`));
 }
 
 /**
@@ -141,7 +217,7 @@ export async function registerQualityIssue(formData: FormData) {
       countermeasure,
       attribution: str(formData, "attribution") === "office" ? "office" : "store",
       category: (QUALITY_CATEGORIES as readonly string[]).includes(str(formData, "category")) ? str(formData, "category") : undefined,
-      counted: formData.get("notCounted") !== "on",
+      counted: formData.get("notCounted") !== "on" && !isInspectionOrigin(str(formData, "origin")),
       status: resolved ? "resolved" : "open",
       resolvedOn: resolved ? occurredOn : undefined,
       reportedBy: user.id,
@@ -201,7 +277,13 @@ export async function updateQualityIssue(id: string, formData: FormData) {
     q.cause = str(formData, "cause") || undefined;
     q.countermeasure = str(formData, "countermeasure") || undefined;
     if (formData.has("siteName")) q.siteName = str(formData, "siteName").slice(0, 120) || undefined;
-    if (formData.has("origin")) q.origin = str(formData, "origin").slice(0, 40) || undefined;
+    if (formData.has("origin")) {
+      const before = q.origin;
+      q.origin = str(formData, "origin").slice(0, 40) || undefined;
+      // 発生由来を点検 (点検電話・点検 DM など) にしたら記録のみ、点検から通常に戻したら集計に戻す (お客様のご要望 2026-12-17 夜「■2」)
+      if (isInspectionOrigin(q.origin) && !isInspectionOrigin(before)) q.counted = false;
+      else if (!isInspectionOrigin(q.origin) && isInspectionOrigin(before) && !formData.has("countedField")) q.counted = true;
+    }
     // 案件 (受注番号) へのひも付け: スプレッドシートから取り込んだ記録・LINE の報告から登録した記録を、あとから案件に付ける
     if (formData.has("orderRef")) {
       const ref = str(formData, "orderRef").normalize("NFKC").trim().toUpperCase();
@@ -222,7 +304,7 @@ export async function updateQualityIssue(id: string, formData: FormData) {
     }
     if (formData.has("attribution") && canManageKpi(user)) q.attribution = str(formData, "attribution") === "office" ? "office" : "store";
     if (formData.has("category")) q.category = (QUALITY_CATEGORIES as readonly string[]).includes(str(formData, "category")) ? str(formData, "category") : undefined;
-    if (formData.has("countedField") && canManageKpi(user)) q.counted = formData.get("notCounted") !== "on";
+    if (formData.has("countedField") && canManageKpi(user)) q.counted = formData.get("notCounted") !== "on" && !isInspectionOrigin(q.origin);
     const users = new Set(db.users.map((u) => u.id));
     const responsible = formData.getAll("responsibleUserIds").map(String).filter((v) => users.has(v));
     if (formData.has("responsibleUserIds") && canManageKpi(user)) q.responsibleUserIds = [...new Set(responsible)];
@@ -241,7 +323,7 @@ export async function updateQualityIssue(id: string, formData: FormData) {
     if (!changes.length) fail(back, "変更はありませんでした。");
     q.updatedAt = nowIso();
     const o = db.orders.find((x) => x.id === q.orderId);
-    const LABEL: Record<string, string> = { kind: "区分", points: "点数", occurredOn: "発生日", description: "内容", cause: "原因", countermeasure: "対策", status: "状態", responsible: "担当者", attribution: "ポイントの単位", category: "カテゴリー", counted: "集計の対象", order: "案件", siteName: "現場名", origin: "発生のきっかけ" };
+    const LABEL: Record<string, string> = { kind: "区分", points: "点数", occurredOn: "発生日", description: "内容", cause: "原因", countermeasure: "対策", status: "状態", responsible: "担当者", attribution: "ポイントの単位", category: "カテゴリー", counted: "集計の対象", order: "案件", siteName: "現場名", origin: "発生由来" };
     addAudit(db, { userId: user.id, action: "update", entity: "quality", entityId: q.id, entityLabel: o?.number ?? q.number, summary: `${QUALITY_KIND_LABEL[q.kind]} ${q.number} を更新 (${changes.map((c) => LABEL[c.field]).join("・")})`, storeId: q.storeId, changes });
     if (o && changes.some((c) => c.field === "status") && q.status === "resolved") {
       o.progressNotes.push({ id: newId("pn"), at: nowIso(), userId: user.id, kind: "change", body: `${QUALITY_KIND_LABEL[q.kind]} ${q.number} を解決済みにしました\n原因: ${q.cause}\n対策: ${q.countermeasure}` });
@@ -593,6 +675,8 @@ export async function updateKpiSettings(formData: FormData) {
     const value = {
       clerkUserIds: [...new Set(formData.getAll("clerkUserIds").map(String).filter((v) => userIds.has(v)))],
       excludedUserIds: [...new Set(formData.getAll("excludedUserIds").map(String).filter((v) => userIds.has(v)))],
+      // 外す社員と重ねない (外すほうが優先)。古い画面から送られて欄がないときは今の値
+      zeroPayUserIds: (formData.has("zeroPaySent") ? [...new Set(formData.getAll("zeroPayUserIds").map(String).filter((v) => userIds.has(v)))] : cur.zeroPayUserIds).filter((v) => !formData.getAll("excludedUserIds").map(String).includes(v)),
       clerkByStore,
       qualityPoints: { rework: numField(formData, "qp_rework"), claim: numField(formData, "qp_claim"), claim_rework: numField(formData, "qp_claim_rework") },
       qualityCaseMax: formData.has("qp_caseMax") ? numField(formData, "qp_caseMax") : cur.qualityCaseMax,
@@ -670,10 +754,22 @@ export async function saveIncentiveMembers(fy: number, formData: FormData) {
       if (r && "error" in r) fail(back, `${k.startsWith("name:") ? k.slice(5) : (db.users.find((u) => u.id === k)?.name ?? k)}: ${r.error}`);
       if (r) assign[k] = r as AssignSegment[];
     }
+    // 入社日 (有給の設定の雇い入れ日と同じ値。入社した月を 1 か月目とし、4 か月目から支給・在籍の月数で月割り)
+    let hireChanged = 0;
+    for (const k of new Set(keys)) {
+      if (!formData.has(`hire_${k}`)) continue;
+      const u = db.users.find((x) => x.id === k);
+      if (!u) continue;
+      const v = str(formData, `hire_${k}`);
+      if (v && !isDate(v)) fail(back, `${u.name} の入社日を正しく入力してください。`);
+      if ((leaveProfile(db, u).hiredOn ?? "") === v) continue;
+      setHireDate(db, user, k, v || undefined);
+      hireChanged++;
+    }
     const now = nowIso();
     writeIncentiveYearPart(db, fy, "extra", extra, user.id, now);
     writeIncentiveYearPart(db, fy, "assign", assign, user.id, now);
-    addAudit(db, { userId: user.id, action: "update", entity: "settings", entityId: incentiveYearId(fy), entityLabel: `${fy}年度 インセンティブ`, summary: `インセンティブの対象者・所属の月割りを保存 (月割り ${Object.keys(assign).length} 人・アカウントのない対象者 ${extra.length} 人)` });
+    addAudit(db, { userId: user.id, action: "update", entity: "settings", entityId: incentiveYearId(fy), entityLabel: `${fy}年度 インセンティブ`, summary: `インセンティブの対象者・所属の月割りを保存 (月割り ${Object.keys(assign).length} 人・アカウントのない対象者 ${extra.length} 人${hireChanged ? `・入社日 ${hireChanged} 人` : ""})` });
   });
   revalidatePath("/kpi/incentives");
   redirect(withMsg(back, "対象者と所属の月割りを保存しました。"));

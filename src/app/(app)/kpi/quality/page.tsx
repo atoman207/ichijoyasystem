@@ -5,7 +5,7 @@ import { canAccessStore, canManageKpi, canReadStoreRecords, canSeeAllStoreFigure
 import { policyReader } from "@/lib/access-policy";
 
 import { countedIssue, filterIssues, fmtRate, inPeriod } from "@/lib/kpi";
-import { issueCounts, type IssueCounts } from "@/lib/kpi-core";
+import { isInspectionOrigin, issueCounts, type IssueCounts } from "@/lib/kpi-core";
 import { CASES_SOURCE_LABEL } from "@/lib/kpi-basis";
 import { computeIncentives } from "@/lib/incentive";
 import { QUALITY_KIND_LABEL, kpiSettings } from "@/lib/kpi-settings";
@@ -30,7 +30,9 @@ export default async function QualityPage({ searchParams }: { searchParams: Prom
   const store = sp.store && db.stores.some((s) => s.id === sp.store && canReadStoreRecords(reader, s.id)) ? sp.store : "";
   const orders = new Map(db.orders.map((o) => [o.id, o]));
   const customers = new Map(db.customers.map((c) => [c.id, c.name]));
-  const rows = filterIssues(db.qualityIssues.filter((x) => canReadStoreRecords(reader, x.storeId)), { storeId: store || undefined, userId: sp.user || undefined, kind: sp.kind || undefined, status: sp.status || undefined, p: rp.period, q: sp.q }, (id) => orders.get(id)?.number ?? "");
+  // 発生由来の絞り込み (normal = 通常のクレーム・手直し / inspection = 点検電話・点検 DM などがきっかけ = 記録のみ。お客様のご要望 2026-12-17 夜「■2」)
+  const originFilter = sp.origin === "normal" || sp.origin === "inspection" ? sp.origin : "";
+  const rows = filterIssues(db.qualityIssues.filter((x) => canReadStoreRecords(reader, x.storeId)), { storeId: store || undefined, userId: sp.user || undefined, kind: sp.kind || undefined, status: sp.status || undefined, p: rp.period, q: sp.q }, (id) => orders.get(id)?.number ?? "").filter((x) => !originFilter || (originFilter === "inspection") === isInspectionOrigin(x.origin));
   const paged = paginate(rows, sp.page, 50);
   const result = computeIncentives(db, rp.period, settings);
   const units = [...result.units.filter((u) => canViewStoreFigures(reader, u.unit as never)), result.office];
@@ -64,6 +66,7 @@ export default async function QualityPage({ searchParams }: { searchParams: Prom
             <label className="block"><span className="label">店舗</span><Select name="store" defaultValue={store} className="h-9 py-1 text-sm"><option value="">すべて</option>{db.stores.filter((s) => canReadStoreRecords(reader, s.id)).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select></label>
             <label className="block"><span className="label">担当者</span><Select name="user" defaultValue={sp.user ?? ""} className="h-9 py-1 text-sm"><option value="">すべて</option>{staff.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</Select></label>
             <label className="block"><span className="label">区分</span><Select name="kind" defaultValue={sp.kind ?? ""} className="h-9 py-1 text-sm"><option value="">すべて</option>{Object.entries(QUALITY_KIND_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select></label>
+            <label className="block"><span className="label">発生由来</span><Select name="origin" defaultValue={originFilter} className="h-9 py-1 text-sm"><option value="">すべて</option><option value="normal">通常 (集計する)</option><option value="inspection">点検電話・点検DM など (記録のみ)</option></Select></label>
             <label className="block"><span className="label">状態</span><Select name="status" defaultValue={sp.status ?? ""} className="h-9 py-1 text-sm"><option value="">すべて</option><option value="open">対応中</option><option value="resolved">解決済み</option></Select></label>
             <label className="block"><span className="label">キーワード</span><input name="q" defaultValue={sp.q ?? ""} className="field h-9 py-1 text-sm" placeholder="内容・原因・対策・受注番号・現場名" /></label>
           </>
@@ -155,27 +158,29 @@ export default async function QualityPage({ searchParams }: { searchParams: Prom
         </Card>
       )}
 
-      <Note>登録は受注・施工の画面 (案件) の「クレーム・手直しを登録する」から行います。案件が分からないとき (LINE の報告・電話で受けたクレームなど) は「案件を選ばずに登録」から現場名で登録し、あとで受注番号をひも付けます。登録すると店舗・集計期間・ポイントが自動で決まり、KPI とインセンティブに反映されます。過去の記録は KPI →「スプレッドシートの取込」でお客様アンケート集計表から取り込めます。</Note>
+      <Note>登録は予定表の予定を押した小さな画面の「この案件で」のいちばん下 (クレーム / 手直し / クレーム＋手直し のボタン) か、受注・施工の画面 (案件) の「クレーム・手直しを登録する」から行います。発生由来が点検電話・点検DM などのものは記録だけ残し、クレーム率・ポイント・インセンティブには入れません。案件が分からないとき (LINE の報告・電話で受けたクレームなど) は「案件を選ばずに登録」から現場名で登録し、あとで受注番号をひも付けます。登録すると店舗・集計期間・ポイントが自動で決まり、KPI とインセンティブに反映されます。過去の記録は KPI →「スプレッドシートの取込」でお客様アンケート集計表から取り込めます。</Note>
 
       <Card className="mt-4" padded={false}>
         <div className="px-5 pt-5"><CardHeader title="一覧" description={`${rows.length} 件 · ${rows.filter(countedIssue).reduce((a, q) => a + q.points, 0)} 点`} /></div>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[980px] text-sm">
-            <thead><tr className="bg-subtle text-xs text-ink-2"><th className="px-4 py-2 text-left font-medium">番号</th><th className="px-2 py-2 text-left font-medium">発生日</th><th className="px-2 py-2 text-left font-medium">区分</th><th className="px-2 py-2 text-left font-medium">店舗</th><th className="px-2 py-2 text-left font-medium">案件</th><th className="px-2 py-2 text-left font-medium">担当者</th><th className="px-2 py-2 text-left font-medium">内容</th><th className="px-2 py-2 text-left font-medium">原因・対策</th><th className="px-4 py-2 text-left font-medium">状態</th></tr></thead>
+          <table className="w-full min-w-[1280px] text-sm">
+            <thead><tr className="bg-subtle text-xs text-ink-2"><th className="px-4 py-2 text-left font-medium">番号</th><th className="px-2 py-2 text-left font-medium">発生日</th><th className="px-2 py-2 text-left font-medium">区分</th><th className="px-2 py-2 text-left font-medium">店舗</th><th className="px-2 py-2 text-left font-medium">案件</th><th className="px-2 py-2 text-left font-medium">発生由来</th><th className="px-2 py-2 text-left font-medium">担当者</th><th className="px-2 py-2 text-left font-medium">内容</th><th className="px-2 py-2 text-left font-medium">原因</th><th className="px-2 py-2 text-left font-medium">対策</th><th className="px-4 py-2 text-left font-medium">状態</th></tr></thead>
             <tbody>
-              {paged.items.length === 0 && <tr><td colSpan={9} className="px-4 py-8 text-center text-ink-3">該当する記録はありません</td></tr>}
+              {paged.items.length === 0 && <tr><td colSpan={11} className="px-4 py-8 text-center text-ink-3">該当する記録はありません</td></tr>}
               {paged.items.map((x) => {
                 const o = x.orderId ? orders.get(x.orderId) : undefined;
                 return (
                   <tr key={x.id} className="border-t border-line align-top hover:bg-subtle/60">
                     <td className="px-4 py-2"><Link href={`/kpi/quality/${x.id}`} className="font-medium text-accent hover:underline">{x.number}</Link></td>
                     <td className="px-2 py-2 text-xs tnum">{fmtDate(x.occurredOn)}</td>
-                    <td className="px-2 py-2"><Badge tone={x.kind === "rework" ? "warn" : "critical"}>{QUALITY_KIND_LABEL[x.kind]} {x.points}点</Badge>{x.counted === false && <Badge tone="neutral" dot={false} className="ml-1">記録のみ</Badge>}{x.attribution === "office" && <Badge tone="info" dot={false} className="ml-1">事務</Badge>}</td>
+                    <td className="px-2 py-2"><Badge tone={x.kind === "rework" ? "warn" : "critical"}>{QUALITY_KIND_LABEL[x.kind]} {x.points}点</Badge>{!countedIssue(x) && <Badge tone="neutral" dot={false} className="ml-1">記録のみ</Badge>}{x.attribution === "office" && <Badge tone="info" dot={false} className="ml-1">事務</Badge>}</td>
                     <td className="px-2 py-2"><StoreTag store={db.stores.find((s) => s.id === x.storeId)} short /></td>
-                    <td className="px-2 py-2 text-xs">{o ? <Link href={`/orders/${o.id}`} className="text-accent hover:underline">{o.number} {customers.get(o.customerId)}</Link> : x.siteName ? <span title="案件にまだひも付いていません">{x.siteName} <span className="text-ink-3">(案件未設定)</span></span> : "-"}{x.sourceRef && <Badge tone="neutral" dot={false} className="ml-1">シート</Badge>}{x.origin && <span className="ml-1 text-ink-3">· {x.origin}</span>}</td>
+                    <td className="px-2 py-2 text-xs">{o ? <Link href={`/orders/${o.id}`} className="text-accent hover:underline">{o.number} {customers.get(o.customerId)}</Link> : x.siteName ? <span title="案件にまだひも付いていません">{x.siteName} <span className="text-ink-3">(案件未設定)</span></span> : "-"}{x.sourceRef && <Badge tone="neutral" dot={false} className="ml-1">シート</Badge>}</td>
+                    <td className="px-2 py-2 text-xs">{x.origin ? <span className={isInspectionOrigin(x.origin) ? "text-ink-3" : "text-ink-2"}>{x.origin}{isInspectionOrigin(x.origin) && <span className="block text-[10px]">(記録のみ)</span>}</span> : <span className="text-ink-3">-</span>}</td>
                     <td className="px-2 py-2 text-xs">{x.responsibleUserIds.map((u) => userName(u)).join("・")}</td>
-                    <td className="max-w-[18rem] px-2 py-2 text-xs text-ink-2">{x.description}</td>
-                    <td className="px-2 py-2 text-xs">{x.cause && x.countermeasure ? <span className="text-good-ink">入力済み</span> : <span className="text-warn-ink">未入力</span>}</td>
+                    <td className="max-w-[18rem] whitespace-pre-wrap px-2 py-2 text-xs text-ink-2">{x.description}</td>
+                    <td className="max-w-[16rem] whitespace-pre-wrap px-2 py-2 text-xs text-ink-2">{x.cause || <span className="text-warn-ink">未入力</span>}</td>
+                    <td className="max-w-[16rem] whitespace-pre-wrap px-2 py-2 text-xs text-ink-2">{x.countermeasure || <span className="text-warn-ink">未入力</span>}</td>
                     <td className="px-4 py-2"><Badge tone={x.status === "resolved" ? "good" : "neutral"}>{x.status === "resolved" ? "解決済み" : "対応中"}</Badge></td>
                   </tr>
                 );
