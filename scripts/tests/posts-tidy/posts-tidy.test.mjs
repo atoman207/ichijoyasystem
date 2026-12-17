@@ -318,9 +318,49 @@ section("整理整頓: 権限 (店舗スタッフは自店舗、店長・本部�
   ok(P.canEditTidyCheck(koshiMgr, c) && !P.canEditTidyCheck(nishiMgr, c), "ほかの店舗の店長は見られるが直せない");
   ok(P.canDeleteTidyCheck(koshiStaff, c) && !P.canDeleteTidyCheck({ ...koshiStaff, id: "u_other" }, c) && P.canDeleteTidyCheck(koshiMgr, c), "削除: チェックした本人・その店舗の店長");
   ok(P.canManageTidyItems(admin) && !P.canManageTidyItems(hq) && !P.canManageTidyItems(koshiMgr), "項目の変更は管理者だけ");
+  ok(P.canEditTidyStoreSheet(admin, "koshi") && P.canEditTidyStoreSheet(hq, "nishi") && P.canEditTidyStoreSheet(koshiMgr, "koshi") && !P.canEditTidyStoreSheet(koshiMgr, "nishi") && !P.canEditTidyStoreSheet(koshiStaff, "koshi"), "印刷用シートの項目: 管理者・本部・自店の店長");
   ok(P.canUseLineGroupPhotos(koshiStaff, "koshi") && !P.canUseLineGroupPhotos(koshiStaff, "nishi") && P.canUseLineGroupPhotos(nishiStaff, undefined), "LINE の写真: 店舗のグループは所属店舗、店舗のないグループは全員");
   const db = { tidyChecks: [{ ...c, id: "t1" }, { storeId: "nishi", id: "t2" }] };
   eq(T.visibleTidyChecks(db, koshiStaff).map((x) => x.id), ["t1"], "一覧も閲覧範囲で絞る");
+}
+
+/* ================================================================== */
+section("整理整頓チェックシート (月次印刷・店舗の項目・担当)");
+{
+  const TS = await imp("lib/tidy-sheet.ts");
+  const days = TS.tidySheetDays("2026-12");
+  eq(days.length, 31, "12 月は 31 日");
+  eq([days[0].day, days[0].weekday], [1, "火"], "2026-12-01 は火曜 (社内資料の見本と同じ)");
+  eq(days[5].weekday, "日", "6 日は日曜");
+  eq(TS.tidySheetDays("2026-02").length, 28, "うるう年でない 2 月");
+  const parsed = TS.parseTidySheetText("■定位置確認\nデスク\nテーブル\n担当: 担当A\n■道具数確認\n調整\n紙切り\n担当: 担当B\n枠外し\n");
+  eq(parsed.assignees.map((a) => a.label), ["担当A", "担当B"], "担当の行で枠を作る");
+  ok(parsed.items.filter((i) => i.assigneeKey === parsed.assignees[0].key).map((i) => i.label).join(",") === "調整,紙切り", "担当A の下の項目");
+  ok(parsed.items.filter((i) => !i.assigneeKey).map((i) => i.label).join(",") === "デスク,テーブル", "担当の前の項目は共通");
+  const sheet = { items: parsed.items, assignees: parsed.assignees.map((a, i) => ({ ...a, userId: i === 0 ? "u_ks" : undefined })) };
+  const rows = TS.tidySheetPrintRows(sheet, [{ id: "u_ks", name: "合志太郎" }]);
+  eq(rows[0].items.map((i) => i.label), ["デスク", "テーブル"], "印刷: 共通が先");
+  eq(rows[1].assignee, "合志太郎", "印刷: 社員が付いていれば名前");
+  eq(rows[2].assignee, "担当B", "印刷: 社員なしは呼び名");
+  const db = { settings: [{ id: "tidy_sheet", value: { byStore: { koshi: sheet }, provisional: false } }] };
+  eq(TS.tidyStoreSheet(db, "koshi").items.length, parsed.items.length, "店舗の設定を読む");
+  eq(TS.tidyStoreSheet(db, "nishi").items.length, TS.SAMPLE_TIDY_SHEET_ITEMS.length, "未設定の店舗は見本の項目");
+  ok(TS.tidySheetText(sheet).includes("担当: 担当A") && TS.tidySheetText(sheet).includes("■定位置確認"), "貼り付け文に戻せる");
+  // 画面の編集欄 (1 行ずつ) から送る JSON
+  const js = TS.readTidyStoreSheet({
+    items: [{ label: "デスク", group: "定位置確認" }, { label: "作業台A", group: "定位置確認", assigneeKey: "a1" }, { label: "作業台A", group: "定位置確認", assigneeKey: "a2" }, { label: " " }, { label: "調整", group: "道具数確認", assigneeKey: "a1" }],
+    assignees: [{ key: "a1", label: "担当A", userId: "u_ks" }, { key: "a2", label: "担当B" }],
+  });
+  eq(js.items.map((i) => i.label), ["デスク", "作業台A", "作業台A", "調整"], "並べた順のまま・空の項目は外す・担当の違う同じ名前の項目は別々");
+  eq(TS.readTidyStoreSheet({ items: [], assignees: [] }), undefined, "項目がなければ保存しない");
+  eq(TS.tidySheetLines(js.items).map((l) => (l.kind === "group" ? `■${l.label}` : l.item.label)), ["■定位置確認", "デスク", "作業台A", "作業台A", "■道具数確認", "調整"], "印刷: まとまりの見出しの行を挟む");
+  eq([TS.tidyNextMonth("2026-12"), TS.tidyNextMonth("2027-01")], ["2027-01", "2027-02"], "翌月 (年をまたぐ)");
+  eq(TS.tidySheetDays("2027-01")[0].weekday, "金", "2027-01-01 は金曜 (翌月の曜日も自動)");
+  eq(TS.tidySheetDays("2028-02").length, 29, "うるう年の 2 月");
+  const rows2 = TS.tidySheetPrintRows(js, [{ id: "u_ks", name: "合志太郎" }]);
+  eq(rows2.map((r) => [r.assignee ?? "共通", r.items.length]), [["共通", 1], ["合志太郎", 2], ["担当B", 1]], "印刷: 共通 → 担当者ごと (人員が変わっても項目の割り振りはそのまま)");
+  const swapped = { ...js, assignees: js.assignees.map((a) => (a.key === "a1" ? { ...a, userId: "u_new" } : a)) };
+  eq(TS.tidySheetPrintRows(swapped, [{ id: "u_new", name: "新人花子" }])[1].assignee, "新人花子", "担当の社員を差し替えると印刷の名前だけ変わる");
 }
 
 console.log(`\n${pass} 件成功 / ${fails.length} 件失敗`);

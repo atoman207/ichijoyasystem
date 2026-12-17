@@ -1490,6 +1490,13 @@ export function canManageTidyItems(user: User): boolean {
   return user.role === "admin";
 }
 
+/** 店舗ごとの整理整頓チェックシート (印刷用の項目・担当の割り振り): 管理者・本部、またはその店舗の店長 */
+export function canEditTidyStoreSheet(user: User, storeId: StoreId): boolean {
+  if (!user.active) return false;
+  if (user.role === "admin" || user.role === "hq_staff") return true;
+  return user.role === "store_manager" && user.storeId === storeId;
+}
+
 /** LINE の「施工事例写真」「整理整頓の確認」グループの写真を見る・案件やチェックに付ける: グループの店舗のメンバー (店舗のないグループは全社員) */
 export function canUseLineGroupPhotos(user: User, groupStoreId: StoreId | undefined): boolean {
   return user.active && (groupStoreId ? canAccessStore(user, groupStoreId) : true);

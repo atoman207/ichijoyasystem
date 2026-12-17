@@ -4,8 +4,9 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { addAudit, getDb, mutate, newId, nowIso } from "@/lib/db/store";
 import type { Database, StoreId, TidyCheck, TidyPhoto, User } from "@/lib/db/types";
-import { canDeleteTidyCheck, canEditTidyCheck, canManageTidyItems, canRecordTidyCheck, canViewTidyCheck } from "@/lib/auth/permissions";
+import { canDeleteTidyCheck, canEditTidyCheck, canEditTidyStoreSheet, canManageTidyItems, canRecordTidyCheck, canViewTidyCheck } from "@/lib/auth/permissions";
 import { TIDY_ITEMS_SETTING_ID, TIDY_MAX_PHOTOS, buildTidyItems, nextTidyNumber, parseTidyItemsText, tidyChanges, tidyScore, tidySettings, type TidyInputItem } from "@/lib/tidy";
+import { TIDY_SHEET_SETTING_ID, parseTidySheetText, readTidyStoreSheet, tidySheetSettings, type TidySheetAssignee, type TidyStoreSheet } from "@/lib/tidy-sheet";
 import { discardTidyPhotos, storeTidyPhoto } from "@/lib/tidy-photos";
 import { findLinePhoto, linePhotoBytes, linePhotoFileName } from "@/lib/line-photos";
 import { markLineMessageHandled, touchLineGroups } from "@/lib/line-groups";
@@ -306,4 +307,89 @@ export async function saveTidyItems(formData: FormData) {
   revalidatePath(LIST);
   revalidatePath(back);
   redirect(withMsg(back, `チェック項目を保存しました (${parsed.items.length} 項目 · 追加 ${r.added} · 外した ${r.removed}${parsed.skipped.length ? ` · 重複 ${parsed.skipped.length} 行は 1 つにしました` : ""})。これからのチェックはこの項目で記録します (過去の記録は変わりません)。`));
+}
+
+/* ================================================================== */
+/* 店舗ごとの印刷用チェックシート (項目・担当の割り振り)                      */
+/* ================================================================== */
+
+/** 店舗のチェックシート項目を保存 (貼り付け文 + 担当者枠の社員)。翌月以降も同じ内容を引き継ぐ */
+export async function saveTidyStoreSheet(formData: FormData) {
+  const user = await requireActionUser();
+  const storeId = str(formData, "storeId") as StoreId;
+  const back = `/kpi/tidy/sheet?store=${encodeURIComponent(storeId || "")}`;
+  if (!storeId || !getDb().stores.some((s) => s.id === storeId)) fail("/kpi/tidy/sheet", "店舗を選んでください。");
+  if (!canEditTidyStoreSheet(user, storeId)) fail(back, "この店舗のチェックシートを変えられるのは、管理者・本部・その店舗の店長です。");
+  // 画面の編集欄 (1 行ずつの項目と担当者) から送られたとき
+  const json = str(formData, "sheet");
+  if (json) {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(json);
+    } catch {
+      fail(back, "送られた内容を読めませんでした。画面を開き直してください。");
+    }
+    const read = readTidyStoreSheet(raw);
+    if (!read) fail(back, "項目が 1 つもありません。「項目を追加」で入れてください。");
+    const users = getDb().users;
+    const assigneesIn = read.assignees.map((a) => (a.userId && !users.some((u) => u.id === a.userId) ? { key: a.key, label: a.label } : a));
+    const keys = new Set(assigneesIn.map((a) => a.key));
+    const itemsIn = read.items.map((i) => (i.assigneeKey && !keys.has(i.assigneeKey) ? { ...i, assigneeKey: undefined } : i));
+    await writeTidyStoreSheet(user.id, storeId, { items: itemsIn, assignees: assigneesIn });
+    revalidatePath(LIST);
+    revalidatePath("/kpi/tidy/sheet");
+    revalidatePath("/print/tidy");
+    redirect(withMsg(back, `チェックシートを保存しました (${itemsIn.length} 項目${assigneesIn.length ? ` · 担当 ${assigneesIn.length} 名` : ""})。翌月以降の印刷にも使います。`));
+  }
+  const parsed = parseTidySheetText(str(formData, "text"));
+  if (!parsed.items.length) fail(back, "項目が 1 つもありません。1 行に 1 項目、「担当: 名前」で分担を分けられます。");
+  // 画面の担当枠 (key / label / userId)。貼り付けで作った枠とマージ (社員の紐付けは画面側が正)
+  const keys = formData.getAll("assigneeKey").map(String);
+  const labels = formData.getAll("assigneeLabel").map(String);
+  const userIds = formData.getAll("assigneeUserId").map(String);
+  const fromForm: TidySheetAssignee[] = [];
+  for (let i = 0; i < keys.length; i++) {
+    const key = (keys[i] ?? "").trim().slice(0, 40);
+    const label = (labels[i] ?? "").trim().slice(0, 40);
+    if (!key || !label) continue;
+    const userId = (userIds[i] ?? "").trim();
+    fromForm.push({ key, label, ...(userId && getDb().users.some((u) => u.id === userId) ? { userId } : {}) });
+  }
+  const byKey = new Map(fromForm.map((a) => [a.key, a]));
+  for (const a of parsed.assignees) if (!byKey.has(a.key)) byKey.set(a.key, a);
+  // 項目が参照する担当だけ残す + 画面で足した枠
+  const used = new Set(parsed.items.map((i) => i.assigneeKey).filter(Boolean) as string[]);
+  const assignees = [...byKey.values()].filter((a) => used.has(a.key) || fromForm.some((f) => f.key === a.key)).slice(0, 12);
+  const sheet: TidyStoreSheet = { items: parsed.items, assignees };
+  await writeTidyStoreSheet(user.id, storeId, sheet);
+  revalidatePath(LIST);
+  revalidatePath("/kpi/tidy/sheet");
+  revalidatePath("/print/tidy");
+  redirect(withMsg(back, `チェックシートを保存しました (${sheet.items.length} 項目${sheet.assignees.length ? ` · 担当 ${sheet.assignees.length} 名` : ""})。翌月以降の印刷にも使います。`));
+}
+
+/** 店舗のシートを保存して変更履歴 (項目の前後) を残す */
+async function writeTidyStoreSheet(userId: string, storeId: StoreId, sheet: TidyStoreSheet): Promise<void> {
+  const lineOf = (sh: TidyStoreSheet | undefined) =>
+    (sh?.items ?? []).map((i) => `${i.group ? `${i.group} / ` : ""}${i.label}${i.assigneeKey ? ` (${sh?.assignees.find((a) => a.key === i.assigneeKey)?.label ?? "担当"})` : ""}`).join("\n");
+  await mutate((db) => {
+    const before = tidySheetSettings(db);
+    const now = nowIso();
+    const byStore = { ...before.byStore, [storeId]: { ...sheet, updatedAt: now, updatedBy: userId } };
+    const value = { byStore, provisional: false };
+    const row = db.settings.find((s) => s.id === TIDY_SHEET_SETTING_ID);
+    if (row) Object.assign(row, { value, updatedBy: userId, updatedAt: now });
+    else db.settings.push({ id: TIDY_SHEET_SETTING_ID, value, updatedBy: userId, updatedAt: now });
+    const storeName = db.stores.find((s) => s.id === storeId)?.name ?? storeId;
+    addAudit(db, {
+      userId,
+      action: "update",
+      entity: "settings",
+      entityId: TIDY_SHEET_SETTING_ID,
+      entityLabel: "整理整頓チェックシート",
+      summary: `${storeName}の整理整頓チェックシートを更新 (${sheet.items.length} 項目 · 担当 ${sheet.assignees.length} 名)`,
+      storeId,
+      changes: [{ field: "tidySheet", before: lineOf(before.byStore[storeId]) || "(見本の項目)", after: lineOf(sheet) }],
+    });
+  });
 }

@@ -51,7 +51,8 @@ export default async function TidyPage({ searchParams }: { searchParams: Promise
         actions={
           <>
             {canRecord && <LinkButton href="/kpi/tidy/new" size="sm">チェックを記録する</LinkButton>}
-            <LinkButton href="/kpi/tidy/items" size="sm" variant="secondary">チェック項目{settings.provisional ? " (暫定)" : ""}</LinkButton>
+            <LinkButton href="/kpi/tidy/sheet" size="sm">月次シートを印刷</LinkButton>
+            <LinkButton href="/kpi/tidy/items" size="sm" variant="secondary">記録の項目{settings.provisional ? " (暫定)" : ""}</LinkButton>
           </>
         }
       />
