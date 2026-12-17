@@ -5,7 +5,7 @@
  * - 実績は暦年 (1〜12 月)、計画・予測は年度。スプレッドシートから取り込んだ年はその値を使う (システムに配布の記録がないため)
  * - 反応率 = 件数 ÷ 部数 × 100
  */
-import { caseUnits, kpiBasis } from "@/lib/kpi-basis";
+import { caseUnits, repeatExclusions, kpiBasis } from "@/lib/kpi-basis";
 import type { Database, Order } from "@/lib/db/types";
 import { promoFyOf } from "@/lib/ops-reports/promo-products";
 import { householdIndex, lineTownCopies, vendorAreaTownList } from "./calc";
@@ -69,7 +69,7 @@ export function countedOrders(db: Pick<Database, "orders" | "customers" | "setti
   const customers = new Map(db.customers.map((c) => [c.id, c]));
   const orders = new Map(db.orders.map((o) => [o.id, o]));
   const out: CountedOrder[] = [];
-  for (const u of caseUnits(db.orders, basis.repeatDays)) {
+  for (const u of caseUnits(db.orders, basis.repeatMonths, repeatExclusions(db.customers))) {
     if (u.repeat) continue;
     const c = customers.get(u.customerId);
     if (c?.type === "corporate") continue;

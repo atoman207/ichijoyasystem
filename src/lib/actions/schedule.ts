@@ -31,7 +31,7 @@ import {
   type Slot,
 } from "@/lib/calendar";
 import { addDays, daysBetween } from "@/lib/format";
-import { caseValue, createCaseResolver, orderEditable, type CaseRef } from "@/lib/db/schedule";
+import { caseValue, createCaseResolver, handoverDatesEditable, orderEditable, salesSettledOrder, type CaseRef } from "@/lib/db/schedule";
 import { suggestScheduleDates, type SuggestResult, type SuggestSlot } from "@/lib/schedule-suggest";
 import { readCapacitySettings, SCHEDULE_CAPACITY_ID, SUGGEST_KINDS, type CapacitySettings } from "@/lib/schedule-capacity";
 import { basePlaceOfEvent } from "@/lib/maps/resolve";
@@ -461,7 +461,7 @@ function parsePairMove(db: Database, user: User, current: ScheduleEvent, fd: For
   if (ev.source === "order" && !hv) fail(back, "関連する予定は受注の施工予定と連動しています。受注の画面の「施工予定・担当」で変更してください。");
   if (hv) {
     const o = db.orders.find((x) => x.id === ev.orderId);
-    if (!o || !orderEditable(o)) fail(back, "施工完了・キャンセル済みの受注の予定は変更できません。");
+    if (!o || !handoverDatesEditable(o)) fail(back, "キャンセルした受注の予定は変更できません。");
   }
   const date = str(fd, "pairDate");
   if (!isDateKey(date)) fail(back, "関連する予定 (納品・引取) の日付を入れてください。");
@@ -504,7 +504,9 @@ export async function updateScheduleEvent(id: string, formData: FormData) {
   const synced = current.source === "order";
   if (synced) {
     const o = db.orders.find((x) => x.id === current.orderId);
-    if (!o || !orderEditable(o)) fail(`/schedule/${id}`, "施工完了・キャンセル済みの受注の施工予定は変更できません。");
+    // 引取・納品の日程と連動する予定は、売上確定・請求書の発行・入金のあとも変えられる (お客様のご要望 2026-12-17 夜「■4」)
+    const hv = parseHandoverRef(current.sourceRef);
+    if (!o || !(hv ? handoverDatesEditable(o) : orderEditable(o))) fail(`/schedule/${id}`, hv ? "キャンセルした受注の予定は変更できません。" : "施工完了・キャンセル済みの受注の施工予定は変更できません。");
   }
   const p = parseEventForm(db, user, formData, back, { allowRepeat: false, current });
   // 関連する予定 (引取 ⇄ 納品) もあわせて動かす (予定表の小さな画面の「関連する納品予定も変更しますか？」)
@@ -543,6 +545,11 @@ export async function updateScheduleEvent(id: string, formData: FormData) {
   if (pairHits.length && !p.allowOverlap) fail(back, `関連する予定 (${SCHEDULE_KIND[pair!.ev.kind].label}) の担当者の予定が重複しています: ${describeConflicts(db, pairHits)}。日時・担当者を見直すか、「重複を承知で保存する」にチェックしてください。`);
   let changed = 0;
   const followUps: string[] = [];
+  // 売上確定・請求書の発行のあとの日程の変更: 売上日と請求書は変わらないことを知らせる
+  {
+    const so = hvRef ? db.orders.find((x) => x.id === current.orderId) : undefined;
+    if (so && salesSettledOrder(so) && p.fields.date !== current.date) followUps.push(` ${so.number} は売上確定・請求書の発行が済んでいます。売上日 (${so.salesDate ? `${Number(so.salesDate.slice(5, 7))}/${Number(so.salesDate.slice(8, 10))}` : "未設定"}) と請求書の内容は変わりません (売上日は「売上確定・請求書発行」の画面で直せます)。`);
+  }
   let pairDone = false;
   let pairApplied = false;
   let pairApproval: string | undefined;
@@ -838,7 +845,7 @@ export async function addPairedDelivery(id: string, formData: FormData) {
   const when = periodLabel({ date, startTime, endTime, slot });
 
   // 受注の日程の品目に納品日を入れる
-  if (info.order && info.undatedRows.length && orderEditable(info.order)) {
+  if (info.order && info.undatedRows.length && handoverDatesEditable(info.order)) {
     const o0 = info.order;
     const hits = findConflicts({ date, startTime, endTime, slot, assigneeIds, orderId: o0.id, quoteId: o0.quoteId, inquiryId: origin.inquiryId }, db.schedule);
     if (hits.length && !allowOverlap) fail(returnTo, `担当者の予定が重複しています: ${describeConflicts(db, hits)}。日時・担当者を見直すか、「重複を承知で登録する」にチェックしてください。`);

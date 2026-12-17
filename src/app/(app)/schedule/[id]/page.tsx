@@ -6,7 +6,7 @@ import { meetingLinksOf } from "@/lib/meeting-url";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canAccessStore, canEditCaseStore, canEditEvent, canEditEventStaff } from "@/lib/auth/permissions";
-import { caseEvents, createCaseResolver, orderEditable } from "@/lib/db/schedule";
+import { caseEvents, createCaseResolver, handoverDatesEditable, orderEditable } from "@/lib/db/schedule";
 import { deleteScheduleEvent } from "@/lib/actions/schedule";
 import { parseHandoverRef } from "@/lib/handover";
 import { compareEvents, compareInDay, findConflicts, lastDay, longDate, occursOn, periodLabel, shortDate, timeLabel } from "@/lib/calendar";
@@ -48,7 +48,8 @@ export default async function EventDetailPage({ params, searchParams }: { params
   const ref = createCaseResolver(db).ofEvent(e);
   const order = e.orderId ? db.orders.find((o) => o.id === e.orderId) : undefined;
   const synced = e.source === "order";
-  const canEdit = canEditEvent(user, e) && (!synced || (order ? orderEditable(order) : false));
+  // 引取・納品の日程と連動する予定は、売上確定・請求書の発行のあとも日時を変えられる (お客様のご要望 2026-12-17 夜「■4」)
+  const canEdit = canEditEvent(user, e) && (!synced || (order ? (parseHandoverRef(e.sourceRef) ? handoverDatesEditable(order) : orderEditable(order)) : false));
   const conflicts = findConflicts(e, db.schedule);
   const sameCase = ref ? caseEvents(db, ref).filter((x) => x.id !== e.id).sort(compareEvents) : [];
   const series = e.seriesId ? db.schedule.filter((x) => x.seriesId === e.seriesId).sort(compareEvents) : [];

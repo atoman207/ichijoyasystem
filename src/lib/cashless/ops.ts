@@ -515,6 +515,11 @@ export interface SlipInput {
   merchant?: string;
   /** 取消・返品の控え (入金は記録せず、控えを証憑として残すだけ) */
   cancel?: boolean;
+  /**
+   * 記録済みのカードの入金 (控えの写真のないもの) に控えを付ける。入金は増やさない
+   * (お客様のご連絡 2026-12-17 夜「■7」: 領収書から先にカードの入金を記録した案件で、控えを撮影できなかった)
+   */
+  attachPaymentId?: string;
   evidence: { id: string; month: string; files: EvidenceFile[] };
 }
 
@@ -527,7 +532,13 @@ export function recordCardSlip(db: Database, userId: string, s: SlipInput, now: 
   if (!inv) return { error: "請求書が見つかりません。" };
   const detail = [s.brand, s.cardLast4 ? `下4桁 ${s.cardLast4}` : "", s.approvalNo ? `承認番号 ${s.approvalNo}` : ""].filter(Boolean).join(" · ");
   let payment: Payment | undefined;
-  if (!s.cancel) {
+  const attach = !s.cancel && s.attachPaymentId ? s.attachPaymentId : undefined;
+  if (attach) {
+    payment = db.payments.find((p) => p.id === attach && p.invoiceId === inv.id);
+    if (!payment || payment.method !== "card") return { error: "控えを付けるカードの入金が見つかりません (取り消された可能性があります)。画面を開き直してください。" };
+    if (cashlessSlips(db).some((x) => x.paymentId === payment!.id)) return { error: "このカードの入金には、もう控えが付いています。" };
+    if (payment.amount !== s.amount) return { error: `控えの金額 (${yen(s.amount)}) が記録済みのカードの入金 (${yen(payment.amount)}) と違います。金額を確かめるか、「新しい入金として記録する」を選んでください。` };
+  } else if (!s.cancel) {
     const before = db.payments.length;
     const err = applyPayment(db, userId, inv, { date: s.date, amount: s.amount, method: "card", memo: `カード (加盟店控え)${detail ? ` ${detail}` : ""}`.slice(0, 200) });
     if (err) return { error: `${inv.number}: ${err}` };
@@ -556,7 +567,8 @@ export function recordCardSlip(db: Database, userId: string, s: SlipInput, now: 
   );
   if (payment) {
     addSlip(db, { id: `cs_${payment.id}`, paymentId: payment.id, invoiceId: inv.id, storeId: inv.storeId, date: s.date, ...(s.time ? { time: s.time } : {}), amount: s.amount, ...(s.approvalNo ? { approvalNo: s.approvalNo } : {}), ...(s.cardLast4 ? { cardLast4: s.cardLast4 } : {}), ...(s.brand ? { brand: s.brand } : {}), ...(s.terminal ? { terminal: s.terminal } : {}), evidenceId: ev.doc.id, by: userId, at: now }, userId, now);
-    addAudit(db, { userId, action: "create", entity: "payment", entityId: inv.id, entityLabel: inv.number, summary: `カードの加盟店控えから入金を記録 (¥${s.amount.toLocaleString("ja-JP")} / ${s.date}${detail ? ` · ${detail}` : ""} · 決済会社からの入金待ち)`, storeId: inv.storeId });
+    if (attach) addAudit(db, { userId, action: "update", entity: "payment", entityId: inv.id, entityLabel: inv.number, summary: `記録済みのカードの入金 (¥${s.amount.toLocaleString("ja-JP")} / ${payment.date}) に加盟店控えの写真を付けました (${s.date}${detail ? ` · ${detail}` : ""}。入金は増やしていません)`, storeId: inv.storeId });
+    else addAudit(db, { userId, action: "create", entity: "payment", entityId: inv.id, entityLabel: inv.number, summary: `カードの加盟店控えから入金を記録 (¥${s.amount.toLocaleString("ja-JP")} / ${s.date}${detail ? ` · ${detail}` : ""} · 決済会社からの入金待ち)`, storeId: inv.storeId });
   } else addAudit(db, { userId, action: "create", entity: "evidence", entityId: ev.doc.id, entityLabel: inv.number, summary: `カードの取消の控えを保存 (¥${s.amount.toLocaleString("ja-JP")} / ${s.date}${detail ? ` · ${detail}` : ""})`, storeId: inv.storeId });
   applyAutoLinks(db, userId, now);
   return { payment, evidenceId: ev.doc.id };

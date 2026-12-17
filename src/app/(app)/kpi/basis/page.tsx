@@ -2,7 +2,7 @@ import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canImportData, canManageSettings } from "@/lib/auth/permissions";
-import { AVERAGE_LABEL, CASES_SOURCE_LABEL, DENOMINATOR_LABEL, DENOM_SOURCE_LABEL, INDIVIDUAL_SOURCE_LABEL, MAX_REPEAT_DAYS, basisNotes, denomRepeats, fiscalMonths, kpiBasis, kpiDenominators, ledgerCounts, monthFacts, monthKey, type KpiBasis } from "@/lib/kpi-basis";
+import { AVERAGE_LABEL, CASES_SOURCE_LABEL, DENOMINATOR_LABEL, DENOM_SOURCE_LABEL, INDIVIDUAL_SOURCE_LABEL, MAX_REPEAT_MONTHS, basisNotes, denomRepeats, fiscalMonths, kpiBasis, kpiDenominators, ledgerCounts, monthFacts, monthKey, type KpiBasis } from "@/lib/kpi-basis";
 import { BASIS_SOURCE_LABEL, planBasisImport, type BasisPlan, type BasisPreview } from "@/lib/kpi-basis-import";
 import { readBasisPreview } from "@/lib/kpi-check";
 import { fiscalRange, fiscalYearOf, kpiSettings } from "@/lib/kpi-settings";
@@ -46,7 +46,7 @@ export default async function KpiBasisPage({ searchParams }: { searchParams: Pro
       <Flash msg={sp.msg} err={sp.err} />
       <PageHeader
         title="KPI · 分母・照合"
-        description="返信率・クレーム手直しポイント率の分母 (店舗 × 月の個人件数・全案件数) と、はがきの数え方。スプレッドシート「お客様アンケート集計表」の KPI シートの集計基準に合わせ、手計算していたリピートの調整も自動で行います"
+        description="返信率・クレーム手直しポイント率の分母 (店舗 × 月の個人件数・全案件数) と、はがきの数え方。スプレッドシート「お客様アンケート集計表」の KPI シートの集計基準に合わせ、手計算していた追加工事の調整も自動で行います"
         actions={<LinkButton href={`/kpi/basis/check`} size="sm">支給前の照合 (KPI シートとの比較)</LinkButton>}
       />
       <KpiTabs current="/kpi/basis" sp={sp} user={user} />
@@ -104,8 +104,8 @@ function RulesCard({ basis, admin }: { basis: KpiBasis; admin: boolean }) {
                 {(Object.keys(INDIVIDUAL_SOURCE_LABEL) as (keyof typeof INDIVIDUAL_SOURCE_LABEL)[]).map((k) => <option key={k} value={k}>{INDIVIDUAL_SOURCE_LABEL[k]}{k === "plan" ? " (既定)" : ""}</option>)}
               </Select>
             </Field>
-            <Field label="リピートを 1 件にまとめる日数" hint={`同じお客様・同じ店舗の、はがきを渡した案件から この日数以内の次の案件は個人件数に数えません (別の店舗の案件・売上は 1 件ずつ)。既定 30 日。0 = まとめない`}>
-              <input type="number" name="repeatDays" min={0} max={MAX_REPEAT_DAYS} step={1} defaultValue={basis.repeatDays} className="field" />
+            <Field label="追加工事として返信率の分母から除く月数" hint={`同じお客様の前回の工事の完了日から この月数以内の次の案件 (追加工事) は、はがきを再度お渡ししないため個人件数に数えません (売上は 1 件ずつ)。既定 2 か月。0 = 除かない`}>
+              <input type="number" name="repeatMonths" min={0} max={MAX_REPEAT_MONTHS} step={1} defaultValue={basis.repeatMonths} className="field" />
             </Field>
             <Field label="全案件数 (クレーム・手直し率の分母) の数え方">
               <Select name="casesSource" defaultValue={basis.casesSource}>
@@ -138,7 +138,7 @@ function MonthTable({ db, basis, fy, months, stores, fyOptions, startMonth }: { 
       <div className="px-5 pt-5">
         <CardHeader
           title={`店舗 × 月の個人件数・全案件数 (${fy}年度 ${range.from.replace(/-/g, "/")}〜${range.to.replace(/-/g, "/")})`}
-          description={`個人件数 = 返信率の分母 (年間チラシ計画の本年度実績。空欄の月は自動 = 個人のお客様の案件 − ${basis.repeatDays > 0 ? `同じお客様・同じ店舗の ${basis.repeatDays} 日以内のリピート` : "リピート (まとめない設定)"})。全案件数 = クレーム・手直し率の分母 (${CASES_SOURCE_LABEL[basis.casesSource]})。入力欄の下に、自動の値・作業日報の納品件数を出しています`}
+          description={`個人件数 = 返信率の分母 (年間チラシ計画の本年度実績。空欄の月は自動 = 個人のお客様の案件 − ${basis.repeatMonths > 0 ? `同じお客様の前回の工事の完了日から ${basis.repeatMonths} か月以内の追加工事` : "追加工事 (除かない設定)"})。全案件数 = クレーム・手直し率の分母 (${CASES_SOURCE_LABEL[basis.casesSource]})。入力欄の下に、自動の値・作業日報の納品件数を出しています`}
         />
         <form method="get" action="/kpi/basis" className="mb-3 flex flex-wrap items-end gap-2">
           <label className="block"><span className="label">年度</span><select name="fy" defaultValue={String(fy)} className="field h-9 py-1 text-sm">{[...new Set([fy, ...fyOptions])].sort((a, b) => b - a).map((y) => { const r = fiscalRange(y, startMonth); return <option key={y} value={y}>{y}年度 ({r.from.slice(0, 7)}〜{r.to.slice(0, 7)})</option>; })}</select></label>
@@ -171,7 +171,7 @@ function MonthTable({ db, basis, fy, months, stores, fyOptions, startMonth }: { 
                     const v = basis.months[k];
                     const f = facts.get(k);
                     const auto = f && f.cases > 0 ? f.individual - f.repeats : undefined;
-                    const autoText = auto !== undefined ? `自動 ${n(auto)}${f!.repeats ? ` (リピート ${f!.repeats} を除く)` : ""}` : `システム ${n(f?.systemIndividual ?? 0)}`;
+                    const autoText = auto !== undefined ? `自動 ${n(auto)}${f!.repeats ? ` (追加工事 ${f!.repeats} を除く)` : ""}` : `システム ${n(f?.systemIndividual ?? 0)}`;
                     const planUsed = v?.individual !== undefined && (basis.individualSource === "plan" || v.individualSrc === "manual");
                     const casesVal = f && f.cases > 0 ? f.cases : undefined;
                     const autoSites = basis.casesSource === "deliveries" ? (f?.deliveries ?? 0) : basis.casesSource === "cases" && casesVal !== undefined ? casesVal : (f?.systemAll ?? 0);
@@ -207,7 +207,7 @@ function MonthTable({ db, basis, fy, months, stores, fyOptions, startMonth }: { 
                   return (
                     <td key={s.id} colSpan={2} className="border-l border-line px-2 py-2">
                       <span className="grid grid-cols-2 gap-1 text-right tnum">
-                        <span>{n(d.individual.value)}{rep > 0 && <span className="block text-[10px] font-normal text-ink-3">リピート {rep} 件を除く</span>}</span>
+                        <span>{n(d.individual.value)}{rep > 0 && <span className="block text-[10px] font-normal text-ink-3">追加工事 {rep} 件を除く</span>}</span>
                         <span>{n(d.sites.value)}</span>
                       </span>
                     </td>
@@ -219,7 +219,7 @@ function MonthTable({ db, basis, fy, months, stores, fyOptions, startMonth }: { 
         </div>
         <div className="flex flex-wrap items-center gap-3 px-5 py-3">
           <Button type="submit" size="sm" variant="secondary">個人件数・全案件数を保存</Button>
-          <span className="text-[11px] text-ink-3">入れた値は「手入力」になり、取り込みで上書きしません。空欄にすると年間チラシ計画の取込・自動の値に戻ります。自動の個人件数は、案件 (売上台帳の現場名の行 + 新システムで完了した受注) のうち個人のお客様の件数から、同じお客様・同じ店舗の {basis.repeatDays} 日以内のリピートを除いた数です (はがきを渡した案件から数えます。別の店舗の案件は 1 件ずつ)。「案件」= 全案件数の自動の値、「納品」= 作業日報の納品件数 (予定表の納品の予定) です。</span>
+          <span className="text-[11px] text-ink-3">入れた値は「手入力」になり、取り込みで上書きしません。空欄にすると年間チラシ計画の取込・自動の値に戻ります。自動の個人件数は、案件 (売上台帳の現場名の行 + 新システムで完了した受注) のうち個人のお客様の件数から、同じお客様の前回の工事の完了日から {basis.repeatMonths} か月以内の追加工事を除いた数です (はがきを再度お渡ししないため)。「案件」= 全案件数の自動の値、「納品」= 作業日報の納品件数 (予定表の納品の予定) です。</span>
         </div>
       </form>
       {basis.denominator === "system" && <div className="px-5 pb-4"><Note tone="warn">いまの設定は「{DENOMINATOR_LABEL.system}」のため、この表の値は集計に使っていません。</Note></div>}

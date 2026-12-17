@@ -159,11 +159,17 @@ export async function updateDocumentSettings(formData: FormData) {
     faxCoverStoreId: str(formData, "faxCoverStoreId"),
     faxCoverTel: str(formData, "faxCoverTel"),
     faxCoverFax: str(formData, "faxCoverFax"),
+    // 畳のお手入れ方法 (欄のある画面から送ったときだけ。空の種類は載せない)
+    ...(formData.get("careSent") === "1"
+      ? { tatamiCare: { enabled: formData.get("careEnabled") === "on", texts: { igusa: String(formData.get("careIgusa") ?? "").trim().slice(0, 1200), resin: String(formData.get("careResin") ?? "").trim().slice(0, 1200), washi: String(formData.get("careWashi") ?? "").trim().slice(0, 1200) } } }
+      : {}),
   };
   await mutate((db) => {
     const now = new Date().toISOString();
     const row = db.settings.find((s) => s.id === DOCUMENT_SETTINGS_ID);
     const before = documentSettings(db);
+    // 欄のない画面から送ったときは、保存済みのお手入れの文を残す
+    if (!("tatamiCare" in value) && row?.value && "tatamiCare" in row.value) Object.assign(value, { tatamiCare: row.value.tatamiCare });
     if (row) Object.assign(row, { value, updatedBy: admin.id, updatedAt: now });
     else db.settings.push({ id: DOCUMENT_SETTINGS_ID, value, updatedBy: admin.id, updatedAt: now });
     const after = documentSettings(db);

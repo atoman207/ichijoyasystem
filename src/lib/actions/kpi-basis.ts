@@ -9,7 +9,7 @@ import type { AuditChange } from "@/lib/db/types";
 import { parseCsv } from "@/lib/csv";
 import { fetchSheetCsv, parseSheetLink } from "@/lib/data-io";
 import { putObject, removeObjects } from "@/lib/storage";
-import { MAX_REPEAT_DAYS, fiscalMonths, kpiBasis, monthKey, writeKpiBasis, type CasesSource, type KpiBasis } from "@/lib/kpi-basis";
+import { MAX_REPEAT_MONTHS, fiscalMonths, kpiBasis, monthKey, writeKpiBasis, type CasesSource, type KpiBasis } from "@/lib/kpi-basis";
 import { MAX_BASIS_BYTES, applyBasisImport, basisHash, basisSheetsFromFiles, readBasisSheets, type BasisPreview } from "@/lib/kpi-basis-import";
 import { basisPreviewKey, readBasisPreview, saveKpiSheet } from "@/lib/kpi-check";
 import { tabsFromFiles } from "@/lib/survey-workbook/read";
@@ -36,15 +36,15 @@ async function start(back = BACK) {
 export async function saveKpiBasisRules(fd: FormData) {
   const user = await requireActionUser();
   if (!canManageSettings(user)) fail(BACK, "数え方の設定は管理者のみ変更できます。");
-  const repeatRaw = str(fd, "repeatDays").normalize("NFKC").replace(/[日\s]/g, "");
-  if (!/^\d{1,3}$/.test(repeatRaw) || Number(repeatRaw) > MAX_REPEAT_DAYS) fail(BACK, `リピートをまとめる日数は 0〜${MAX_REPEAT_DAYS} の整数で入力してください (0 = まとめない)。`);
+  const repeatRaw = str(fd, "repeatMonths").normalize("NFKC").replace(/[か月ヶヵケカ\s]/g, "");
+  if (!/^\d{1,2}$/.test(repeatRaw) || Number(repeatRaw) > MAX_REPEAT_MONTHS) fail(BACK, `追加工事として除く月数は 0〜${MAX_REPEAT_MONTHS} の整数で入力してください (0 = 除かない)。`);
   const cases = str(fd, "casesSource");
   const next = {
     denominator: str(fd, "denominator") === "system" ? ("system" as const) : ("sheet" as const),
     average: str(fd, "average") === "answered" ? ("answered" as const) : ("sheet" as const),
     requireStaffNames: fd.get("requireStaffNames") === "on",
     individualSource: str(fd, "individualSource") === "auto" ? ("auto" as const) : ("plan" as const),
-    repeatDays: Number(repeatRaw),
+    repeatMonths: Number(repeatRaw),
     casesSource: (cases === "deliveries" || cases === "system" ? cases : "cases") as CasesSource,
   };
   await mutate((db) => {

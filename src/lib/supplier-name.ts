@@ -8,6 +8,19 @@ export function supplierFormalName(s: Pick<Supplier, "name" | "formalName"> | un
   return (s?.formalName ?? "").trim() || (s?.name ?? "").trim();
 }
 
+/** 会社の種類 (法人格) の書き方: 正式な書き方・かっこの略し方・1 文字の記号 */
+const LEGAL_FORM_RE = /株式会社|有限会社|合資会社|合名会社|合同会社|[(（]\s*[株有資名同]\s*[)）]|㈱|㈲/g;
+
+/**
+ * 発注書の宛名 (お客様のご要望 2026-12-17 夜「■2」: 材料発注から発注書を発行するときは、請求書に書かれた正式名称を使い、株式会社などの法人格は省く)。
+ * 正式名称 (なければ呼び名) から法人格を外す。例: 株式会社インハウス久永 → インハウス久永。外すと何も残らないときは元のまま
+ */
+export function supplierPoName(s: Pick<Supplier, "name" | "formalName"> | undefined | null): string {
+  const name = supplierFormalName(s);
+  const stripped = name.replace(LEGAL_FORM_RE, " ").replace(/[\s　]+/g, " ").trim();
+  return stripped || name;
+}
+
 /** 会社の種類の略し方を正式な書き方に (請求書の発行元の読み取りから正式名称の候補を作るとき) */
 export function expandLegalAbbr(name: string): string {
   return name

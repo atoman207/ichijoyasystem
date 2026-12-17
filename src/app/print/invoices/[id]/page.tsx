@@ -9,6 +9,7 @@ import { fmtDate, yen } from "@/lib/format";
 import { PrintToolbar } from "@/components/features/PrintToolbar";
 import { IchijoyaLogo } from "@/components/brand/Logo";
 import { documentSettings } from "@/lib/doc-settings";
+import { tatamiCareNotes } from "@/lib/tatami-care";
 import { addresseeName } from "@/lib/person-name";
 import { customerNameIndex, docAddresses, lineSite } from "@/lib/pdf/data";
 import { approxMeasure, honorificSize, layoutAddress, windowReach, windowSafe } from "@/lib/pdf/window-envelope";
@@ -48,6 +49,8 @@ export default async function InvoicePrintPage({ params }: { params: Promise<{ i
     approxMeasure,
   );
   const itemsSum = items.reduce((a, i) => a + i.amount, 0);
+  // 畳のお手入れ方法 (PDF と同じ。まとめ請求・無効の請求書には載せない)
+  const careNotes = batchItems?.length || inv.status === "void" ? [] : tatamiCareNotes(inv.items?.length ? inv.items : quote?.items?.length ? quote.items : items, settings.tatamiCare);
   // 税込の明細 (内税) は合計と比べる。税抜の明細は税抜の小計と比べる (差 = 値引き)
   const taxIncluded = Boolean(batchItems?.length || inv.taxIncluded);
   const discount = Math.max(0, itemsSum - (taxIncluded ? inv.total : inv.subtotal));
@@ -110,6 +113,12 @@ export default async function InvoicePrintPage({ params }: { params: Promise<{ i
           {settings.bankAccounts.length ? settings.bankAccounts.map((b, i) => <div key={i}>{b.bank} {b.branch} {b.type} {b.number} {b.holder}{b.holderKana ? ` (${b.holderKana})` : ""}</div>) : <div>お振込先は別途ご案内いたします。</div>}
           {(inv.notes || settings.invoiceNote) && <div className="mt-1 whitespace-pre-wrap text-ink-3">{[inv.notes, settings.invoiceNote].filter(Boolean).join("\n")}</div>}
         </div>
+        {careNotes.map((n) => (
+          <div key={n.label} className="mt-3 rounded border border-line p-3 text-[11px] leading-relaxed" data-testid="invoice-care">
+            <div className="font-medium">畳のお手入れ方法 ({n.label})</div>
+            <div className="mt-1 whitespace-pre-wrap">{n.body}</div>
+          </div>
+        ))}
       </div>
       </div>
     </div>

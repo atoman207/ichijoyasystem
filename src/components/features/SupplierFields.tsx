@@ -12,7 +12,7 @@ export function SupplierFields({ s, formalCandidates = [] }: { s?: Partial<Suppl
         <Field label="名前 (社内の呼び名)" required><Input name="name" defaultValue={s?.name} required /></Field>
         <Field
           label="正式名称 (発注書の宛名)"
-          hint={formalCandidates.length ? `請求書の発行元: ${formalCandidates.join(" / ")}` : "発注書・FAX・メールの宛名に印字します。空欄なら「名前」を印字します"}
+          hint={`${formalCandidates.length ? `請求書の発行元: ${formalCandidates.join(" / ")}。` : ""}請求書に書かれた正式名称を入れてください。発注書には「株式会社」などの法人格を省いて印字します。空欄なら「名前」を印字します`}
           className="@xl:col-span-2"
         >
           <Input name="formalName" defaultValue={s?.formalName ?? ""} list={formalCandidates.length ? "supplier-formal-candidates" : undefined} placeholder="例: 株式会社○○" maxLength={120} />

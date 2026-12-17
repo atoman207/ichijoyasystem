@@ -6,7 +6,7 @@ import { Pencil } from "lucide-react";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canEditEvent, canManageCompanyEvents, canSeeAllStores } from "@/lib/auth/permissions";
-import { caseValue, createCaseResolver, orderEditable } from "@/lib/db/schedule";
+import { caseValue, createCaseResolver, handoverDatesEditable, orderEditable } from "@/lib/db/schedule";
 import { updateScheduleEvent } from "@/lib/actions/schedule";
 import { parseHandoverRef } from "@/lib/handover";
 import { Flash, PageHeader } from "@/components/ui";
@@ -25,7 +25,7 @@ export default async function EditEventPage({ params, searchParams }: { params: 
   if (!canEditEvent(user, e)) redirect(`/schedule/${id}?err=${encodeURIComponent("この予定を変更する権限がありません (登録者・担当者・店舗のメンバーが変更できます)。")}`);
   const synced = e.source === "order";
   const order = e.orderId ? db.orders.find((o) => o.id === e.orderId) : undefined;
-  if (synced && (!order || !orderEditable(order))) redirect(`/schedule/${id}?err=${encodeURIComponent("施工完了・キャンセル済みの受注の施工予定は変更できません。")}`);
+  if (synced && (!order || !(parseHandoverRef(e.sourceRef) ? handoverDatesEditable(order) : orderEditable(order)))) redirect(`/schedule/${id}?err=${encodeURIComponent("施工完了・キャンセル済みの受注の施工予定は変更できません。")}`);
 
   const ref = createCaseResolver(db).ofEvent(e);
   const cases = synced ? [] : formCases(db, user);

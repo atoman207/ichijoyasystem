@@ -110,7 +110,7 @@ await store.mutate((d) => {
   HE.syncHandoverEvents(d, o, admin.id);
 });
 const pick = db().schedule.find((e) => e.orderId === order0.id && e.kind === "pickup").id;
-const deliv = db().schedule.find((e) => e.orderId === order0.id && e.kind === "delivery").id;
+let deliv = db().schedule.find((e) => e.orderId === order0.id && e.kind === "delivery").id;
 eq([ev(pick).assigneeIds, ev(deliv).assigneeIds], [[a.id], [a.id]], "はじめの担当は受注の担当");
 
 /* ================================================================== */
@@ -168,6 +168,7 @@ ok(/権限がありません/.test(r.err ?? "") && ev(pick), "ほかの店舗の
 /* ================================================================== */
 section("売上確定・請求・入金のあとの案件の予定 (だれでも・どの店舗でも)");
 const ws = { survey: [a.id], pickup: [a.id], delivery: [a.id], install: [], confirmedAt: "2031-06-01T00:00:00.000Z", confirmedBy: a.id };
+let dayNo = 10;
 for (const status of ["completed", "invoiced", "paid"]) {
   await store.mutate((d) => {
     const o = d.orders.find((x) => x.id === order0.id);
@@ -185,10 +186,15 @@ for (const status of ["completed", "invoiced", "paid"]) {
   }
   eq(got, [null, 2, null, 0, null, 2, null, 0, null, 2, null, 0, null, 2, null, 0], `${status}: 一般社員・店長・管理者・ほかの店舗の社員が追加・削除できる`);
   eq([JSON.stringify(order()) === before, rest(ev(deliv)) === keep], [true, true], `${status}: 受注 (売上・作業の担当・状態) と予定のほかの項目は変わらない`);
-  r = await act(admin, () => SA.quickUpdateScheduleEvent(deliv, form({ returnTo: ret, date: "2031-06-10" })));
-  ok(/変更できません/.test(r.err ?? "") && ev(deliv).date === "2031-06-05", `${status}: 日時は変えられない (今までどおり)`);
+  // 請求書の発行のあとも納品日は変えられる (お客様のご連絡 2026-12-17 夜「■4」: 前倒し・後ろ倒しとも・管理者に限らず全社員)。売上日は変わらない
+  const salesBefore = order().salesDate;
+  const day = `2031-06-${dayNo++}`;
+  r = await act(a, () => SA.quickUpdateScheduleEvent(deliv, form({ returnTo: ret, date: day })));
+  const moved = db().schedule.find((e) => e.orderId === order0.id && /handover:delivery/.test(e.sourceRef ?? ""));
+  ok(!r.err && moved?.date === day && order().salesDate === salesBefore, `${status}: 一般社員も納品日を変えられる・売上日は変わらない (${r.msg ?? r.err})`);
+  if (moved) deliv = moved.id;
 }
-ok(/売上確定のあと/.test(db().auditLogs.filter((l) => l.entity === "schedule" && l.entityId === deliv).at(-1).summary), "変更履歴に売上確定のあとの変更と分かる");
+ok(db().auditLogs.some((l) => l.entity === "schedule" && l.entityId === deliv && /売上確定のあと/.test(l.summary ?? "")), "変更履歴に売上確定のあとの変更と分かる");
 const route = await imp("app/api/schedule/events/[id]/route.ts");
 const quick = async (user, id) => {
   globalThis.__testUser = user;
@@ -197,7 +203,7 @@ const quick = async (user, id) => {
   return res.json();
 };
 let d1 = await quick(a, deliv);
-eq([d1.canEdit, d1.canEditStaff, d1.orderDone?.staffFixed, d1.orderDone?.staffHref], [false, true, true, `/orders/${order0.id}#work-staff`], "予定表の小さな画面: 担当者だけ変えられる・実績の直し方の案内");
+eq([d1.canEdit, d1.canEditStaff, d1.orderDone?.staffFixed, d1.orderDone?.staffHref, d1.remove?.canDelete ?? false], [true, true, true, `/orders/${order0.id}#work-staff`, false], "予定表の小さな画面: 日時・担当者を変えられる (削除はできない)・実績の直し方の案内");
 
 section("以前の形 (品目ごとの日程のない受注) の施工の予定");
 await store.mutate((d) => {

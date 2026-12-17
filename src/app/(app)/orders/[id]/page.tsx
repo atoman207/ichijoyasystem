@@ -36,7 +36,7 @@ import { saveOrderHandovers } from "@/lib/actions/handovers";
 import { cleanHandovers, handoverLabel, rowText, toFormRows } from "@/lib/handover";
 import { suggestOrderHandovers, usesHandoverPlan } from "@/lib/handover-save";
 import { isHandoverEvent } from "@/lib/db/handover-events";
-import { orderEditable } from "@/lib/db/schedule";
+import { handoverDatesEditable, salesSettledOrder } from "@/lib/db/schedule";
 import { lastDay, shortDate } from "@/lib/calendar";
 import { CaseScheduleCard } from "@/components/schedule/CaseSchedule";
 import { CaseFlowBar } from "@/components/features/CaseFlowBar";
@@ -147,7 +147,8 @@ export default async function OrderDetailPage({ params, searchParams }: { params
   const planRows = planMode ? (savedPlan.length ? savedPlan : suggestOrderHandovers(db, o)) : [];
   const legacyEvent = planMode && !savedPlan.length ? db.schedule.find((e) => e.orderId === o.id && e.source === "order" && !isHandoverEvent(e)) : undefined;
   const pendingHandover = chain.approvals.find((a) => a.status === "pending" && a.type === "handover_change" && a.targetId === o.id);
-  const planEditable = planMode && orderEditable(o) && !lock.locked && !viewOnly;
+  // 売上確定・請求書の発行・入金のあとも、引取・納品の日程は全社員が変えられる (お客様のご要望 2026-12-17 夜「■4」。売上日・請求書は変わらない)
+  const planEditable = planMode && handoverDatesEditable(o) && !viewOnly;
   // 畳の仕様 (部屋ごと。畳表・畳縁・畳床・寸法)。受注 → 見積で入れた仕様 → 見積の明細から自動 (src/lib/tatami-rooms.ts)
   const tatamiSpec = orderRooms(db, o);
   const today = toDateKey(new Date());
@@ -303,7 +304,7 @@ export default async function OrderDetailPage({ params, searchParams }: { params
             <Card id="handover">
               <CardHeader
                 title="引取・納品の日程 (品目ごと)"
-                description={`品目ごとに引取日・納品日を入れます。予定表には引き取りの日と納品の日だけが載ります (間の日には出ません)。はじめて入れる日程はすぐに反映し、登録済みの日程の変更は${own ? "そのまま反映します (承認不要)" : "店長 (店長の申請は管理者) の承認のあとに反映します"}`}
+                description={`品目ごとに引取日・納品日を入れます。予定表には引き取りの日と納品の日だけが載ります (間の日には出ません)。はじめて入れる日程はすぐに反映し、登録済みの日程の変更は${own ? "そのまま反映します (承認不要)" : "店長 (店長の申請は管理者) の承認のあとに反映します"}${salesSettledOrder(o) ? `。売上確定・請求書の発行のあとも納品日を変えられます (売上日 ${o.salesDate ? shortDate(o.salesDate) : "未設定"} と請求書の内容は変わりません)` : ""}`}
               />
               {planEditable ? (
                 <HandoverEditor

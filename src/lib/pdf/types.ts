@@ -49,6 +49,8 @@ export interface InvoicePdfData {
   taxExempt?: boolean;
   /** 納品書 (請求書と同じ書式・内容で、表題を「納品書」に。お客様のご要望 2026-11-25) */
   delivery?: boolean;
+  /** 畳のお手入れ方法 (施工した畳の種類ごと。請求書の備考の下。お客様のご要望 2026-12-17 夜「■5」) */
+  careNotes?: { label: string; body: string }[];
 }
 
 export interface ReceiptPdfData {

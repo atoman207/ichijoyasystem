@@ -14,7 +14,7 @@ import { isOpenPurchase, payDateOf, supplierKindOf, termsLabel } from "@/lib/sup
 import { Badge, Button, Card, CardHeader, Dl, EmptyRow, Flash, LinkButton, PageHeader, StatusBadge, Table, Td, Th, Tr } from "@/components/ui";
 import { SupplierFields } from "@/components/features/SupplierFields";
 import { formalNameCandidates } from "@/lib/supplier-formal";
-import { supplierFormalName } from "@/lib/supplier-name";
+import { supplierFormalName, supplierPoName } from "@/lib/supplier-name";
 import { ContactList, ContactLogForm } from "@/components/features/Contacts";
 import { HistoryCard } from "@/components/features/History";
 import { FaxHistoryCard, PurchaseOrderTable } from "@/components/fax/FaxParts";
@@ -48,7 +48,7 @@ export default async function SupplierDetailPage({ params, searchParams }: { par
       <PageHeader
         title={s.name}
         badge={<><Badge tone={kind === "partner" ? "accent" : "neutral"} dot={false}>{SUPPLIER_KIND_LABEL[kind]}</Badge>{s.active === false && <Badge tone="neutral">取引終了</Badge>}</>}
-        description={`${supplierFormalName(s) !== s.name ? `正式名称: ${supplierFormalName(s)} · ` : s.kind !== "partner" ? "正式名称: 未登録 (発注書には呼び名を印字) · " : ""}${s.category} · ${termsLabel(s)}`}
+        description={`${supplierFormalName(s) !== s.name ? `正式名称: ${supplierFormalName(s)} (発注書の宛名: ${supplierPoName(s)}) · ` : s.kind !== "partner" ? `正式名称: 未登録 (発注書には呼び名「${supplierPoName(s)}」を印字) · ` : ""}${s.category} · ${termsLabel(s)}`}
         back={{ href: "/suppliers", label: "仕入先・協力業者" }}
         actions={<>{canManagePurchaseOrders(user) && s.active !== false && <LinkButton href={`/purchase-orders/new?supplierId=${s.id}`} size="sm" variant="secondary">発注書を作成</LinkButton>}<LinkButton href={`/purchase-orders/talk/${s.id}`} size="sm" variant="secondary">発注のトーク</LinkButton>{s.fax && s.active !== false && <LinkButton href={`/fax/send?supplier=${s.id}`} size="sm" variant="ghost">FAX を送る</LinkButton>}<LinkButton href={`/purchases/new?supplierId=${s.id}`} size="sm">この取引先の請求書を登録</LinkButton></>}
       />

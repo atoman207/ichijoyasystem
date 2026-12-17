@@ -8,6 +8,7 @@ import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canCorrectPayment, canManageFinance, canRecordCardSlip, canSettlePayments, isManagerOrAbove } from "@/lib/auth/permissions";
 import { confirmedPayments } from "@/lib/cashless/match";
+import { slipLessCardPayments } from "@/lib/cashless/slip-link";
 import { customerName, userName } from "@/lib/db/queries";
 import { ReceiptsCard } from "@/components/finance/ReceiptsCard";
 import { logInvoiceContact, recordPayment, unmarkInvoiceSent, updateExpectedPayment, updateInvoiceInfo, voidInvoice } from "@/lib/actions/invoices";
@@ -146,7 +147,7 @@ export default async function InvoiceDetailPage({ params, searchParams }: { para
           )}
 
           <Card>
-            <CardHeader title="入金履歴" />
+            <CardHeader title="入金履歴" action={remaining <= 0 && canRecordCardSlip(user, inv.storeId) && slipLessCardPayments(db, [inv.id]).length > 0 ? <LinkButton href={`/finance/card-slip?invoice=${inv.id}&returnTo=${encodeURIComponent(`/invoices/${inv.id}#payment`)}`} variant="secondary" size="sm">カードの控えを撮影して付ける</LinkButton> : undefined} />
             <ul className="divide-y divide-line text-sm">
               {payments.map((p) => (
                 <li key={p.id} className="py-2">

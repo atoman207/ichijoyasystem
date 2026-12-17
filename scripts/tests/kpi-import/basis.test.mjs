@@ -3,7 +3,7 @@
  *   node scripts/tests/kpi-import/basis.test.mjs   (npm run test:kpi-import)
  * 1. 設定の既定値 (シートの基準)・期間の月
  * 2. 全案件数の自動の値 (移行した売上台帳の行の数 + 新システムで完了した受注)・分母 (月ごとの値 → なければ自動)
- * 2b. リピートの調整 (同じお客様の約 1 か月以内の次の案件は個人件数で 1 件)・全案件数の数え方 (案件 / 作業日報の納品 / 受注)・
+ * 2b. 追加工事の調整 (同じお客様の前回の工事の完了日から 2 か月以内の次の案件は返信率の分母に含めない)・全案件数の数え方 (案件 / 作業日報の納品 / 受注)・
  *     クレーム・手直しのポイントの上限 (同じ案件は最大 3 点)・経営管理の指標 (件数と率)・LINE の文から区分の候補・集計表 (店舗の列)・販促 KPI
  * 3. はがきの数え方 (ハガキ№・担当の名前の未記入)・平均 (空欄 = 0 点 / 回答した数)・②③ の行 (2 人目以降の担当の行を含む)
  * 4. storeKpi・年間インセンティブが同じ分母と平均を使う (平均の計算で支給額が変わる例)
@@ -133,7 +133,7 @@ const base = () => ({ users: structuredClone(users), stores: structuredClone(sto
 section("1. 設定の既定値・期間の月");
 {
   const b = B.kpiBasis({ settings: [] });
-  eq([b.denominator, b.requireStaffNames, b.average, b.individualSource, b.repeatDays, b.casesSource], ["sheet", true, "sheet", "plan", 30, "cases"], "既定はシートの基準 (分母・担当の名前・平均・年間チラシ計画の個人件数・リピート 30 日・案件の件数)");
+  eq([b.denominator, b.requireStaffNames, b.average, b.individualSource, b.repeatMonths, b.casesSource], ["sheet", true, "sheet", "plan", 2, "cases"], "既定はシートの基準 (分母・担当の名前・平均・年間チラシ計画の個人件数・追加工事 2 か月・案件の件数)");
   eq(B.kpiBasis({ settings: [{ id: "kpi_basis", value: { autoSites: false } }] }).casesSource, "system", "以前の設定 (施工件数を台帳から出さない) は「期間内の受注」");
   eq(B.fiscalMonths(2031, 12), ["2030-12", "2031-01", "2031-02", "2031-03", "2031-04", "2031-05", "2031-06", "2031-07", "2031-08", "2031-09", "2031-10", "2031-11"], "年度の 12 か月 (12 月始まり)");
   eq(B.periodMonths({ from: "2031-01-15", to: "2031-03-31" }), [{ month: "2031-01", full: false }, { month: "2031-02", full: true }, { month: "2031-03", full: true }], "期間の月 (月の途中から始まる月は full = false)");
@@ -150,11 +150,11 @@ section("2. 全案件数の自動の値・分母");
   eq([lc.sites.get("koshi|2031-01"), lc.sites.get("koshi|2031-02"), lc.sites.get("chuo|2031-01")], [3, 1, undefined], "台帳の行の数 (まとめた受注は経過メモの行の数。伝票の受注は数えない)");
   eq(lc.lastDate.get("koshi"), "2031-02-05", "取り込んだ台帳の最後の日");
   const p = { from: "2031-01-01", to: "2031-02-28" };
-  // 値がないとき: 個人件数 = 自動 (個人のお客様の案件 − リピート)、全案件数 = 案件の件数 (台帳の行 + 新システムで完了した受注)
+  // 値がないとき: 個人件数 = 自動 (個人のお客様の案件 − 追加工事)、全案件数 = 案件の件数 (台帳の行 + 新システムで完了した受注)
   let d = B.kpiDenominators(db, p, "koshi");
-  eq([d.individual.value, d.sites.value], [1, 4], "合志: 個人件数は自動 (1 月 10 日の 2 行 = 同じ日の追加工事・2 月 5 日 = 26 日後 はリピート → 1)、全案件数は台帳の行 (3 + 1)。伝票の受注 (o3・o4) は数えない");
-  eq([d.sites.parts.map((x) => x.source), d.individual.parts.map((x) => [x.source, x.raw, x.repeats])], [["cases", "cases"], [["auto", 2, 1], ["auto", 1, 1]]], "内訳: 全案件数は案件の件数・個人件数は自動 (まとめる前の件数とリピート)");
-  eq(B.denomSummary(d.individual), "自動 (リピートを 1 件) 2 か月 (リピート 2 件を除く)", "分母の内訳の要約にリピートの件数");
+  eq([d.individual.value, d.sites.value], [1, 4], "合志: 個人件数は自動 (1 月 10 日の 2 行 = 同じ日の追加工事・2 月 5 日 = 26 日後 は追加工事 → 1)、全案件数は台帳の行 (3 + 1)。伝票の受注 (o3・o4) は数えない");
+  eq([d.sites.parts.map((x) => x.source), d.individual.parts.map((x) => [x.source, x.raw, x.repeats])], [["cases", "cases"], [["auto", 2, 1], ["auto", 1, 1]]], "内訳: 全案件数は案件の件数・個人件数は自動 (まとめる前の件数と追加工事)");
+  eq(B.denomSummary(d.individual), "自動 (追加工事を除く) 2 か月 (追加工事 2 件を除く)", "分母の内訳の要約に追加工事の件数");
   d = B.kpiDenominators(db, p, "chuo");
   eq([d.individual.value, d.sites.value, d.sites.parts[0].source], [1, 1, "cases"], "中央: 台帳のない店舗は新システムで完了した受注 (キャンセルを除く)");
   // 年間チラシ計画の値と手入力
@@ -172,14 +172,14 @@ section("2. 全案件数の自動の値・分母");
 }
 
 /* ================================================================== */
-section("2b. リピートの調整・全案件数の数え方・クレームのポイントの上限 (2026-11-24)");
+section("2b. 追加工事の調整・全案件数の数え方・クレームのポイントの上限 (2026-11-24・2026-12-17 夜「■6」)");
 {
-  // 新システムで完了した受注 (合志)。A = 3/1・3/20 (19 日後 = リピート)・4/5 (35 日後 = はがきを渡す)・4/30 (4/5 から 25 日後 = リピート)
-  // B = 3/10・5/1 (52 日後 = リピートではない)。C (業者) = 3/5・3/6 (個人件数に入れない・全案件数には入る)。D = 未完了 (数えない)
+  // 新システムで完了した受注 (合志)。A = 3/1・3/20 (追加工事)・4/5 (前回 3/20 から 2 か月以内 = 追加工事)・4/30 (追加工事)
+  // B = 3/10・5/1 (3/10 から 2 か月以内 = 追加工事)。C (業者) = 3/5・3/6 (個人件数に入れない・全案件数には入る)。D = 未完了 (数えない)
   const sys = (id, customerId, date, o = {}) => ({ id, number: id, storeId: "koshi", customerId, status: "completed", contractDate: date, salesDate: date, total: 10000, workerIds: [], progressNotes: [], ...o });
   const mk = () => ({
     ...base(),
-    customers: [...structuredClone(customers), { id: "c_a", type: "individual", name: "A" }, { id: "c_b", type: "individual", name: "B" }],
+    customers: [...structuredClone(customers), { id: "c_a", type: "individual", name: "A" }, { id: "c_b", type: "individual", name: "B" }, { id: "c_g", type: "individual", name: "一般 売上" }],
     orders: [
       sys("a1", "c_a", "2031-03-01"), sys("a2", "c_a", "2031-03-20"), sys("a3", "c_a", "2031-04-05"), sys("a4", "c_a", "2031-04-30"),
       sys("b1", "c_b", "2031-03-10"), sys("b2", "c_b", "2031-05-01"),
@@ -192,50 +192,55 @@ section("2b. リピートの調整・全案件数の数え方・クレームの�
   });
   const P = (from, to) => ({ from, to });
   let db = mk();
-  const units = B.caseUnits(db.orders, 30);
-  eq(units.filter((u) => u.repeat).map((u) => u.orderId).sort(), ["a2", "a4", "c2"], "リピート: はがきを渡した案件から 30 日以内の次の案件 (a2 = 19 日・a4 = 4/5 から 25 日)。a3 (35 日) と b2 (52 日) はリピートではない (業者の c2 も印は付くが個人件数には元から入らない)");
+  eq(B.kpiBasis(db).repeatMonths, 2, "既定: 前回の工事の完了日から 2 か月以内の次の案件は追加工事");
+  const units = B.caseUnits(db.orders, 2);
+  eq(units.filter((u) => u.repeat).map((u) => u.orderId).sort(), ["a2", "a3", "a4", "b2", "c2"], "追加工事: 前回の工事 (直前の案件) の完了日から 2 か月以内 (a3 は a2 の 3/20 から・b2 は 3/10 から 52 日)。業者の c2 も印は付くが個人件数には元から入らない");
   eq(units.map((u) => u.orderId).sort(), ["a1", "a2", "a3", "a4", "b1", "b2", "c1", "c2"], "案件 = 完了した受注 (未完了・キャンセルは数えない)");
   let d = B.kpiDenominators(db, P("2031-03-01", "2031-05-31"), "koshi");
-  eq(d.individual.parts.map((x) => [x.month, x.value, x.raw, x.repeats ?? 0]), [["2031-03", 2, 3, 1], ["2031-04", 1, 2, 1], ["2031-05", 1, 1, 0]], "個人件数 (自動) = 個人のお客様の案件 − リピート (3 月 3 − 1・4 月 2 − 1・5 月 1)");
-  eq(d.sites.parts.map((x) => [x.month, x.value, x.source]), [["2031-03", 5, "cases"], ["2031-04", 2, "cases"], ["2031-05", 1, "cases"]], "全案件数 = 案件の件数 (リピート・業者も 1 件ずつ。売上の件数と同じ)");
-  eq([B.denomRepeats(d.individual), d.individual.value, d.sites.value], [2, 4, 8], "期間の合計: 個人件数 4 (リピート 2 件を除く)・全案件数 8");
-  // 日数の設定
+  eq(d.individual.parts.map((x) => [x.month, x.value, x.raw, x.repeats ?? 0]), [["2031-03", 2, 3, 1], ["2031-04", 0, 2, 2], ["2031-05", 0, 1, 1]], "個人件数 (自動) = 個人のお客様の案件 − 追加工事 (3 月 3 − 1・4 月 2 − 2・5 月 1 − 1)");
+  eq(d.sites.parts.map((x) => [x.month, x.value, x.source]), [["2031-03", 5, "cases"], ["2031-04", 2, "cases"], ["2031-05", 1, "cases"]], "全案件数 = 案件の件数 (追加工事・業者も 1 件ずつ。売上の件数と同じ)");
+  eq([B.denomRepeats(d.individual), d.individual.value, d.sites.value], [4, 2, 8], "期間の合計: 個人件数 2 (追加工事 4 件を除く)・全案件数 8");
+  // 月数の設定・以前の日数の設定は使わない
   db.settings.push({ id: "kpi_basis", value: { repeatDays: 15 } });
-  eq(B.kpiDenominators(db, P("2031-03-01", "2031-05-31"), "koshi").individual.value, 6, "15 日にすると a2 (19 日)・a4 (25 日) はリピートではない (6)");
-  db.settings[0].value.repeatDays = 0;
-  eq(B.kpiDenominators(db, P("2031-03-01", "2031-05-31"), "koshi").individual.value, 6, "0 日 = まとめない");
-  db.settings[0].value.repeatDays = 19;
-  eq(B.kpiDenominators(db, P("2031-03-01", "2031-03-31"), "koshi").individual.value, 2, "ちょうど 19 日目もリピート (以内)");
-  // 別の店舗のリピートはまとめない (別の店舗で施工したときはそれぞれはがきを渡す。お客様のご指示 2026-11-24)・30 日の境目
+  eq(B.kpiBasis(db).repeatMonths, 2, "以前の日数の設定 (repeatDays) は使わず 2 か月");
+  db.settings[0].value.repeatMonths = 0;
+  eq(B.kpiDenominators(db, P("2031-03-01", "2031-05-31"), "koshi").individual.value, 6, "0 か月 = まとめない");
+  db.settings[0].value.repeatMonths = 1;
+  eq(B.kpiDenominators(db, P("2031-03-01", "2031-05-31"), "koshi").individual.value, 3, "1 か月: a2・a3・a4 は追加工事、b2 (3/10 → 5/1) は別の工事");
+  db.settings[0].value.repeatMonths = 99;
+  eq(B.kpiBasis(db).repeatMonths, 2, "範囲の外の値は既定に戻す");
+  // 店舗を問わない・2 か月の境目 (月末にそろえる)
   db = mk();
   db.orders.push(
-    sys("a5", "c_a", "2031-03-05", { storeId: "chuo" }), // A の合志の 3/1 から 4 日後でも中央店では 1 件目
-    sys("a6", "c_a", "2031-03-15", { storeId: "chuo" }), // 中央店の 3/5 から 10 日後 = 中央店のリピート
-    sys("b3", "c_b", "2031-05-31"), // 合志の B 5/1 から ちょうど 30 日後 = リピート
-    sys("b4", "c_b", "2031-07-01"), // 5/1 から 61 日後 = リピートではない
+    sys("a5", "c_a", "2031-07-01", { storeId: "chuo" }), // A の合志の 4/30 から 2 か月と 1 日 → 別の工事
+    sys("a6", "c_a", "2031-08-15", { storeId: "koshi" }), // 中央店の 7/1 から 2 か月以内 = 追加工事 (店舗は問わない)
+    sys("b3", "c_b", "2031-07-01"), // B 5/1 からちょうど 2 か月 = 追加工事
+    sys("b4", "c_b", "2031-09-02"), // 7/1 から 2 か月と 1 日 = 別の工事
   );
-  const u3 = B.caseUnits(db.orders, 30);
+  const u3 = B.caseUnits(db.orders, 2);
   const rep3 = (id) => u3.find((u) => u.orderId === id).repeat;
-  eq([rep3("a5"), rep3("a6"), rep3("b3"), rep3("b4")], [false, true, true, false], "同じお客様でも別の店舗の案件はリピートにしない (店舗ごとに 1 件目)・ちょうど 30 日はリピート");
-  eq(B.caseUnits(db.orders, 30).filter((u) => u.repeat).map((u) => u.orderId).sort(), ["a2", "a4", "a6", "b3", "c2"], "リピートの一覧 (合志の a2・a4・b3、中央の a6)");
-  d = B.kpiDenominators(db, P("2031-03-01", "2031-03-31"), "chuo");
-  eq([d.individual.value, d.individual.parts[0].raw, d.individual.parts[0].repeats], [1, 2, 1], "中央店の 3 月: A の 2 件 → 1 件 (合志のはがきとは別)");
-  db.orders.push(sys("b5", "c_b", "2031-08-01"), sys("b6", "c_b", "2031-08-31"), sys("b7", "c_b", "2031-10-01"));
-  const u4 = B.caseUnits(db.orders, 30);
-  eq(["b6", "b7"].map((id) => u4.find((u) => u.orderId === id).repeat), [true, false], "8/1 → 8/31 (30 日) はリピート・8/1 → 10/1 は別");
+  eq([rep3("a5"), rep3("a6"), rep3("b3"), rep3("b4")], [false, true, true, false], "店舗を問わない (中央店の次の合志店の工事も追加工事)・ちょうど 2 か月は追加工事・2 か月を過ぎれば別の工事");
+  eq(B.addMonthsKey("2031-12-31", 2), "2032-02-29", "2 か月後の日は月末にそろえる (12/31 → 2/29)");
+  // 「一般売上」は別々のお客様なので追加工事にしない
+  db = mk();
+  db.orders.push(sys("g1", "c_g", "2031-03-02"), sys("g2", "c_g", "2031-03-03"));
+  const ex = B.repeatExclusions(db.customers);
+  eq([ex.has("c_g"), ex.has("c_a")], [true, false], "一般売上のお客様だけを除く");
+  eq(B.caseUnits(db.orders, 2, ex).filter((u) => u.customerId === "c_g" && u.repeat).length, 0, "一般売上の続けての売上は追加工事にしない");
+  eq(B.kpiDenominators(db, P("2031-03-01", "2031-03-31"), "koshi").individual.value, 4, "個人件数 = 3 月の A・B (2) + 一般売上の 2 件");
   // 年間チラシ計画の値 (手計算で調整済み) がある月はその値。いつも自動 の設定では取込の値は使わず、手入力は使う
   db = mk();
   db.settings.push({ id: "kpi_basis", value: { months: { "koshi|2031-03": { individual: 10, individualSrc: "import" }, "koshi|2031-04": { individual: 7, individualSrc: "manual" } } } });
   d = B.kpiDenominators(db, P("2031-03-01", "2031-05-31"), "koshi");
-  eq(d.individual.parts.map((x) => [x.value, x.source]), [[10, "import"], [7, "manual"], [1, "auto"]], "既定 (年間チラシ計画): 取込・手入力の月はその値、ない月は自動");
+  eq(d.individual.parts.map((x) => [x.value, x.source]), [[10, "import"], [7, "manual"], [0, "auto"]], "既定 (年間チラシ計画): 取込・手入力の月はその値、ない月は自動");
   db.settings[0].value.individualSource = "auto";
   d = B.kpiDenominators(db, P("2031-03-01", "2031-05-31"), "koshi");
-  eq(d.individual.parts.map((x) => [x.value, x.source]), [[2, "auto"], [7, "manual"], [1, "auto"]], "いつも自動: 取込の値は使わず自動、手入力した月は手入力");
+  eq(d.individual.parts.map((x) => [x.value, x.source]), [[2, "auto"], [7, "manual"], [0, "auto"]], "いつも自動: 取込の値は使わず自動、手入力した月は手入力");
   // 返信率もこの分母
   db = mk();
   db.surveys = [card("z1", { postcardNo: "9", countMonth: "2031-03", salesName: "試験", salesUserId: "u_a", craftsmanName: "見本", craftsmanUserId: "u_b", phoneScore: 5 })];
   const k = K.storeKpi(db, P("2031-03-01", "2031-03-31"), "koshi");
-  eq([k.surveys, k.individualOrders, k.replyRate], [1, 2, 50], "返信率 = はがき 1 ÷ 個人件数 2 (3 月の個人 3 件 − リピート 1)");
+  eq([k.surveys, k.individualOrders, k.replyRate], [1, 2, 50], "返信率 = はがき 1 ÷ 個人件数 2 (3 月の個人 3 件 − 追加工事 1)");
   // 全案件数の数え方: 作業日報の納品件数 (予定表の納品の予定)・期間内の受注
   db = mk();
   db.schedule = [
@@ -258,14 +263,14 @@ section("2b. リピートの調整・全案件数の数え方・クレームの�
   // 売上台帳の取込の最後の日までの新システムの受注は台帳の行で数える (二重にしない)
   db = mk();
   db.orders.push(ledgerOrder("L1", "koshi", "2031-03-15", [30]));
-  const u2 = B.caseUnits(db.orders, 30);
+  const u2 = B.caseUnits(db.orders, 2);
   eq(u2.filter((u) => u.origin === "system").map((u) => u.orderId).sort(), ["a2", "a3", "a4", "b2"], "台帳の最後の日 (3/15) までの新システムの受注は数えない (3/20 以降は数える)");
   // 受注を完了にすると (書き換え) すぐ数える
   db = mk();
-  B.caseUnits(db.orders, 30);
+  B.caseUnits(db.orders, 2);
   db.orders.find((o) => o.id === "d1").salesDate = "2031-03-12";
   db.orders.find((o) => o.id === "d1").status = "completed";
-  ok(B.caseUnits(db.orders, 30).some((u) => u.orderId === "d1"), "受注を書き換えても案件の一覧を作り直す (件数だけで判定しない)");
+  ok(B.caseUnits(db.orders, 2).some((u) => u.orderId === "d1"), "受注を書き換えても案件の一覧を作り直す (件数だけで判定しない)");
 
   // クレーム・手直しのポイント: 同じ案件は最大 3 点
   const qi = (id, kind, points, o = {}) => ({ id, number: id, storeId: "koshi", kind, points, occurredOn: "2031-03-10", attribution: "store", counted: true, responsibleUserIds: ["u_a"], status: "open", description: "", reportedBy: "u_b", createdAt: at, updatedAt: at, ...o });
@@ -318,12 +323,12 @@ section("2b. リピートの調整・全案件数の数え方・クレームの�
   const csvRows = TL.tallyCsvRows(ts, [{ label: "返信率", values: ["50.0%", "-"], total: "50.0%" }]);
   eq([csvRows[0], csvRows[1], csvRows[2]], [["設問", "回答", "合志", "中央", "合計", "割合"], ["回答数 (はがき)", "", 3, 0, 3, ""], ["返信率", "", "50.0%", "-", "50.0%", ""]], "CSV の見出し・枚数・返信率の行");
 
-  // 販促 KPI (経営分析用。個人件数はリピートも 1 件ずつ)
+  // 販促 KPI (経営分析用。個人件数は追加工事も 1 件ずつ)
   const PA = await imp("lib/ops-reports/promo-analysis.ts");
   db = { ...mk(), inquiries: [], quotes: [], promotions: [], workReportDays: [], users: structuredClone(users).concat([{ id: "u_adm", name: "管理", storeId: "hq", role: "admin", active: true, email: "z@example.test" }]) };
   const rep = PA.promoReport(db, db.users.find((u) => u.id === "u_adm"), { from: "2031-03-01", to: "2031-03-31", store: "koshi" });
   const pk = rep.kpi.find((x) => x.storeId === "koshi");
-  eq([pk.cases, pk.individualCases, pk.individualSales, pk.unitPrice], [5, 3, 30000, 10000], "販促 KPI: 個人件数 3 (リピートの a2 も 1 件)・個人の売上・客単価 (返信率の分母 2 とは別)");
+  eq([pk.cases, pk.individualCases, pk.individualSales, pk.unitPrice], [5, 3, 30000, 10000], "販促 KPI: 個人件数 3 (追加工事の a2 も 1 件)・個人の売上・客単価 (返信率の分母 2 とは別)");
   ok(PA.promoCsvRows(rep, "kpi", (id) => id)[0][0] === "店舗", "販促 KPI の CSV");
 }
 
@@ -575,19 +580,19 @@ section("8. 画面の操作 (Server Action)");
     for (const [k, v] of Object.entries(obj)) if (v !== undefined) fd.set(k, v instanceof File ? v : String(v));
     return fd;
   };
-  const rules = (o) => form({ denominator: "sheet", average: "sheet", requireStaffNames: "on", individualSource: "plan", repeatDays: "30", casesSource: "cases", ...o });
+  const rules = (o) => form({ denominator: "sheet", average: "sheet", requireStaffNames: "on", individualSource: "plan", repeatMonths: "2", casesSource: "cases", ...o });
   let r = await act(hq, () => actions.saveKpiBasisRules(rules({ denominator: "system" })));
   ok(r.err && B.kpiBasis(db()).denominator === "sheet", "数え方の設定は管理者だけ (本部スタッフは断る)");
   r = await act(admin, () => actions.saveKpiBasisRules(rules({ average: "answered" })));
   ok(r.msg && B.kpiBasis(db()).average === "answered", "管理者は数え方を変えられる");
-  r = await act(admin, () => actions.saveKpiBasisRules(rules({ average: "answered", individualSource: "auto", repeatDays: "15", casesSource: "deliveries" })));
+  r = await act(admin, () => actions.saveKpiBasisRules(rules({ average: "answered", individualSource: "auto", repeatMonths: "3", casesSource: "deliveries" })));
   const kb = B.kpiBasis(db());
-  ok(r.msg && kb.individualSource === "auto" && kb.repeatDays === 15 && kb.casesSource === "deliveries", "個人件数の決め方・リピートの日数・全案件数の数え方を保存できる");
-  ok(db().auditLogs.some((l) => l.entity === "kpi_basis" && l.changes?.some((c) => c.field === "repeatDays" && c.before === 30 && c.after === 15)), "リピートの日数の変更も変更履歴に残る");
-  r = await act(admin, () => actions.saveKpiBasisRules(rules({ repeatDays: "999" })));
-  ok(r.err && /0〜120/.test(r.err), "リピートの日数は 0〜120 日 (それ以外は断る)");
+  ok(r.msg && kb.individualSource === "auto" && kb.repeatMonths === 3 && kb.casesSource === "deliveries", "個人件数の決め方・追加工事の月数・全案件数の数え方を保存できる");
+  ok(db().auditLogs.some((l) => l.entity === "kpi_basis" && l.changes?.some((c) => c.field === "repeatMonths" && c.before === 2 && c.after === 3)), "追加工事の月数の変更も変更履歴に残る");
+  r = await act(admin, () => actions.saveKpiBasisRules(rules({ repeatMonths: "99" })));
+  ok(r.err && /0〜6/.test(r.err), "追加工事の月数は 0〜6 (それ以外は断る)");
   r = await act(admin, () => actions.saveKpiBasisRules(rules({ average: "answered" })));
-  ok(r.msg && B.kpiBasis(db()).casesSource === "cases" && B.kpiBasis(db()).repeatDays === 30, "既定に戻せる");
+  ok(r.msg && B.kpiBasis(db()).casesSource === "cases" && B.kpiBasis(db()).repeatMonths === 2, "既定に戻せる");
   ok(db().auditLogs.some((l) => l.entity === "kpi_basis" && l.changes?.some((c) => c.field === "average")), "変更履歴に変更前・変更後");
   r = await act(staff, () => actions.saveKpiMonthValues(form({ fy: "2031", "ind_koshi_2031-01": "12" })));
   ok(r.err, "店舗スタッフは月の値を入れられない");

@@ -671,6 +671,8 @@ export async function renderInvoicePdf(data: InvoicePdfData): Promise<Uint8Array
   s.y += height;
 
   textSection(s, "備考", data.notes);
+  // 畳のお手入れ方法 (請求書だけ。納品書には載せない)
+  if (!data.delivery) for (const n of data.careNotes ?? []) textSection(s, `畳のお手入れ方法 (${n.label})`, n.body);
   return s.finish(data.voided ? VOID_MARK : undefined);
 }
 
@@ -980,7 +982,10 @@ export async function renderPurchaseOrderPdf(data: PurchaseOrderPdfData): Promis
   // 請求書へのお願い (発注番号・区分・発注店舗を明細に書いていただくと、材料費の区分・店舗の振り分けを自動で決められる)
   s.ensure(30);
   s.y += 6;
-  for (const l of s.ts.wrap(`【ご請求のお願い】ご請求書の明細には、発注番号 (${data.number})・区分 (この発注書の「区分」の欄のとおり)・発注店舗 (${data.storeName}) を、可能な範囲でご記載いただけますと幸いです。`, 8.4, CONTENT_W, { weight: "bold", maxLines: 3 })) {
+  // 1 枚で複数の現場分をまとめた発注書は、明細ごとの現場名もお願いする (同じ品目の行の案件を請求書の明細で分けるため。お客様のご質問 2026-12-17 夜「■3」)
+  const siteCount = new Set(data.lines.map((l) => s.ts.clean(l.orderNumber ?? "") || s.ts.clean(l.site ?? "")).filter(Boolean)).size;
+  const request = `【ご請求のお願い】ご請求書の明細には、発注番号 (${data.number})・区分 (この発注書の「区分」の欄のとおり)・発注店舗 (${data.storeName}) を、可能な範囲でご記載いただけますと幸いです。${siteCount > 1 ? "この発注書は複数の現場分をまとめていますので、明細ごとに現場名 (○○邸) もご記載ください。" : ""}`;
+  for (const l of s.ts.wrap(request, 8.4, CONTENT_W, { weight: "bold", maxLines: 4 })) {
     s.text(l, LEFT, s.y + 9, { size: 8.4, weight: "bold" });
     s.y += 12;
   }

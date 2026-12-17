@@ -6,7 +6,7 @@
  * - 目標 = 件数と客単価 (画面で入力)
  */
 import { orderTaxIndex } from "@/lib/billing";
-import { caseUnits, kpiBasis } from "@/lib/kpi-basis";
+import { caseUnits, repeatExclusions, kpiBasis } from "@/lib/kpi-basis";
 import type { Database } from "@/lib/db/types";
 import { promoFyMonths } from "@/lib/ops-reports/promo-products";
 import { readIndividual } from "./model";
@@ -57,7 +57,7 @@ export function individualActuals(db: IndividualDb): Map<string, IndividualCell>
     return c;
   };
   const salesDone = new Set<string>();
-  for (const u of caseUnits(db.orders, basis.repeatDays)) {
+  for (const u of caseUnits(db.orders, basis.repeatMonths, repeatExclusions(db.customers))) {
     if (customers.get(u.customerId)?.type === "corporate") continue;
     const cell = at(`${u.storeId}|${u.month}`);
     if (!u.repeat) cell.count++;

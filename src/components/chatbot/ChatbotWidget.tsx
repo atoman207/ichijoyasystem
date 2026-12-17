@@ -2,9 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
-import { CalendarDays, Eraser, ExternalLink, History, Maximize2, MessageCircleQuestion, Minimize2, X } from "lucide-react";
+import { CalendarDays, Eraser, ExternalLink, History, Maximize2, MessageCircleQuestion, Minimize2, Printer, X } from "lucide-react";
 import Link from "@/components/ui/Link";
 import { AssistantConversation, BotAvatar, useChatState } from "./AssistantChat";
+import { printChat } from "./print-chat";
 
 /**
  * 画面左下の「質問する」(すべての画面に常に表示)。押すと画面の中央にモーダルで開く (背面は暗くして操作を止める。
@@ -127,6 +128,18 @@ export function ChatbotWidget({ userName, userId, avatarSrc, guest = false }: { 
               <button type="button" onClick={() => setWide((v) => !v)} className="hidden h-8 w-8 place-items-center rounded-lg text-white/80 hover:bg-white/10 hover:text-white sm:grid" aria-label={wide ? "窓を小さくする" : "窓を大きくする"} title={wide ? "窓を小さくする" : "窓を大きくする"}>
                 {wide ? <Minimize2 className="h-4 w-4" aria-hidden /> : <Maximize2 className="h-4 w-4" aria-hidden />}
               </button>
+              {msgs.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => printChat(panelRef.current?.querySelector("[data-chat-log]"), { userName: guest ? undefined : userName })}
+                  className="grid h-8 w-8 place-items-center rounded-lg text-white/80 hover:bg-white/10 hover:text-white"
+                  aria-label="会話を印刷する"
+                  title="会話を印刷する"
+                  data-testid="chat-print"
+                >
+                  <Printer className="h-4 w-4" aria-hidden />
+                </button>
+              )}
               {msgs.length > 0 && (
                 <button
                   type="button"

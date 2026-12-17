@@ -50,6 +50,20 @@ export function orderEditable(o: Pick<Order, "status">): boolean {
   return !DONE_ORDER.includes(o.status);
 }
 
+/**
+ * 受注の引取・納品の日程 (品目ごと) を変えられるか。取消・削除の受注を除き、施工完了・請求書の発行・入金のあとも変えられる
+ * (お客様のご要望 2026-12-17 夜「■4」: 現場では急な日程の変更が多く、請求書を発行したあとに納品日が後ろにずれたり前倒しになったりする。
+ * 管理者に限らず、すべての社員が変更できる)。売上日 (売上計上日) と請求書は変えない
+ */
+export function handoverDatesEditable(o: Pick<Order, "status" | "deleted">): boolean {
+  return o.status !== "cancelled" && !o.deleted;
+}
+
+/** 売上確定・請求書の発行・入金のあとの受注か (日程を変えても売上日は変わらないことを知らせる) */
+export function salesSettledOrder(o: Pick<Order, "status">): boolean {
+  return o.status === "completed" || o.status === "invoiced" || o.status === "paid";
+}
+
 /** 案件の参照を作る関数一式 (一覧表示で何度も引くので索引を作ってから使う) */
 export function createCaseResolver(db: Database) {
   const inquiries = new Map(db.inquiries.map((i) => [i.id, i]));

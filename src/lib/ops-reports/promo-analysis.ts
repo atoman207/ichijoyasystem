@@ -4,7 +4,7 @@ import { cleanAddressText, normalizeAddress } from "@/lib/maps/address";
 import { MEDIA_KEYS, MEDIA_LABEL, MEDIA_NONE, MEDIA_SOURCE_LABEL, UNCLASSIFIED, inquiryMedia, matchesMediaFilter, mediaIndex, orderMedia, surveyMediaKeys, type MediaIndex, type MediaSource } from "@/lib/media";
 import { toDateKey } from "@/lib/format";
 import { fiscalRange, fiscalYearOf, kpiSettings } from "@/lib/kpi-settings";
-import { caseUnits, kpiBasis, monthKey, periodMonths } from "@/lib/kpi-basis";
+import { caseUnits, repeatExclusions, kpiBasis, monthKey, periodMonths } from "@/lib/kpi-basis";
 
 /**
  * 販促と媒体の分析 (F-13)
@@ -381,7 +381,7 @@ function promoStoreKpis(db: AnalysisDb, scope: PromoScope, facts: InquiryFact[],
   };
   for (const id of scope.storeIds) row(id);
   const sold = new Map<string, Set<string>>();
-  for (const u of caseUnits(db.orders, basis.repeatDays)) {
+  for (const u of caseUnits(db.orders, basis.repeatMonths, repeatExclusions(db.customers))) {
     if (!rows.has(u.storeId) || !take(u.month, u.date)) continue;
     const r = row(u.storeId);
     r.cases++;

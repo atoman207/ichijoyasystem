@@ -20,6 +20,7 @@ export function customerNameIndex(db: Pick<Database, "customers">): NameIndex {
 /** 帳票の宛名 (個人は名字と名前の間にスペース。お客様のご要望 2026-11-25「②」) */
 const docName = (db: Pick<Database, "customers">, name: string, h: "様" | "御中") => addresseeName(name, h, customerNameIndex(db));
 import { documentSettings } from "@/lib/doc-settings";
+import { tatamiCareNotes, type TatamiCareSettings } from "@/lib/tatami-care";
 import { PAYMENT_METHOD_LABEL } from "@/lib/constants";
 import type { InvoicePdfData, PdfCompany, PdfLine, QuotePdfData, ReceiptPdfData } from "./types";
 import { caseBrandOf, siteWithBrand } from "@/lib/customer-brands";
@@ -179,7 +180,16 @@ export function invoicePdfData(db: Database, inv: Invoice): InvoicePdfData {
     notes: joinNotes(inv.notes, settings.invoiceNote),
     company: pdfCompany(db, inv.storeId),
     voided: inv.status === "void",
+    ...careNotesOf(inv, items, quote, batch, settings.tatamiCare),
   };
+}
+
+/** 畳のお手入れ方法 (まとめ請求は案件が多いので載せない。明細が 1 行にまとめてある古い請求書は見積の明細で見分ける) */
+function careNotesOf(inv: Invoice, items: PdfLine[], quote: Quote | undefined, batch: boolean, care: TatamiCareSettings): { careNotes?: { label: string; body: string }[] } {
+  if (batch || inv.status === "void") return {};
+  const lines = inv.items?.length ? inv.items : quote?.items?.length ? quote.items : items;
+  const notes = tatamiCareNotes(lines, care);
+  return notes.length ? { careNotes: notes } : {};
 }
 
 /**

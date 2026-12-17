@@ -16,6 +16,7 @@ import { applyAutoLinks, autoSummary, autoTotal, cancelPayoutSettle, cancelSlipH
 import { cashlessSettings, cashlessSlipHolds, PROVIDER_LABEL, removePayout, saveCashlessSettings, txnStore, upsertPayouts, type CashlessProvider } from "@/lib/cashless/model";
 import { isSlipId, readSlipDraft, readSlipPhoto, removeSlipDraft, saveSlipDraft } from "@/lib/cashless/slip-store";
 import { liveInvoicesOfOrder } from "@/lib/billing";
+import { slipLessCardPayments } from "@/lib/cashless/slip-link";
 import type { Database, Invoice, Order } from "@/lib/db/types";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
 
@@ -430,6 +431,11 @@ function slipTarget(db: Database, invoiceId: string | undefined, orderId: string
   const live = liveInvoicesOfOrder(db.invoices, o);
   const open = live.filter((i) => i.status !== "draft" && i.total > i.paidAmount);
   if (open.length === 1) return { inv: open[0] };
+  if (!open.length) {
+    // 入金済みの請求書: 控えの写真のないカードの入金があれば、その請求書に控えを付ける (「■7」)
+    const withCard = live.filter((i) => slipLessCardPayments(db, [i.id]).length);
+    if (withCard.length === 1) return { inv: withCard[0] };
+  }
   if (!live.length && HOLDABLE_ORDER.has(o.status)) return { order: o };
   return {};
 }
@@ -486,6 +492,8 @@ export async function recordCardSlipAction(formData: FormData) {
   const last4 = str(formData, "cardLast4").normalize("NFKC").replace(/\D/g, "");
   if (last4 && last4.length !== 4) fail(to, "カード番号の下 4 桁は 4 桁の数字で入れてください。");
   const cancel = formData.get("cancel") === "on";
+  const attachRaw = str(formData, "attach");
+  const attachPaymentId = !cancel && attachRaw && attachRaw !== "new" ? attachRaw : undefined;
   if (formData.get("confirm") !== "on") fail(to, "「控えと見比べて確かめました」に印を付けてください。");
   const photo = await readSlipPhoto(slipId);
   if (!photo) fail(SLIP, "撮影した控えの写真が見つかりません。もう一度撮影してください。");
@@ -509,7 +517,7 @@ export async function recordCardSlipAction(formData: FormData) {
     redirect(withMsg(dest, cancel ? "取消の控えを保存しました (入金は記録していません)。" : `カードの控え ${yen(amount)} を保存しました。${o.number} の請求書を発行したときに、カードの入金 (決済会社からの入金待ち) として記録します。`));
   }
   const r = await mutate((db) => {
-    const res = recordCardSlip(db, user.id, { invoiceId: inv.id, ...detail }, nowIso());
+    const res = recordCardSlip(db, user.id, { invoiceId: inv.id, ...detail, ...(attachPaymentId ? { attachPaymentId } : {}) }, nowIso());
     if (res.error) fail(to, res.error);
     return res;
   });
@@ -517,6 +525,7 @@ export async function recordCardSlipAction(formData: FormData) {
   revalidate();
   revalidatePath(`/invoices/${inv.id}`);
   const dest = draft.returnTo ? safeReturn(draft.returnTo, `/invoices/${inv.id}#payment`) : `/invoices/${inv.id}#payment`;
+  if (attachPaymentId && !cancel) redirect(withMsg(dest, `${inv.number} の記録済みのカードの入金 ${yen(amount)} に、加盟店控えの写真を付けました (入金は増やしていません)。`));
   redirect(withMsg(dest, cancel ? "取消の控えを保存しました (入金は記録していません)。" : `${inv.number} にカードの入金 ${yen(amount)} を記録しました (決済会社からの入金待ち)。${r.payment ? " 控えの写真は証憑として保存しました。" : ""}`));
 }
 

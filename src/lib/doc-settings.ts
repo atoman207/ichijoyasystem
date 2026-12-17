@@ -1,4 +1,5 @@
 import type { Database } from "@/lib/db/types";
+import { DEFAULT_TATAMI_CARE, TATAMI_CARE_ORDER, type TatamiCareSettings } from "./tatami-care";
 
 /**
  * 帳票 (見積書・請求書・領収書の PDF) に載せる会社情報
@@ -49,6 +50,11 @@ export interface DocumentSettings {
   faxCoverStoreId: string;
   faxCoverTel: string;
   faxCoverFax: string;
+  /**
+   * 請求書の余白に載せる畳のお手入れ方法 (お客様のご要望 2026-12-17 夜「■5」)。施工した畳の種類 (い草・樹脂・和紙) ごとの文。
+   * 空にした種類は載せない。enabled = false で載せない
+   */
+  tatamiCare: TatamiCareSettings;
 }
 
 export const DOCUMENT_SETTINGS_ID = "documents";
@@ -74,6 +80,7 @@ export function defaultDocumentSettings(db: Pick<Database, "stores">): DocumentS
     faxCoverStoreId: db.stores.find((s) => s.id === "koshi")?.id ?? db.stores.find((s) => s.kind !== "hq")?.id ?? "",
     faxCoverTel: "",
     faxCoverFax: "",
+    tatamiCare: { enabled: true, texts: { ...DEFAULT_TATAMI_CARE } },
   };
 }
 
@@ -111,7 +118,19 @@ export function documentSettings(db: Pick<Database, "stores" | "settings">): Doc
     faxCoverStoreId: typeof v.faxCoverStoreId === "string" && db.stores.some((s) => s.id === v.faxCoverStoreId) ? v.faxCoverStoreId : d.faxCoverStoreId,
     faxCoverTel: str(v.faxCoverTel, 30) ?? d.faxCoverTel,
     faxCoverFax: str(v.faxCoverFax, 30) ?? d.faxCoverFax,
+    tatamiCare: readTatamiCare(v.tatamiCare, d.tatamiCare),
   };
+}
+
+function readTatamiCare(v: unknown, d: TatamiCareSettings): TatamiCareSettings {
+  if (!v || typeof v !== "object") return d;
+  const o = v as { enabled?: unknown; texts?: Record<string, unknown> };
+  const texts = { ...d.texts };
+  for (const k of TATAMI_CARE_ORDER) {
+    const t = str(o.texts?.[k], 1200);
+    if (t !== undefined) texts[k] = t;
+  }
+  return { enabled: typeof o.enabled === "boolean" ? o.enabled : d.enabled, texts };
 }
 
 /** 登録番号の形 (T + 13 桁)。空は「未設定」として許す */

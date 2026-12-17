@@ -25,7 +25,11 @@ import { isExpenseCategory, poNumbersIn, SALES_CATEGORY_SHORT, writtenSalesCateg
  */
 
 /** 請求書の明細に書かれた発注番号 → 同じ仕入先の発注書とその明細 (品番 → 品名 → 明細が 1 行) */
-export function poOfInvoiceLine(db: Pick<Database, "purchaseOrders" | "suppliers">, supplierId: string, line: Pick<PurchaseLineAlloc["ocr"], "name" | "code" | "spec" | "note" | "poText">): { po?: PurchaseOrder; poLine?: PurchaseOrderLine; numbers: string[]; problem?: string } {
+export function poOfInvoiceLine(
+  db: Pick<Database, "purchaseOrders" | "suppliers"> & Partial<Pick<Database, "orders" | "customers">>,
+  supplierId: string,
+  line: Pick<PurchaseLineAlloc["ocr"], "name" | "code" | "spec" | "note" | "poText"> & Partial<Pick<PurchaseLineAlloc["ocr"], "qty" | "unitPrice" | "siteText">>,
+): { po?: PurchaseOrder; poLine?: PurchaseOrderLine; numbers: string[]; problem?: string } {
   const numbers = poNumbersIn([line.poText, line.note, line.name, line.spec].filter(Boolean).join(" "));
   if (!numbers.length) return { numbers };
   const problems: string[] = [];
@@ -41,13 +45,53 @@ export function poOfInvoiceLine(db: Pick<Database, "purchaseOrders" | "suppliers
     }
     const code = norm(line.code);
     const name = norm(line.name);
-    const poLine =
-      (code ? po.lines.find((l) => norm(l.code) === code) : undefined) ??
-      po.lines.find((l) => norm(l.name) && (norm(l.name) === name || (norm(l.name).length >= 2 && name.includes(norm(l.name))) || (name.length >= 2 && norm(l.name).includes(name)))) ??
-      (po.lines.length === 1 ? po.lines[0] : undefined);
-    return { po, poLine, numbers };
+    const nameHit = (l: PurchaseOrderLine) => Boolean(norm(l.name)) && (norm(l.name) === name || (norm(l.name).length >= 2 && name.includes(norm(l.name))) || (name.length >= 2 && norm(l.name).includes(name)));
+    let cands = code ? po.lines.filter((l) => norm(l.code) === code) : [];
+    if (!cands.length) cands = po.lines.filter(nameHit);
+    if (!cands.length && po.lines.length === 1) cands = [po.lines[0]];
+    // 1 枚の発注書で複数の現場分をまとめて発注したとき (お客様のご質問 2026-12-17 夜「■3」): 同じ品目が何行もあれば、
+    // 請求書の明細の現場名 (お客様の名字 + 邸・様・お名前・受注番号) → 数量 → 単価 の順に絞る。絞りきれず現場が分かれるときは案件を決めずに要確認
+    if (cands.length > 1) cands = narrowPoLines(db, cands, line);
+    if (cands.length > 1 && new Set(cands.map((l) => l.orderId ?? "")).size > 1) {
+      return { po, numbers, problem: `発注書 ${po.number} に同じ品目が ${new Set(cands.map((l) => l.orderId ?? "")).size} つの現場分あります。請求書の明細の現場名・数量で案件を確かめてください` };
+    }
+    return { po, poLine: cands[0], numbers };
   }
   return { numbers, problem: problems.join(" / ") };
+}
+
+/** 同じ品目の発注書の明細を、請求書の明細の現場名・数量・単価で絞る (絞れないときは元のまま) */
+function narrowPoLines(
+  db: Partial<Pick<Database, "orders" | "customers">>,
+  cands: PurchaseOrderLine[],
+  line: Pick<PurchaseLineAlloc["ocr"], "name" | "spec" | "note"> & Partial<Pick<PurchaseLineAlloc["ocr"], "qty" | "unitPrice" | "siteText">>,
+): PurchaseOrderLine[] {
+  const text = norm([line.siteText, line.note, line.spec, line.name].filter(Boolean).join(" "));
+  const keysOf = (l: PurchaseOrderLine): string[] => {
+    const keys: string[] = [];
+    const num = norm(l.orderNumber);
+    if (num) keys.push(num, num.replace(/^o-?/, ""));
+    const o = l.orderId ? db.orders?.find((x) => x.id === l.orderId) : undefined;
+    const c = o ? db.customers?.find((x) => x.id === o.customerId) : undefined;
+    const full = norm(c?.name).replace(/様$/, "");
+    const sur = norm((c?.name ?? "").split(/[\s　]/)[0]).replace(/様$/, "");
+    if (full.length >= 2) keys.push(full);
+    if (sur) keys.push(`${sur}邸`, `${sur}様`);
+    if (sur.length >= 2) keys.push(sur);
+    return keys.filter((k) => k.length >= 2);
+  };
+  let out = cands;
+  const bySite = out.filter((l) => keysOf(l).some((k) => text.includes(k)));
+  if (bySite.length) out = bySite;
+  if (out.length > 1 && line.qty !== undefined) {
+    const byQty = out.filter((l) => l.qty === line.qty);
+    if (byQty.length) out = byQty;
+  }
+  if (out.length > 1 && line.unitPrice !== undefined) {
+    const byPrice = out.filter((l) => l.unitPrice !== undefined && l.unitPrice === line.unitPrice);
+    if (byPrice.length) out = byPrice;
+  }
+  return out;
 }
 
 /** 発注書の区分 (明細が決まればその明細の区分、決まらなければ明細の区分が 1 つにそろうときだけ) */

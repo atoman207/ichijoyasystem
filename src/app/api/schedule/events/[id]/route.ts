@@ -3,7 +3,7 @@ import { getSessionUser } from "@/lib/auth/session";
 import { syncDb } from "@/lib/db/store";
 import { canAccessStore, canEditCaseStore, canEditEvent, canEditEventStaff, canReadStoreRecords, canViewCompanySchedule } from "@/lib/auth/permissions";
 import { policyReader } from "@/lib/access-policy";
-import { caseValue, createCaseResolver, orderEditable } from "@/lib/db/schedule";
+import { caseValue, createCaseResolver, handoverDatesEditable, orderEditable } from "@/lib/db/schedule";
 import { parseHandoverRef } from "@/lib/handover";
 import { periodLabel } from "@/lib/calendar";
 import { eventLabeler } from "@/lib/schedule-label";
@@ -33,8 +33,9 @@ import { WORK_ROLES, WORK_ROLE_LABEL, workStaffOf } from "@/lib/work-staff";
 import { postingEntryOf } from "@/lib/posting-entry";
 import type { QuickWork } from "@/components/schedule/quick-types";
 import { ATTACHMENT_ACCEPT, canAddToParent, canViewAttachment, resolveParent, toView } from "@/lib/attachments";
-import { canConfirmSales, canIssueReceipt, canOutputDocument, canRecordCardSlip, canVoidReceipt } from "@/lib/auth/permissions";
-import { caseCashlessIndex, HOLDABLE_ORDER } from "@/lib/cashless/match";
+import { canConfirmSales, canIssueReceipt, canOutputDocument, canVoidReceipt } from "@/lib/auth/permissions";
+import { caseCashlessIndex } from "@/lib/cashless/match";
+import { cardSlipTarget } from "@/lib/cashless/slip-link";
 import { canEditQuoteNow, invoiceAccessInfo, orderAccessInfo, quoteAccessInfo } from "@/lib/case-access";
 import { addresseeLooksPartial, partLabel, receiptChecks, receiptDraft, receiptHeading, receiptWanted } from "@/lib/receipts";
 import { outputsOf } from "@/lib/doc-outputs";
@@ -78,7 +79,8 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   const order = e.orderId ? db.orders.find((o) => o.id === e.orderId) : undefined;
   const synced = e.source === "order";
   const handover = synced && Boolean(parseHandoverRef(e.sourceRef));
-  const canEdit = canEditEvent(user, e) && (!synced || (order ? orderEditable(order) : false));
+  // 引取・納品の日程と連動する予定は、売上確定・請求書の発行・入金のあとも日時を変えられる (お客様のご要望 2026-12-17 夜「■4」。削除はこれまでどおり不可)
+  const canEdit = canEditEvent(user, e) && (!synced || (order ? (handover ? handoverDatesEditable(order) : orderEditable(order)) : false));
   const inq = ref?.inquiryId ? db.inquiries.find((i) => i.id === ref.inquiryId) : undefined;
   const store = db.stores.find((s) => s.id === e.storeId);
   const users = new Map(db.users.map((u) => [u.id, u.name]));
@@ -173,28 +175,31 @@ function quickStoreChange(db: Database, user: User, e: ScheduleEvent, canEdit: b
 function quickRemove(db: Database, user: User, e: ScheduleEvent, canEdit: boolean, order: Order | undefined, resolver: ReturnType<typeof createCaseResolver>): QuickRemove {
   // あわせて削除できる関連する予定 (引取 ⇄ 納品)
   const info = eventPair(db, e, resolver);
-  const events = (info?.events ?? []).filter((x) => pairEditable(db, user, x)).map((x) => ({ id: x.id, label: `${SCHEDULE_KIND[x.kind].label} ${periodLabel(x)}${x.assigneeIds.length ? ` (${x.assigneeIds.map((a) => db.users.find((u) => u.id === a)?.name.split(/[\s　]/)[0] ?? "-").join("・")})` : ""}` }));
+  const events = (info?.events ?? []).filter((x) => pairEditable(db, user, x, true)).map((x) => ({ id: x.id, label: `${SCHEDULE_KIND[x.kind].label} ${periodLabel(x)}${x.assigneeIds.length ? ` (${x.assigneeIds.map((a) => db.users.find((u) => u.id === a)?.name.split(/[\s　]/)[0] ?? "-").join("・")})` : ""}` }));
   const pair = info && events.length ? { want: info.want, events } : undefined;
   if (e.source !== "order") return { mode: "event", canDelete: canEditEvent(user, e), needsApproval: false, pair };
   if (!parseHandoverRef(e.sourceRef)) return { mode: "order", canDelete: false, needsApproval: false, orderHref: order ? `/orders/${order.id}` : undefined };
   const needsApproval = approvalSettings(db).scheduleChange && !skipsApproval(user, "handover_change");
-  return { mode: "handover", canDelete: canEdit, needsApproval, approver: order && needsApproval ? (approverRole(db.users, order.storeId, false, user.id) === "admin" ? "管理者" : `${db.stores.find((s) => s.id === order.storeId)?.name ?? ""}の店長`) : undefined, orderHref: order ? `/orders/${order.id}` : undefined, pair };
+  return { mode: "handover", canDelete: canEdit && Boolean(order && orderEditable(order)), needsApproval, approver: order && needsApproval ? (approverRole(db.users, order.storeId, false, user.id) === "admin" ? "管理者" : `${db.stores.find((s) => s.id === order.storeId)?.name ?? ""}の店長`) : undefined, orderHref: order ? `/orders/${order.id}` : undefined, pair };
 }
 
-/** 関連する予定をこの画面から動かせる・消せるか (受注の施工予定・完了した受注の予定は不可) */
-function pairEditable(db: Database, user: User, x: ScheduleEvent): boolean {
+/**
+ * 関連する予定をこの画面から動かせる・消せるか (受注の施工予定は不可)。引取・納品の日程と連動する予定は、
+ * 動かすのは売上確定・請求書の発行のあとも可 (お客様のご要望 2026-12-17 夜「■4」)、消すのは完了していない受注だけ
+ */
+function pairEditable(db: Database, user: User, x: ScheduleEvent, forDelete = false): boolean {
   if (!canEditEvent(user, x)) return false;
   if (x.source !== "order") return true;
   if (!parseHandoverRef(x.sourceRef)) return false;
   const o = db.orders.find((y) => y.id === x.orderId);
-  return Boolean(o && orderEditable(o));
+  return Boolean(o && (forDelete ? orderEditable(o) : handoverDatesEditable(o)));
 }
 
 /** 引取・現見 ⇄ 納品 の相手 (src/lib/schedule-pair.ts) */
 function quickPair(db: Database, user: User, e: ScheduleEvent, canEdit: boolean, labeler: ReturnType<typeof eventLabeler>, users: Map<string, string>, resolver: ReturnType<typeof createCaseResolver>): QuickPair | undefined {
   const info = eventPair(db, e, resolver);
   if (!info) return undefined;
-  const orderOk = info.order ? orderEditable(info.order) : false;
+  const orderOk = info.order ? handoverDatesEditable(info.order) : false;
   const rows = info.order?.handovers ?? [];
   const undated = info.undatedRows.map((id) => rows.find((r) => r.id === id)).filter((r): r is NonNullable<typeof r> => Boolean(r)).map((r) => handoverLabel(r));
   const addMode: QuickPair["addMode"] = info.order && info.undatedRows.length && orderOk ? "order" : "event";
@@ -405,12 +410,13 @@ function quickWork(db: Database, user: User, e: ScheduleEvent): QuickWork | unde
     if (posting) out.posting = posting;
     // カード・PayPay の決済の確認 (経理の第 2 段階。決済会社の明細・お知らせで確かめた入金か) と、カードの加盟店控えの撮影
     const cl = caseCashlessIndex(db)(o.id);
-    const inv = liveInvoicesOfOrder(db.invoices, o)[0];
     // 撮影のボタンは、支払予定方法がカードでなくても、入金の済んでいない案件ならいつも出す (お客様のご要望 2026-12-17「■3」:
-    // 現場でカードのお支払いに変わることがあり、支払予定方法がカードの案件にしか出さなかったため「取り込む箇所が見当たらない」とのご連絡)
-    const slip = inv && inv.status !== "void" && inv.total > inv.paidAmount && canRecordCardSlip(user, inv.storeId) ? inv.id : undefined;
-    // 請求書のまだない受注: 控えを撮影して保存し、請求書を発行したときに入金として記録する
-    const slipOrder = !inv && !o.deleted && HOLDABLE_ORDER.has(o.status) && canRecordCardSlip(user, o.storeId) ? o.id : undefined;
+    // 現場でカードのお支払いに変わることがあり、支払予定方法がカードの案件にしか出さなかったため「取り込む箇所が見当たらない」とのご連絡)。
+    // 領収書などから先にカードの入金を記録して入金済みになった案件も、控えの写真がなければ出す (2026-12-17 夜「■7」。記録済みの入金に控えを付ける)。
+    // 請求書のまだない受注は、控えを撮影して保存し、請求書を発行したときに入金として記録する (src/lib/cashless/slip-link.ts の cardSlipTarget)
+    const slipTo = cardSlipTarget(db, user, o);
+    const slip = slipTo?.invoiceId;
+    const slipOrder = slipTo?.orderId;
     if (cl || slip || slipOrder) out.cashless = { ...(cl ? { state: cl.state, label: cl.label, detail: cl.detail } : {}), ...(slip ? { slipInvoiceId: slip } : {}), ...(slipOrder ? { slipOrderId: slipOrder } : {}) };
   }
   return out;

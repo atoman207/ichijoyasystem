@@ -6,10 +6,11 @@ import { countedOrder, deliveryOf, inPeriod, isCard, orderDate, surveyKpiDate, t
  * ------------------------------------------------------------
  * お客様のご要望 (2026-11-23「■9. KPI・インセンティブ集計」・2026-11-24「KPI・インセンティブ集計について」):
  *  - ハガキ返信率 = 戻ってきたハガキ件数 ÷ 個人件数 × 100。個人件数は年間チラシ計画「個人件数売上」の本年度実績の件数が基準。
- *    約 1 か月 (30 日) 以内に同じお客様から同じ店舗でリピート受注があったときは、最初の工事ではがきを渡し 2 回目は渡さないため、
+ *    同じお客様から前回の工事の完了日から 2 か月以内に追加工事のご依頼があったときは、はがきを再度お渡しすることがほとんどないため、
  *    売上はそれぞれ数えるが返信率の分母は「1 件」(これまで手計算)。システムでは自動で数える:
- *    個人件数の自動の値 = 個人のお客様の案件 − リピート (同じお客様・同じ店舗の、はがきを渡した案件から repeatDays 日以内の次の案件。
- *    別の店舗で施工したときはそれぞれの店舗ではがきを渡すため、店舗ごとに 1 件ずつ数える = お客様のご指示 2026-11-24)。
+ *    個人件数の自動の値 = 個人のお客様の案件 − 追加工事 (同じお客様の前回の工事の完了日から repeatMonths か月以内の次の案件。
+ *    お客様のご指示 2026-12-17 夜「■6」: 追加工事は期間が短く、はがきを再度お渡しすることはほとんどないため、返信率の分母に含めない。
+ *    以前は 同じ店舗・はがきを渡した案件から 30 日 = 2026-11-24 のご指示)。
  *    年間チラシ計画の値 (取込・手入力) がある月はその値 (手計算で調整済み) を使い、ない月 (新システムの月) は自動の値 (設定で いつも自動 にもできる)
  *  - クレーム・手直しポイント率 = (クレームポイント + 手直しポイント) ÷ 全案件数 × 100。全案件数は作業日報の納品件数をもとに手計算していた。
  *    システムでは 案件の件数 (売上台帳の現場名の行 + 新システムで完了した受注。KPI シートの分母と一致) を既定とし、
@@ -39,8 +40,8 @@ export interface KpiBasisRules {
   average: AverageMode;
   /** 個人件数: plan = 年間チラシ計画の値 (取込・手入力) がある月はその値、ない月は自動 / auto = いつも自動 (手入力した月は手入力の値) */
   individualSource: IndividualSource;
-  /** 個人件数の自動の値で、同じお客様のこの日数以内の次の案件 (リピート) を 1 件にまとめる (0 = まとめない) */
-  repeatDays: number;
+  /** 個人件数の自動の値で、同じお客様の前回の工事の完了日からこの月数以内の次の案件 (追加工事) を返信率の分母に含めない (0 = 含める) */
+  repeatMonths: number;
   /** 全案件数: cases = 案件の件数 (売上台帳の行 + 新システムで完了した受注) / deliveries = 作業日報の納品件数 (予定表の納品) / system = 期間内の受注 */
   casesSource: CasesSource;
 }
@@ -67,11 +68,11 @@ export interface KpiBasis extends KpiBasisRules {
   preview?: { hash: string; at: string; by: string; label: string };
 }
 
-/** リピートをまとめる日数の既定 (お客様のご指示 2026-11-24「30 日以内で問題ありません」) */
-export const DEFAULT_REPEAT_DAYS = 30;
-export const MAX_REPEAT_DAYS = 120;
+/** 追加工事として返信率の分母に含めない月数の既定 (お客様のご指示 2026-12-17 夜「■6」: 前回工事完了日から 2 か月以内。以前は 30 日) */
+export const DEFAULT_REPEAT_MONTHS = 2;
+export const MAX_REPEAT_MONTHS = 6;
 
-export const DEFAULT_KPI_BASIS_RULES: KpiBasisRules = { denominator: "sheet", requireStaffNames: true, average: "sheet", individualSource: "plan", repeatDays: DEFAULT_REPEAT_DAYS, casesSource: "cases" };
+export const DEFAULT_KPI_BASIS_RULES: KpiBasisRules = { denominator: "sheet", requireStaffNames: true, average: "sheet", individualSource: "plan", repeatMonths: DEFAULT_REPEAT_MONTHS, casesSource: "cases" };
 
 export const DENOMINATOR_LABEL: Record<DenominatorMode, string> = {
   sheet: "シートの基準 (月ごとの個人件数・全案件数)",
@@ -83,7 +84,7 @@ export const AVERAGE_LABEL: Record<AverageMode, string> = {
 };
 export const INDIVIDUAL_SOURCE_LABEL: Record<IndividualSource, string> = {
   plan: "年間チラシ計画の値 (取込・手入力) がある月はその値、ない月は自動",
-  auto: "いつも自動 (個人のお客様の案件 − リピート。手入力した月は手入力の値)",
+  auto: "いつも自動 (個人のお客様の案件 − 追加工事。手入力した月は手入力の値)",
 };
 export const CASES_SOURCE_LABEL: Record<CasesSource, string> = {
   cases: "案件の件数 (売上台帳の現場名の行 + 新システムで完了した受注)",
@@ -113,13 +114,14 @@ export function kpiBasis(db: Partial<Pick<Database, "settings">>): KpiBasis {
     if (typeof m.updatedAt === "string") e.updatedAt = m.updatedAt;
     if (e.individual !== undefined || e.sites !== undefined || e.note) months[k] = e;
   }
-  const repeat = typeof v.repeatDays === "number" && Number.isFinite(v.repeatDays) ? Math.round(v.repeatDays) : NaN;
+  // 以前の設定の repeatDays (日数) は使わない (2026-12-17 夜に「前回工事完了日から 2 か月」へ変わったため)
+  const repeat = typeof v.repeatMonths === "number" && Number.isFinite(v.repeatMonths) ? Math.round(v.repeatMonths) : NaN;
   return {
     denominator: v.denominator === "system" ? "system" : d.denominator,
     requireStaffNames: typeof v.requireStaffNames === "boolean" ? v.requireStaffNames : d.requireStaffNames,
     average: v.average === "answered" ? "answered" : d.average,
     individualSource: v.individualSource === "auto" ? "auto" : d.individualSource,
-    repeatDays: repeat >= 0 && repeat <= MAX_REPEAT_DAYS ? repeat : d.repeatDays,
+    repeatMonths: repeat >= 0 && repeat <= MAX_REPEAT_MONTHS ? repeat : d.repeatMonths,
     // 以前の設定 autoSites = false (施工件数を売上台帳から出さない) は「期間内の受注」
     casesSource: v.casesSource === "cases" || v.casesSource === "deliveries" || v.casesSource === "system" ? v.casesSource : v.autoSites === false ? "system" : d.casesSource,
     months,
@@ -222,11 +224,11 @@ export interface CaseUnit {
   orderId: string;
   /** ledger = 移行した売上台帳の行 / system = 新システムで完了した受注 */
   origin: "ledger" | "system";
-  /** 同じお客様・同じ店舗の、はがきを渡した案件から repeatDays 日以内の次の案件 (返信率の分母で数えない) */
+  /** 同じお客様の前回の工事の完了日から repeatMonths か月以内の次の案件 = 追加工事 (返信率の分母で数えない) */
   repeat: boolean;
 }
 
-const unitCache = new WeakMap<object, { sig: string; byDays: Map<number, CaseUnit[]> }>();
+const unitCache = new WeakMap<object, { sig: string; byMonths: Map<string, CaseUnit[]> }>();
 
 /** 受注の一覧の印 (メモリの受注は書き換えられるため、件数だけでなく日付・状態の変化でも作り直す) */
 function ordersSignature(orders: Order[]): string {
@@ -253,7 +255,16 @@ function ordersSignature(orders: Order[]): string {
   return `${orders.length}:${(h >>> 0).toString(36)}`;
 }
 
-const dayDiff = (from: string, to: string): number => (Date.parse(`${to.slice(0, 10)}T00:00:00Z`) - Date.parse(`${from.slice(0, 10)}T00:00:00Z`)) / 86_400_000;
+/** 日付 (YYYY-MM-DD) の n か月後 (月末は月末にそろえる。例: 10-31 の 2 か月後 = 12-31、12-31 の 2 か月後 = 2 月末) */
+export function addMonthsKey(d: string, n: number): string {
+  const y = Number(d.slice(0, 4));
+  const m0 = Number(d.slice(5, 7)) - 1 + n;
+  const ny = y + Math.floor(m0 / 12);
+  const nm = ((m0 % 12) + 12) % 12;
+  const last = new Date(Date.UTC(ny, nm + 1, 0)).getUTCDate();
+  return `${ny}-${String(nm + 1).padStart(2, "0")}-${String(Math.min(Number(d.slice(8, 10)), last)).padStart(2, "0")}`;
+}
+
 
 /**
  * 案件の一覧 (全案件数・個人件数の自動の値)。
@@ -261,18 +272,26 @@ const dayDiff = (from: string, to: string): number => (Date.parse(`${to.slice(0,
  * - 新システムの受注: 施工完了日 (売上計上日) に 1 件。完了していない受注は数えない。
  *   その店舗の売上台帳の取込の最後の日までの受注は台帳の行で数える (二重にしない)
  * - 販売管理ソフトから移行した伝票の受注・キャンセルは数えない
- * リピート: お客様 × 店舗ごとに日付の順に並べ、はがきを渡した案件から repeatDays 日以内の次の案件を repeat にする
- * (別の店舗の案件はその店舗ではがきを渡すため、まとめない)
- * (その次は、はがきを渡した案件からの日数で決める。同じ日の追加工事の行もリピート)
+ * 追加工事 (repeat): お客様ごとに日付 (完了日) の順に並べ、前回の工事の完了日から repeatMonths か月以内 (同じ日を含む) の次の案件を repeat にする
+ * (お客様のご指示 2026-12-17 夜「■6」: 同じお客様の前回工事完了日から 2 か月以内の追加工事は、はがきを再度お渡しすることがほとんどないため
+ * 返信率の分母に含めない。店舗は問わない。売上・販促の件数は 1 件ずつ数える)
  */
-export function caseUnits(orders: Order[], repeatDays: number): CaseUnit[] {
+/**
+ * 追加工事にしないお客様: 「一般売上」(名前の分からない多くのお客様の売上をまとめた得意先) は別々のお客様なので、続けての案件を追加工事にしない
+ */
+export function repeatExclusions(customers: Pick<Customer, "id" | "name">[] | undefined): Set<string> {
+  return new Set((customers ?? []).filter((c) => c.name.normalize("NFKC").replace(/\s+/g, "") === "一般売上").map((c) => c.id));
+}
+
+export function caseUnits(orders: Order[], repeatMonths: number, exclude?: ReadonlySet<string>): CaseUnit[] {
   const sig = ordersSignature(orders);
+  const key = `${repeatMonths}|${exclude?.size ? [...exclude].sort().join(",") : ""}`;
   let hit = unitCache.get(orders);
   if (!hit || hit.sig !== sig) {
-    hit = { sig, byDays: new Map() };
+    hit = { sig, byMonths: new Map() };
     unitCache.set(orders, hit);
   }
-  const cached = hit.byDays.get(repeatDays);
+  const cached = hit.byMonths.get(key);
   if (cached) return cached;
   const last = ledgerCounts(orders).lastDate;
   const units: CaseUnit[] = [];
@@ -290,24 +309,23 @@ export function caseUnits(orders: Order[], repeatDays: number): CaseUnit[] {
     if (ledgerEnd && date <= ledgerEnd) continue;
     units.push({ storeId: o.storeId, date, month: date.slice(0, 7), customerId: o.customerId ?? "", orderId: o.id, origin: "system", repeat: false });
   }
-  if (repeatDays > 0) {
+  if (repeatMonths > 0) {
     const byCustomer = new Map<string, CaseUnit[]>();
     for (const u of units) {
-      if (!u.customerId) continue;
-      const k = `${u.customerId}|${u.storeId}`;
-      byCustomer.set(k, [...(byCustomer.get(k) ?? []), u]);
+      if (!u.customerId || exclude?.has(u.customerId)) continue;
+      byCustomer.set(u.customerId, [...(byCustomer.get(u.customerId) ?? []), u]);
     }
     for (const list of byCustomer.values()) {
       if (list.length < 2) continue;
       list.sort((a, b) => a.date.localeCompare(b.date) || a.orderId.localeCompare(b.orderId));
-      let base: CaseUnit | undefined;
+      let prev: CaseUnit | undefined;
       for (const u of list) {
-        if (base && dayDiff(base.date, u.date) <= repeatDays) u.repeat = true;
-        else base = u;
+        if (prev && u.date <= addMonthsKey(prev.date, repeatMonths)) u.repeat = true;
+        prev = u;
       }
     }
   }
-  hit.byDays.set(repeatDays, units);
+  hit.byMonths.set(key, units);
   return units;
 }
 
@@ -321,7 +339,7 @@ export const DENOM_SOURCE_LABEL: Record<DenomSource, string> = {
   import: "年間チラシ計画",
   pivot: "アンケート集計 (ピボット)",
   manual: "手入力",
-  auto: "自動 (リピートを 1 件)",
+  auto: "自動 (追加工事を除く)",
   cases: "案件の件数",
   deliveries: "作業日報の納品",
   system: "システムの受注",
@@ -361,7 +379,7 @@ export function denomSummary(d: Denom): string {
   for (const p of d.parts) by.set(p.source, (by.get(p.source) ?? new Set()).add(p.month));
   if (!by.size) return "対象の月なし";
   const repeats = d.parts.reduce((a, p) => a + (p.repeats ?? 0), 0);
-  return [...by.entries()].map(([s, ms]) => (ms.has("*") ? DENOM_SOURCE_LABEL[s] : `${DENOM_SOURCE_LABEL[s]} ${ms.size} か月`)).join(" + ") + (repeats ? ` (リピート ${repeats} 件を除く)` : "");
+  return [...by.entries()].map(([s, ms]) => (ms.has("*") ? DENOM_SOURCE_LABEL[s] : `${DENOM_SOURCE_LABEL[s]} ${ms.size} か月`)).join(" + ") + (repeats ? ` (追加工事 ${repeats} 件を除く)` : "");
 }
 
 /** 自動の個人件数でまとめたリピートの件数 */
@@ -400,7 +418,7 @@ export function monthFacts(db: DenomDb, p: Period | null, storeId: StoreId | und
   const any = new Set(ms.map((m) => m.month));
   const take = (month: string, date: string) => !p || full.has(month) || (any.has(month) && inPeriod(date, p));
   const individual = (cid: string) => cmap.get(cid)?.type !== "corporate";
-  for (const u of caseUnits(db.orders, basis.repeatDays)) {
+  for (const u of caseUnits(db.orders, basis.repeatMonths, repeatExclusions(db.customers))) {
     if ((storeId && u.storeId !== storeId) || !take(u.month, u.date)) continue;
     const f = at(u.storeId, u.month);
     f.cases++;
@@ -557,7 +575,7 @@ export function personScores(surveys: SurveyResponse[], p: Period | null, rules:
 export function basisNotes(b: KpiBasisRules): string[] {
   return [
     b.denominator === "sheet"
-      ? `返信率 = はがきの枚数 ÷ 個人件数。個人件数 = ${b.individualSource === "plan" ? "年間チラシ計画の本年度実績の件数 (取込・手入力)。値のない月は自動" : "自動 (手入力した月は手入力の値)"}${b.repeatDays > 0 ? ` (自動 = 個人のお客様の案件。同じお客様・同じ店舗の ${b.repeatDays} 日以内のリピートは 1 件。別の店舗・売上は 1 件ずつ数えます)` : " (自動 = 個人のお客様の案件。リピートもまとめない)"}`
+      ? `返信率 = はがきの枚数 ÷ 個人件数。個人件数 = ${b.individualSource === "plan" ? "年間チラシ計画の本年度実績の件数 (取込・手入力)。値のない月は自動" : "自動 (手入力した月は手入力の値)"}${b.repeatMonths > 0 ? ` (自動 = 個人のお客様の案件。同じお客様の前回の工事の完了日から ${b.repeatMonths} か月以内の追加工事は含めません。売上は 1 件ずつ数えます)` : " (自動 = 個人のお客様の案件。追加工事も含める)"}`
       : "返信率 = はがきの枚数 ÷ 期間内の個人のお客様の受注の件数 (リピートの調整なし)",
     b.denominator === "sheet"
       ? `クレーム・手直しポイント率・発生率 = ÷ 全案件数。全案件数 = ${CASES_SOURCE_LABEL[b.casesSource]} (手入力した月は手入力の値。事務は 4 店舗の合計)`

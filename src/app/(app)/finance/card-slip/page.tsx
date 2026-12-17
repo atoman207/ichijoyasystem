@@ -9,6 +9,7 @@ import { readSlipDraft } from "@/lib/cashless/slip-store";
 import { cashlessSlipHolds } from "@/lib/cashless/model";
 import { HOLDABLE_ORDER } from "@/lib/cashless/match";
 import { liveInvoicesOfOrder } from "@/lib/billing";
+import { slipLessCardPayments } from "@/lib/cashless/slip-link";
 import { customerName, userName } from "@/lib/db/queries";
 import { isSitePath } from "@/lib/site-path";
 import { fmtDate, fmtDateTime, toDateKey, yen } from "@/lib/format";
@@ -37,6 +38,12 @@ export default async function CardSlipPage({ searchParams }: { searchParams: Pro
   let inv: Invoice | undefined = db.invoices.find((i) => i.id === (draft?.invoiceId ?? sp.invoice));
   const orderInvoices = !inv && sp.order ? db.invoices.filter((i) => OPEN.has(i.status) && (i.orderId === sp.order || (i.orderIds ?? []).includes(sp.order!)) && i.total > i.paidAmount) : [];
   if (!inv && orderInvoices.length === 1) inv = orderInvoices[0];
+  // 入金済みの請求書でも、控えの写真のないカードの入金があれば控えを付けられる (お客様のご連絡 2026-12-17 夜「■7」)
+  if (!inv && sp.order && !orderInvoices.length) {
+    const ord = db.orders.find((x) => x.id === sp.order && !x.deleted);
+    const withCard = ord ? liveInvoicesOfOrder(db.invoices, ord).filter((i) => i.status !== "void" && i.status !== "draft" && slipLessCardPayments(db, [i.id]).length) : [];
+    if (withCard.length === 1) inv = withCard[0];
+  }
   // 請求書のまだない受注 (契約の承認のあと・取消でない)
   const orderId = draft?.orderId ?? sp.order;
   const o0 = !inv && orderId ? db.orders.find((x) => x.id === orderId && !x.deleted) : undefined;
@@ -49,6 +56,9 @@ export default async function CardSlipPage({ searchParams }: { searchParams: Pro
   const holds = order ? cashlessSlipHolds(db).filter((h) => h.orderId === order.id && !h.cancelled && !h.paymentId) : [];
   const here = `/finance/card-slip?order=${order?.id ?? ""}${returnTo ? `&returnTo=${encodeURIComponent(returnTo)}` : ""}`;
   const read = draft?.read;
+  // 控えの写真のない、記録済みのカードの入金 (領収書・入金の登録で先に記録したもの)
+  const attachable = inv ? slipLessCardPayments(db, [inv.id]) : [];
+  const attachDefault = attachable.find((p) => read?.amount !== undefined && p.amount === read.amount)?.id ?? (remaining > 0 ? "new" : attachable[0]?.id ?? "new");
   const today = toDateKey(new Date());
 
   return (
@@ -149,7 +159,18 @@ export default async function CardSlipPage({ searchParams }: { searchParams: Pro
       {inv && !draft && (
         <Card>
           <CardHeader title="控えを撮影する" description={aiEnabled() ? "金額・日時・承認番号・カードの下 4 桁を AI で読み取ります。読み取った内容はこのあと確かめて直せます" : "控えの写真を保存して、内容は控えを見ながら入力します"} />
-          {remaining > 0 ? <CardSlipCapture invoiceId={inv.id} returnTo={returnTo} ai={aiEnabled()} /> : <Note>この請求書は入金済みです。</Note>}
+          {remaining > 0 || attachable.length > 0 ? (
+            <>
+              {attachable.length > 0 && (
+                <p className="mb-3 text-xs text-ink-2" data-testid="card-slip-attach-note">
+                  この請求書には、控えの写真のないカードの入金が {attachable.length} 件あります ({attachable.map((p) => `${fmtDate(p.date)} ${yen(p.amount)}`).join("、")})。撮影した控えは、記録済みの入金に付けることも、新しい入金として記録することもできます。
+                </p>
+              )}
+              <CardSlipCapture invoiceId={inv.id} returnTo={returnTo} ai={aiEnabled()} />
+            </>
+          ) : (
+            <Note>この請求書は入金済みで、カードの入金にはすべて控えが付いています。</Note>
+          )}
         </Card>
       )}
 
@@ -194,7 +215,27 @@ export default async function CardSlipPage({ searchParams }: { searchParams: Pro
                   <Input name="merchant" defaultValue={read?.merchant ?? ""} />
                 </Field>
               </div>
-              {read?.amount !== undefined && read.amount !== remaining && !read.cancel && <p className="text-xs text-warn-ink">読み取った金額 ({yen(read.amount)}) が{inv ? "請求の残り" : "受注の金額 (撮影済みの控えを除く)"} ({yen(remaining)}) と違います。一部だけカードでお支払いの場合はそのままで構いません。</p>}
+              {attachable.length > 0 && (
+                <fieldset className="space-y-1 rounded-lg border border-line px-3 py-2 text-sm" data-testid="card-slip-attach">
+                  <legend className="px-1 text-xs font-medium text-ink-2">この控えの記録のしかた</legend>
+                  {attachable.map((p) => (
+                    <label key={p.id} className="flex items-start gap-2">
+                      <input type="radio" name="attach" value={p.id} defaultChecked={attachDefault === p.id} className="mt-0.5 h-4 w-4" />
+                      <span>
+                        記録済みのカードの入金に控えを付ける ({fmtDate(p.date)} · <span className="tnum font-medium">{yen(p.amount)}</span>{p.memo ? ` · ${p.memo}` : ""})
+                      </span>
+                    </label>
+                  ))}
+                  {remaining > 0 && (
+                    <label className="flex items-start gap-2">
+                      <input type="radio" name="attach" value="new" defaultChecked={attachDefault === "new"} className="mt-0.5 h-4 w-4" />
+                      <span>新しいカードの入金として記録する (残り {yen(remaining)})</span>
+                    </label>
+                  )}
+                  <p className="text-xs text-ink-3">記録済みの入金に付けるときは、入金は増えません。控えの金額は記録済みの入金と同じ金額にしてください。</p>
+                </fieldset>
+              )}
+              {read?.amount !== undefined && read.amount !== remaining && !read.cancel && !attachable.some((p) => p.amount === read.amount) && <p className="text-xs text-warn-ink">読み取った金額 ({yen(read.amount)}) が{inv ? "請求の残り" : "受注の金額 (撮影済みの控えを除く)"} ({yen(remaining)}) と違います。一部だけカードでお支払いの場合はそのままで構いません。</p>}
               {read?.date && read.date !== today && <p className="text-xs text-ink-3">控えの日付: {fmtDate(read.date)}</p>}
               <label className="flex items-start gap-2 text-sm">
                 <input type="checkbox" name="cancel" defaultChecked={read?.cancel === true} className="mt-0.5 h-4 w-4" />
@@ -205,7 +246,7 @@ export default async function CardSlipPage({ searchParams }: { searchParams: Pro
                 <span>控えと見比べて確かめました</span>
               </label>
               <div className="flex flex-wrap justify-end gap-2">
-                <Button type="submit">{inv ? "入金として記録する" : "控えを保存する (請求書の発行のときに記録)"}</Button>
+                <Button type="submit">{inv ? (attachable.length > 0 ? "記録する" : "入金として記録する") : "控えを保存する (請求書の発行のときに記録)"}</Button>
               </div>
             </form>
           </div>

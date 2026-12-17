@@ -8,6 +8,7 @@ import { UsersTab } from "@/components/settings/UsersTab";
 import { resetSampleData } from "@/lib/actions/auth";
 import { aiStatus } from "@/lib/ai/provider";
 import { documentSettings } from "@/lib/doc-settings";
+import { TATAMI_CARE_LABEL } from "@/lib/tatami-care";
 import { AiConnectionCheck } from "@/components/settings/AiConnectionCheck";
 import { KpiSettingsCard } from "@/components/settings/KpiSettingsCard";
 import { CUSTOMER_CREATOR_LABEL, opsSettings } from "@/lib/ops-settings";
@@ -224,6 +225,20 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
                   <Field label="請求書の支払期限 (発行日からの日数)"><Input name="paymentDays" type="number" min={0} max={365} defaultValue={docSet.paymentDays} /></Field>
                   <Field label="見積書の定型の備考" className="@xl:col-span-2"><Textarea name="quoteNote" defaultValue={docSet.quoteNote} /></Field>
                   <Field label="請求書の定型の備考" className="@xl:col-span-2"><Textarea name="invoiceNote" defaultValue={docSet.invoiceNote} /></Field>
+                </div>
+                <div data-testid="tatami-care-settings">
+                  <div className="label">請求書に載せる畳のお手入れ方法</div>
+                  <p className="mb-2 text-xs text-ink-3">請求書の明細の畳の品名・仕様 (畳表の銘柄) から、い草・樹脂製 (美草・気分爽快)・和紙製 (ダイケン) を見分けて、その種類の文を請求書の備考の下に載せます。種類の分からない化学表には載せません。文を空にした種類は載せません。</p>
+                  <input type="hidden" name="careSent" value="1" />
+                  <label className="mb-2 flex items-center gap-2 text-sm">
+                    <input type="checkbox" name="careEnabled" defaultChecked={docSet.tatamiCare.enabled} className="h-4 w-4" />
+                    請求書にお手入れ方法を載せる
+                  </label>
+                  <div className="grid grid-cols-1 gap-3">
+                    <Field label={TATAMI_CARE_LABEL.igusa}><Textarea name="careIgusa" rows={5} defaultValue={docSet.tatamiCare.texts.igusa} /></Field>
+                    <Field label={TATAMI_CARE_LABEL.resin}><Textarea name="careResin" rows={5} defaultValue={docSet.tatamiCare.texts.resin} /></Field>
+                    <Field label={TATAMI_CARE_LABEL.washi}><Textarea name="careWashi" rows={5} defaultValue={docSet.tatamiCare.texts.washi} /></Field>
+                  </div>
                 </div>
                 <div>
                   <div className="label">FAX 送付状の送信元</div>

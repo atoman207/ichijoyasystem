@@ -79,7 +79,7 @@ export default async function KpiPage({ searchParams }: { searchParams: Promise<
                 <tr key={i} className={`border-t border-line ${r.total ? "bg-accent-soft/30 font-semibold" : ""}`}>
                   <td className="px-4 py-2">{r.label}</td>
                   <td className="px-2 py-2 text-right tnum" title={denomSummary(r.k.denominators.sites)}>{r.k.orders.toLocaleString("ja-JP")}</td>
-                  <td className="px-2 py-2 text-right tnum" title={denomSummary(r.k.denominators.individual)}>{r.k.individualOrders.toLocaleString("ja-JP")}{denomRepeats(r.k.denominators.individual) > 0 && <span className="block text-[10px] font-normal text-ink-3">リピート {denomRepeats(r.k.denominators.individual)} 件を除く</span>}</td>
+                  <td className="px-2 py-2 text-right tnum" title={denomSummary(r.k.denominators.individual)}>{r.k.individualOrders.toLocaleString("ja-JP")}{denomRepeats(r.k.denominators.individual) > 0 && <span className="block text-[10px] font-normal text-ink-3">追加工事 {denomRepeats(r.k.denominators.individual)} 件を除く</span>}</td>
                   <td className="px-2 py-2 text-right tnum">{r.k.surveys.toLocaleString("ja-JP")}{r.k.unnamedCards > 0 && <span className="block text-[10px] font-normal text-warn-ink" title="担当の名前が未記入のため数えないはがき">ほか {r.k.unnamedCards} 枚は数えない</span>}</td>
                   <td className="px-2 py-2 text-right tnum">{fmtRate(r.k.replyRate)}</td>
                   {SCORE_QUESTIONS.map((q) => (

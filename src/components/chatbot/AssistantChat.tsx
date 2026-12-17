@@ -482,6 +482,7 @@ export function AssistantConversation({
       <div className="relative min-h-0 flex-1">
         <div
           ref={listRef}
+          data-chat-log
           className="h-full space-y-3 overflow-y-auto overscroll-contain bg-canvas px-3 py-4 scroll-smooth"
           aria-live="polite"
           onScroll={() => {
