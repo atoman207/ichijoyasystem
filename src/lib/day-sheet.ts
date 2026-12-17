@@ -208,7 +208,7 @@ export function bandOf(e: Pick<ScheduleEvent, "startTime" | "slot">): SheetBand 
 }
 
 /** 枚数を作業量に数える種類 (左の欄)。採寸は新調の枚数 (「新」の欄) */
-const COUNT_LEFT = new Set<ScheduleKind>(["pickup", "onsite_quote", "install", "reform", "measure"]);
+const COUNT_LEFT = new Set<ScheduleKind>(["pickup", "carry_in", "pull_back", "onsite_quote", "install", "reform", "measure"]);
 
 /**
  * 行の数え方: count = 枚数を出して数える / fixed = 1 件 = 設定の枚数 (見積・現調・現場管理。枚数の欄には出さない) /

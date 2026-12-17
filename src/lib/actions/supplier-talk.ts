@@ -10,6 +10,7 @@ import { lineGroupName, lineGroups } from "@/lib/line-groups";
 import { sendAndRecord } from "@/lib/notify/send";
 import { issueLinkCode, revokeLinkCode } from "@/lib/supplier-talk";
 import { fail, requireActionUser, str, withMsg } from "./guards";
+import { supplierFormalName } from "@/lib/supplier-name";
 
 /**
  * 発注のトーク (仕入先・協力業者とのやりとり。お客様のご要望 2026-12-09「■1」)
@@ -95,7 +96,7 @@ export async function sendSupplierTalk(supplierId: string, formData: FormData) {
     if (!dest) fail(back, "送り先を選んでください (LINE・メールの登録がない仕入先には送れません。電話で話した内容は「記録だけ残す」)。");
     const store = db0.stores.find((x) => x.id === user.storeId);
     const sign = `株式会社一畳屋 ${store?.kind === "hq" ? "" : (store?.name ?? "")} ${user.name}`.replace(/\s+/g, " ").trim();
-    const text = dest.channel === "line" ? `${po ? `【${po.number}】\n` : ""}${body}\n\n${sign}` : `${s.name} 御中\n\n${body}\n\n${sign}`;
+    const text = dest.channel === "line" ? `${po ? `【${po.number}】\n` : ""}${body}\n\n${sign}` : `${supplierFormalName(s)} 御中\n\n${body}\n\n${sign}`;
     const [d] = await sendAndRecord([{ channel: dest.channel, to: dest.to, toLabel: dest.label, subject: dest.channel === "email" ? `${subject} (株式会社一畳屋)` : undefined, body: text, purpose: "message", relatedType: "supplier", relatedId: supplierId }], user.id);
     if (!d || d.status === "failed") fail(back, `送れませんでした: ${d?.error ?? "原因不明"}`);
     if (d.status === "skipped") fail(back, `${dest.channel === "line" ? "LINE" : "メール"}の送信の設定がないため送れませんでした。`);

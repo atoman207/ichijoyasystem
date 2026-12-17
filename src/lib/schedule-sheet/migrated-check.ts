@@ -23,7 +23,7 @@ export const MIGRATED_CHECK_SETTING = "schedule_sheet_checks";
 export const MIGRATED_CHECK_FROM = "2026-12-08";
 
 /** お客様につながる案件の種類 (plan.ts の CASE_KINDS と同じ) */
-const CASE_KINDS = new Set<ScheduleKind>(["pickup", "delivery", "survey", "site_survey", "onsite_quote", "measure", "visit", "inspection", "store_visit", "install", "reform", "site", "purchase"]);
+const CASE_KINDS = new Set<ScheduleKind>(["pickup", "delivery", "survey", "site_survey", "onsite_quote", "measure", "visit", "inspection", "store_visit", "carry_in", "pull_back", "install", "reform", "site", "purchase"]);
 
 export interface MigratedCheck {
   by: string;

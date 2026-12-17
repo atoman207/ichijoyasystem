@@ -225,6 +225,22 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
                   <Field label="見積書の定型の備考" className="@xl:col-span-2"><Textarea name="quoteNote" defaultValue={docSet.quoteNote} /></Field>
                   <Field label="請求書の定型の備考" className="@xl:col-span-2"><Textarea name="invoiceNote" defaultValue={docSet.invoiceNote} /></Field>
                 </div>
+                <div>
+                  <div className="label">FAX 送付状の送信元</div>
+                  <p className="mb-2 text-xs text-ink-3">どの店舗から送っても、送付状の送信元はここの会社名・住所・FAX 番号です。施工担当店舗 (案件の店舗) は会社名・住所の下に載せます。電話・FAX を空にすると、選んだ店舗の電話・FAX 番号を使います。</p>
+                  <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
+                    <Field label="会社名"><Input name="faxCoverCompany" defaultValue={docSet.faxCoverCompany} /></Field>
+                    <Field label="住所・電話を使う店舗">
+                      <Select name="faxCoverStoreId" defaultValue={docSet.faxCoverStoreId}>
+                        {db.stores.map((s) => (
+                          <option key={s.id} value={s.id}>{s.name}</option>
+                        ))}
+                      </Select>
+                    </Field>
+                    <Field label="電話 (空 = 店舗の電話)"><Input name="faxCoverTel" defaultValue={docSet.faxCoverTel} /></Field>
+                    <Field label="FAX (空 = 店舗の FAX 番号)"><Input name="faxCoverFax" defaultValue={docSet.faxCoverFax} /></Field>
+                  </div>
+                </div>
                 <Button type="submit">保存</Button>
               </form>
             ) : (

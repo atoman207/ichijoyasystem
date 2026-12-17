@@ -21,6 +21,7 @@ import { Avatar, Badge, Button, Card, CardHeader, Field, Flash, PageHeader, Stat
 import { MarkThreadRead } from "@/components/chat/MarkThreadRead";
 import { taskLink } from "@/lib/chat/repo";
 import { canView, findChannel } from "@/lib/chat/channels";
+import { defaultEventAssignees } from "@/lib/schedule-default";
 
 const EVENT_LABEL: Record<MessageEvent, { label: string; tone: "info" | "accent" | "good" | "serious" }> = {
   ack: { label: "確認しました", tone: "info" },
@@ -193,6 +194,7 @@ export default async function ThreadPage({ params, searchParams }: { params: Pro
                 preferMove={ctx.schedule.preferMove}
                 staff={quickStaff(db, ctx.schedule.storeId)}
                 currentUserId={user.id}
+                defaultAssigneeIds={defaultEventAssignees(db, user, ctx.schedule.storeId)}
               />
             </div>
           )}

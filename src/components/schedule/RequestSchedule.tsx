@@ -12,7 +12,7 @@ import { Button } from "@/components/ui";
 import { ConflictNote, StaffPicker, TimeModeButtons, useConflicts, type TimeMode } from "./EventQuick";
 import type { QuickStaff } from "./quick-types";
 
-const KINDS: ScheduleKind[] = ["survey", "site_survey", "onsite_quote", "measure", "visit", "inspection", "store_visit", "pickup", "delivery", "install", "reform", "site", "purchase"];
+const KINDS: ScheduleKind[] = ["survey", "site_survey", "onsite_quote", "measure", "visit", "inspection", "store_visit", "carry_in", "pull_back", "pickup", "delivery", "install", "reform", "site", "purchase"];
 
 /**
  * 依頼 (メンション) の画面の日程登録 (お客様のご要望 2026-11-25「メンションからの日程調整・予定登録」)。
@@ -28,7 +28,7 @@ export function RequestScheduleForm({
   move,
   preferMove,
   staff,
-  currentUserId,
+  defaultAssigneeIds = [],
 }: {
   threadId: string;
   caseRef: string;
@@ -39,6 +39,8 @@ export function RequestScheduleForm({
   preferMove: boolean;
   staff: QuickStaff[];
   currentUserId: string;
+  /** 新しい予定の担当者の初期値 (お客様のご要望 2026-12-17「■5」: ふだんは「未定」。src/lib/schedule-default.ts の defaultEventAssignees) */
+  defaultAssigneeIds?: string[];
 }) {
   const [mode, setMode] = useState<"new" | "move">(preferMove && move ? "move" : "new");
   const [kind, setKind] = useState<ScheduleKind>(defaultKind);
@@ -47,7 +49,7 @@ export function RequestScheduleForm({
   const [start, setStart] = useState(mode === "move" && move?.startTime ? move.startTime : "10:00");
   const [end, setEnd] = useState(mode === "move" && move?.endTime ? move.endTime : "");
   const [close, setClose] = useState(true);
-  const [sel, setSel] = useState<string[]>(mode === "move" && move ? move.assigneeIds.slice(0, QUICK_MAX_ASSIGNEES) : staff.some((s) => s.id === currentUserId) ? [currentUserId] : []);
+  const [sel, setSel] = useState<string[]>(mode === "move" && move ? move.assigneeIds.slice(0, QUICK_MAX_ASSIGNEES) : defaultAssigneeIds.filter((id) => staff.some((s) => s.id === id)).slice(0, QUICK_MAX_ASSIGNEES));
   const report = useConflicts(date && sel.length ? { eventId: mode === "move" ? move?.id : undefined, date, startTime: time === "time" ? start : undefined, endTime: time === "time" ? end || undefined : undefined, slot: time === "am" || time === "pm" ? time : undefined, assigneeIds: sel, caseRef, kind: mode === "move" && move ? move.kind : kind, storeId } : null);
   const pickMode = (m: "new" | "move") => {
     setMode(m);

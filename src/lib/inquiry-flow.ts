@@ -176,6 +176,13 @@ export interface FlowIndex {
   orderOfQuote: Map<string, { id: string; status: string }>;
   /** 見積・受注・施工完了まで進んだ問い合わせの判定 (問い合わせの一覧を渡したときだけ) */
   progress?: ProgressIndex;
+  /**
+   * 案件につながっていない、お客様の案件の予定 (お客様 ID → 予定。問い合わせ・見積・受注のどれにもつながっていない予定)。
+   * お客様のご連絡 2026-12-17「■8」: 依頼の画面ではなく顧客の画面・予定表から日程を入れると問い合わせにつながらず、「担当への依頼待ち」のままだった
+   */
+  customerEvents?: Map<string, ScheduleEvent[]>;
+  /** 法人のお客様 (つながっていない予定を問い合わせの予定とみなさない。法人は案件がいくつも並ぶため) */
+  corporate?: Set<string>;
 }
 
 export function flowIndex(db: Pick<Database, "threads" | "schedule" | "users" | "stores" | "quotes" | "orders"> & Partial<Pick<Database, "inquiries" | "customers">>): FlowIndex {
@@ -190,6 +197,11 @@ export function flowIndex(db: Pick<Database, "threads" | "schedule" | "users" | 
     const iid = inquiryOfQuote.get(e.quoteId);
     if (iid) events.set(iid, [...(events.get(iid) ?? []), e]);
   }
+  const customerEvents = new Map<string, ScheduleEvent[]>();
+  for (const e of db.schedule) {
+    if (!e.customerId || e.inquiryId || e.quoteId || e.orderId || SCHEDULE_KIND[e.kind]?.group !== "case") continue;
+    customerEvents.set(e.customerId, [...(customerEvents.get(e.customerId) ?? []), e]);
+  }
   return {
     requests,
     events,
@@ -198,6 +210,8 @@ export function flowIndex(db: Pick<Database, "threads" | "schedule" | "users" | 
     quoteStatus: new Map(db.quotes.map((q) => [q.id, q.status])),
     orderOfQuote: new Map(db.orders.filter((o) => o.quoteId).map((o) => [o.quoteId!, { id: o.id, status: o.status }])),
     progress: db.inquiries ? progressIndex({ inquiries: db.inquiries, quotes: db.quotes, orders: db.orders, customers: db.customers, threads: db.threads, schedule: db.schedule }) : undefined,
+    customerEvents,
+    corporate: db.customers ? new Set(db.customers.filter((c) => c.type === "corporate").map((c) => c.id)) : undefined,
   };
 }
 
@@ -215,7 +229,13 @@ export function inquiryFlow(inq: Inquiry, ix: FlowIndex, now: Date): InquiryFlow
   const requests = (ix.requests.get(inq.id) ?? []).slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const open = requests.find(isOpenRequest);
   const request = open ?? requests[0];
-  const events = (ix.events.get(inq.id) ?? []).slice().sort((a, b) => a.date.localeCompare(b.date) || (a.startTime ?? "").localeCompare(b.startTime ?? ""));
+  const own = ix.events.get(inq.id) ?? [];
+  // この問い合わせにつながっていなくても、受付のあとに同じお客様 (個人) の案件の予定を、どの案件にもつなげずに登録していれば、その予定をこの問い合わせの日程とみなす
+  // (お客様のご連絡 2026-12-17「■8」: 顧客の画面・予定表から日程を入れた問い合わせが「担当への依頼待ち」のままだった。記録は書き換えない)
+  const receivedOn = inq.receivedAt ? jstDate(new Date(inq.receivedAt)) : "";
+  const loose = !own.length && inq.customerId && !ix.corporate?.has(inq.customerId) ? (ix.customerEvents?.get(inq.customerId) ?? []).filter((e) => (e.createdAt ?? "") >= (inq.receivedAt ?? "") && (e.endDate ?? e.date) >= receivedOn) : [];
+  const events = (own.length ? own : loose).slice().sort((a, b) => a.date.localeCompare(b.date) || (a.startTime ?? "").localeCompare(b.startTime ?? ""));
+  const looseNote = loose.length ? " (同じお客様の予定・自動で判定)" : "";
   const nextEvent = events.find((e) => (e.endDate ?? e.date) >= today);
   const lastEvent = [...events].reverse().find((e) => (e.endDate ?? e.date) < today);
   const name = (id?: string) => (id ? (ix.users.get(id)?.name ?? "") : "");
@@ -256,7 +276,7 @@ export function inquiryFlow(inq: Inquiry, ix: FlowIndex, now: Date): InquiryFlow
   // 見積提出済 (見積の記録がない: 移行した TEL待ちリストの「見積済・TEL待ち」など)
   if (inq.status === "quoted") return make("quoted", "お客様のお返事 (TEL待ち) → 受注・失注", [assignee]);
   // 日程が決まった (これからの予定がある)
-  if (nextEvent) return make("scheduled", `${md(nextEvent.date)} ${kindName(nextEvent)}${nextEvent.kind === "onsite_quote" ? " (現場で見積 → 工事)" : ""}`, nextEvent.assigneeIds.map(name));
+  if (nextEvent) return make("scheduled", `${md(nextEvent.date)} ${kindName(nextEvent)}${nextEvent.kind === "onsite_quote" ? " (現場で見積 → 工事)" : ""}${looseNote}`, nextEvent.assigneeIds.map(name));
   // お客様都合で日程未定
   const hold = inq.scheduleHold;
   if (hold) {
@@ -267,7 +287,7 @@ export function inquiryFlow(inq: Inquiry, ix: FlowIndex, now: Date): InquiryFlow
     });
   }
   // 訪問済み (見積の前)
-  if (lastEvent) return make("visited", lastEvent.kind === "onsite_quote" ? "現見の結果を見積・受注に登録する" : "見積を作成する", lastEvent.assigneeIds.map(name));
+  if (lastEvent) return make("visited", `${lastEvent.kind === "onsite_quote" ? "現見の結果を見積・受注に登録する" : "見積を作成する"}${looseNote}`, lastEvent.assigneeIds.map(name));
   // 依頼中
   if (open) {
     const late = Boolean(open.dueAt && Date.parse(open.dueAt) <= now.getTime() && awaitingReply(open));

@@ -1,6 +1,7 @@
+import { cardSlipHref } from "@/lib/cashless/slip-link";
 import Link from "@/components/ui/Link";
 import { notFound, redirect } from "next/navigation";
-import { Calculator, CalendarDays, CalendarRange, ClipboardList, FileText, FolderOpen, Inbox, MapPin, Megaphone, MessageSquarePlus, Phone, Receipt, Send, Wrench } from "lucide-react";
+import { Calculator, CalendarDays, CalendarRange, ClipboardList, CreditCard, FileText, FolderOpen, Inbox, MapPin, Megaphone, MessageSquarePlus, Phone, Receipt, Send, Wrench } from "lucide-react";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import type { Inquiry, Order, Quote, ScheduleKind } from "@/lib/db/types";
@@ -49,6 +50,7 @@ import { casePlacesView } from "@/lib/maps/place-view";
 import { CaseBrandCard } from "@/components/features/CaseBrandCard";
 import { CasePersonCard } from "@/components/features/CasePersonCard";
 import { otherPhonesOf } from "@/lib/customer-contacts";
+import { defaultEventAssignees } from "@/lib/schedule-default";
 
 /**
  * 案件の画面 (お客様のご要望 2026-11-26「■4 顧客と案件の定義・管理イメージ」「■6 一つの案件に対する複数見積」)
@@ -62,7 +64,7 @@ export const dynamic = "force-dynamic";
 // 材料の発注の「手書きの発注一覧を撮影して読み取る」(AI) のため
 export const maxDuration = 60;
 
-const QUICK_KINDS: ScheduleKind[] = ["pickup", "delivery", "install", "reform", "site", "visit", "inspection", "store_visit", "measure", "survey", "onsite_quote", "site_survey", "purchase"];
+const QUICK_KINDS: ScheduleKind[] = ["pickup", "delivery", "install", "reform", "site", "visit", "inspection", "store_visit", "carry_in", "pull_back", "measure", "survey", "onsite_quote", "site_survey", "purchase"];
 
 export default async function CasePage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string | undefined>> }) {
   const { id } = await params;
@@ -166,6 +168,10 @@ export default async function CasePage({ params, searchParams }: { params: Promi
     if (toComplete) actions.push({ href: `/orders/${toComplete.id}#complete`, label: `施工完了を登録 (${toComplete.number})`, icon: Wrench, primary: toComplete.status === "in_progress" || toComplete.status === "scheduled" });
     if (toInvoice) actions.push({ href: `/orders/${toInvoice.id}#invoice`, label: `請求書を発行 (${toInvoice.number})`, icon: Receipt, primary: true });
     if (toPay) actions.push({ href: `/invoices/${toPay.id}#payment`, label: `入金を登録 (${toPay.number})`, icon: Receipt, primary: true });
+    // カードの控え (加盟店控え・レシート) の撮影 (お客様のご要望 2026-12-17「■3」。支払予定方法がカードでなくても、入金の済んでいない受注なら)
+    const slipOrder = [...liveOrders].reverse().find((o) => cardSlipHref(db, user, o, returnTo));
+    const slipHref = slipOrder ? cardSlipHref(db, user, slipOrder, returnTo) : undefined;
+    if (slipHref) actions.push({ href: slipHref, label: "カードの控えを撮影して記録", icon: CreditCard, note: "お客様のカード決済の加盟店控え (レシート) を撮影すると、金額などを読み取って入金として記録します" });
   }
   if (weekLink) actions.push({ href: weekLink.href, label: "予定表で確認", icon: CalendarDays, note: "施工店舗の週の予定表" });
   actions.push({ href: "#docs", label: "帳票を出力", icon: FileText });
@@ -340,7 +346,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
                     kinds: anchor.type === "inquiry" ? ["survey", "site_survey", "onsite_quote", "visit", "measure"] : ["pickup", "delivery", "install", "site", "visit", "measure", "survey", "onsite_quote"],
                     users: formUsers(db),
                     stores: formStores(db),
-                    defaultAssigneeIds: anchor.type === "order" && anchor.rec.workerIds.length ? [...anchor.rec.workerIds] : [user.id],
+                    defaultAssigneeIds: defaultEventAssignees(db, user, anchor.rec.storeId),
                     currentUserId: user.id,
                     returnTo,
                     fullHref: `/schedule/new?${anchorParam}&returnTo=${encodeURIComponent(returnTo)}`,

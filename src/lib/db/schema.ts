@@ -485,6 +485,8 @@ export const TABLES: TableDef[] = [
       ["payMethod", "text"],
       // 2026-12-03: 支払の管理の設定 (請求書の届き方・いつもの時期・手数料の負担・計上の区分。src/lib/payables/profile.ts)
       ["payProfile", "jsonb"],
+      // 2026-12-17: 正式名称 (発注書・FAX・メールの宛名。空なら name。お客様のご要望「■2」)
+      ["formalName", "text"],
     ],
     orderBy: ["id"],
   },

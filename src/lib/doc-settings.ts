@@ -41,6 +41,14 @@ export interface DocumentSettings {
   quoteNote: string;
   /** 請求書の定型の備考 */
   invoiceNote: string;
+  /**
+   * FAX 送付状の送信元 (お客様のご要望 2026-12-17「■4」: 会社名は「一畳屋」だけ・住所は合志店・FAX 番号は全店共通・施工担当店舗は会社名と住所の下に)。
+   * faxCoverStoreId = 住所・電話を使う店舗。faxCoverTel / faxCoverFax が空なら、その店舗の電話・店舗の FAX 番号 (FAX 送受信 → 店舗の FAX 番号)
+   */
+  faxCoverCompany: string;
+  faxCoverStoreId: string;
+  faxCoverTel: string;
+  faxCoverFax: string;
 }
 
 export const DOCUMENT_SETTINGS_ID = "documents";
@@ -62,6 +70,10 @@ export function defaultDocumentSettings(db: Pick<Database, "stores">): DocumentS
     paymentDays: 30,
     quoteNote: "本見積の有効期限内にご用命ください。施工日程はご注文後にご相談のうえ決定いたします。",
     invoiceNote: "お振込手数料はお客様にてご負担くださいますようお願いいたします。",
+    faxCoverCompany: "一畳屋",
+    faxCoverStoreId: db.stores.find((s) => s.id === "koshi")?.id ?? db.stores.find((s) => s.kind !== "hq")?.id ?? "",
+    faxCoverTel: "",
+    faxCoverFax: "",
   };
 }
 
@@ -95,6 +107,10 @@ export function documentSettings(db: Pick<Database, "stores" | "settings">): Doc
     paymentDays: int(v.paymentDays, 0, 365) ?? d.paymentDays,
     quoteNote: str(v.quoteNote, 600) ?? d.quoteNote,
     invoiceNote: str(v.invoiceNote, 600) ?? d.invoiceNote,
+    faxCoverCompany: str(v.faxCoverCompany, 80) || d.faxCoverCompany,
+    faxCoverStoreId: typeof v.faxCoverStoreId === "string" && db.stores.some((s) => s.id === v.faxCoverStoreId) ? v.faxCoverStoreId : d.faxCoverStoreId,
+    faxCoverTel: str(v.faxCoverTel, 30) ?? d.faxCoverTel,
+    faxCoverFax: str(v.faxCoverFax, 30) ?? d.faxCoverFax,
   };
 }
 

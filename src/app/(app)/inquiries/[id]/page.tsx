@@ -52,6 +52,7 @@ import { MediaSelect, MediaTag, PromotionSelect, promotionOptions } from "@/comp
 import { inquiryMediaMap } from "@/lib/ops-reports/promo-analysis";
 import { MEDIA_SOURCE_LABEL, mediaLabel } from "@/lib/media";
 import { CasePersonCard } from "@/components/features/CasePersonCard";
+import { defaultEventAssignees } from "@/lib/schedule-default";
 
 export default async function InquiryDetailPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ msg?: string; err?: string; cq?: string; tab?: string }> }) {
   const { id } = await params;
@@ -154,7 +155,6 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
   // 自動の消し込み: つながっていない見積・受注 (同じ案件・同じお客様) で進んだ問い合わせ (「■3」。src/lib/inquiry-progress.ts)
   const auto = deleted ? undefined : flow.inquiryFlow?.auto;
   const defaultTab: ActionTab = tabParam ?? (state === "request_waiting" || (state === "overdue" && !flow.inquiryFlow?.request && !inq.scheduleHold) ? "request" : "schedule");
-  const openPerson = requests.find((t) => isOpenRequest(t) && !t.assigneeStoreId && (t.assigneeIds ?? []).length === 1);
   // 同じお客様の進行中の案件 (この問い合わせ以外)。既存の案件の連絡なら「この案件にまとめる」(お客様のご要望 2026-11-24「追加 ④」)
   // 問い合わせのお客様の登録は誰でも (問い合わせは必ずお客様に紐付けて残す。お客様のご要望 2026-11-25。二重登録は重複の確認で防ぐ)
   const canCreateCustomer = true;
@@ -162,7 +162,7 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
   const caseOpts = customer && canLink && !quote && !inq.caseId ? caseOptionsForCustomer(db, user, customer.id, toDateKey(new Date()), { excludeCaseId: caseIdOf(db, inq.id), placeholders: true }) : undefined;
   const otherCases = caseOpts?.open ?? [];
   const pastCases = caseOpts?.past ?? [];
-  const scheduleKinds: ScheduleKind[] = order ? ["pickup", "delivery", "install", "reform", "site", "visit", "inspection", "store_visit", "measure", "purchase"] : ["survey", "onsite_quote", "site_survey", "measure", "visit", "inspection", "store_visit", "pickup", "delivery", "install", "reform", "site", "purchase"];
+  const scheduleKinds: ScheduleKind[] = order ? ["pickup", "delivery", "install", "reform", "site", "visit", "inspection", "store_visit", "carry_in", "pull_back", "measure", "purchase"] : ["survey", "onsite_quote", "site_survey", "measure", "visit", "inspection", "store_visit", "carry_in", "pull_back", "pickup", "delivery", "install", "reform", "site", "purchase"];
 
   return (
     <div>
@@ -378,7 +378,7 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
                           defaultKind: scheduleKinds[0],
                           users: formUsers(db),
                           stores: formStores(db),
-                          defaultAssigneeIds: openPerson ? [...(openPerson.assigneeIds ?? [])] : inq.assignedUserId && db.users.some((u) => u.id === inq.assignedUserId && u.active) ? [inq.assignedUserId] : [user.id],
+                          defaultAssigneeIds: defaultEventAssignees(db, user, inq.storeId),
                           currentUserId: user.id,
                           location: customer ? "" : (inq.intake?.address ?? ""),
                           returnTo: here,

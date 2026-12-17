@@ -155,6 +155,10 @@ export async function updateDocumentSettings(formData: FormData) {
     paymentDays: numField(formData, "paymentDays"),
     quoteNote: str(formData, "quoteNote"),
     invoiceNote: str(formData, "invoiceNote"),
+    faxCoverCompany: str(formData, "faxCoverCompany"),
+    faxCoverStoreId: str(formData, "faxCoverStoreId"),
+    faxCoverTel: str(formData, "faxCoverTel"),
+    faxCoverFax: str(formData, "faxCoverFax"),
   };
   await mutate((db) => {
     const now = new Date().toISOString();

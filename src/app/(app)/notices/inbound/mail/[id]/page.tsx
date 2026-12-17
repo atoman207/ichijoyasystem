@@ -8,6 +8,11 @@ import { loadMailMessage } from "@/lib/inbound/mail-view";
 import { MAIL_SENDER_KINDS, MAIL_SENDER_KIND_LABEL } from "@/lib/inbound/senders";
 import { blockMailSender, receptionFromMail, saveMailSender } from "@/lib/actions/inbound";
 import { isSitePath } from "@/lib/site-path";
+import { registerMailToCase } from "@/lib/actions/mail-case";
+import { caseOptionsForCustomer } from "@/lib/case-choice";
+import { personsOf } from "@/lib/customer-contacts";
+import { toDateKey } from "@/lib/format";
+import { CaseRegisterPanel, type CaseRegisterCandidate } from "@/components/features/CaseRegisterPanel";
 import { fmtDateTime } from "@/lib/format";
 import { QuoteFileViewer } from "@/components/costing/QuoteFileViewer";
 import { Button, Card, CardHeader, EmptyState, Input, LinkButton, Note, PageHeader, Select } from "@/components/ui";
@@ -46,6 +51,14 @@ export default async function InboundMailPage({ params, searchParams }: { params
   const self = `/notices/inbound/mail/${id}`;
   const manage = Boolean(acc.waiting) && canManageMailSenders(user);
   const received = db.documents.some((d) => d.id === `doc_${id}`.slice(0, 80));
+  // 案件へ登録 (お客様のご要望 2026-12-17「■6」): 押したときに出す候補 = 差出人のアドレスのお客様 (お客様・先方の担当者のメール) の案件
+  const addr = (acc.fromAddress ?? "").trim().toLowerCase();
+  const senders = addr ? db.customers.filter((c) => (c.email ?? "").trim().toLowerCase() === addr || personsOf(c).some((p) => (p.email ?? "").trim().toLowerCase() === addr)).slice(0, 3) : [];
+  const today = toDateKey(new Date());
+  const candidates: CaseRegisterCandidate[] = senders.flatMap((c) => {
+    const o = caseOptionsForCustomer(db, user, c.id, today);
+    return [...o.open, ...o.past.slice(0, 3)].map((x) => ({ caseId: x.id, number: x.number, href: x.href, customer: c.name, title: x.title, storeName: x.storeName, detail: x.stageLabel, reasons: ["差出人のメールアドレスが登録されているお客様"], strong: x.open }));
+  });
 
   return (
     <div className="max-w-4xl space-y-4">
@@ -102,6 +115,12 @@ export default async function InboundMailPage({ params, searchParams }: { params
               </form>
             </div>
           </div>
+        </Card>
+      )}
+      {m && (
+        <Card id="case">
+          <CardHeader title="案件へ登録" description="このメールの本文を案件のやりとりに、添付ファイル (写真・PDF・Excel など 4 MB まで) を案件の資料に登録します。" />
+          <CaseRegisterPanel action={registerMailToCase} hidden={{ id, returnTo: self }} candidates={candidates} submitLabel="この案件に登録する" testId="mail-register" />
         </Card>
       )}
       <Card>

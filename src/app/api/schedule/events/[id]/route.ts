@@ -34,7 +34,7 @@ import { postingEntryOf } from "@/lib/posting-entry";
 import type { QuickWork } from "@/components/schedule/quick-types";
 import { ATTACHMENT_ACCEPT, canAddToParent, canViewAttachment, resolveParent, toView } from "@/lib/attachments";
 import { canConfirmSales, canIssueReceipt, canOutputDocument, canRecordCardSlip, canVoidReceipt } from "@/lib/auth/permissions";
-import { caseCashlessIndex, HOLDABLE_ORDER, plannedMethod } from "@/lib/cashless/match";
+import { caseCashlessIndex, HOLDABLE_ORDER } from "@/lib/cashless/match";
 import { canEditQuoteNow, invoiceAccessInfo, orderAccessInfo, quoteAccessInfo } from "@/lib/case-access";
 import { addresseeLooksPartial, partLabel, receiptChecks, receiptDraft, receiptHeading, receiptWanted } from "@/lib/receipts";
 import { outputsOf } from "@/lib/doc-outputs";
@@ -274,7 +274,7 @@ function quickCase(db: Database, user: User, e: ScheduleEvent, resolver: ReturnT
       media: customer.type === "corporate" ? "business" : "repeat",
       storeId: chain?.head.storeId ?? e.storeId,
       categories: Object.entries(CATEGORY_LABEL).map(([id, label]) => ({ id, label })),
-      kinds: (["survey", "site_survey", "onsite_quote", "measure", "pickup", "delivery", "install", "reform", "visit", "inspection", "store_visit", "site", "purchase"] as ScheduleKind[]).map((k) => ({ id: k, label: SCHEDULE_KIND[k].label })),
+      kinds: (["survey", "site_survey", "onsite_quote", "measure", "pickup", "delivery", "install", "reform", "visit", "inspection", "store_visit", "carry_in", "pull_back", "site", "purchase"] as ScheduleKind[]).map((k) => ({ id: k, label: SCHEDULE_KIND[k].label })),
     };
   }
   return out;
@@ -406,10 +406,11 @@ function quickWork(db: Database, user: User, e: ScheduleEvent): QuickWork | unde
     // カード・PayPay の決済の確認 (経理の第 2 段階。決済会社の明細・お知らせで確かめた入金か) と、カードの加盟店控えの撮影
     const cl = caseCashlessIndex(db)(o.id);
     const inv = liveInvoicesOfOrder(db.invoices, o)[0];
-    const wantsSlip = Boolean(cl) || plannedMethod(db, o, "card") === "same";
-    const slip = inv && inv.status !== "void" && inv.total > inv.paidAmount && canRecordCardSlip(user, inv.storeId) && wantsSlip ? inv.id : undefined;
+    // 撮影のボタンは、支払予定方法がカードでなくても、入金の済んでいない案件ならいつも出す (お客様のご要望 2026-12-17「■3」:
+    // 現場でカードのお支払いに変わることがあり、支払予定方法がカードの案件にしか出さなかったため「取り込む箇所が見当たらない」とのご連絡)
+    const slip = inv && inv.status !== "void" && inv.total > inv.paidAmount && canRecordCardSlip(user, inv.storeId) ? inv.id : undefined;
     // 請求書のまだない受注: 控えを撮影して保存し、請求書を発行したときに入金として記録する
-    const slipOrder = !inv && !o.deleted && HOLDABLE_ORDER.has(o.status) && canRecordCardSlip(user, o.storeId) && wantsSlip ? o.id : undefined;
+    const slipOrder = !inv && !o.deleted && HOLDABLE_ORDER.has(o.status) && canRecordCardSlip(user, o.storeId) ? o.id : undefined;
     if (cl || slip || slipOrder) out.cashless = { ...(cl ? { state: cl.state, label: cl.label, detail: cl.detail } : {}), ...(slip ? { slipInvoiceId: slip } : {}), ...(slipOrder ? { slipOrderId: slipOrder } : {}) };
   }
   return out;

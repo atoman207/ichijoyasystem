@@ -58,6 +58,7 @@ import { RecordDocDrafts } from "@/components/features/DocDrafts";
 import { CaseBrandCard } from "@/components/features/CaseBrandCard";
 import { CasePersonCard } from "@/components/features/CasePersonCard";
 import { casePersonOf } from "@/lib/case-person";
+import { defaultEventAssignees } from "@/lib/schedule-default";
 
 /** 見積書の PDF を作ってメールで送る (送信の応答を待つ) ため */
 export const maxDuration = 60;
@@ -417,7 +418,7 @@ export default async function QuoteDetailPage({ params, searchParams }: { params
               kinds: chain.order ? ["pickup", "delivery", "install", "site", "visit", "measure"] : ["visit", "measure", "survey", "onsite_quote", "site_survey", "pickup", "delivery", "install", "site"],
               users: formUsers(db),
               stores: formStores(db),
-              defaultAssigneeIds: [q.estimatorId && db.users.some((u) => u.id === q.estimatorId && u.active) ? q.estimatorId : user.id],
+              defaultAssigneeIds: defaultEventAssignees(db, user, q.storeId),
               currentUserId: user.id,
               returnTo,
               fullHref: `/schedule/new?${chain.order ? `orderId=${chain.order.id}` : `quoteId=${q.id}`}&returnTo=${encodeURIComponent(returnTo)}`,

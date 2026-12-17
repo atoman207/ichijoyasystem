@@ -7,6 +7,7 @@ import { formKindOf, PO_FORM_LABEL } from "@/lib/po-form";
 import { lineOrderIds, siteLabel } from "@/lib/purchase-orders";
 import { checkPoSendable, markPoSent } from "@/lib/po-line";
 import { purchaseOrderPdfBytes } from "@/lib/po-pdf";
+import { supplierFormalName } from "@/lib/supplier-name";
 
 /**
  * 発注書をメールで送る (お客様のご要望 2026-12-09「■1 LINE・メールでの発注」。ご提案 2026-12-08 の「メールで発注するときの流れ」)
@@ -36,7 +37,7 @@ export function poMailText(db: Database, po: PurchaseOrder, note?: string): stri
     .filter((o): o is NonNullable<typeof o> => Boolean(o))
     .map((o) => `${siteLabel(db, o, Boolean(po.showCustomer))} (${o.number})`);
   return [
-    `${supplier?.name ?? ""} 御中${supplier?.contactName ? `\n${supplier.contactName} 様` : ""}`,
+    `${supplierFormalName(supplier)} 御中${supplier?.contactName ? `\n${supplier.contactName} 様` : ""}`,
     "",
     "いつもお世話になっております。",
     `株式会社一畳屋 ${store?.name ?? ""}${staff ? ` の ${staff.name}` : ""} です。`,

@@ -10,6 +10,7 @@ import { onPurchaseOrderSent } from "@/lib/material-orders/po-link";
 import { FaxError } from "@/lib/fax/inbound";
 import { curtainProblems, formKindOf, PO_FORM_LABEL, scanProblem } from "@/lib/po-form";
 import { lineOrderIds, siteLabel } from "@/lib/purchase-orders";
+import { supplierFormalName } from "@/lib/supplier-name";
 
 /**
  * 発注書を LINE で送る (お客様のご要望 2026-12-09「⑤」: 松本建具・古庄大工・村田大工 (秀工務店) は LINE で発注している)
@@ -64,7 +65,7 @@ export function poLineText(db: Database, po: PurchaseOrder, link: string): strin
   const kind = formKindOf(po.formSheet);
   const lines = kind === "freehand" || kind === "tategu" ? [] : po.lines.slice(0, 15).map((l) => `・${[l.name, l.code].filter(Boolean).join(" ")}${l.spec ? ` ${l.spec}` : ""}　${l.qty}${l.unit}${l.dueDate ? `　着 ${md(l.dueDate)}` : ""}`);
   return [
-    `${supplier?.name ?? ""} 御中`,
+    `${supplierFormalName(supplier)} 御中`,
     `【${kind === "standard" ? "発注書" : PO_FORM_LABEL[kind]}】${po.number}${po.version > 1 ? ` 第${po.version}版 (訂正)` : ""}`,
     `株式会社一畳屋 ${store?.name ?? ""}${staff ? `　担当 ${staff.name}` : ""}`,
     sites.length ? `現場名：${sites.join("・")}` : "",

@@ -385,7 +385,8 @@ create table if not exists suppliers (
   created_at timestamptz,
   updated_at timestamptz,
   pay_method text,
-  pay_profile jsonb
+  pay_profile jsonb,
+  formal_name text
 );
 comment on table suppliers is '仕入先';
 
@@ -2295,6 +2296,7 @@ alter table suppliers add column if not exists created_at timestamptz;
 alter table suppliers add column if not exists updated_at timestamptz;
 alter table suppliers add column if not exists pay_method text;
 alter table suppliers add column if not exists pay_profile jsonb;
+alter table suppliers add column if not exists formal_name text;
 alter table purchases add column if not exists number text not null unique;
 alter table purchases add column if not exists supplier_id text not null references suppliers(id);
 alter table purchases add column if not exists store_id text not null references stores(id);

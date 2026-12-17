@@ -66,6 +66,7 @@ import { sampleAllowed } from "@/lib/ai/sample";
 import { hasLegalForm } from "@/lib/company-name";
 import { personFromForm } from "@/lib/case-person";
 import { contactLine, customerHasPhone, personName, phoneDigits } from "@/lib/customer-contacts";
+import { defaultEventAssignees } from "@/lib/schedule-default";
 
 /**
  * 受付 (すべての問い合わせの共通の入口。src/lib/reception.ts)
@@ -402,7 +403,8 @@ function registerAppointments(d: Database, user: User, inq: Inquiry, list: Recep
       skipped.push(`${SCHEDULE_KIND[kind].label} ${a.date.slice(5).replace("-", "/")} は同じ案件の予定 (${dupe.map((e) => `${SCHEDULE_KIND[e.kind].label} ${periodLabel(e)}`).join("・")}) があるため登録しませんでした`);
       continue;
     }
-    const assignee = a.assigneeId && active.has(a.assigneeId) ? a.assigneeId : opts.assigneeId;
+    // 担当者の初期値は「未定」(お客様のご要望 2026-12-17「■5」)。メモの日程の行で選んだ担当者だけ入れる
+    const assigneeIds = a.assigneeId && active.has(a.assigneeId) ? [a.assigneeId] : defaultEventAssignees(d, user, inq.storeId);
     const ev: ScheduleEvent = {
       id: newId("ev"),
       title: `${inq.contactName} ${SCHEDULE_KIND[kind].short ?? SCHEDULE_KIND[kind].label}`.trim(),
@@ -411,7 +413,7 @@ function registerAppointments(d: Database, user: User, inq: Inquiry, list: Recep
       startTime: a.time || undefined,
       slot: a.time ? undefined : a.slot || undefined,
       storeId: inq.storeId,
-      assigneeIds: [assignee],
+      assigneeIds,
       customerId: opts.customerId,
       inquiryId: inq.id,
       location: inq.siteAddress,

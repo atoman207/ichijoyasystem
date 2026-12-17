@@ -148,6 +148,11 @@ export default async function InboundPage({ searchParams }: { searchParams: Prom
                               全文・添付を見る
                             </Link>
                           )}
+                          {isMailId(i.id) && i.fromDetail?.includes("@") && (
+                            <Link href={`/notices/inbound/mail/${i.id}#case`} className="text-xs font-medium text-accent hover:underline" data-testid="inbound-to-case">
+                              案件へ登録
+                            </Link>
+                          )}
                           {canReply(i) && (
                             <Link href={`/mail/new?reply=${encodeURIComponent(i.id)}&returnTo=${encodeURIComponent("/notices/inbound")}`} className="text-xs font-medium text-accent hover:underline" data-testid="inbound-reply">
                               返信する

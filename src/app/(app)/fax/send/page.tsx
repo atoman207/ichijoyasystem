@@ -14,6 +14,7 @@ import { FaxConnectionNote } from "@/components/fax/FaxParts";
 import { FaxSendForm, type FaxSendDoc } from "@/components/fax/FaxSendForm";
 import { customerFaxOf } from "@/lib/customer-fax";
 import { coverDefaults } from "@/lib/doc-send-text";
+import { supplierFormalName } from "@/lib/supplier-name";
 
 export const metadata: Metadata = { title: "FAX を送る" };
 
@@ -58,11 +59,11 @@ export default async function FaxSendPage({ searchParams }: { searchParams: Prom
   // 宛先の初期値: 仕入先の FAX 番号 / お客様の FAX 番号 (顧客情報の FAX 番号 → FAX 番号の台帳)
   const customerFax = customer ? customerFaxOf(customer)?.fax ?? db.faxNumbers.find((n) => n.kind === "customer" && n.customerId === customer.id)?.number : undefined;
   const to = supplier?.fax ? fmtFax(supplier.fax) : customerFax ? fmtFax(customerFax) : "";
-  const toName = supplier ? `${supplier.name} 御中` : customer ? `${customer.name} ${customer.type === "corporate" ? "御中" : "様"}` : "";
+  const toName = supplier ? `${supplierFormalName(supplier)} 御中` : customer ? `${customer.name} ${customer.type === "corporate" ? "御中" : "様"}` : "";
   const suppliers = db.suppliers
     .filter((s) => s.active !== false && s.fax)
     .sort((a, b) => a.name.localeCompare(b.name, "ja"))
-    .map((s) => ({ id: s.id, name: s.name, fax: fmtFax(s.fax) }));
+    .map((s) => ({ id: s.id, name: s.name, formalName: supplierFormalName(s), fax: fmtFax(s.fax) }));
   const conn = faxConnection();
   const back = (isSitePath(sp.back) ? sp.back : undefined) ?? (q ? `/quotes/${q.id}` : inv ? `/invoices/${inv.id}` : del ? `/orders/${del.id}` : supplier ? `/suppliers/${supplier.id}` : "/fax");
   const order = orderId ? db.orders.find((o) => o.id === orderId) : undefined;

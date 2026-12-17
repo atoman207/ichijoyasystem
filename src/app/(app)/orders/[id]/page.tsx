@@ -77,7 +77,9 @@ import { CaseBrandCard } from "@/components/features/CaseBrandCard";
 import { CasePersonCard } from "@/components/features/CasePersonCard";
 import { DocSendCard } from "@/components/features/DocSendCard";
 import { liveInvoicesOfOrder } from "@/lib/billing";
+import { cardSlipHref } from "@/lib/cashless/slip-link";
 import { activeReceipts } from "@/lib/receipts";
+import { defaultEventAssignees } from "@/lib/schedule-default";
 
 const STEPS = ["pending_approval", "confirmed", "scheduled", "in_progress", "completed", "invoiced", "paid"] as const;
 
@@ -117,6 +119,7 @@ export default async function OrderDetailPage({ params, searchParams }: { params
   const batchMonth = bTerms && o.salesDate ? closingDateCovering(o.salesDate, bTerms.closingDay).slice(0, 7) : toDateKey(new Date()).slice(0, 7);
   const store = db.stores.find((s) => s.id === o.storeId);
   const chain = orderChain(db, o);
+  const slipHref = cardSlipHref(db, user, o, `/orders/${o.id}`);
   const pending = chain.approvals.find((a) => a.status === "pending" && a.type === "order");
   const pendingChange = chain.approvals.find((a) => a.status === "pending" && a.type === "order_change" && a.targetId === o.id);
   const lastReturn = chain.approvals.filter((a) => a.type === "order" && a.targetId === o.id && a.status === "returned").sort((a, b) => (b.decidedAt ?? "").localeCompare(a.decidedAt ?? ""))[0];
@@ -228,6 +231,8 @@ export default async function OrderDetailPage({ params, searchParams }: { params
             {o.status !== "cancelled" && <Link href={`/print/greeting/${o.id}?returnTo=${encodeURIComponent(`/orders/${o.id}`)}`} className={buttonClass("ghost", "sm")}>近隣挨拶文</Link>}
             {chain.invoice && chain.invoice.status !== "void" && <PdfLink href={`/api/pdf/invoices/${chain.invoice.id}`} className={buttonClass("secondary", "sm")}>請求書 PDF</PdfLink>}
             {chain.invoice && chain.invoice.status !== "void" && <LinkButton href={`/invoices/${chain.invoice.id}#receipts`} variant="ghost" size="sm">領収書</LinkButton>}
+            {/* カードの控え (レシート) の撮影 (お客様のご要望 2026-12-17「■3」) */}
+            {slipHref && <LinkButton href={slipHref} variant="ghost" size="sm">カードの控えを撮影</LinkButton>}
             {/* 売上確定・請求書発行 (お客様のご要望 2026-11-27「■1」。確定のあとは同じ画面で修正) */}
             {canConfirmSales(user, o.storeId) && (active || salesConfirmed) && (
               <LinkButton href={`/orders/${o.id}/sales`} variant={active ? "primary" : "secondary"} size="sm">
@@ -471,7 +476,7 @@ export default async function OrderDetailPage({ params, searchParams }: { params
                     kinds: ["install", "reform", "site", "visit", "measure", "pickup", "delivery"],
                     users: formUsers(db),
                     stores: formStores(db),
-                    defaultAssigneeIds: o.workerIds.length ? [...o.workerIds] : [user.id],
+                    defaultAssigneeIds: defaultEventAssignees(db, user, o.storeId),
                     currentUserId: user.id,
                     returnTo,
                     fullHref: `/schedule/new?orderId=${o.id}&returnTo=${encodeURIComponent(returnTo)}`,

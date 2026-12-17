@@ -1,19 +1,15 @@
 import Link from "@/components/ui/Link";
-import { LogIn, LogOut, TriangleAlert } from "lucide-react";
+import { TriangleAlert } from "lucide-react";
 import { canManagePunchDevices, canViewLeaveBalanceOf } from "@/lib/auth/permissions";
 import { specialShiftOn } from "@/lib/hr/special-shift";
 import { activePunchDevices } from "@/lib/hr/devices";
-import { stampAttendance } from "@/lib/actions/timecard";
 import { fmtDays, hrSettings, LEAVE_SLOT, LEAVE_TYPE } from "@/lib/hr/leave";
 import { attendanceMonthOf, attendancePeriod, attentionDays, calcDay, clock, dayRecordId, fmtHm, leavesByDate, periodSummary, shiftOf, staffCategory, STAFF_CATEGORY, DAY_TYPE } from "@/lib/hr/timecard";
 import { LiveClock } from "@/components/attendance/LiveClock";
-import { PendingButton } from "@/components/ui/PendingButton";
+import { StampToggle } from "@/components/attendance/StampToggle";
 import { Card, CardHeader, Note, Stat, buttonClass } from "@/components/ui";
 import { mdw, ymLabel, type Ctx } from "./parts";
 
-const BIG = "inline-flex h-20 w-full items-center justify-center gap-2 rounded-2xl text-xl font-semibold transition-colors focus:outline-none focus-visible:ring-4 focus-visible:ring-accent/25 disabled:cursor-not-allowed disabled:opacity-40 [&>svg]:h-6 [&>svg]:w-6";
-const BIG_IN = `${BIG} bg-accent text-white shadow-card hover:bg-accent-hover`;
-const BIG_OUT = `${BIG} border-2 border-accent bg-panel text-accent-ink hover:bg-accent-soft`;
 
 /** 打刻 (キャスタイムの「ユーザースタンプ」: 出勤・退勤のボタンと、今日の状態・打刻漏れの知らせ・今月の集計) */
 export function StampTab({ ctx }: { ctx: Ctx }) {
@@ -67,23 +63,8 @@ export function StampTab({ ctx }: { ctx: Ctx }) {
           {ctx.device && (
             <Link href="/punch" className={buttonClass("secondary", "md")}>打刻端末の画面 (全員) を開く</Link>
           )}
-          {canPunchHere && <div className="grid w-full max-w-md grid-cols-2 gap-3">
-            <form action={stampAttendance}>
-              <input type="hidden" name="kind" value="in" />
-              <input type="hidden" name="returnTo" value="/attendance?tab=stamp" />
-              <PendingButton type="submit" disabled={!ready || Boolean(rec?.clockIn)} className={BIG_IN} data-testid="stamp-in">
-                <LogIn className="h-5 w-5" aria-hidden /> 出勤
-              </PendingButton>
-            </form>
-            <form action={stampAttendance}>
-              <input type="hidden" name="kind" value="out" />
-              <input type="hidden" name="returnTo" value="/attendance?tab=stamp" />
-              <PendingButton type="submit" disabled={!ready || Boolean(rec?.clockOut)} className={BIG_OUT} data-testid="stamp-out">
-                <LogOut className="h-5 w-5" aria-hidden /> 退勤
-              </PendingButton>
-            </form>
-          </div>}
-          <p className="text-xs text-ink-3">打刻の時刻はサーバーの時刻で記録します。押し間違い・打刻漏れは勤務表の「直す」から打刻修正を申請してください (理由が必要です)。</p>
+          {canPunchHere && <StampToggle clockIn={rec?.clockIn} clockOut={rec?.clockOut} ready={ready} />}
+          <p className="text-xs text-ink-3">打刻の時刻はサーバーの時刻で記録します。押し間違えたときは 10 秒以内にもう一度押すと取り消せます。それより後の押し間違い・打刻漏れは勤務表の「直す」から打刻修正を申請してください (理由が必要です)。</p>
         </div>
       </Card>
 

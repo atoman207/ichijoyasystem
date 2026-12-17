@@ -1,16 +1,18 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, FilePenLine, Info, LogIn, LogOut, RefreshCw, TriangleAlert, Undo2, X } from "lucide-react";
+import { Check, FilePenLine, Info, TriangleAlert, X } from "lucide-react";
 import type { PunchResult } from "@/lib/hr/punch-ops";
 import type { PunchRow } from "@/lib/hr/punch-board";
 import { Avatar } from "@/components/ui";
 import { LiveClock } from "./LiveClock";
 import { PunchApply } from "./PunchApply";
+import { PunchToggleButton, nextPunch, useRemaining, type PunchKind } from "./PunchToggleButton";
 
 /**
- * 店舗の打刻端末の画面 (お客様のご要望 2026-12-01「■5」)。名前を押す → 出勤 / 退勤 を押す、だけで打刻できる (ログインなし)。
- * 押したあとは数秒で一覧に戻り、押し間違いは「取り消す」(同じ端末・5 分以内)。20 秒ごとに全社員の出退勤を読み直す。
+ * 店舗の打刻端末の画面 (お客様のご要望 2026-12-01「■5」)。名前を押す → 打刻のボタンを押す、だけで打刻できる (ログインなし)。
+ * 打刻のボタンは 1 つ (お客様のご要望 2026-12-17「■10」): 出勤前は「出勤」、出勤後は「退勤」。押したあと 10 秒間は同じボタンが「取り消す」になり、
+ * もう一度押すと直前の打刻を取り消す (同じ端末。PunchToggleButton.tsx)。10 秒たつと一覧に戻る。20 秒ごとに全社員の出退勤を読み直す。
  * 名前を押したあとの「申請する」から 有給休暇・振替休日・打刻修正・休日出勤・その他 (特別休暇) を申請できる (パスワードで本人を確かめる。PunchApply.tsx。お客様のご要望 2026-12-10「■7」)
  *
  * 一晩中開いたままでも朝そのまま使えるように (お客様のご連絡 2026-12-11「■4」):
@@ -20,6 +22,8 @@ import { PunchApply } from "./PunchApply";
 
 const REFRESH_MS = 20_000;
 const BACK_MS = 6_000;
+/** 打刻のあと、同じボタンで取り消せる時間 (src/lib/hr/timecard-apply.ts の RESTAMP_UNDO_SECONDS と同じ) */
+const RESTAMP_UNDO_MS = 10_000;
 /** つながらなかったときの読み直し (3 秒後・10 秒後) */
 const RETRY_MS = [3_000, 10_000];
 const FETCH_TIMEOUT_MS = 12_000;
@@ -71,7 +75,10 @@ export function PunchBoard({ device, stores, initial, notice, trial, build }: Pr
   const [pickedId, setPickedId] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
   const [busy, setBusy] = useState<"in" | "out" | "undo" | null>(null);
-  const [done, setDone] = useState<{ ok: boolean; message: string; userId?: string; kind?: "in" | "out" } | null>(notice ? { ok: notice.tone === "ok", message: notice.text } : null);
+  const [done, setDone] = useState<{ ok: boolean; message: string } | null>(notice ? { ok: notice.tone === "ok", message: notice.text } : null);
+  /** 直前の打刻 (10 秒のあいだ同じボタンで取り消せる) */
+  const [just, setJust] = useState<{ userId: string; kind: PunchKind; until: number; message: string } | null>(null);
+  const remaining = useRemaining(just?.until ?? null);
   // 結果の知らせ (?msg= / ?err=) は 1 回だけ: URL から外す (画面の読み込み直し・システムの更新のたびに同じ知らせが出ないように)
   useEffect(() => {
     if (!notice) return;
@@ -153,8 +160,19 @@ export function PunchBoard({ device, stores, initial, notice, trial, build }: Pr
 
   // 読み込み直しは、名前を選んでいない・申請の画面を開いていない・打刻の結果を出していないときだけ (操作の途中で画面を消さない)
   useEffect(() => {
-    if (reloadWanted && !pickedId && !applying && !busy && !done) window.location.reload();
-  }, [reloadWanted, pickedId, applying, busy, done]);
+    if (reloadWanted && !pickedId && !applying && !busy && !done && !just) window.location.reload();
+  }, [reloadWanted, pickedId, applying, busy, done, just]);
+
+  // 打刻のあと 10 秒たったら、取り消しの時間を終えて一覧に戻る (結果の知らせは一覧の上に数秒)
+  useEffect(() => {
+    if (!just) return;
+    const t = setTimeout(() => {
+      setJust(null);
+      setPickedId(null);
+      setDone({ ok: true, message: just.message });
+    }, Math.max(0, just.until - Date.now()));
+    return () => clearTimeout(t);
+  }, [just]);
 
   const backSoon = useCallback(() => {
     if (backTimer.current) clearTimeout(backTimer.current);
@@ -169,16 +187,16 @@ export function PunchBoard({ device, stores, initial, notice, trial, build }: Pr
 
   // 名前を押したまま離れたとき (打刻しないまま 30 秒) は一覧に戻す
   useEffect(() => {
-    if (!pickedId || applying) return;
+    if (!pickedId || applying || just) return;
     const t = setTimeout(() => setPickedId(null), 30_000);
     return () => clearTimeout(t);
-  }, [pickedId, applying]);
+  }, [pickedId, applying, just]);
 
   const order = useMemo(() => [...stores.filter((s) => s.id === device.storeId), ...stores.filter((s) => s.id !== device.storeId)], [stores, device.storeId]);
   const groups = order.map((s) => ({ store: s, rows: rows.filter((r) => r.storeId === s.id) })).filter((g) => g.rows.length && (storeId === "all" || g.store.id === storeId));
   const picked = rows.find((r) => r.userId === pickedId);
 
-  const run = async (kind: "in" | "out", undo = false, userId = pickedId) => {
+  const run = async (kind: PunchKind, undo = false, userId = pickedId) => {
     if (!userId || busyRef.current) return;
     busyRef.current = true;
     setBusy(undo ? "undo" : kind);
@@ -187,10 +205,19 @@ export function PunchBoard({ device, stores, initial, notice, trial, build }: Pr
       failures.current = 0;
       setOffline(false);
       apply(r);
-      setPickedId(null);
-      setDone({ ok: r.ok, message: r.message, ...(r.ok && !undo ? { userId, kind } : {}) });
+      if (r.ok && !undo) {
+        // 打刻できた: 10 秒のあいだ、同じボタンで取り消せるようにこの人の画面のまま
+        setDone(null);
+        setJust({ userId, kind, until: Date.now() + RESTAMP_UNDO_MS, message: r.message });
+      } else {
+        setJust(null);
+        setPickedId(null);
+        setDone({ ok: r.ok, message: r.message });
+      }
     } catch {
       setOffline(true);
+      setJust(null);
+      setPickedId(null);
       setDone({ ok: false, message: "通信できませんでした。打刻されていないことがあります。電波・Wi-Fi を確かめて、一覧の時刻を見てから、打刻されていなければもう一度押してください。" });
     } finally {
       busyRef.current = false;
@@ -226,11 +253,6 @@ export function PunchBoard({ device, stores, initial, notice, trial, build }: Pr
         <div className={`mb-4 flex flex-wrap items-center gap-3 rounded-2xl border-2 px-4 py-4 text-lg font-semibold ${done.ok ? "border-good/50 bg-good-soft text-good-ink" : "border-critical/50 bg-critical-soft text-critical-ink"}`} role="status" aria-live="assertive" data-testid="punch-done">
           {done.ok ? <Check className="h-7 w-7 shrink-0" aria-hidden /> : <TriangleAlert className="h-7 w-7 shrink-0" aria-hidden />}
           <span className="min-w-0 flex-1 whitespace-pre-wrap">{done.message}</span>
-          {done.ok && done.userId && done.kind && (
-            <button type="button" onClick={() => run(done.kind!, true, done.userId!)} disabled={Boolean(busy)} className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-line bg-panel px-4 text-sm font-medium text-ink disabled:opacity-50" data-testid="punch-undo">
-              <Undo2 className="h-4 w-4" aria-hidden /> 押し間違いを取り消す
-            </button>
-          )}
           <button type="button" onClick={() => setDone(null)} className="inline-flex h-11 w-11 items-center justify-center rounded-xl text-ink-3 hover:bg-panel" aria-label="閉じる">
             <X className="h-5 w-5" aria-hidden />
           </button>
@@ -258,19 +280,27 @@ export function PunchBoard({ device, stores, initial, notice, trial, build }: Pr
               </div>
               {picked.special && <div className="text-sm text-ink-2">今日の勤務時間: {picked.special}</div>}
             </div>
-            <button type="button" onClick={() => setPickedId(null)} className="inline-flex min-h-12 items-center gap-1 rounded-xl border border-line px-4 text-base text-ink-2 hover:bg-subtle">
-              <X className="h-5 w-5" aria-hidden /> やめる
+            <button
+              type="button"
+              onClick={() => {
+                setJust(null);
+                setPickedId(null);
+              }}
+              className="inline-flex min-h-12 items-center gap-1 rounded-xl border border-line px-4 text-base text-ink-2 hover:bg-subtle"
+            >
+              <X className="h-5 w-5" aria-hidden /> {just ? "閉じる" : "やめる"}
             </button>
           </div>
-          <div className="mt-5 grid grid-cols-2 gap-4">
-            <button type="button" onClick={() => run("in")} disabled={Boolean(busy) || Boolean(picked.clockIn)} className="inline-flex h-28 items-center justify-center gap-3 rounded-2xl bg-accent text-2xl font-semibold text-white shadow-card hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-30" data-testid="punch-in">
-              {busy === "in" ? <RefreshCw className="h-8 w-8 animate-spin" aria-hidden /> : <LogIn className="h-8 w-8" aria-hidden />} 出勤
-            </button>
-            <button type="button" onClick={() => run("out")} disabled={Boolean(busy) || Boolean(picked.clockOut)} className="inline-flex h-28 items-center justify-center gap-3 rounded-2xl border-2 border-accent bg-panel text-2xl font-semibold text-accent-ink hover:bg-accent-soft disabled:cursor-not-allowed disabled:opacity-30" data-testid="punch-out">
-              {busy === "out" ? <RefreshCw className="h-8 w-8 animate-spin" aria-hidden /> : <LogOut className="h-8 w-8" aria-hidden />} 退勤
-            </button>
+          <div className="mt-5">
+            <PunchToggleButton
+              next={nextPunch(picked.clockIn, picked.clockOut)}
+              recent={just && just.userId === picked.userId ? just.kind : null}
+              remaining={just && just.userId === picked.userId ? remaining : 0}
+              busy={Boolean(busy)}
+              onPress={(kind, undo) => run(kind, undo, picked.userId)}
+            />
           </div>
-          <button type="button" onClick={() => setApplying(true)} disabled={Boolean(busy)} className="mt-4 inline-flex min-h-14 w-full items-center justify-center gap-2 rounded-2xl border border-line bg-subtle/60 text-lg font-medium text-ink hover:bg-subtle" data-testid="punch-apply-start">
+          <button type="button" onClick={() => setApplying(true)} disabled={Boolean(busy) || Boolean(just)} className="mt-4 inline-flex min-h-14 w-full items-center justify-center gap-2 rounded-2xl border border-line bg-subtle/60 text-lg font-medium text-ink hover:bg-subtle" data-testid="punch-apply-start">
             <FilePenLine className="h-6 w-6" aria-hidden /> 申請する (有給・振休・打刻修正・休日出勤・その他)
           </button>
           {(picked.clockIn || picked.clockOut) && <p className="mt-3 text-sm text-ink-3">打刻済みの時刻を直すときは「申請する」→「打刻修正」で申請します。</p>}
@@ -309,7 +339,7 @@ export function PunchBoard({ device, stores, initial, notice, trial, build }: Pr
               </div>
             </section>
           ))}
-          <p className="text-xs text-ink-3">名前を押して「出勤」「退勤」を押します。有給休暇・振替休日・打刻修正・休日出勤・特別休暇の申請は、名前を押して「申請する」から (ログインのパスワードで本人を確かめます)。所属の店舗に関係なく、どの店舗の打刻端末でも打刻できます。時刻はサーバーの時刻で記録します。</p>
+          <p className="text-xs text-ink-3">名前を押して打刻のボタンを押します (出勤前は「出勤」、出勤後は「退勤」。押し間違えたときは 10 秒以内にもう一度押すと取り消せます)。有給休暇・振替休日・打刻修正・休日出勤・特別休暇の申請は、名前を押して「申請する」から (ログインのパスワードで本人を確かめます)。所属の店舗に関係なく、どの店舗の打刻端末でも打刻できます。時刻はサーバーの時刻で記録します。</p>
         </>
       )}
     </main>

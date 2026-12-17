@@ -11,7 +11,7 @@ import { LEAVE_SLOT } from "@/lib/hr/leave";
 import { attendanceTablesMissing } from "@/lib/hr/tables";
 import { currentPunchDevice } from "@/lib/hr/punch-cookie";
 import { ATTENDANCE_SETTINGS_ID, ATTENDANCE_DEFAULTS, HM_RE, STAFF_CATEGORY, attendanceSettings, fixedOvertimeOf, shiftOn, staffNameKey, toMin, type AttendanceSettings, type FixedOvertimeRule, type ExtraStaff, type IncentivePay, type IncentivePeriod, type ShiftDef, type StaffCategory, type StaffProfile } from "@/lib/hr/timecard";
-import { cancelAttendanceRequest, changeHolidayWorkDate, createAttendanceRequest, decideAttendanceRequest, requestSummary, stamp, type RequestResult } from "@/lib/hr/timecard-apply";
+import { cancelAttendanceRequest, changeHolidayWorkDate, createAttendanceRequest, decideAttendanceRequest, requestSummary, stamp, undoRecentStamp, type RequestResult } from "@/lib/hr/timecard-apply";
 import { applyBuiltMonth, buildAttendanceMonth } from "@/lib/hr/attendance-build";
 import { attendanceFileName, attendanceXlsx } from "@/lib/hr/attendance-xlsx";
 import { incentiveAdjustId, readIncentiveAdjust, type IncentiveAdjust } from "@/lib/hr/incentive-month";
@@ -66,6 +66,42 @@ export async function stampAttendance(formData: FormData) {
   const r = await mutate((db) => run(back, () => stamp(db, user, kind, new Date(), device ? { id: device.id, name: device.name } : undefined)));
   revalidate();
   redirect(withMsg(back, r.message));
+}
+
+/**
+ * 打刻のボタン 1 つの画面 (勤怠 → 打刻) から呼ぶ打刻・取消し (お客様のご要望 2026-12-17「■10」: 出勤前は「出勤」、出勤後は「退勤」の 1 つのボタン。
+ * 打刻のあと 10 秒以内に同じボタンを押すと直前の打刻を取り消す)。移動せずに結果を返す
+ */
+export async function stampSelf(kind: "in" | "out"): Promise<{ ok: boolean; message: string }> {
+  const user = await requireActionUser();
+  if (!canStampAttendance(user)) return { ok: false, message: "打刻できないアカウントです。" };
+  const missing = await attendanceTablesMissing();
+  if (missing) return { ok: false, message: missing };
+  if (kind !== "in" && kind !== "out") return { ok: false, message: "出勤か退勤を選んでください。" };
+  const device = await currentPunchDevice();
+  if (!device && attendanceSettings(getDb()).stampPolicy === "devices") return { ok: false, message: "打刻は店舗の打刻端末 (タブレット・店舗用携帯電話・デスクトップパソコン) で行ってください。この端末からは打刻できません。" };
+  try {
+    const r = await mutate((db) => stamp(db, user, kind, new Date(), device ? { id: device.id, name: device.name } : undefined));
+    revalidate();
+    return { ok: true, message: r.message };
+  } catch (e) {
+    if (e instanceof LeaveError) return { ok: false, message: e.message };
+    throw e;
+  }
+}
+
+export async function undoSelfStamp(kind: "in" | "out"): Promise<{ ok: boolean; message: string }> {
+  const user = await requireActionUser();
+  if (kind !== "in" && kind !== "out") return { ok: false, message: "取り消す打刻が分かりません。" };
+  const device = await currentPunchDevice();
+  try {
+    await mutate((db) => undoRecentStamp(db, db.users.find((u) => u.id === user.id) ?? user, kind, device ? { id: device.id, name: device.name } : undefined));
+    revalidate();
+    return { ok: true, message: `${kind === "in" ? "出勤" : "退勤"}の打刻を取り消しました。` };
+  } catch (e) {
+    if (e instanceof LeaveError) return { ok: false, message: e.message };
+    throw e;
+  }
 }
 
 /* ---------------- 申請 ---------------- */

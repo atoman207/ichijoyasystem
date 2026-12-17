@@ -8,6 +8,7 @@ import { billMeta, canSeeBillDoc, rememberSender } from "@/lib/bills/inbox";
 import { billService } from "@/lib/bills/mail-kind";
 import { supplierInputFromForm } from "@/lib/bills/new-supplier";
 import { applyNewSuppliers, CONTACT_FIELD_LABEL, planSupplierContacts } from "@/lib/payables/supplier-contacts";
+import { expandLegalAbbr } from "@/lib/supplier-name";
 import { fail, requireActionUser, str, withMsg } from "./guards";
 
 /**
@@ -40,6 +41,9 @@ export async function registerSupplierFromBill(formData: FormData) {
     const now = nowIso();
     const s = applyNewSuppliers(db, plan, () => newId("sup"), now)[0];
     if (!s) fail(back, "仕入先を登録できませんでした。もう一度お試しください。");
+    // 正式名称 = 請求書の発行元 (読み取った名前。呼び名を短くしても、発注書の宛名は正式名称。お客様のご要望 2026-12-17「■2」)
+    const issuer = typeof doc.extracted?.supplier === "string" ? expandLegalAbbr(doc.extracted.supplier).slice(0, 120) : "";
+    if (issuer && issuer !== s.name) s.formalName = issuer;
     const filled = (Object.keys(CONTACT_FIELD_LABEL) as (keyof typeof CONTACT_FIELD_LABEL)[]).filter((k) => s[k]);
     addAudit(db, {
       userId: user.id,
@@ -51,6 +55,7 @@ export async function registerSupplierFromBill(formData: FormData) {
       storeId: "hq",
       changes: [
         { field: "name", before: null, after: s.name },
+        ...(s.formalName ? [{ field: "formalName", before: null, after: s.formalName }] : []),
         { field: "category", before: null, after: s.category },
         ...filled.map((k) => ({ field: k, before: null, after: String(s[k]) })),
         ...(s.bankInfo ? [{ field: "bankInfo", before: null, after: s.bankInfo }] : []),

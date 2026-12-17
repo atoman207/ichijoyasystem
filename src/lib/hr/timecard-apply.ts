@@ -89,26 +89,37 @@ export function stamp(db: Database, actor: User, kind: "in" | "out", at: Date = 
   return { record: rec, kind, time: t, message: `${label}を打刻しました (${t})。${note}` };
 }
 
-/** 打刻端末での押し間違いの取消しができる時間 (分) */
+/** 打刻端末での押し間違いの取消しができる時間 (分)。画面は打刻のあと 10 秒だけ同じボタンで取り消せる (RESTAMP_UNDO_SECONDS。通信の遅れの分、サーバーは長めに許す) */
 export const UNDO_MINUTES = 5;
+/** 打刻のあと、同じボタンをもう一度押すと取り消せる秒数 (お客様のご要望 2026-12-17「■10」) */
+export const RESTAMP_UNDO_SECONDS = 10;
 
-/** 打刻端末で押し間違えた打刻を、同じ端末で数分のうちに取り消す (記録は残す)。過ぎたら打刻修正の申請 */
-export function undoDeviceStamp(db: Database, actor: User, kind: "in" | "out", device: StampDevice, at: Date = new Date()): AttendanceDay {
+/**
+ * 押し間違えた打刻を数分のうちに取り消す (記録は残す)。過ぎたら打刻修正の申請。
+ * device あり = 同じ打刻端末で押した打刻だけ / なし = 本人がログインして押した打刻 (端末以外の打刻を許す設定のとき) だけ
+ */
+export function undoRecentStamp(db: Database, actor: User, kind: "in" | "out", device: StampDevice | undefined, at: Date = new Date()): AttendanceDay {
   const keys = [toDateKey(at), toDateKey(new Date(at.getTime() - 86_400_000))];
   const rec = keys.map((d) => db.attendanceDays.find((r) => r.id === dayRecordId(actor.id, d))).find((r) => {
     const last = r?.log.at(-1);
-    return last && last.kind === kind && last.via === "device" && last.deviceId === device.id && at.getTime() - Date.parse(last.at) <= UNDO_MINUTES * 60_000;
+    if (!last || last.kind !== kind || at.getTime() - Date.parse(last.at) > UNDO_MINUTES * 60_000) return false;
+    return device ? last.via === "device" && last.deviceId === device.id : last.via === "stamp" && last.by === actor.id;
   });
-  if (!rec) err(`取り消せる打刻がありません (この端末で ${UNDO_MINUTES} 分以内に押した打刻だけ取り消せます)。時刻を直すときは打刻修正を申請してください。`);
+  if (!rec) err(`取り消せる打刻がありません (${device ? "この端末で" : "ご自身で"} ${UNDO_MINUTES} 分以内に押した打刻だけ取り消せます)。時刻を直すときは打刻修正を申請してください。`);
   const now = at.toISOString();
   const label = kind === "in" ? "出勤" : "退勤";
   const field = kind === "in" ? "clockIn" : "clockOut";
   const before = hmOf(rec![field], rec!.date);
   rec![field] = undefined;
-  rec!.log.push({ at: now, kind: "clear", value: `${label} なし`, before: before ? `${label} ${before}` : undefined, by: actor.id, via: "device", deviceId: device.id, device: device.name, note: "押し間違いの取消し (打刻端末)" });
+  rec!.log.push({ at: now, kind: "clear", value: `${label} なし`, before: before ? `${label} ${before}` : undefined, by: actor.id, via: device ? "device" : "stamp", ...(device ? { deviceId: device.id, device: device.name } : {}), note: device ? "押し間違いの取消し (打刻端末)" : "押し間違いの取消し" });
   rec!.updatedAt = now;
-  addAudit(db, { userId: actor.id, action: "update", entity: "attendance", entityId: rec!.id, entityLabel: `${actor.name} ${md(rec!.date)} ${label}`, summary: `${label}の打刻を取消し (${before ?? ""}・打刻端末 ${device.name} での押し間違い)`, storeId: actor.storeId });
+  addAudit(db, { userId: actor.id, action: "update", entity: "attendance", entityId: rec!.id, entityLabel: `${actor.name} ${md(rec!.date)} ${label}`, summary: `${label}の打刻を取消し (${before ?? ""}・${device ? `打刻端末 ${device.name} での押し間違い` : "押し間違い"})`, storeId: actor.storeId });
   return rec!;
+}
+
+/** 打刻端末で押し間違えた打刻を、同じ端末で数分のうちに取り消す (記録は残す)。過ぎたら打刻修正の申請 */
+export function undoDeviceStamp(db: Database, actor: User, kind: "in" | "out", device: StampDevice, at: Date = new Date()): AttendanceDay {
+  return undoRecentStamp(db, actor, kind, device, at);
 }
 
 /* ---------------- 申請 ---------------- */

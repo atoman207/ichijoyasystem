@@ -75,6 +75,7 @@ import { carrySettledText } from "@/lib/payables/carryover";
 import { applyPurchaseFields, planPurchaseFields, type PurchaseFieldFix } from "@/lib/data-fix/purchase-fields";
 import { applyPersonMigrate, personMigrateCsv, type PersonMigrateSpec } from "@/lib/person-migrate";
 import { applySupplierMaster, planSupplierMaster, type SupplierMasterSpec } from "@/lib/payables/supplier-master";
+import { planFormalNames } from "@/lib/supplier-formal";
 import { applyNewSuppliers, applySupplierContacts, CONTACT_FIELD_LABEL, planSupplierContacts, type SupplierContactsSpec } from "@/lib/payables/supplier-contacts";
 import { payablesDataFix } from "@/lib/payables/ap-data-fix";
 import { applyCashlessSetup, planCashlessSetup, type CashlessSetupSpec } from "@/lib/cashless/setup";
@@ -186,6 +187,9 @@ export const maxDuration = 60;
  *     本文 (JSON) = { file (従来の買掛一覧・支払予定表・買掛支払管理を読んだ内容 = takeover.ts の TakeoverFile), aliases: { 支払予定表の名前: 取引先コード },
  *     exclude: [登録しない名前], book: { 取引先コード: payable | accrued }, extra: [表にない支払先] }。仕入先の名前・条件はコードに書かない。
  *     以前の買掛残高 (請求書) は入れない。既定は確認だけ、apply=1 で書き込み (仕入先ごとに変更履歴)。何度実行しても同じ
+ *   task = supplier-formal-names: 仕入先の正式名称 (発注書の宛名。お客様のご要望 2026-12-17「■2」。src/lib/supplier-formal.ts)。
+ *     空の仕入先だけ、届いた請求書の発行元 (呼び名と同じ会社らしいもの) を入れる。本文 (JSON・任意) = { names: { 仕入先の ID か呼び名: 正式名称 } } (指定した仕入先はその名前)。
+ *     既定は確認だけ、apply=1 で書く (変更履歴)
  *   task = supplier-contacts: 仕入先の FAX・電話・登録番号・住所・先方の担当者を、お預かりした請求書から仕入先マスタに入れる (お客様のご依頼 2026-12-08。
  *     src/lib/payables/supplier-contacts.ts)。本文 (JSON) = { suppliers: [{ supplier (取引先コードか名前), fax?, phone?, registrationNumber?, postalCode?, address?,
  *     contactName?, email?, source (読み取った資料), note? }], ownNumbers? (自社の番号) }。番号・名前はコードに書かない。空の項目だけ入れ、違う値は変えずに知らせる。
@@ -285,6 +289,7 @@ export async function POST(req: Request) {
   if (task === "customer-persons") return customerPersonsFix(url, req);
   if (task === "supplier-master") return supplierMasterFix(url, req);
   if (task === "supplier-contacts") return supplierContactsFix(url, req);
+  if (task === "supplier-formal-names") return supplierFormalNamesFix(url, req);
   if (task === "fax-lines") return faxLinesFix(url, req);
   if (task === "material-items") return materialItemsFix(url, req);
   if (task === "compass-check") return compassCheckFix(url, req);
@@ -1716,6 +1721,32 @@ async function supplierContactsFix(url: URL, req: Request) {
   });
   if (result.problems.length) return NextResponse.json({ ok: false, applied: false, ...summary, problems: result.problems });
   return NextResponse.json({ ok: true, applied: true, ...summary, result, at: nowIso() });
+}
+
+/** 仕入先の正式名称を請求書の発行元から入れる (本文 = { names }・任意。src/lib/supplier-formal.ts) */
+async function supplierFormalNamesFix(url: URL, req: Request) {
+  const body = (await req.json().catch(() => null)) as { names?: Record<string, string> } | null;
+  const given = body?.names && typeof body.names === "object" ? Object.fromEntries(Object.entries(body.names).filter(([, v]) => typeof v === "string").map(([k, v]) => [k, String(v).slice(0, 120)])) : {};
+  const plan = planFormalNames(await syncDb(), given);
+  const write = plan.filter((r) => r.next);
+  const summary = { suppliers: plan.length, write: write.length, rows: plan };
+  if (url.searchParams.get("apply") !== "1") return NextResponse.json({ ok: true, applied: false, ...summary });
+  const n = await mutate((db) => {
+    const now = nowIso();
+    let done = 0;
+    for (const r of planFormalNames(db, given)) {
+      if (!r.next) continue;
+      const s = db.suppliers.find((x) => x.id === r.supplierId);
+      if (!s) continue;
+      const before = s.formalName;
+      s.formalName = r.next;
+      s.updatedAt = now;
+      addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "supplier", entityId: s.id, entityLabel: s.name, summary: `正式名称を登録 (${r.how === "given" ? "お客様のご確認" : "届いた請求書の発行元"}: ${r.next})`, storeId: "hq", changes: [{ field: "formalName", before: before ?? null, after: r.next }] });
+      done++;
+    }
+    return done;
+  });
+  return NextResponse.json({ ok: true, applied: true, ...summary, written: n, at: nowIso() });
 }
 
 /** PayPay・カードの照合の初めの設定: 決済会社の店舗の対応と、お預かりした明細の取込 (本文 = { stores, files }。src/lib/cashless/setup.ts) */

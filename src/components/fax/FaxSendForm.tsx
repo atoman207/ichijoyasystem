@@ -48,7 +48,7 @@ export function FaxSendForm({
   live: boolean;
   back: string;
   docs: FaxSendDoc[];
-  suppliers: { id: string; name: string; fax: string }[];
+  suppliers: { id: string; name: string; formalName?: string; fax: string }[];
   initial: { to: string; toName: string; supplierId: string; customerId: string; orderId: string; storeId: string; subject: string };
   customerLabel?: string;
   orderLabel?: string;
@@ -138,7 +138,7 @@ export function FaxSendForm({
                 setSupplierId(e.target.value);
                 if (s) {
                   setTo(s.fax);
-                  setToName(`${s.name} 御中`);
+                  setToName(`${s.formalName ?? s.name} 御中`);
                 }
               }}
             >

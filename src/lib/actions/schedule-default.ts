@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { addAudit, getDb, mutate, nowIso } from "@/lib/db/store";
 import { canManageSettings } from "@/lib/auth/permissions";
-import { SCHEDULE_DEFAULT_ID, scheduleDefaultChanges, scheduleDefaultSettings, validScheduleStore, writeScheduleDefault, type ScheduleDefaultSettings } from "@/lib/schedule-default";
+import { SCHEDULE_DEFAULT_ID, scheduleDefaultChanges, scheduleDefaultSettings, selfAssignUsers, validScheduleStore, writeScheduleDefault, type ScheduleDefaultSettings } from "@/lib/schedule-default";
 import { fail, requireActionUser, str, withMsg } from "./guards";
 
 /**
@@ -29,7 +29,11 @@ export async function updateScheduleDefault(formData: FormData) {
     if (!validScheduleStore(db0, raw)) fail(back, "選んだ店舗が見つかりません。画面を読み込み直してください。");
     users[id] = raw;
   }
-  const next: ScheduleDefaultSettings = { ...(hq ? { hq } : {}), users };
+  // 自分を担当者の初期値にする社員 (お客様のご要望 2026-12-17「■5」。チェックの欄 self.<社員 ID>。画面にない社員の指定は残す)
+  const selfAssign = formData.has("selfSent")
+    ? [...(before.selfAssign ?? [...selfAssignUsers(db0)]).filter((id) => !formData.has(`selfShown.${id}`)), ...[...formData.keys()].filter((k) => k.startsWith("self.")).map((k) => k.slice(5)).filter((id) => db0.users.some((u) => u.id === id))]
+    : before.selfAssign;
+  const next: ScheduleDefaultSettings = { ...(hq ? { hq } : {}), users, ...(selfAssign ? { selfAssign: [...new Set(selfAssign)] } : {}) };
   let changed = 0;
   await mutate((db) => {
     const changes = scheduleDefaultChanges(db, scheduleDefaultSettings(db), next);
@@ -40,5 +44,5 @@ export async function updateScheduleDefault(formData: FormData) {
   });
   revalidatePath("/schedule");
   revalidatePath("/schedule/capacity");
-  redirect(withMsg(back, changed ? "予定表の初期表示の店舗を保存しました。次に予定表を開いたときから使います。" : "変更はありませんでした。"));
+  redirect(withMsg(back, changed ? "予定表の初期表示の店舗・担当者の初期値を保存しました。次に予定表を開いたときから使います。" : "変更はありませんでした。"));
 }

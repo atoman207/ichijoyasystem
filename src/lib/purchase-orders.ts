@@ -9,6 +9,7 @@ import { isItemCategory, ORDER_CATEGORY_TO_ITEM, productItemCategory, quoteLineS
 import { isSalesCategory, materialSalesCategory, salesCategoryShort, textSalesCategory } from "@/lib/sales-category";
 import { memoryOf, readOrderMemory, type OrderMemoryEntry } from "@/lib/material-orders/order-memory";
 import { curtainRowsFor, formKindOf } from "@/lib/po-form";
+import { supplierFormalName } from "@/lib/supplier-name";
 
 /**
  * 発注書 (仕入先への発注)
@@ -169,7 +170,7 @@ export function purchaseOrderPdfData(db: Database, po: PurchaseOrder): PurchaseO
     storeTel: store?.phone || company.tel,
     // 返信先は会社の FAX (全社で 1 つ。FAX_NUMBER)。未設定なら帳票の設定の FAX
     replyFax: faxLocalNumber() || company.fax,
-    supplierName: supplier?.name ?? "(仕入先なし)",
+    supplierName: supplierFormalName(supplier) || "(仕入先なし)",
     supplierFax: poFaxText(db, po) || undefined,
     supplierContact: supplier?.contactName,
     deliveryPlace: po.deliveryPlace,

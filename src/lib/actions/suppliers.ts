@@ -13,7 +13,7 @@ import { choice, fail, numField, requireActionUser, str, withMsg } from "./guard
 import { kanaForSave } from "@/lib/kana";
 import { bankLabel, bankProblems, cleanBank } from "@/lib/payables/zengin";
 
-const FIELDS: (keyof Supplier)[] = ["name", "kana", "kind", "category", "contactName", "phone", "fax", "email", "postalCode", "address", "paymentTerms", "closingDay", "payMonthOffset", "payDay", "bankInfo", "registrationNumber", "lineId", "chatworkRoomId", "notes", "active", "payMethod"];
+const FIELDS: (keyof Supplier)[] = ["name", "formalName", "kana", "kind", "category", "contactName", "phone", "fax", "email", "postalCode", "address", "paymentTerms", "closingDay", "payMonthOffset", "payDay", "bankInfo", "registrationNumber", "lineId", "chatworkRoomId", "notes", "active", "payMethod"];
 
 const PROFILE_KEYS: Exclude<keyof SupplierPayProfile, "bank" | "fixedLines" | "bankFeeBearer" | "billSenders">[] = ["code", "cycle", "arriveDay", "baseMonth", "via", "viaNote", "billUrl", "feeBearer", "fee", "nonInvoice", "bookAs", "planGroup", "planOrder"];
 
@@ -83,6 +83,7 @@ function readSupplier(formData: FormData, back: string, stores: Database["stores
   const payProfile = Object.values(profile).some((v) => v !== undefined) ? (JSON.parse(JSON.stringify(profile)) as SupplierPayProfile) : undefined;
   return {
     name: name.slice(0, 100),
+    formalName: str(formData, "formalName").replace(/\s+/g, " ").slice(0, 120) || undefined,
     kana: kanaForSave(str(formData, "kana")) || undefined,
     kind: choice(formData, "kind", SUPPLIER_KIND_LABEL, "supplier"),
     category: str(formData, "category") || "未分類",

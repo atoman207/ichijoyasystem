@@ -43,7 +43,7 @@ const md = (iso: string) => {
   const d = new Date(t + 9 * 3_600_000);
   return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
 };
-const KIND_WORD: Record<string, string> = { pickup: "引取", delivery: "納品", install: "施工", reform: "施工", survey: "見積り", site_survey: "現地調査", onsite_quote: "現場見積", measure: "採寸", visit: "訪問", site: "現場管理", inspection: "点検", store_visit: "来店", purchase: "発注" };
+const KIND_WORD: Record<string, string> = { pickup: "引取", delivery: "納品", install: "施工", reform: "施工", survey: "見積り", site_survey: "現地調査", onsite_quote: "現場見積", measure: "採寸", visit: "訪問", site: "現場管理", inspection: "点検", store_visit: "来店", carry_in: "持込", pull_back: "引上げ", purchase: "発注" };
 /** 予定のうち、案件の対応として数えない種類 (社内の予定) */
 const INTERNAL_KINDS = new Set(["leave", "meeting", "gathering", "company", "event", "other"]);
 

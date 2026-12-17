@@ -10,6 +10,7 @@ import { MGMT_TAX_LABEL, PERIOD_LABEL, growth, managementReport, resolvePeriod, 
 import { SCORE_QUESTIONS } from "@/lib/survey";
 import type { StoreId } from "@/lib/db/types";
 import { BarList, StackedBarChart } from "@/components/charts";
+import { salesOutlook } from "@/lib/sales-outlook";
 import { Card, CardHeader, Input, Note, PageHeader, Select, Stat, StoreTag, Table, Td, Th, Tr } from "@/components/ui";
 
 /**
@@ -60,6 +61,8 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   const prev = r.previous.totals;
   const base = r.previous.base;
   const storeMap = new Map(db.stores.map((s) => [s.id, s]));
+  // 月ごとの売上着地見込み (工事完了予定日で。お客様のご要望 2026-12-17「■7」。src/lib/sales-outlook.ts)
+  const outlook = salesOutlook(db, user, { storeId: storeFilter, staffId: staffFilter, tax }, now);
 
   // 同じ条件の CSV・担当者で絞ったリンク
   const params = (extra: Record<string, string | undefined> = {}) =>
@@ -188,6 +191,85 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
           accent="good"
         />
       </div>
+
+      <Card className="mb-4" id="outlook">
+        <CardHeader
+          title={`売上着地見込み (月別・${tl})`}
+          description="売上実績 = 売上日がその月の受注 / 売上予定 = 受注済みで工事が終わっていない受注を、工事完了予定日 (施工終了日、なければ施工開始日) の月に。完了予定日を変えると、変えた月に移ります"
+          action={<CsvLink href={`/api/reports?section=outlook&${params()}`} />}
+        />
+        <div data-testid="sales-outlook">
+        <Table>
+          <thead>
+            <tr>
+              <Th>月</Th>
+              <Th className="text-right">売上実績 (工事完了済み)</Th>
+              <Th className="text-right">売上予定 (受注済み・工事未完了)</Th>
+              <Th className="text-right">売上着地見込み</Th>
+              {outlook.stores.length > 1 && outlook.stores.map((s) => <Th key={s.id} className="text-right"><StoreTag store={storeMap.get(s.id)} short /></Th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {outlook.months.map((m, i) => (
+              <Tr key={m.month}>
+                <Td className="whitespace-nowrap font-medium">{fmtMonth(m.month)}{i === 0 ? " (当月)" : i === 1 ? " (翌月)" : i === 2 ? " (翌々月)" : ""}</Td>
+                <Td className="text-right tabular-nums">{yen(m.actual)}<span className="block text-[11px] text-ink-3">{m.actualCount.toLocaleString("ja-JP")} 件</span></Td>
+                <Td className="text-right tabular-nums">
+                  {yen(m.planned)}
+                  <span className="block text-[11px] text-ink-3">{m.plannedCount.toLocaleString("ja-JP")} 件</span>
+                  {m.overdueCount > 0 && <a href="#outlook-overdue" className="block text-[11px] text-warn-ink hover:underline">{`うち予定日超過 ${m.overdueCount} 件 ${yen(m.overdue)}`}</a>}
+                </Td>
+                <Td className="text-right font-semibold tabular-nums">{yen(m.forecast)}</Td>
+                {outlook.stores.length > 1 && outlook.stores.map((s) => <Td key={s.id} className="text-right tabular-nums text-ink-2">{yen(m.byStore[s.id]?.forecast ?? 0)}</Td>)}
+              </Tr>
+            ))}
+            <Tr>
+              <Td className="whitespace-nowrap text-ink-2">それより後</Td>
+              <Td className="text-right text-ink-3">-</Td>
+              <Td className="text-right tabular-nums text-ink-2">{yen(outlook.later.planned)}<span className="block text-[11px] text-ink-3">{outlook.later.plannedCount.toLocaleString("ja-JP")} 件</span></Td>
+              <Td className="text-right tabular-nums text-ink-2">{yen(outlook.later.forecast)}</Td>
+              {outlook.stores.length > 1 && outlook.stores.map((s) => <Td key={s.id} className="text-right tabular-nums text-ink-3">{yen(outlook.later.byStore[s.id]?.forecast ?? 0)}</Td>)}
+            </Tr>
+          </tbody>
+        </Table>
+        </div>
+        {(outlook.undated.count > 0 || outlook.overdueOrders.length > 0) && (
+          <div className="mt-3 grid grid-cols-1 gap-3 @4xl:grid-cols-2">
+            {outlook.overdueOrders.length > 0 && (
+              <div id="outlook-overdue" className="rounded-lg border border-warn/40 bg-warn-soft/40 p-3 text-xs">
+                <p className="mb-1 font-medium text-warn-ink">{`工事完了予定日を過ぎて、まだ完了していない受注 ${outlook.overdueOrders.length} 件 (当月の売上予定に含めています)`}</p>
+                <p className="mb-2 text-ink-3">工事が終わっていれば売上確定を、延びていれば受注の日程を直すと、正しい月に入ります。</p>
+                <ul className="space-y-1">
+                  {outlook.overdueOrders.slice(0, 15).map((o) => (
+                    <li key={o.id} className="flex flex-wrap items-baseline gap-x-2">
+                      <Link href={`/orders/${o.id}`} className="font-medium text-accent hover:underline">{o.number}</Link>
+                      <span className="text-ink-2">{o.customerName} {o.title}</span>
+                      <span className="text-ink-3">{`完了予定 ${o.plannedOn ?? "-"} · ${yen(o.amount)}`}</span>
+                    </li>
+                  ))}
+                  {outlook.overdueOrders.length > 15 && <li className="text-ink-3">{`ほかに ${outlook.overdueOrders.length - 15} 件`}</li>}
+                </ul>
+              </div>
+            )}
+            {outlook.undated.count > 0 && (
+              <div className="rounded-lg border border-line bg-subtle p-3 text-xs">
+                <p className="mb-1 font-medium text-ink">{`工事完了予定日のない受注 ${outlook.undated.count} 件 ${yen(outlook.undated.amount)} (どの月にも入れていません)`}</p>
+                <p className="mb-2 text-ink-3">受注の画面の「引取・納品の日程」か「施工予定・担当」で日程を入れると、その月の売上予定に入ります。</p>
+                <ul className="space-y-1">
+                  {outlook.undated.orders.slice(0, 15).map((o) => (
+                    <li key={o.id} className="flex flex-wrap items-baseline gap-x-2">
+                      <Link href={`/orders/${o.id}#handover`} className="font-medium text-accent hover:underline">{o.number}</Link>
+                      <span className="text-ink-2">{o.customerName} {o.title}</span>
+                      <span className="text-ink-3">{yen(o.amount)}</span>
+                    </li>
+                  ))}
+                  {outlook.undated.orders.length > 15 && <li className="text-ink-3">{`ほかに ${outlook.undated.orders.length - 15} 件`}</li>}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+      </Card>
 
       <div className="mb-4 grid grid-cols-1 gap-4 @5xl:grid-cols-2">
         <Card>

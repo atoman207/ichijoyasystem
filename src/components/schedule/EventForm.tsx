@@ -154,7 +154,6 @@ export function EventForm({
       storeId: c && !storeLocked ? c.storeId : prev.storeId,
       customerId: c ? (c.customerId ?? "") : prev.customerId,
       location: c && !prev.location ? (c.location ?? "") : prev.location,
-      assigneeIds: c && prev.assigneeIds.length === 0 ? c.assigneeIds : prev.assigneeIds,
       companyWide: c ? false : prev.companyWide,
     }));
   };
@@ -478,6 +477,21 @@ export function EventForm({
                     ))}
                   </Select>
                 </Field>
+              )}
+              {!selectedCase && v.customerId && cases.some((c) => c.customerId === v.customerId) && (
+                <div className="rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-xs text-warn-ink" data-testid="event-customer-case-hint">
+                  <p>このお客様の進行中の案件があります。案件に紐づけると、問い合わせの対応状況 (日程確定) と依頼の完了に反映されます。</p>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {cases
+                      .filter((c) => c.customerId === v.customerId)
+                      .slice(0, 4)
+                      .map((c) => (
+                        <button key={c.value} type="button" onClick={() => onCase(c.value)} className="rounded-md border border-warn/50 bg-panel px-2 py-1 text-left font-medium text-ink hover:bg-subtle">
+                          {c.stage} {c.number} に紐づける
+                        </button>
+                      ))}
+                  </div>
+                </div>
               )}
               {canFollow && (
                 <fieldset className="space-y-1 text-sm text-ink">

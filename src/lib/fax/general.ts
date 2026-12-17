@@ -13,6 +13,7 @@ import { FaxError, faxEvent, sniffType } from "./inbound";
 import { lineOfStore, ownFaxNumbers } from "./lines";
 import { submitFax } from "./outbound";
 import { pdfCompany } from "@/lib/pdf/data";
+import { documentSettings } from "@/lib/doc-settings";
 import { renderFaxCoverPdf } from "@/lib/pdf/fax-cover";
 import { markSent } from "@/lib/invoice-send";
 
@@ -184,7 +185,7 @@ export async function sendGeneralFax(user: User, input: GeneralFaxInput): Promis
   if (pre.existing) return pre.existing;
   const collected = await collectFaxParts(getDb(), user, input.staged, input.docs);
   const { outputs, stagedKeys } = collected;
-  const parts = input.cover ? await withCover(getDb(), user, input, pre.to, collected.parts) : collected.parts;
+  const parts = input.cover ? await withCover(getDb(), user, { ...input, docs: input.docs }, pre.to, collected.parts) : collected.parts;
   const { bytes, pages } = await composeFaxPdf(parts);
   const id = newId("fax");
   const day = toDateKey(new Date());
@@ -261,7 +262,7 @@ export async function previewGeneralFax(user: User, staged: { id: string; name: 
   if (!canSendFax(user)) throw new FaxError("FAX を送る権限がありません。");
   await syncDb();
   const { parts } = await collectFaxParts(getDb(), user, staged, docs);
-  const all = cover ? await withCover(getDb(), user, { cover: cover.input, toName: cover.toName, storeId: cover.storeId }, normFax(cover.to), parts) : parts;
+  const all = cover ? await withCover(getDb(), user, { cover: cover.input, toName: cover.toName, storeId: cover.storeId, docs }, normFax(cover.to), parts) : parts;
   return (await composeFaxPdf(all)).bytes;
 }
 
@@ -291,22 +292,27 @@ async function partPages(p: FaxPart): Promise<number> {
 }
 
 /** 送付状 (頭紙) を先頭に付ける。送信元 = 送信元の店舗 (帳票の会社の情報・店舗の FAX 番号)、担当 = 送る社員 */
-async function withCover(db: Database, user: User, input: Pick<GeneralFaxInput, "cover" | "toName" | "storeId">, to: string, parts: FaxPart[]): Promise<FaxPart[]> {
+async function withCover(db: Database, user: User, input: Pick<GeneralFaxInput, "cover" | "toName" | "storeId"> & { docs?: PrintTarget[] }, to: string, parts: FaxPart[]): Promise<FaxPart[]> {
   if (!input.cover) return parts;
   const pages = await Promise.all(parts.map(partPages));
+  // 送信元 = 設定 → 帳票 の「FAX 送付状の送信元」(お客様のご要望 2026-12-17「■4」: 会社名「一畳屋」・住所は合志店・FAX 番号は全店共通。どの店舗から送っても同じ)
+  const set = documentSettings(db);
   const company = pdfCompany(db, input.storeId);
-  const store = db.stores.find((s) => s.id === input.storeId);
-  const storeFax = lineOfStore(db, input.storeId);
+  const home = db.stores.find((s) => s.id === set.faxCoverStoreId);
+  const homeFax = home ? lineOfStore(db, home.id) : undefined;
+  // 施工担当店舗 = 送る帳票の案件の店舗 (帳票がなければ送信元に選んだ店舗)。本部は載せない
+  const caseStoreId = (input.docs ?? []).map((t) => docStoreOf(db, t)).find(Boolean) ?? input.storeId;
+  const caseStore = db.stores.find((s) => s.id === caseStoreId);
   const bytes = await renderFaxCoverPdf({
     date: toDateKey(new Date()),
     toName: input.toName.trim() || "ご担当者 様",
     toFax: fmtFax(to),
-    fromCompany: company.name || "株式会社一畳屋",
-    fromStore: store && store.kind !== "hq" ? store.name : undefined,
-    fromPostal: (store?.kind !== "hq" && store?.postalCode) || company.postalCode,
-    fromAddress: (store?.kind !== "hq" && store?.address) || company.address,
-    fromTel: (store?.kind !== "hq" && store?.phone) || company.tel,
-    fromFax: storeFax ? fmtFax(storeFax) : company.fax,
+    fromCompany: set.faxCoverCompany || "一畳屋",
+    caseStore: caseStore && caseStore.kind !== "hq" ? caseStore.name : undefined,
+    fromPostal: home?.postalCode || company.postalCode,
+    fromAddress: home?.address || company.address,
+    fromTel: set.faxCoverTel || home?.phone || company.tel,
+    fromFax: set.faxCoverFax || (homeFax ? fmtFax(homeFax) : company.fax),
     staffName: user.name,
     subject: input.cover.subject.trim().slice(0, 60),
     body: input.cover.body.trim().slice(0, 1200),
@@ -314,6 +320,15 @@ async function withCover(db: Database, user: User, input: Pick<GeneralFaxInput, 
     totalPages: 1 + pages.reduce((a, b) => a + b, 0),
   });
   return [{ name: "FAX送付状.pdf", bytes, contentType: "application/pdf", label: "FAX送付状" }, ...parts];
+}
+
+/** 帳票の案件の店舗 (見積・請求書・受注 = 納品書・領収書) */
+function docStoreOf(db: Database, t: PrintTarget): StoreId | undefined {
+  if (t.kind === "quote") return db.quotes.find((x) => x.id === t.id)?.storeId;
+  if (t.kind === "invoice") return db.invoices.find((x) => x.id === t.id)?.storeId;
+  if (t.kind === "delivery") return db.orders.find((x) => x.id === t.id)?.storeId;
+  const r = (db.receipts ?? []).find((x) => x.id === t.id);
+  return r ? (db.invoices.find((x) => x.id === r.invoiceId)?.storeId ?? r.storeId) : undefined;
 }
 
 /**

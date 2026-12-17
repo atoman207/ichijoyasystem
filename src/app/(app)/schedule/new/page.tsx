@@ -14,6 +14,7 @@ import { Flash, PageHeader } from "@/components/ui";
 import { EventForm } from "@/components/schedule/EventForm";
 import { formCases, formCustomers, formStores, formUsers, toFormCase } from "@/components/schedule/form-data";
 import { isSitePath } from "@/lib/site-path";
+import { defaultEventAssignees } from "@/lib/schedule-default";
 import { NearbyDays } from "@/components/schedule/NearbyDays";
 import { CaseInquiryPhotos } from "@/components/attachments/CaseInquiryPhotos";
 
@@ -46,8 +47,9 @@ export default async function NewEventPage({ searchParams }: { searchParams: Pro
   const minutes = SCHEDULE_KIND[kind].minutes;
   const start = normTime(sp.start) ?? (minutes === 0 ? "" : "10:00");
   const requested = (sp.user ?? "").split(",").filter((id) => db.users.some((u) => u.id === id && u.active));
-  const assigneeIds = requested.length ? requested : fixed?.assigneeIds.length ? fixed.assigneeIds : kind === "leave" || minutes === 0 ? [] : [user.id];
   const storeId: StoreId = fixed?.storeId ?? (sp.store && db.stores.some((s) => s.id === sp.store) && canAccessStore(user, sp.store as StoreId) ? (sp.store as StoreId) : user.storeId);
+  // 担当者の初期値は「未定」(お客様のご要望 2026-12-17「■5」。登録した人を自動で入れない)。URL で指定した担当者・自分を初期値にする社員の所属店舗の予定だけ入れる
+  const assigneeIds = requested.length ? requested : kind === "leave" ? [] : defaultEventAssignees(db, user, storeId);
   const customer = sp.customerId ? db.customers.find((c) => c.id === sp.customerId && canAccessStore(user, c.storeId)) : undefined;
 
   const query = new URLSearchParams(Object.entries(sp).filter(([k, v]) => v && k !== "err" && k !== "msg") as [string, string][]);

@@ -15,7 +15,8 @@ export interface FaxCoverData {
   toName: string;
   toFax: string;
   fromCompany: string;
-  fromStore?: string;
+  /** 施工担当店舗 (案件の店舗。会社名・住所の下に載せる。お客様のご要望 2026-12-17「■4」) */
+  caseStore?: string;
   fromPostal?: string;
   fromAddress?: string;
   fromTel?: string;
@@ -49,7 +50,7 @@ export async function renderFaxCoverPdf(d: FaxCoverData): Promise<Uint8Array> {
 
   // 宛先 (左) と送信元 (右)
   const colW = (W - 16) / 2;
-  const boxH = 118;
+  const boxH = 142;
   s.rect(L, t, colW, boxH, { stroke: C.ink, lineWidth: 0.9 });
   s.rect(L, t, colW, 20, { fill: HEAD, stroke: C.ink, lineWidth: 0.9 });
   s.text("宛先", L + 8, centerBaseline(t, 20, 10), { size: 10, weight: "bold" });
@@ -62,16 +63,17 @@ export async function renderFaxCoverPdf(d: FaxCoverData): Promise<Uint8Array> {
   s.rect(FX, t, colW, 20, { fill: HEAD, stroke: C.ink, lineWidth: 0.9 });
   s.text("送信元", FX + 8, centerBaseline(t, 20, 10), { size: 10, weight: "bold" });
   const fromRows = [
-    { text: [d.fromCompany, d.fromStore].filter(Boolean).join(" "), size: 12, bold: true },
+    { text: d.fromCompany, size: 12.5, bold: true },
     { text: [d.fromPostal ? `〒${d.fromPostal}` : "", d.fromAddress ?? ""].filter(Boolean).join(" "), size: 9, bold: false },
+    { text: d.caseStore ? `施工担当店舗：${d.caseStore}` : "", size: 10.5, bold: true },
     { text: d.fromTel ? `TEL：${d.fromTel}` : "", size: 10.5, bold: false },
     { text: d.fromFax ? `FAX：${d.fromFax}` : "", size: 10.5, bold: false },
     { text: d.staffName ? `担当：${d.staffName}` : "", size: 10.5, bold: false },
   ].filter((r) => r.text);
-  let fy = t + 38;
+  let fy = t + 36;
   for (const r of fromRows) {
     s.text(r.text, FX + 8, fy, { size: r.size, weight: r.bold ? "bold" : "regular", maxWidth: colW - 16, shrinkTo: 7 });
-    fy += r.size + 7;
+    fy += r.size + 6;
   }
   t += boxH + 14;
 

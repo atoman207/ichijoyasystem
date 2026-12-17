@@ -5,11 +5,23 @@ import { fixedLinesText } from "@/lib/payables/fixed-lines";
 import { Field, Input, Select, Textarea } from "@/components/ui";
 
 /** 仕入先・協力業者の入力欄 (登録・変更で共通) */
-export function SupplierFields({ s }: { s?: Partial<Supplier> }) {
+export function SupplierFields({ s, formalCandidates = [] }: { s?: Partial<Supplier>; formalCandidates?: string[] }) {
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-1 gap-3 @xl:grid-cols-3">
-        <Field label="名前" required><Input name="name" defaultValue={s?.name} required /></Field>
+        <Field label="名前 (社内の呼び名)" required><Input name="name" defaultValue={s?.name} required /></Field>
+        <Field
+          label="正式名称 (発注書の宛名)"
+          hint={formalCandidates.length ? `請求書の発行元: ${formalCandidates.join(" / ")}` : "発注書・FAX・メールの宛名に印字します。空欄なら「名前」を印字します"}
+          className="@xl:col-span-2"
+        >
+          <Input name="formalName" defaultValue={s?.formalName ?? ""} list={formalCandidates.length ? "supplier-formal-candidates" : undefined} placeholder="例: 株式会社○○" maxLength={120} />
+          {formalCandidates.length > 0 && (
+            <datalist id="supplier-formal-candidates">
+              {formalCandidates.map((n) => <option key={n} value={n} />)}
+            </datalist>
+          )}
+        </Field>
         <Field label="フリガナ"><Input name="kana" defaultValue={s?.kana} /></Field>
         <Field label="区分">
           <Select name="kind" defaultValue={s?.kind ?? "supplier"}>
