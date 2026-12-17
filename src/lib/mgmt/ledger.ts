@@ -10,6 +10,7 @@ import { productionNoteIndex } from "./doko";
 import { COST_TYPE_LABEL, linesExTax } from "./purchase-lines";
 import { MOVE_KIND_LABEL } from "./stock";
 import { COMMON_ACCOUNTS, defaultExpenseClass } from "./expense-class";
+import { splitsOf } from "@/lib/payables/book";
 import { isClosed } from "./close";
 import { isOpeningPurchase } from "@/lib/payables/opening";
 import { mgmtPurchases } from "@/lib/payables/partial";
@@ -85,6 +86,31 @@ export interface LedgerRow {
 
 const MATERIAL_ACCOUNTS = /仕入|材料|原材料|商品/;
 const OUTSOURCE_ACCOUNTS = /外注/;
+/** 広告宣伝費・販売促進費 (店舗を指定した分は店舗独自経費、本部 (本部按分) の分は案分経費。お客様のご要望 2026-12-17「■3」) */
+const AD_ACCOUNTS_RE = /広告|宣伝|販促|販売促進/;
+
+/** 仕入請求書の内訳 1 行の元帳の区分 (振り分けを確定していない明細) */
+export function purchaseMetricOf(account: string | undefined, storeId: string): LedgerMetric {
+  if (OUTSOURCE_ACCOUNTS.test(account ?? "")) return "outsource";
+  if (!account || MATERIAL_ACCOUNTS.test(account)) return "material";
+  if (storeId === "hq") return "common_pool";
+  if (AD_ACCOUNTS_RE.test(account)) return "own_expense";
+  return COMMON_ACCOUNTS.test(account) ? "common_pool" : "own_expense";
+}
+
+/** 整数の合計を割合で分ける (端数は大きい順に 1 円ずつ。合計は必ず total。マイナスの合計も同じ向きで分ける) */
+function shareInt(total: number, weights: number[]): number[] {
+  const w = weights.map((x) => Math.max(0, x));
+  const sum = w.reduce((a, x) => a + x, 0);
+  if (sum <= 0) return weights.map((_, i) => (i === 0 ? total : 0));
+  const sign = total < 0 ? -1 : 1;
+  const abs = Math.abs(total);
+  const out = w.map((x) => Math.floor((abs * x) / sum));
+  let rest = abs - out.reduce((a, x) => a + x, 0);
+  const order = w.map((x, i) => [x, i] as const).sort((a, b) => b[0] - a[0]);
+  for (let k = 0; rest > 0; k = (k + 1) % order.length, rest--) out[order[k][1]]++;
+  return out.map((x) => x * sign);
+}
 
 export function inRange(d: string | null | undefined, from: string, to: string): d is string {
   return Boolean(d) && d! >= from && d! <= to;
@@ -280,13 +306,18 @@ export function baseLedger(db: Database, from: string, to: string): LedgerRow[] 
         push({ date, storeId: s.storeId, metric, itemCategory: s.itemCategory, amount: basisFromExTax(db, s.amount, date), source: { kind: "purchase_line", id: a.id, label: `仕入 ${p.number} ${a.lineNo} 行目 ${a.ocr.name} (${COST_TYPE_LABEL[s.costType]})`, href } });
       }
     }
-    // 確定していない明細 (振り分け待ち) は勘定科目で仮に入れる
-    for (const line of ex) {
-      if (confirmed.has(line.itemId)) continue;
+    // 確定していない明細 (振り分け待ち) は、仕入請求書の店舗 × 科目の内訳 (なければ店舗・勘定科目) で仮に入れる (お客様のご要望 2026-12-17「■2」: 税理士の買掛一覧と同じ内訳)
+    const open = ex.filter((line) => !confirmed.has(line.itemId));
+    if (open.length) {
       const order = p.orderId ? orders.get(p.orderId) : undefined;
       const cat = order ? mainCategory(salesOf(order), "other") : "other";
-      const metric: LedgerMetric = OUTSOURCE_ACCOUNTS.test(p.account ?? "") ? "outsource" : !p.account || MATERIAL_ACCOUNTS.test(p.account) ? "material" : COMMON_ACCOUNTS.test(p.account) || p.storeId === "hq" ? "common_pool" : "own_expense";
-      push({ date, storeId: p.storeId, metric, itemCategory: cat, amount: basisFromExTax(db, line.exTax, date), source: { kind: "purchase", id: p.id, label: `仕入 ${p.number} (明細の振り分け前: ${p.account ?? "勘定科目なし"})`, href }, provisional: "仕入明細の振り分けが未確定" });
+      const exTotal = open.reduce((a, l) => a + l.exTax, 0);
+      const parts = splitsOf(p);
+      const shares = parts.length > 1 ? shareInt(exTotal, parts.map((x) => x.amount)) : [exTotal];
+      parts.forEach((sp, i) => {
+        if (!shares[i]) return;
+        push({ date, storeId: sp.storeId, metric: purchaseMetricOf(sp.account, sp.storeId), itemCategory: cat, amount: basisFromExTax(db, shares[i], date), source: { kind: "purchase", id: p.id, label: `仕入 ${p.number} (明細の振り分け前: ${sp.account ?? "勘定科目なし"}${parts.length > 1 ? ` / 内訳 ${i + 1}` : ""})`, href }, provisional: "仕入明細の振り分けが未確定" });
+      });
     }
   }
 

@@ -11,6 +11,8 @@ import { billService } from "@/lib/bills/mail-kind";
 import { parseRanges } from "@/lib/bills/split";
 import { suggestFor } from "@/lib/bills/learn";
 import { readBillDoc, readBillsLater, resplitBill } from "@/lib/bills/intake";
+import { billAutoSettings, checkBillAuto, registerCheckedBill } from "@/lib/bills/auto";
+import { toDateKey } from "@/lib/format";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
 
 /**
@@ -102,6 +104,7 @@ export async function setBillSupplier(formData: FormData) {
   const id = str(formData, "id");
   const supplierId = str(formData, "supplierId");
   let name = "";
+  let registered = "";
   await mutate((db) => {
     const d = docFor(db, user, id, back);
     if (billState(d) === "registered") fail(back, "登録済みの請求書の仕入先は、仕入請求書の画面で直してください。");
@@ -126,9 +129,16 @@ export async function setBillSupplier(formData: FormData) {
     d.extracted = { ...(d.extracted ?? {}), _inbox: next };
     name = s?.name ?? "";
     addAudit(db, { userId: user.id, action: "update", entity: "document", entityId: d.id, entityLabel: label(d), summary: s ? `請求書の受信箱の請求書の仕入先を「${s.name}」にしました${m.senderKey ? " (次からこの差出人は同じ仕入先にします)" : ""}` : "請求書の受信箱の請求書の仕入先を外しました", storeId: d.storeId, changes: [{ field: "supplierId", before, after: s?.name ?? "(なし)" }] });
+    // 仕入先が決まって条件を満たせば、そのまま仕入請求書に登録する (自動登録がオンのとき。src/lib/bills/auto.ts)
+    const auto = billAutoSettings(db);
+    if (s && auto.enabled) {
+      const check = checkBillAuto(db, d, toDateKey(new Date()));
+      const r = check.ok ? registerCheckedBill(db, d, check, user, now, { approve: auto.approve, via: "bulk" }) : undefined;
+      if (r) registered = ` 条件を満たしたため、仕入請求書 ${r.purchase.number} として登録し${r.approved ? "、支払を承認済みにしました" : "、管理者へ支払依頼を出しました"}。`;
+    }
   });
   revalidatePath(INBOX);
-  redirect(withMsg(back, name ? `仕入先を「${name}」にしました。` : "仕入先を外しました。"));
+  redirect(withMsg(back, (name ? `仕入先を「${name}」にしました。` : "仕入先を外しました。") + registered));
 }
 
 function moveStore(db: Database, d: CapturedDocument, storeId: StoreId) {

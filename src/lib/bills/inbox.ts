@@ -126,7 +126,7 @@ export interface BillFields {
   registration?: string;
   amount?: number;
   taxAmount?: number;
-  items: { name: string; spec?: string; qty?: number; unit?: string; unitPrice?: number; amount?: number; storeName?: string; siteName?: string }[];
+  items: { name: string; spec?: string; qty?: number; unit?: string; unitPrice?: number; amount?: number; storeName?: string; siteName?: string; code?: string; poNumber?: string; category?: string; uncertain?: boolean }[];
   /** 宛名 (一畳屋の店舗名が書かれていれば、登録の初期値の店舗にする) */
   addressee?: string;
   /** 前回の繰越を含む請求書の内訳 (src/lib/payables/bill-carry.ts) */
@@ -136,7 +136,7 @@ export interface BillFields {
 /** 読み取った項目 (読み取っていなければ空) */
 export function billFields(d: Pick<CapturedDocument, "extracted">): BillFields {
   const x = withCarryFields(d.extracted);
-  const items = Array.isArray(x.items) ? (x.items as Record<string, unknown>[]).filter((i) => i && toStr(i.name)).map((i) => ({ name: toStr(i.name)!, spec: toStr(i.spec), qty: toNum(i.qty), unit: toStr(i.unit), unitPrice: toNum(i.unitPrice), amount: toNum(i.amount), storeName: toStr(i.storeName), siteName: toStr(i.siteName) })) : [];
+  const items = Array.isArray(x.items) ? (x.items as Record<string, unknown>[]).filter((i) => i && toStr(i.name)).map((i) => ({ name: toStr(i.name)!, spec: toStr(i.spec), qty: toNum(i.qty), unit: toStr(i.unit), unitPrice: toNum(i.unitPrice), amount: toNum(i.amount), storeName: toStr(i.storeName), siteName: toStr(i.siteName), ...(toStr(i.code) ? { code: toStr(i.code) } : {}), ...(toStr(i.poNumber) ? { poNumber: toStr(i.poNumber) } : {}), ...(toStr(i.category) ? { category: toStr(i.category) } : {}), ...(i.uncertain === true ? { uncertain: true } : {}) })) : [];
   const date = (v: unknown) => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : undefined);
   // 繰越の読み取りが違うと登録のときに確かめた請求書 (_carryIgnored) は、繰越のない請求書として扱う
   const carry = x._carryIgnored ? undefined : billCarry(x);

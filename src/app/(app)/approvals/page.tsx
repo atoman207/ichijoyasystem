@@ -10,6 +10,10 @@ import { approvalHref } from "@/lib/approval-href";
 import type { Approval, ApprovalStatus, ApprovalType, User } from "@/lib/db/types";
 import { Badge, Button, Card, Flash, Input, LinkButton, LinkTabs, Note, PageHeader, Pager, Select, StatusBadge, StoreTag, paginate } from "@/components/ui";
 import { ApprovalDecision, ChangeList } from "@/components/features/History";
+import { bulkApprovePurchases } from "@/lib/actions/approvals";
+import { splitsOf } from "@/lib/payables/book";
+import { splitStoreLabel } from "@/lib/bills/allocate";
+import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 
 /** 承認の一覧を見られる範囲: 管理者・本部は全件、店長は自店舗と自分の申請、店舗スタッフは自分の申請 */
 function visibleTo(user: User, all: Approval[]): Approval[] {
@@ -97,6 +101,51 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
           <span className="text-xs text-ink-3">{history.length} 件</span>
         </form>
       )}
+      {tab === "mine" && (() => {
+        // 仕入の支払依頼のまとめての承認 (請求書の受信箱から自動で登録した請求書など。お客様のご要望 2026-12-17「■1」)
+        const purchases = mine.filter((a) => a.type === "purchase" && a.requestedBy !== user.id);
+        if (purchases.length < 1) return null;
+        return (
+          <Card id="purchase-bulk" className="mb-4">
+            <form action={bulkApprovePurchases} data-testid="purchase-bulk">
+              <NoEnterSubmit />
+              <input type="hidden" name="returnTo" value={`${base}?tab=mine`} />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-medium text-ink">仕入の支払依頼をまとめて承認 ({purchases.length} 件)</p>
+                  <p className="text-xs text-ink-3">内容 (仕入先・金額・店舗と科目の内訳) を確かめ、承認するものにチェックを入れてください。差戻し・却下は下の 1 件ずつの欄から行えます。</p>
+                </div>
+                <Button type="submit" size="sm">チェックした支払依頼を承認</Button>
+              </div>
+              <div className="mt-2 overflow-x-auto">
+                <table className="w-full min-w-[640px] text-left text-xs">
+                  <thead className="text-ink-3">
+                    <tr><th className="py-1 pr-2 font-normal">承認</th><th className="py-1 pr-2 font-normal">仕入請求書</th><th className="py-1 pr-2 font-normal">店舗・科目</th><th className="py-1 pr-2 text-right font-normal">金額 (税込)</th><th className="py-1 font-normal">請求日・支払予定日</th></tr>
+                  </thead>
+                  <tbody>
+                    {purchases.map((a) => {
+                      const p = db.purchases.find((x) => x.id === a.targetId);
+                      const parts = p ? splitsOf(p) : [];
+                      return (
+                        <tr key={a.id} className="border-t border-line">
+                          <td className="py-1 pr-2"><input type="checkbox" name="approvalId" value={a.id} defaultChecked aria-label={`${a.title} を承認`} /></td>
+                          <td className="py-1 pr-2">
+                            <Link href={approvalHref(a)} className="text-accent hover:underline">{a.title}</Link>
+                            {p?.registeredBy === "system" && <Badge tone="info" dot={false} className="ml-1">自動で登録</Badge>}
+                          </td>
+                          <td className="py-1 pr-2">{parts.map((sp) => `${splitStoreLabel(db, sp.storeId, sp.account)} ${sp.account}${parts.length > 1 ? ` ${yen(sp.amount)}` : ""}`).join(" / ")}</td>
+                          <td className="py-1 pr-2 text-right tnum">{yen(a.amount)}</td>
+                          <td className="py-1">{p ? `${p.invoiceDate} → ${p.scheduledPayDate ?? p.dueDate}` : ""}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </form>
+          </Card>
+        );
+      })()}
       <div className="space-y-3">
         {rows.length === 0 && <Card><p className="py-6 text-center text-sm text-ink-3">該当する承認依頼はありません</p></Card>}
         {paged.items.map((a) => {

@@ -4,8 +4,8 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { addAudit, diffChanges, mutate, newId, nextNumber, nowIso } from "@/lib/db/store";
 import { duplicatePurchase } from "@/lib/mgmt/purchase-lines";
-import type { Approval, BookAs, Database, PurchaseInvoice, PurchaseItem, PurchaseAccountSplit, StoreId, User } from "@/lib/db/types";
-import { AUTO_APPROVAL_NOTE, settleOwnApproval } from "@/lib/approval-decide";
+import type { BookAs, Database, PurchaseInvoice, PurchaseItem, PurchaseAccountSplit, StoreId, User } from "@/lib/db/types";
+import { AUTO_APPROVAL_NOTE } from "@/lib/approval-decide";
 import { toDateKey } from "@/lib/format";
 import { cleanSplits } from "@/lib/payables/book";
 import { similarPurchases } from "@/lib/payables/match";
@@ -23,32 +23,10 @@ import { planWithdraw, settleCarryOnlyDoc, withdrawCarryPurchase } from "@/lib/p
 import { storeOfAddressee } from "@/lib/bills/learn";
 import { fieldLabel } from "@/lib/field-labels";
 import { notifyNewApprovals } from "@/lib/notify/approvals";
+import { requestPurchaseApproval as request } from "@/lib/payables/purchase-request";
 import { assertStore, choice, fail, numField, requireActionUser, safeReturn, str, withMsg } from "./guards";
 
 const isDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
-
-/** 支払依頼 (支払承認の申請)。仕入の支払は金額にかかわらず管理者が承認する。管理者の依頼は承認を省略して、その場で承認済みにする (auto = true) */
-function request(db: Database, p: PurchaseInvoice, user: User, comment?: string): { approvalId: string; auto: boolean } {
-  const approvalId = newId("ap");
-  const supplier = db.suppliers.find((s) => s.id === p.supplierId)?.name ?? "";
-  const approval: Approval = {
-    id: approvalId,
-    type: "purchase",
-    targetId: p.id,
-    title: `${p.number} ${supplier}`,
-    amount: p.amount,
-    storeId: p.storeId,
-    requestedBy: user.id,
-    requiredRole: "admin",
-    status: "pending",
-    requestComment: [`支払予定日 ${p.scheduledPayDate ?? p.dueDate}`, p.description, comment].filter(Boolean).join(" · "),
-    createdAt: nowIso(),
-  };
-  db.approvals.push(approval);
-  p.status = "pending_approval";
-  addAudit(db, { userId: user.id, action: "submit", entity: "purchase", entityId: p.id, entityLabel: p.number, summary: `支払依頼を申請 (管理者承認 / ¥${p.amount.toLocaleString("ja-JP")} / 支払予定日 ${p.scheduledPayDate ?? p.dueDate})`, storeId: p.storeId });
-  return { approvalId, auto: settleOwnApproval(db, approval, user, `/purchases/${p.id}`) };
-}
 
 /** 支払依頼のあとの案内 (管理者の依頼は承認を省略して支払承認済み) */
 const requestedText = (auto: boolean) => (auto ? `${AUTO_APPROVAL_NOTE}し、支払を承認済みにしました。` : "管理者へ支払依頼を申請しました。");

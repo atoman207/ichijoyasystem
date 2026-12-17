@@ -1035,6 +1035,21 @@ export interface SupplierPayProfile {
   bank?: PayeeBank;
   /** 毎月定額で請求書のない支払 (栄工業団地の一般賦課金・固定資産税など。届いた請求書に足して同じ月に払う。src/lib/payables/fixed-lines.ts) */
   fixedLines?: SupplierFixedLine[];
+  /**
+   * この仕入先の請求書を振り分ける店舗 × 科目の組み合わせ (買掛一覧の行。src/lib/bills/allocate.ts)。
+   * 届いた請求書の明細は、この中から店舗・科目を決める (行が 1 つなら請求書の全額をその行に)。alloc = 買掛一覧の「本部按分」の行
+   */
+  billRows?: SupplierBillRow[];
+}
+
+/** 仕入先の請求書の振り分けの行 (店舗 × 科目。仕入先の payProfile.billRows) */
+export interface SupplierBillRow {
+  storeId: StoreId;
+  account: string;
+  /** 本部按分 (店舗に按分する本部の経費。経営管理では案分経費) */
+  alloc?: boolean;
+  /** この仕入先の請求額のうち、この行の割合 (0〜1。買掛一覧の月ごとの仕入から。同じ店舗に科目が 2 つ以上あるとき、主な科目を決める) */
+  share?: number;
 }
 
 /** 毎月定額の支払の 1 行 (仕入先の payProfile.fixedLines) */

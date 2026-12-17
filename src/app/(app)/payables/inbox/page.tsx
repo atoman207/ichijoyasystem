@@ -10,7 +10,7 @@ import { userName } from "@/lib/db/queries";
 import { fmtDate, fmtDateTime, yen } from "@/lib/format";
 import { isActiveSupplier } from "@/lib/suppliers";
 import { BILL_INBOX_VIA_LABEL, BILL_SPLIT_LABEL, BILL_STATE, NOTICE_STATUS, SUPPLIER_BY_LABEL, billDocs, billDuplicates, billFields, billMeta, billNotices, billState, canSeeBillDoc, canSeeNotice, matchSupplier, type BillNotice } from "@/lib/bills/inbox";
-import { storeOfAddressee, suggestFor } from "@/lib/bills/learn";
+import { storeOfAddressee } from "@/lib/bills/learn";
 import { readingHabits } from "@/lib/bills/reading-habits";
 import { HabitNote } from "@/components/bills/HabitNote";
 import { noticeLinkChecks, noticeSenderTrust } from "@/lib/bills/mail-kind";
@@ -21,6 +21,10 @@ import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { BillUploader } from "@/components/bills/BillUploader";
 import { billQueueLength } from "@/lib/bills/intake";
 import { QuoteFileViewer } from "@/components/costing/QuoteFileViewer";
+import { allocationOfDoc, billAutoSettings, checkBillAuto, type AutoCheck } from "@/lib/bills/auto";
+import { AutoBadge, BillAutoCard, BillLinesCard } from "@/components/bills/BillAutoParts";
+import { canApprove } from "@/lib/auth/permissions";
+import { toDateKey } from "@/lib/format";
 
 export const maxDuration = 60;
 
@@ -47,6 +51,12 @@ export default async function BillInboxPage({ searchParams }: { searchParams: Pr
   const stores = db.stores.map((s) => ({ id: s.id, name: s.name }));
   const suppliers = db.suppliers.filter(isActiveSupplier).sort((a, b) => a.name.localeCompare(b.name, "ja"));
   const supplierName = (id?: string) => (id ? db.suppliers.find((s) => s.id === id)?.name ?? "(登録のない仕入先)" : undefined);
+  // 自動で登録できるか (問題のない請求書は自動・まとめて登録。確認が必要なものだけ「要確認」。src/lib/bills/auto.ts)
+  const today = toDateKey(new Date());
+  const checks = new Map<string, AutoCheck>(pending.filter((d) => d.status === "extracted").map((d) => [d.id, checkBillAuto(db, d, today)]));
+  const ready = pending.filter((d) => checks.get(d.id)?.ok);
+  const autoSettings = billAutoSettings(db);
+  const pendingApprovals = db.approvals.filter((a) => a.type === "purchase" && a.status === "pending" && a.requestedBy !== user.id && canApprove(user, a)).length;
 
   return (
     <div>
@@ -81,6 +91,9 @@ export default async function BillInboxPage({ searchParams }: { searchParams: Pr
           {tab === "pending" && ai && billQueueLength() > 0 && (
             <Note>AI が読み取っています (残り {billQueueLength()} 通)。まとめてスキャンした PDF は、請求書ごとに分けてから読み取ります。しばらくしてから画面を読み込み直してください。</Note>
           )}
+          {tab === "pending" && (
+            <BillAutoCard user={user} settings={autoSettings} ready={ready} needsCheck={pending.filter((d) => d.status !== "uploaded" && !checks.get(d.id)?.ok).length} pendingApprovals={pendingApprovals} returnTo={returnTo} />
+          )}
           {tab === "pending" && waiting > 0 && ai && (
             <form action={readWaitingBills} className="flex flex-wrap items-center gap-2">
               <input type="hidden" name="returnTo" value={returnTo} />
@@ -106,6 +119,7 @@ export default async function BillInboxPage({ searchParams }: { searchParams: Pr
                         <Td>
                           <Badge tone={st === "review" && d.status === "failed" ? "critical" : BILL_STATE[st].tone}>{st === "review" && d.status === "failed" ? "読み取れません" : BILL_STATE[st].label}</Badge>
                           {dups.length > 0 && <div className="mt-0.5"><Badge tone="critical" dot={false}>二重の可能性</Badge></div>}
+                          {st === "review" && <AutoBadge check={checks.get(d.id)} />}
                           {m.split === "unclear" && st !== "registered" && <div className="mt-0.5"><Badge tone="warn" dot={false}>{d.status === "uploaded" && ai ? "AI で分けます" : "分け方の確認"}</Badge></div>}
                           {(m.rotatedPages ?? 0) > 0 && st !== "registered" && <div className="mt-0.5"><Badge tone="neutral" dot={false}>向きを直しました</Badge></div>}
                         </Td>
@@ -121,7 +135,7 @@ export default async function BillInboxPage({ searchParams }: { searchParams: Pr
                 </tbody>
               </Table>
             </Card>
-            {selected ? <BillDetail db={db} user={user} d={selected} returnTo={returnTo} suppliers={suppliers} supplierName={supplierName} ai={ai} /> : <Card><p className="text-sm text-ink-3">左の一覧から請求書を選んでください。</p></Card>}
+            {selected ? <BillDetail db={db} user={user} d={selected} returnTo={returnTo} suppliers={suppliers} supplierName={supplierName} ai={ai} check={checks.get(selected.id)} /> : <Card><p className="text-sm text-ink-3">左の一覧から請求書を選んでください。</p></Card>}
           </div>
         </div>
       )}
@@ -135,7 +149,7 @@ export default async function BillInboxPage({ searchParams }: { searchParams: Pr
   );
 }
 
-function BillDetail({ db, user, d, returnTo, suppliers, supplierName, ai }: { db: Database; user: User; d: CapturedDocument; returnTo: string; suppliers: Database["suppliers"]; supplierName: (id?: string) => string | undefined; ai: boolean }) {
+function BillDetail({ db, user, d, returnTo, suppliers, supplierName, ai, check }: { db: Database; user: User; d: CapturedDocument; returnTo: string; suppliers: Database["suppliers"]; supplierName: (id?: string) => string | undefined; ai: boolean; check?: AutoCheck }) {
   const m = billMeta(d)!;
   const f = billFields(d);
   const st = billState(d);
@@ -143,7 +157,8 @@ function BillDetail({ db, user, d, returnTo, suppliers, supplierName, ai }: { db
   const pdf = att?.contentType === "application/pdf";
   const dups = billDuplicates(db, d);
   const match = st !== "registered" ? matchSupplier(db, { registration: f.registration, text: m.text, fromAddress: m.spoofed ? undefined : m.fromAddress, senderKey: m.senderKey, supplierName: f.supplierName }) : undefined;
-  const sug = m.supplierId && st !== "registered" ? suggestFor(db, m.supplierId, f.items, f.amount) : undefined;
+  // 明細ごとの店舗・科目 (src/lib/bills/allocate.ts。決まらない明細だけを選べばよい)
+  const alloc = m.supplierId && st === "review" && d.status === "extracted" ? check?.alloc ?? allocationOfDoc(db, d) : undefined;
   const habits = m.supplierId && st !== "registered" ? readingHabits(db, m.supplierId) : [];
   const warnings = Array.isArray(d.extracted?._warnings) ? (d.extracted!._warnings as string[]) : [];
   const editable = st === "waiting" || st === "review";
@@ -202,10 +217,10 @@ function BillDetail({ db, user, d, returnTo, suppliers, supplierName, ai }: { db
             {" "}· 店舗: {db.stores.find((s) => s.id === d.storeId)?.name ?? d.storeId}
           </p>
           {!m.supplierId && match && match.candidates.length > 0 && <p className="mt-0.5 text-ink-2">候補: {match.candidates.slice(0, 4).map((c) => `${c.supplier.name} (${c.reason})`).join(" / ")}</p>}
-          {sug && <p className="mt-0.5 text-ink-2">{sug.reason}</p>}
           {habits.length > 0 && <HabitNote habits={habits} doc={d.status === "extracted" ? d : undefined} applied={m.habitsApplied} compact />}
           {d.linkedId && <p className="mt-0.5"><Link href={`/purchases/${d.linkedId}`} className="text-accent hover:underline">登録した仕入請求書を開く</Link></p>}
         </div>
+        {alloc && <BillLinesCard db={db} d={d} alloc={alloc} check={check} returnTo={returnTo} editable={editable} />}
         {editable && (
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">

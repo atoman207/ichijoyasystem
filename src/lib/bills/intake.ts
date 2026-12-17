@@ -22,6 +22,8 @@ import { fixBillDate } from "./date-fix";
 import { billService, noticeDocKeys, noticeIssuer, noticeLinks } from "./mail-kind";
 import { storeOfAddressee, suggestFor } from "./learn";
 import { HABIT_TRUSTED_BY, habitPrompt, readingHabits } from "./reading-habits";
+import { SYSTEM_ACTOR, billAutoSettings, checkBillAuto, registerCheckedBill } from "./auto";
+import { toDateKey } from "@/lib/format";
 import {
   addNotice,
   addNoticeReminder,
@@ -518,6 +520,15 @@ export async function readBillDoc(id: string, userId = "system"): Promise<{ ids:
       if (Object.keys(patch).length) updateEvidence(db, ev.id, patch, "system", "請求書の受信箱で読み取った内容を入れました", now);
     }
     x.extracted._inbox = meta;
+    // 問題のない請求書は、そのまま仕入請求書に登録して支払依頼を出す (お客様のご要望 2026-12-17「■1」。src/lib/bills/auto.ts)
+    const auto = billAutoSettings(db);
+    if (auto.enabled) {
+      const check = checkBillAuto(db, x, toDateKey(new Date()));
+      if (check.ok) {
+        // 支払依頼は 1 通ずつ知らせない (まとめてスキャンした 50 通で 50 回届かないように)。承認の数はヘッダーのアイコンと「まとめて承認」に出る
+        registerCheckedBill(db, x, check, SYSTEM_ACTOR, now, { approve: auto.approve, via: "auto" });
+      }
+    }
   });
   return { ids: [id] };
 }

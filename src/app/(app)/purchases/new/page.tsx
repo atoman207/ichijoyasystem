@@ -18,6 +18,7 @@ import { supplierDraftFromBill } from "@/lib/bills/new-supplier";
 import { NewSupplierFromBill } from "@/components/bills/NewSupplierFromBill";
 import { carryoverCheck, isCarryLine } from "@/lib/payables/carryover";
 import { CarryOverBlock } from "@/components/bills/CarryOverBlock";
+import { allocationOfDoc } from "@/lib/bills/auto";
 
 export default async function NewPurchasePage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
@@ -40,7 +41,11 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
   // 請求日: 請求書に書かれた日 (読み取れなければ空欄 = 入力してもらう。以前は今日の日付を入れていた)
   const docInvoiceDate = doc ? ex.invoiceDate : undefined;
   // 店舗: 請求書の宛名の店舗 → 明細の店舗名・発注番号から決めた内訳 → その仕入先の前回 → 取り込んだ店舗
-  const storeInit = addresseeStore && !sug?.byItems ? { storeId: addresseeStore, ...(sug ? { account: sug.account, bookAs: sug.bookAs } : {}) } : sug ? { storeId: sug.storeId, account: sug.account, bookAs: sug.bookAs, splits: sug.splits } : inbox && doc ? { storeId: doc.storeId } : {};
+  // 受信箱の請求書: 明細ごとの店舗・科目 (明細の店舗名・発注番号・区分・前に選んだ店舗と科目・品名・仕入先の振り分けの行・宛名。src/lib/bills/allocate.ts)
+  const alloc = inbox && doc && supplierId ? allocationOfDoc(db, doc, supplierId) : undefined;
+  const storeInit = alloc && (alloc.complete || alloc.storeId)
+    ? { storeId: alloc.storeId ?? addresseeStore ?? doc!.storeId, account: alloc.account ?? sug?.account, bookAs: sug?.bookAs, ...(alloc.complete && alloc.splits.length > 1 ? { splits: alloc.splits } : {}) }
+    : addresseeStore && !sug?.byItems ? { storeId: addresseeStore, ...(sug ? { account: sug.account, bookAs: sug.bookAs } : {}) } : sug ? { storeId: sug.storeId, account: sug.account, bookAs: sug.bookAs, splits: sug.splits } : inbox && doc ? { storeId: doc.storeId } : {};
   const today = toDateKey(new Date());
   const carryCheck = carry && supplierId && docInvoiceDate ? carryoverCheck(db, { supplierId, closeDate: docInvoiceDate, carryover: carry.carryover, today, documentId: doc?.id }) : undefined;
   const dups = inbox && doc ? billDuplicates(db, doc, supplierId) : [];
@@ -86,8 +91,14 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
           </Note>
         </div>
       )}
-      {sug && <div className="mt-3"><Note>{sug.reason}。違っていれば店舗・科目・内訳を直してください (直した振り分けが次の初期値になります)。</Note></div>}
-      {addresseeStore && !sug?.byItems && (
+      {alloc ? (
+        <div className="mt-3" data-testid="purchase-alloc">
+          <Note tone={alloc.complete && !alloc.estimated ? "accent" : "warn"}>
+            {alloc.reason}。{alloc.complete ? "違っていれば店舗・科目・内訳を直してください (直した振り分けが次の初期値になります)。" : <>受信箱の「店舗・科目の振り分け」で、決まらない明細の店舗・科目だけを選べます (<a href={`/payables/inbox?doc=${doc!.id}`} className="underline">受信箱で選ぶ</a>)。</>}
+          </Note>
+        </div>
+      ) : sug && <div className="mt-3"><Note>{sug.reason}。違っていれば店舗・科目・内訳を直してください (直した振り分けが次の初期値になります)。</Note></div>}
+      {addresseeStore && (alloc ? alloc.storeId === addresseeStore && alloc.lines.some((l) => l.storeWhy === "宛名の店舗") : !sug?.byItems) && (
         <div className="mt-3" data-testid="bill-addressee-store">
           <Note>請求書の宛名「{fields!.addressee}」から、店舗を「{db.stores.find((x) => x.id === addresseeStore)?.name ?? addresseeStore}」にしています。</Note>
         </div>

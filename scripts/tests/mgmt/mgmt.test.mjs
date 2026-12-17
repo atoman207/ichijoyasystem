@@ -559,7 +559,8 @@ section("Test 23: 経費の区分の既定 (消耗品・廃棄物処分・広告
 {
   eq(EC.defaultExpenseClass({ account: "消耗品費", storeId: "nishi" }).allocClass, "common", "消耗品費はどの店舗で使っても案分経費");
   eq(EC.defaultExpenseClass({ account: "廃棄物処分費", storeId: "koshi" }).allocClass, "common", "畳の処分費などの廃棄物処分費は案分経費");
-  eq(EC.defaultExpenseClass({ account: "広告宣伝費", storeId: "chuo" }).allocClass, "common", "広告宣伝費は既定で案分経費 (予算超過分は店舗独自経費に変える)");
+  eq(EC.defaultExpenseClass({ account: "広告宣伝費", storeId: "chuo" }).allocClass, "store", "店舗を指定した広告宣伝費は店舗独自経費 (お客様のご要望 2026-12-17「■3」)");
+  eq(EC.defaultExpenseClass({ account: "広告宣伝費", storeId: "hq" }).allocClass, "common", "本部 (本部按分) の広告宣伝費は案分経費");
   eq(EC.defaultExpenseClass({ account: "通信費", storeId: "koshi", description: "アンケートハガキ" }).allocClass, "common", "アンケートのハガキは案分経費");
   eq(EC.defaultExpenseClass({ account: "旅費交通費", storeId: "hq" }).allocClass, "common", "本部の経費は全社で集約して案分");
   eq(EC.defaultExpenseClass({ account: "旅費交通費", storeId: "tamana" }).allocClass, "store", "それ以外の店舗の経費は店舗独自経費");
@@ -772,23 +773,20 @@ section("Test 34: 見積・請求書の消費税が 0 円の受注 (輸出など
 }
 
 /* ------------------------------------------------------------------ */
-section("Test 35: 広告宣伝費の店舗の予算と超過分 (超過分は店舗独自経費)");
+section("Test 35: 広告宣伝費の店舗の予算と超過分 (店舗を指定した広告ははじめから店舗独自経費。お客様のご要望 2026-12-17「■3」)");
 {
   const M = "2032-06";
+  const poolStart = AL.previewAllocation(store.getDb(), M).poolTotal;
   await store.mutate((d) => {
     d.mgmtEntries.push({ id: id("me"), month: M, storeId: "nishi", kind: "budget", metric: "ad", amount: 30000, status: "active", createdBy: admin.id, createdAt: now });
-    d.expenses.push({ id: "ex_t35", number: "EX-2032-0035", storeId: "nishi", submittedBy: admin.id, date: `${M}-05`, vendor: "テスト印刷", amount: 55000, taxAmount: 5000, account: "広告宣伝費", paymentMethod: "transfer", description: "チラシ (店舗の判断で追加)", status: "approved", source: "manual", createdAt: now, updatedAt: now });
+    d.expenses.push({ id: "ex_t35", number: "EX-2032-0035", storeId: "nishi", submittedBy: admin.id, date: `${M}-05`, vendor: "テスト印刷", amount: 55000, taxAmount: 5000, account: "広告宣伝費", paymentMethod: "transfer", description: "チラシ (店舗独自の広告)", status: "approved", source: "manual", createdAt: now, updatedAt: now });
+    d.expenses.push({ id: "ex_t35b", number: "EX-2032-0036", storeId: "hq", submittedBy: admin.id, date: `${M}-06`, vendor: "テスト印刷", amount: 33000, taxAmount: 3000, account: "広告宣伝費", paymentMethod: "transfer", description: "全店のチラシ (本部按分)", status: "approved", source: "manual", createdAt: now, updatedAt: now });
   });
   const st = AD.adBudgetStatus(store.getDb(), M).find((r) => r.storeId === "nishi");
-  eq([st.budget, st.spend, st.overage, st.toMove], [30000, 50000, 20000, 20000], "予算 30,000・広告 50,000 (税抜) → 超過 20,000 を移す");
-  const poolBefore = AL.previewAllocation(store.getDb(), M).poolTotal;
-  let moved;
-  await store.mutate((d) => { moved = AD.moveAdOverage(d, M, { userId: admin.id, now, makeId: () => id("me") }); });
-  ok(Array.isArray(moved) && moved.length === 2, "店舗独自経費 + と 案分経費 − の 2 行");
+  eq([st.budget, st.spend, st.ownAlready, st.overage, st.toMove], [30000, 50000, 50000, 20000, 0], "予算 30,000・店舗の広告 50,000 (税抜) → 超過 20,000 だが、はじめから店舗独自経費なので移す額は 0");
   const r = P.storePnl(store.getDb(), `${M}-01`, `${M}-30`);
-  eq(storeOf(r, "nishi").ownExpense, 20000, "西店の店舗独自経費 +20,000");
-  eq(AL.previewAllocation(store.getDb(), M).poolTotal, poolBefore - 20000, "案分経費は 20,000 減る (全社の経費は変わらない)");
-  eq(AD.adBudgetStatus(store.getDb(), M).find((x) => x.storeId === "nishi").toMove, 0, "もう一度押しても増えない (移した額 = 超過分)");
+  eq(storeOf(r, "nishi").ownExpense, 50000, "西店の広告 50,000 は西店の店舗独自経費");
+  eq(AL.previewAllocation(store.getDb(), M).poolTotal, poolStart + 30000, "本部 (本部按分) の広告 30,000 は案分経費");
   ok(typeof AD.moveAdOverage(store.getDb(), M, { userId: admin.id, now, makeId: () => id("me") }) === "string", "移す超過分がなければ断る");
 }
 

@@ -744,6 +744,16 @@ export function canUseBillInbox(user: User): boolean {
   return user.active && canRegisterPurchase(user);
 }
 
+/** 請求書の受信箱の自動登録の設定 (自動で登録するか・支払の承認も自動にするか): 管理者 (仕入の支払を承認する人) */
+export function canManageBillAuto(user: User): boolean {
+  return user.active && user.role === "admin";
+}
+
+/** 請求書の明細の品名 → 科目の対応表・仕入先の振り分けの行 (店舗 × 科目) の変更: 本部スタッフ・管理者 */
+export function canEditBillRules(user: User): boolean {
+  return user.active && canEditSuppliers(user);
+}
+
 /** 会社のカードの利用明細の取込と、1 行ごとの店舗・科目の振り分け: 本部スタッフ・管理者 */
 export function canManageCompanyCard(user: User): boolean {
   return user.active && canManageFinance(user);

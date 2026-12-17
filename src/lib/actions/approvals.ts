@@ -85,3 +85,38 @@ export async function cancelApproval(approvalId: string, formData: FormData) {
   revalidatePath("/", "layout");
   redirect(withMsg(returnTo, "申請を取り下げました。"));
 }
+
+/**
+ * 仕入の支払依頼のまとめての承認 (お客様のご要望 2026-12-17「■1」: 請求書の受信箱から自動で登録した請求書を、管理者が一覧で確かめてまとめて承認)。
+ * 項目 approvalId (複数)。仕入の支払依頼 (type = purchase) で、自分が判断できる承認待ちだけ。自分が申請した依頼は除く (1 件ずつと同じ決まり)
+ */
+export async function bulkApprovePurchases(formData: FormData) {
+  const user = await requireActionUser();
+  const returnTo = safeReturn(str(formData, "returnTo"), "/approvals");
+  const ids = formData.getAll("approvalId").map(String).filter(Boolean);
+  if (!ids.length) fail(returnTo, "承認する支払依頼を選んでください。");
+  const decided: Approval[] = [];
+  let skipped = 0;
+  await mutate((db) => {
+    const now = nowIso();
+    for (const id of ids.slice(0, 200)) {
+      const a = db.approvals.find((x) => x.id === id);
+      if (!a || a.type !== "purchase" || a.status !== "pending" || a.requestedBy === user.id || !canApprove(user, a)) {
+        skipped++;
+        continue;
+      }
+      a.status = "approved";
+      a.decidedBy = user.id;
+      a.decidedAt = now;
+      a.decisionComment = "まとめて承認";
+      applyDecision(db, a, "approved", user.id, "", returnTo);
+      addAudit(db, { userId: user.id, action: "approve", entity: "approval", entityId: a.id, entityLabel: a.title, summary: `${APPROVAL_TYPE_LABEL[a.type]}を承認 (まとめて承認)`, storeId: a.storeId });
+      decided.push({ ...a });
+    }
+    if (!decided.length) fail(returnTo, "承認できる支払依頼がありませんでした (処理済み・自分の申請・判断の権限がない依頼は承認しません)。");
+  });
+  const db = getDb();
+  for (const a of decided) await sendAndRecord(approvalResultNotices(db, a, approvalHref(a)), user.id);
+  revalidatePath("/", "layout");
+  redirect(withMsg(returnTo, `仕入の支払依頼 ${decided.length} 件を承認しました。${skipped ? ` (${skipped} 件は処理済み・判断できない依頼のため承認していません)` : ""}`));
+}

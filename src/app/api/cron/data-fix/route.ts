@@ -39,7 +39,12 @@ import { applyAreaImport, planAreaImport, storeIdOfName } from "@/lib/mgmt/areas
 import { prevDay } from "@/lib/mgmt/rules";
 import { POSTAL_FETCHED_AT, POSTAL_SOURCE, postalFromAddress } from "@/lib/postal/lookup";
 import { areaStoreOf } from "@/lib/store-area";
-import type { Database, ScheduleKind } from "@/lib/db/types";
+import type { Database, ScheduleKind, SupplierBillRow } from "@/lib/db/types";
+import { readTakeoverXlsx } from "@/lib/payables/takeover-batch";
+import { PURCHASE_ACCOUNTS } from "@/lib/constants";
+import { applyBillRows, billRowLabel, planBillRows } from "@/lib/bills/bill-rows";
+import { SYSTEM_ACTOR, billAutoSettings, checkBillAuto, registerReadyBills } from "@/lib/bills/auto";
+import { billDocs, billMeta, billState } from "@/lib/bills/inbox";
 import { DAY_LOAD_ID, dayLoadChanges, readDayLoadSettings, writeDayLoadSettings, type DayLoadSettings } from "@/lib/day-sheet";
 import { DOCUMENT_SETTINGS_ID, documentSettings, validRegistrationNumber } from "@/lib/doc-settings";
 import { ADOPTED_KIND, adoptionAudit, isAdoptedVisit, sameDayVisit } from "@/lib/visit-adopt";
@@ -190,6 +195,10 @@ export const maxDuration = 60;
  *   task = supplier-formal-names: 仕入先の正式名称 (発注書の宛名。お客様のご要望 2026-12-17「■2」。src/lib/supplier-formal.ts)。
  *     空の仕入先だけ、届いた請求書の発行元 (呼び名と同じ会社らしいもの) を入れる。本文 (JSON・任意) = { names: { 仕入先の ID か呼び名: 正式名称 } } (指定した仕入先はその名前)。
  *     既定は確認だけ、apply=1 で書く (変更履歴)
+ *   task = bill-rows: 仕入先ごとの請求書の振り分けの行 (店舗 × 科目) を買掛一覧 (Excel) から登録 (お客様のご要望 2026-12-17「■2」。src/lib/bills/bill-rows.ts)。
+ *     本文 (JSON) = { name, file (.xlsx の base64) }。見つかった仕入先の行を置き換える (画面 /payables/bill-rules の「買掛一覧から登録」と同じ)。既定は確認だけ、apply=1 で書き込み、変更履歴
+ *   task = bill-auto: 請求書の受信箱の未処理の請求書を、自動登録の条件で確かめる (src/lib/bills/auto.ts)。既定は確認だけ (請求書ごとの 登録できる / 要確認の理由)、
+ *     apply=1 で条件を満たす請求書を登録して支払依頼 (画面の「まとめて登録」と同じ。登録した人はシステム)
  *   task = supplier-contacts: 仕入先の FAX・電話・登録番号・住所・先方の担当者を、お預かりした請求書から仕入先マスタに入れる (お客様のご依頼 2026-12-08。
  *     src/lib/payables/supplier-contacts.ts)。本文 (JSON) = { suppliers: [{ supplier (取引先コードか名前), fax?, phone?, registrationNumber?, postalCode?, address?,
  *     contactName?, email?, source (読み取った資料), note? }], ownNumbers? (自社の番号) }。番号・名前はコードに書かない。空の項目だけ入れ、違う値は変えずに知らせる。
@@ -290,6 +299,8 @@ export async function POST(req: Request) {
   if (task === "supplier-master") return supplierMasterFix(url, req);
   if (task === "supplier-contacts") return supplierContactsFix(url, req);
   if (task === "supplier-formal-names") return supplierFormalNamesFix(url, req);
+  if (task === "bill-rows") return billRowsFix(url, req);
+  if (task === "bill-auto") return billAutoFix(url);
   if (task === "fax-lines") return faxLinesFix(url, req);
   if (task === "material-items") return materialItemsFix(url, req);
   if (task === "compass-check") return compassCheckFix(url, req);
@@ -1747,6 +1758,44 @@ async function supplierFormalNamesFix(url: URL, req: Request) {
     return done;
   });
   return NextResponse.json({ ok: true, applied: true, ...summary, written: n, at: nowIso() });
+}
+
+/** 買掛一覧から仕入先ごとの請求書の振り分けの行を登録 (本文 = { name, file (base64) }。src/lib/bills/bill-rows.ts) */
+async function billRowsFix(url: URL, req: Request) {
+  const body = (await req.json().catch(() => null)) as { name?: string; file?: string } | null;
+  if (!body?.file) return NextResponse.json({ error: "本文 (JSON) の file (買掛一覧の .xlsx の base64) を送ってください" }, { status: 400 });
+  const table = readTakeoverXlsx([{ name: body.name ?? "買掛一覧.xlsx", bytes: new Uint8Array(Buffer.from(body.file, "base64")) }]);
+  if (!table.lines.length) return NextResponse.json({ error: "買掛一覧の「仕入先 × 店舗 × 科目」の行が見つかりません", problems: table.problems }, { status: 400 });
+  const label = (db: Database, rows: SupplierBillRow[]) => rows.map((r) => `${billRowLabel(db, r)} ${r.account}`).join(" / ");
+  const db0 = await syncDb();
+  const plan = planBillRows(db0, table.lines, PURCHASE_ACCOUNTS);
+  const summary = { sheet: table.ledgerSheet, lines: table.lines.length, suppliers: plan.suppliers.map((x) => ({ supplier: x.name, before: label(db0, x.before), after: label(db0, x.rows) })), unmatched: plan.unmatched, badAccounts: plan.badAccounts };
+  if (url.searchParams.get("apply") !== "1") return NextResponse.json({ ok: true, applied: false, ...summary });
+  const written = await mutate((db) => {
+    const p = planBillRows(db, table.lines, PURCHASE_ACCOUNTS);
+    const ids = applyBillRows(db, p.suppliers, nowIso());
+    for (const id of ids) {
+      const x = p.suppliers.find((y) => y.supplierId === id)!;
+      addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "supplier", entityId: id, entityLabel: x.name, summary: `買掛一覧 (${body.name ?? ""}${table.ledgerSheet ? ` / ${table.ledgerSheet}` : ""}) から請求書の振り分けの行を登録`, storeId: "hq", changes: [{ field: "billRows", before: label(db, x.before) || "(なし)", after: label(db, x.rows) }] });
+    }
+    return ids.length;
+  });
+  return NextResponse.json({ ok: true, applied: true, ...summary, written, at: nowIso() });
+}
+
+/** 請求書の受信箱の自動登録の確かめ (既定は確認だけ。apply=1 で条件を満たす請求書を登録。src/lib/bills/auto.ts) */
+async function billAutoFix(url: URL) {
+  const db0 = await syncDb();
+  const today = toDateKey(new Date());
+  const pending = billDocs(db0).filter((d) => billState(d) === "review");
+  const rows = pending.map((d) => {
+    const c = checkBillAuto(db0, d, today);
+    return { doc: d.id, file: d.fileName, supplier: db0.suppliers.find((s) => s.id === billMeta(d)?.supplierId)?.name, ok: c.ok, reasons: c.reasons, allocation: c.alloc?.reason, amount: c.draft?.amount, splits: c.draft?.splits ?? (c.draft ? [{ storeId: c.draft.storeId, account: c.draft.account, amount: c.draft.amount }] : undefined) };
+  });
+  const summary = { pending: pending.length, ready: rows.filter((r) => r.ok).length, rows };
+  if (url.searchParams.get("apply") !== "1") return NextResponse.json({ ok: true, applied: false, ...summary });
+  const r = await mutate((db) => registerReadyBills(db, pending.map((d) => d.id), SYSTEM_ACTOR, nowIso(), today, { approve: billAutoSettings(db).approve, via: "bulk" }));
+  return NextResponse.json({ ok: true, applied: true, ...summary, registered: r.registered.map((x) => ({ doc: x.docId, purchase: x.purchase.number, approved: x.approved })), at: nowIso() });
 }
 
 /** PayPay・カードの照合の初めの設定: 決済会社の店舗の対応と、お預かりした明細の取込 (本文 = { stores, files }。src/lib/cashless/setup.ts) */
