@@ -235,9 +235,9 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
                     請求書にお手入れ方法を載せる
                   </label>
                   <div className="grid grid-cols-1 gap-3">
-                    <Field label={TATAMI_CARE_LABEL.igusa}><Textarea name="careIgusa" rows={5} defaultValue={docSet.tatamiCare.texts.igusa} /></Field>
-                    <Field label={TATAMI_CARE_LABEL.resin}><Textarea name="careResin" rows={5} defaultValue={docSet.tatamiCare.texts.resin} /></Field>
-                    <Field label={TATAMI_CARE_LABEL.washi}><Textarea name="careWashi" rows={5} defaultValue={docSet.tatamiCare.texts.washi} /></Field>
+                    <Field label={TATAMI_CARE_LABEL.igusa}><Textarea name="careIgusa" rows={10} defaultValue={docSet.tatamiCare.texts.igusa} /></Field>
+                    <Field label={TATAMI_CARE_LABEL.resin}><Textarea name="careResin" rows={7} defaultValue={docSet.tatamiCare.texts.resin} /></Field>
+                    <Field label={TATAMI_CARE_LABEL.washi}><Textarea name="careWashi" rows={7} defaultValue={docSet.tatamiCare.texts.washi} /></Field>
                   </div>
                 </div>
                 <div>

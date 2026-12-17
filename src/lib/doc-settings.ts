@@ -128,9 +128,15 @@ function readTatamiCare(v: unknown, d: TatamiCareSettings): TatamiCareSettings {
   const texts = { ...d.texts };
   for (const k of TATAMI_CARE_ORDER) {
     const t = str(o.texts?.[k], 1200);
-    if (t !== undefined) texts[k] = t;
+    // 見本到着前の仮の文が設定に残っていれば、いまの既定文に差し替える (人が直した文はそのまま)
+    if (t !== undefined) texts[k] = isPlaceholderCareText(t) ? d.texts[k] : t;
   }
   return { enabled: typeof o.enabled === "boolean" ? o.enabled : d.enabled, texts };
+}
+
+/** 2026-12-17 の見本到着前に入れていた仮の文 (先頭だけ照合) */
+function isPlaceholderCareText(t: string): boolean {
+  return t.startsWith("・ふだんのお掃除は、");
 }
 
 /** 登録番号の形 (T + 13 桁)。空は「未設定」として許す */

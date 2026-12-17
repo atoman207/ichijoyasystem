@@ -93,6 +93,7 @@ const TC = await imp("lib/tatami-care.ts");
 eq(TC.tatamiCareKindOf("畳表替え", "きずな"), "igusa", "い草の銘柄 → い草");
 eq(TC.tatamiCareKindOf("畳新調", "美草 ラスティ"), "resin", "美草 → 樹脂");
 eq(TC.tatamiCareKindOf("畳表替え", "気分爽快"), "resin", "気分爽快 → 樹脂");
+eq(TC.tatamiCareKindOf("畳表替え", "さくら"), "resin", "さくら (見本の銘柄) → 樹脂");
 eq(TC.tatamiCareKindOf("畳表替え", "ダイケン 清流"), "washi", "ダイケン → 和紙");
 eq(TC.tatamiCareKindOf("畳表替え 銀白"), "washi", "銀白 (ダイケン) → 和紙");
 eq(TC.tatamiCareKindOf("畳表替え", "化学表"), undefined, "化学表だけでは種類が分からない → 載せない");
@@ -102,7 +103,8 @@ const settings = { enabled: true, texts: { ...TC.DEFAULT_TATAMI_CARE, resin: "" 
 eq(TC.tatamiCareNotes([{ name: "畳表替え", spec: "美草" }], settings), [], "文を空にした種類は載せない");
 eq(TC.tatamiCareNotes([{ name: "畳表替え" }], { ...settings, enabled: false }), [], "載せない設定");
 const notes = TC.tatamiCareNotes([{ name: "畳表替え" }], settings);
-ok(notes.length === 1 && notes[0].label === "い草の畳" && notes[0].body.length > 20, "い草の畳の文");
+ok(notes.length === 1 && notes[0].label === "い草の畳" && /畳のカビは予防が一番/.test(notes[0].body) && /エタノール/.test(notes[0].body), "い草の畳の文 (見本)");
+ok(/樹脂表（美草・気分爽快）/.test(TC.DEFAULT_TATAMI_CARE.resin) && /和紙表（ダイケン健やか表）/.test(TC.DEFAULT_TATAMI_CARE.washi), "樹脂・和紙の見本の見出し");
 const DS = await imp("lib/doc-settings.ts");
 const ds0 = DS.documentSettings({ stores, settings: [] });
 ok(ds0.tatamiCare.enabled && ds0.tatamiCare.texts.igusa && ds0.tatamiCare.texts.resin && ds0.tatamiCare.texts.washi, "設定の既定: 載せる・3 種類の文");
@@ -110,6 +112,8 @@ const ds1 = DS.documentSettings({ stores, settings: [{ id: "documents", value: {
 eq([ds1.tatamiCare.enabled, ds1.tatamiCare.texts.washi, ds1.tatamiCare.texts.igusa === ds0.tatamiCare.texts.igusa], [false, "和紙の見本の文", true], "保存した文だけ置き換え・ほかは既定");
 const ds2 = DS.documentSettings({ stores, settings: [{ id: "documents", value: { companyName: "一畳屋" } }] });
 ok(ds2.tatamiCare.enabled && ds2.tatamiCare.texts.igusa === ds0.tatamiCare.texts.igusa, "以前の帳票の設定 (お手入れの項目なし) は既定の文");
+const ds3 = DS.documentSettings({ stores, settings: [{ id: "documents", value: { tatamiCare: { enabled: true, texts: { igusa: "・ふだんのお掃除は、畳の目に沿って掃除機をかけるか、乾いた布でから拭きしてください。", resin: "人が直した樹脂の文", washi: "・ふだんのお掃除は、乾拭き。" } } } }] });
+eq([ds3.tatamiCare.texts.igusa === ds0.tatamiCare.texts.igusa, ds3.tatamiCare.texts.resin, ds3.tatamiCare.texts.washi === ds0.tatamiCare.texts.washi], [true, "人が直した樹脂の文", true], "見本前の仮の文だけ差し替え・人が直した文はそのまま");
 
 /* ================================================================== */
 section("■7 入金済みの案件でもカードの控えを撮影できる (記録済みのカードの入金に付ける)");
