@@ -13,6 +13,7 @@ import { KINDS_BY_GROUP, KindIcon, kindStyle } from "./parts";
 import { AssigneePicker, CaseDuplicateChoice, ConflictPanel, useConflictReport, type FormStore, type FormUser } from "./form-parts";
 import { SuggestPanel, SUGGESTABLE_KINDS } from "./SuggestPanel";
 import type { SuggestCandidate } from "@/lib/schedule-suggest";
+import { TimeSelect } from "@/components/ui/TimeSelect";
 
 /** 案件の選択肢 (value は "order:o_1" 形式) */
 export interface FormCase {
@@ -365,26 +366,24 @@ export function EventForm({
             {!v.allDay && (
               <div className="mt-3 grid max-w-md grid-cols-2 gap-3">
                 <Field label="開始時刻" hint="空欄なら終日">
-                  <Input
-                    type="time"
+                  <TimeSelect
                     name="startTime"
                     value={v.startTime}
-                    step={300}
-                    onChange={(e) => {
-                      onStart(e.target.value);
-                      if (e.target.value) set("slot", "");
+                    aria-label="開始時刻"
+                    onChange={(x) => {
+                      onStart(x);
+                      if (x) set("slot", "");
                     }}
                   />
                 </Field>
                 <Field label="終了時刻" hint={timeError || `「${SCHEDULE_KIND[v.kind].label}」の目安で自動入力`}>
-                  <Input
-                    type="time"
+                  <TimeSelect
                     name="endTime"
                     value={v.endTime}
-                    step={300}
-                    onChange={(e) => {
+                    aria-label="終了時刻"
+                    onChange={(x) => {
                       setEndTouched(true);
-                      set("endTime", e.target.value);
+                      set("endTime", x);
                     }}
                     aria-invalid={Boolean(timeError)}
                     disabled={!v.startTime}

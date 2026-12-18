@@ -166,9 +166,10 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
   // 件名「（町名）お客様」(現場の町名・ひも付けた顧客のお名前。お客様のご要望 2026-11-24「■1」「■3」)
   const labeler = eventLabeler(db);
   const labelCache = new Map<string, string>();
-  const production = productionRows(db, { from, to, today }).filter((r) => !storeFilter || r.storeId === storeFilter);
+  // 畳製造予定は全店舗共通 (お客様のご要望 2026-12-19「■1」: どの店舗の予定表からも全店分を表示)。日の見出しの「製 タ12」も全店分
+  const production = productionRows(db, { from, to, today });
   const productionDays = productionByDay(production.filter((r) => r.date && r.date >= from && r.date <= to));
-  const productionHref = (d: string) => `/schedule/production?date=${d}&days=1${storeFilter ? `&store=${storeFilter}` : ""}`;
+  const productionHref = (d: string) => `/schedule/production?date=${d}&days=1`;
   // 1 日の作業量と対応可能枚数 (対象人数 × 11 枚。お客様のご要望 2026-11-25「日ごとの予定表の表示形式と作業量の集計」。src/lib/day-sheet.ts)
   const loadSet = readDayLoadSettings(db);
   const leaveEvents = inRange.filter((e) => e.kind === "leave");
@@ -315,7 +316,7 @@ export default async function SchedulePage({ searchParams }: { searchParams: Pro
               <UserRound />
               自分の予定
             </LinkButton>
-            <LinkButton href={`/schedule/production?date=${view === "day" ? anchor : from >= today || view === "list" ? from : today}${view === "day" ? "&days=1" : ""}${storeFilter ? `&store=${storeFilter}` : ""}`} variant="secondary" size="sm">
+            <LinkButton href={`/schedule/production?date=${view === "day" ? anchor : from >= today || view === "list" ? from : today}${view === "day" ? "&days=1" : ""}`} variant="secondary" size="sm">
               <Factory />
               畳製造予定
             </LinkButton>

@@ -13,6 +13,7 @@ import { WorkTab, ProductionTab, StaffTab, ResourcesTab, RoutingTab, WeightsTab,
 import { BacktestTab } from "./tab-backtest";
 import { DayLoadTab } from "./tab-dayload";
 import { DefaultStoreTab } from "./tab-default";
+import { TimeSelect } from "@/components/ui/TimeSelect";
 
 export const metadata: Metadata = { title: "仕事量と提案の設定" };
 
@@ -192,10 +193,10 @@ export default async function ScheduleCapacityPage({ searchParams }: { searchPar
                   <Input type="number" inputMode="numeric" name="travelSpeedKmh" min={10} max={80} defaultValue={set.travelSpeedKmh ?? ""} placeholder={String(DEFAULTS.travelSpeedKmh)} />
                 </Field>
                 <Field label="作業の開始" hint={`既定 ${DEFAULTS.workStart}`}>
-                  <Input type="time" name="workStart" defaultValue={set.workStart ?? ""} />
+                  <TimeSelect name="workStart" defaultValue={set.workStart ?? ""} aria-label="作業の開始" />
                 </Field>
                 <Field label="作業の終了" hint={`既定 ${DEFAULTS.workEnd}`}>
-                  <Input type="time" name="workEnd" defaultValue={set.workEnd ?? ""} />
+                  <TimeSelect name="workEnd" defaultValue={set.workEnd ?? ""} aria-label="作業の終了" />
                 </Field>
                 <Field label="何日後から提案するか" hint={`既定 ${DEFAULTS.leadDays} (0 = 今日から)`}>
                   <Input type="number" inputMode="numeric" name="leadDays" min={0} max={30} defaultValue={set.leadDays ?? ""} placeholder={String(DEFAULTS.leadDays)} />

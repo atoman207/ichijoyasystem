@@ -21,6 +21,7 @@ import {
 import { shortDate } from "@/lib/calendar";
 import { Button, Field, Input, Select } from "@/components/ui";
 import { AssigneePicker, type FormStore, type FormUser } from "./form-parts";
+import { TimeSelect } from "@/components/ui/TimeSelect";
 
 /** 時間の指定: なし / 午前 (AM) / 午後 (PM) / 時刻 */
 type TimeMode = "" | "am" | "pm" | "time";
@@ -133,10 +134,10 @@ function TimeChoice({
       {mode === "time" && (
         <div className="mt-2 grid grid-cols-2 gap-2">
           <Field label="開始">
-            <Input type="time" step={300} value={start} onChange={(e) => onStart(e.target.value)} aria-label={`${what}の開始時刻 ${index}`} />
+            <TimeSelect value={start} onChange={onStart} aria-label={`${what}の開始時刻 ${index}`} />
           </Field>
           <Field label="終了">
-            <Input type="time" step={300} value={end} onChange={(e) => onEnd(e.target.value)} aria-label={`${what}の終了時刻 ${index}`} />
+            <TimeSelect value={end} onChange={onEnd} aria-label={`${what}の終了時刻 ${index}`} />
           </Field>
         </div>
       )}

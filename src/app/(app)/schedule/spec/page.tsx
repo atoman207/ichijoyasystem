@@ -10,6 +10,7 @@ import { loadMasters, RESOURCE_TYPES } from "@/lib/scheduling/masters";
 import { describeItems, findSpec, resolveJob, SPEC_SOURCE_LABEL } from "@/lib/scheduling/spec";
 import { planTablesReady } from "@/lib/scheduling/tables";
 import { Button, Card, CardHeader, Field, Flash, Input, Note, PageHeader, Select, Textarea } from "@/components/ui";
+import { TimeSelect } from "@/components/ui/TimeSelect";
 
 export const metadata: Metadata = { title: "作業の内容" };
 
@@ -126,7 +127,7 @@ export default async function JobSpecPage({ searchParams }: { searchParams: Prom
               </Select>
             </Field>
             <Field label="希望の開始時刻">
-              <Input type="time" name="preferredTime" defaultValue={spec?.preferredTime ?? ""} />
+              <TimeSelect name="preferredTime" defaultValue={spec?.preferredTime ?? ""} aria-label="希望の開始時刻" />
             </Field>
             <Field label="希望の強さ">
               <Select name="preferenceStrength" defaultValue={spec?.preferenceStrength ?? "none"}>

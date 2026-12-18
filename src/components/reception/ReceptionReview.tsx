@@ -23,6 +23,7 @@ import {
   type ReceptionAction,
   type ReceptionFields,
 } from "@/lib/reception";
+import { TimeSelect } from "@/components/ui/TimeSelect";
 
 export interface ReviewCustomer {
   id: string;
@@ -734,7 +735,7 @@ function AppointmentsEditor({ initial, users, defaultAssigneeId, uncertain }: { 
                   <option value="pm">午後</option>
                   <option value="time">時刻</option>
                 </select>
-                {r.time && <input type="time" value={r.time} onChange={(e) => set(k, { time: e.target.value })} className="field w-28" aria-label="時刻" />}
+                {r.time && <TimeSelect value={r.time} onChange={(x) => set(k, { time: x })} aria-label="時刻" />}
               </div>
             </div>
             <div className="mt-1.5 flex flex-wrap items-center gap-2">

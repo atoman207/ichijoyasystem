@@ -8,6 +8,7 @@ import type { ConflictReport } from "@/lib/calendar";
 import { checkScheduleConflicts, createScheduleEvent } from "@/lib/actions/schedule";
 import { Button } from "@/components/ui";
 import { AssigneePicker, CaseDuplicateChoice, type FormStore, type FormUser } from "@/components/schedule/form-parts";
+import { TimeSelect } from "@/components/ui/TimeSelect";
 
 type TimeMode = "am" | "pm" | "time" | "allday";
 
@@ -93,9 +94,9 @@ export function InspectionBookForm(p: {
       </div>
       {mode === "time" && (
         <div className="flex items-center gap-2">
-          <input type="time" name="startTime" value={start} onChange={(e) => setStart(e.target.value)} required className="field w-auto" aria-label="開始時刻" />
+          <TimeSelect name="startTime" value={start} onChange={setStart} required aria-label="開始時刻" />
           <span className="text-ink-3">〜</span>
-          <input type="time" name="endTime" value={end} min={start} onChange={(e) => setEnd(e.target.value)} className="field w-auto" aria-label="終了時刻" />
+          <TimeSelect name="endTime" value={end} min={start} onChange={setEnd} aria-label="終了時刻" />
         </div>
       )}
 

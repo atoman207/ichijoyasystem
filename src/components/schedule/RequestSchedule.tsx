@@ -11,6 +11,7 @@ import { scheduleFromRequest } from "@/lib/actions/case-quick";
 import { Button } from "@/components/ui";
 import { ConflictNote, StaffPicker, TimeModeButtons, useConflicts, type TimeMode } from "./EventQuick";
 import type { QuickStaff } from "./quick-types";
+import { TimeSelect } from "@/components/ui/TimeSelect";
 
 const KINDS: ScheduleKind[] = ["survey", "site_survey", "onsite_quote", "measure", "visit", "inspection", "store_visit", "carry_in", "pull_back", "pickup", "delivery", "install", "reform", "site", "purchase"];
 
@@ -100,9 +101,9 @@ export function RequestScheduleForm({
         <TimeModeButtons mode={time} setMode={setTime} />
         {time === "time" && (
           <div className="mt-2 flex items-center gap-2">
-            <input type="time" name="startTime" value={start} onChange={(e) => setStart(e.target.value)} required className="field w-auto" aria-label="開始時刻" />
+            <TimeSelect name="startTime" value={start} onChange={setStart} required aria-label="開始時刻" />
             <span className="text-ink-3">〜</span>
-            <input type="time" name="endTime" value={end} min={start} onChange={(e) => setEnd(e.target.value)} className="field w-auto" aria-label="終了時刻" />
+            <TimeSelect name="endTime" value={end} min={start} onChange={setEnd} aria-label="終了時刻" />
           </div>
         )}
       </fieldset>

@@ -8,6 +8,7 @@ import { isDateKey, toMinutes, type ConflictQuery } from "@/lib/calendar";
 import { Field, Input, buttonClass } from "@/components/ui";
 import { AssigneePicker, ConflictPanel, useConflictReport, type FormStore, type FormUser } from "./form-parts";
 import { scheduleWeekHref } from "@/lib/msg-link";
+import { TimeSelect } from "@/components/ui/TimeSelect";
 
 function SaveButton({ disabled }: { disabled: boolean }) {
   const { pending } = useFormStatus();
@@ -85,10 +86,10 @@ export function OrderScheduleForm({
             {!v.allDay && (
               <>
                 <Field label="開始時刻" className="w-32">
-                  <Input type="time" name="startTime" value={v.startTime} step={300} onChange={(e) => set("startTime", e.target.value)} />
+                  <TimeSelect name="startTime" value={v.startTime} onChange={(x) => set("startTime", x)} aria-label="開始時刻" />
                 </Field>
                 <Field label="終了時刻" className="w-32">
-                  <Input type="time" name="endTime" value={v.endTime} step={300} onChange={(e) => set("endTime", e.target.value)} />
+                  <TimeSelect name="endTime" value={v.endTime} onChange={(x) => set("endTime", x)} aria-label="終了時刻" />
                 </Field>
               </>
             )}

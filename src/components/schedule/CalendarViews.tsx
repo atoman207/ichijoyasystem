@@ -119,7 +119,7 @@ export function ProductionLink({ ctx, day, variant }: { ctx: CalendarContext; da
   const t = ctx.production?.byDay.get(day);
   if (!ctx.production || !t) return null;
   const qty = Number.isInteger(t.qty) ? t.qty : t.qty.toFixed(1);
-  const label = `畳製造予定 ${t.count} 件 ${qty} 畳${t.herinashiSeen ? " (へり無し畳あり)" : ""}${t.open < t.count ? ` (済 ${t.count - t.open} 件)` : ""}`;
+  const label = `畳製造予定 (全店) ${t.count} 件 ${qty} 畳${t.herinashiSeen ? " (へり無し畳あり)" : ""}${t.open < t.count ? ` (済 ${t.count - t.open} 件)` : ""}`;
   return (
     <Link
       href={ctx.production.href(day)}

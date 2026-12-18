@@ -17,7 +17,6 @@ import { PostingEntryForm } from "@/components/orders/PostingEntryForm";
 import { ReissuePrintLink } from "@/components/finance/ReissuePrintLink";
 import type { CasePanel, QuickWork } from "./quick-types";
 import { reopenHref } from "@/lib/maps/links";
-import { CaseQuality } from "./CaseQuality";
 
 /**
  * 予定表の小さな画面の「この案件で」(お客様のご要望 2026-11-25: 予定表 → 案件 → 見積書撮影・登録 → 受注登録 → 日程登録 → 資料登録 → 帳票出力 を画面を移らずに)
@@ -469,8 +468,6 @@ export function CaseWorkSection({ work, order, eventId, returnTo: listReturn, on
         </Block>
       )}
 
-      {/* いちばん下: クレーム / 手直し / クレーム＋手直し (お客様のご要望 2026-12-17 夜「■2」) */}
-      {work.quality && <CaseQuality quality={work.quality} returnTo={returnTo} />}
     </div>
   );
 }

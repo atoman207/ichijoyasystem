@@ -11,18 +11,20 @@ import { QUALITY_ORIGINS, isInspectionOrigin } from "@/lib/kpi-core";
 import type { QuickQuality } from "./quick-types";
 
 /**
- * 予定表の小さな画面の「この案件で」のいちばん下: クレーム / 手直し / クレーム＋手直し (お客様のご要望 2026-12-17 夜「■2」)。
+ * 予定表の小さな画面のいちばん下 (予定の削除のさらに下): クレーム / 手直し / クレーム＋手直し (お客様のご要望 2026-12-17 夜「■2」)。
+ * 目立たないように、ふだんは小さな灰色の文字 1 行だけ (押すと 3 つのボタン。お客様のご要望 2026-12-19「■2」: 現場でボタンが気になる)。
  * ボタンを押すと 内容・原因・対策・発生由来 の欄を開き、登録すると KPI のクレーム・手直しの一覧・クレーム率・ポイント・インセンティブに反映する。
  * 発生由来が点検電話・点検 DM などは記録のみ (集計しない)
  */
 type Kind = "claim" | "rework" | "claim_rework";
-const KINDS: { kind: Kind; label: string; tone: string }[] = [
-  { kind: "claim", label: "クレーム", tone: "border-critical text-critical-ink" },
-  { kind: "rework", label: "手直し", tone: "border-warn text-warn-ink" },
-  { kind: "claim_rework", label: "クレーム＋手直し", tone: "border-critical text-critical-ink" },
+const KINDS: { kind: Kind; label: string }[] = [
+  { kind: "claim", label: "クレーム" },
+  { kind: "rework", label: "手直し" },
+  { kind: "claim_rework", label: "クレーム＋手直し" },
 ];
 
 export function CaseQuality({ quality, returnTo }: { quality: QuickQuality; returnTo: string }) {
+  const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<Kind | null>(null);
   const [origin, setOrigin] = useState("");
   const [more, setMore] = useState(false);
@@ -30,11 +32,20 @@ export function CaseQuality({ quality, returnTo }: { quality: QuickQuality; retu
   const own = quality.staff.filter((u) => u.own || quality.defaultStaff.includes(u.id));
   const others = quality.staff.filter((u) => !own.includes(u));
   return (
-    <div className="border-t border-line px-3 py-2.5" id="case-quality" data-testid="case-quality">
-      <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-ink">
-        <MessageSquareWarning className="h-3.5 w-3.5 text-critical" aria-hidden />
-        クレーム・手直しの登録
-      </div>
+    <div className="border-t border-line/60 px-3 py-1.5" id="case-quality" data-testid="case-quality">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="inline-flex items-center gap-1 text-[11px] text-ink-3 hover:text-ink-2 hover:underline"
+        data-testid="case-quality-open"
+      >
+        <MessageSquareWarning className="h-3 w-3" aria-hidden />
+        クレーム・手直しの記録{quality.issues.length > 0 ? ` (この案件 ${quality.issues.length} 件)` : ""}
+        <span aria-hidden>{open ? "▴" : "▾"}</span>
+      </button>
+      {open && (
+      <div className="mt-1.5">
       {quality.issues.length > 0 && (
         <ul className="mb-2 space-y-1 text-[11px]" data-testid="case-quality-list">
           {quality.issues.map((x) => (
@@ -54,11 +65,11 @@ export function CaseQuality({ quality, returnTo }: { quality: QuickQuality; retu
             type="button"
             onClick={() => setKind((cur) => (cur === k.kind ? null : k.kind))}
             aria-pressed={kind === k.kind}
-            className={clsx("rounded-lg border-2 bg-panel px-1.5 py-2 text-xs font-semibold leading-tight hover:bg-subtle", k.tone, kind === k.kind && "bg-critical-soft/40 ring-2 ring-accent/40")}
+            className={clsx("rounded-md border border-line bg-panel px-1.5 py-1 text-[11px] leading-tight text-ink-2 hover:bg-subtle", kind === k.kind && "bg-subtle font-medium text-ink")}
             data-testid={`case-quality-${k.kind}`}
           >
             {k.label}
-            <span className="block text-[10px] font-normal text-ink-3">{quality.points[k.kind]} 点</span>
+            <span className="block text-[10px] text-ink-3">{quality.points[k.kind]} 点</span>
           </button>
         ))}
       </div>
@@ -135,6 +146,8 @@ export function CaseQuality({ quality, returnTo }: { quality: QuickQuality; retu
             </button>
           </div>
         </form>
+      )}
+      </div>
       )}
     </div>
   );

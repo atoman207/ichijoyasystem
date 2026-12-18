@@ -10,6 +10,7 @@ import { checkScheduleConflicts, createScheduleEvent } from "@/lib/actions/sched
 import { Button } from "@/components/ui";
 import { KindMark, kindLabel } from "./parts";
 import { AssigneePicker, CaseDuplicateChoice, type FormStore, type FormUser } from "./form-parts";
+import { TimeSelect } from "@/components/ui/TimeSelect";
 
 /**
  * 案件の画面から、その場で日程を登録する (お客様のご要望 2026-11-24「■ 問い合わせ受付後の業務フロー ③」:
@@ -108,9 +109,9 @@ export function ScheduleQuickAdd(p: ScheduleQuickAddProps) {
       </div>
       {mode === "time" && (
         <div className="flex items-center gap-2">
-          <input type="time" name="startTime" value={start} onChange={(e) => setStart(e.target.value)} required className="field w-auto" aria-label="開始時刻" />
+          <TimeSelect name="startTime" value={start} onChange={setStart} required aria-label="開始時刻" />
           <span className="text-ink-3">〜</span>
-          <input type="time" name="endTime" value={end} min={start} onChange={(e) => setEnd(e.target.value)} className="field w-auto" aria-label="終了時刻" />
+          <TimeSelect name="endTime" value={end} min={start} onChange={setEnd} aria-label="終了時刻" />
         </div>
       )}
 

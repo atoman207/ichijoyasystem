@@ -9,6 +9,7 @@ import Link from "@/components/ui/Link";
 import { sentMailHref } from "@/lib/sent-mails";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { ConfirmSubmit } from "@/components/costing/ConfirmSubmit";
+import { TimeSelect } from "@/components/ui/TimeSelect";
 
 /**
  * 案件の「やりとり」(お客様のご要望 2026-12-13「■2」): 日付・手段・相手・内容を自由に書いて履歴に残す (例「12月12日 見積書 FAX 送信済み」)。
@@ -44,7 +45,7 @@ export function CaseCommsCard({
             <Input type="date" name="date" defaultValue={today} max={today} required />
           </Field>
           <Field label="時刻" hint="空欄でもよい">
-            <Input type="time" name="time" />
+            <TimeSelect name="time" aria-label="時刻" />
           </Field>
           <Field label="手段">
             <Select name="channel" defaultValue="phone">

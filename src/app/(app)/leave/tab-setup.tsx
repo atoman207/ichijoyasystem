@@ -7,6 +7,7 @@ import { readLeaveBatch } from "@/lib/hr/leave-import-batch";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { Badge, Button, Card, CardHeader, Field, Input, Note, Select, Textarea } from "@/components/ui";
 import type { Ctx } from "./parts";
+import { TimeSelect } from "@/components/ui/TimeSelect";
 
 /** 切り替え時点の残日数の取込 (本部・管理者) と、有給・振休のルール (管理者) */
 export async function SetupTab({ ctx }: { ctx: Ctx }) {
@@ -74,14 +75,14 @@ export async function SetupTab({ ctx }: { ctx: Ctx }) {
             </Field>
             <Field label="午前休の時間帯">
               <div className="flex items-center gap-1">
-                <Input type="time" name="amStart" defaultValue={settings.amStart} disabled={!canManageLeaveSettings(user)} />〜
-                <Input type="time" name="amEnd" defaultValue={settings.amEnd} disabled={!canManageLeaveSettings(user)} />
+                <TimeSelect name="amStart" defaultValue={settings.amStart} disabled={!canManageLeaveSettings(user)} aria-label="午前休の開始" />〜
+                <TimeSelect name="amEnd" defaultValue={settings.amEnd} disabled={!canManageLeaveSettings(user)} aria-label="午前休の終了" />
               </div>
             </Field>
             <Field label="午後休の時間帯">
               <div className="flex items-center gap-1">
-                <Input type="time" name="pmStart" defaultValue={settings.pmStart} disabled={!canManageLeaveSettings(user)} />〜
-                <Input type="time" name="pmEnd" defaultValue={settings.pmEnd} disabled={!canManageLeaveSettings(user)} />
+                <TimeSelect name="pmStart" defaultValue={settings.pmStart} disabled={!canManageLeaveSettings(user)} aria-label="午後休の開始" />〜
+                <TimeSelect name="pmEnd" defaultValue={settings.pmEnd} disabled={!canManageLeaveSettings(user)} aria-label="午後休の終了" />
               </div>
             </Field>
           </div>

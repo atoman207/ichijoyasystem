@@ -22,8 +22,10 @@ import type { PlacesView } from "@/lib/maps/place-view-types";
 import { KINDS_BY_GROUP, KindMark, kindLabel } from "./parts";
 import type { EventQuickData, QuickStaff } from "./quick-types";
 import { CaseWorkSection } from "./CaseWork";
+import { CaseQuality } from "./CaseQuality";
 import { StaffFace } from "./StaffFace";
 import { CaseSitePanel } from "./CaseSitePanel";
+import { TimeSelect } from "@/components/ui/TimeSelect";
 
 /**
  * 予定表で予定を押したときの小さな画面 (お客様のご要望 2026-11-24「■3」「■4」、追加「②」「⑥」「⑦」「⑧」)
@@ -463,9 +465,9 @@ function DeliveryForm({ data, returnTo, onCancel }: { data: EventQuickData; retu
       <TimeModeButtons mode={mode} setMode={setMode} />
       {mode === "time" && (
         <div className="flex items-center gap-2">
-          <input type="time" name="startTime" value={start} onChange={(e) => setStart(e.target.value)} required className="field w-auto" aria-label="納品の開始時刻" />
+          <TimeSelect name="startTime" value={start} onChange={setStart} required aria-label="納品の開始時刻" />
           <span className="text-ink-3">〜</span>
-          <input type="time" name="endTime" value={end} min={start} onChange={(e) => setEnd(e.target.value)} className="field w-auto" aria-label="納品の終了時刻" />
+          <TimeSelect name="endTime" value={end} min={start} onChange={setEnd} aria-label="納品の終了時刻" />
         </div>
       )}
       <div>
@@ -712,9 +714,9 @@ function QuickBody({ data, returnTo, onOpenEvent, onReload }: { data: EventQuick
             <TimeModeButtons mode={mode} setMode={setMode} />
             {mode === "time" && (
               <div className="mt-2 flex items-center gap-2">
-                <input type="time" name="startTime" value={start} onChange={(e) => setStart(e.target.value)} required className="field w-auto" aria-label="開始時刻" />
+                <TimeSelect name="startTime" value={start} onChange={setStart} required aria-label="開始時刻" />
                 <span className="text-ink-3">〜</span>
-                <input type="time" name="endTime" value={end} min={start} onChange={(e) => setEnd(e.target.value)} className="field w-auto" aria-label="終了時刻" />
+                <TimeSelect name="endTime" value={end} min={start} onChange={setEnd} aria-label="終了時刻" />
               </div>
             )}
           </fieldset>
@@ -780,6 +782,8 @@ function QuickBody({ data, returnTo, onOpenEvent, onReload }: { data: EventQuick
       )}
       {/* 予定の削除はいちばん下 (押し間違えないように、確認してから。お客様のご要望 2026-11-24) */}
       <DeleteSection data={data} returnTo={returnTo} />
+      {/* さらに下: クレーム・手直しの記録 (小さな灰色の 1 行。押すと開く。お客様のご要望 2026-12-19「■2」) */}
+      {data.caseWork?.quality && <CaseQuality quality={data.caseWork.quality} returnTo={returnTo} />}
     </div>
   );
 }
@@ -1053,9 +1057,9 @@ function PairMoveFields({ data, date }: { data: EventQuickData; date: string }) 
           <TimeModeButtons mode={mode} setMode={setMode} />
           {mode === "time" && (
             <div className="flex items-center gap-2">
-              <input type="time" name="pairStartTime" value={start} onChange={(e) => setStart(e.target.value)} required className="field w-auto" aria-label="関連する予定の開始時刻" />
+              <TimeSelect name="pairStartTime" value={start} onChange={setStart} required aria-label="関連する予定の開始時刻" />
               <span className="text-ink-3">〜</span>
-              <input type="time" name="pairEndTime" value={end} min={start} onChange={(e) => setEnd(e.target.value)} className="field w-auto" aria-label="関連する予定の終了時刻" />
+              <TimeSelect name="pairEndTime" value={end} min={start} onChange={setEnd} aria-label="関連する予定の終了時刻" />
             </div>
           )}
           <div>
@@ -1365,9 +1369,9 @@ function NewCaseBlock({ data, returnTo }: { data: EventQuickData; returnTo: stri
               <TimeModeButtons mode={mode} setMode={setMode} />
               {mode === "time" && (
                 <div className="flex items-center gap-2">
-                  <input type="time" name="startTime" value={start} onChange={(e) => setStart(e.target.value)} required className="field w-auto" aria-label="開始時刻" />
+                  <TimeSelect name="startTime" value={start} onChange={setStart} required aria-label="開始時刻" />
                   <span className="text-ink-3">〜</span>
-                  <input type="time" name="endTime" className="field w-auto" aria-label="終了時刻" />
+                  <TimeSelect name="endTime" aria-label="終了時刻" />
                 </div>
               )}
               <StaffPicker staff={data.staff} selected={sel} onChange={setSel} storeName={data.storeName} busy={report?.busy} />

@@ -11,6 +11,7 @@ import { defaultProfile, loadMasters, PROCESS_KEYS, RESOURCE_KIND_LABEL, RESOURC
 import { readiness, type ReadyStatus } from "@/lib/scheduling/readiness";
 import { googleKey, routingStatus } from "@/lib/geo/routing";
 import { Badge, Button, Card, CardHeader, Field, Input, Note, Select } from "@/components/ui";
+import { TimeSelect } from "@/components/ui/TimeSelect";
 
 /**
  * 仕事量と提案の設定のタブ (マスタ)。保存は src/lib/actions/scheduling.ts (管理者。社員の勤務と技能は店長も自店舗)
@@ -333,10 +334,10 @@ export async function StaffTab({ focus }: { focus?: string }) {
                 </div>
                 <div className="grid grid-cols-2 gap-2 @3xl:grid-cols-4">
                   <Field label="勤務の開始">
-                    <Input type="time" name="workStart" defaultValue={p?.workStart ?? ""} />
+                    <TimeSelect name="workStart" defaultValue={p?.workStart ?? ""} aria-label="勤務の開始" />
                   </Field>
                   <Field label="勤務の終了">
-                    <Input type="time" name="workEnd" defaultValue={p?.workEnd ?? ""} />
+                    <TimeSelect name="workEnd" defaultValue={p?.workEnd ?? ""} aria-label="勤務の終了" />
                   </Field>
                   <Field label="休憩 (分)">
                     <Input type="number" min={0} max={180} name="breakMinutes" defaultValue={(p ?? d).breakMinutes} />
