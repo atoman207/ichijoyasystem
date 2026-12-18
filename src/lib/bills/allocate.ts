@@ -64,7 +64,8 @@ export interface AllocInput {
 
 type AllocDb = Pick<Database, "purchases" | "stores" | "suppliers" | "settings"> & Partial<Pick<Database, "purchaseOrders" | "orders" | "customers" | "materials">>;
 
-const AD_RE = AD_ACCOUNT_RE;
+/** 本部の行を「本部按分」と呼ぶ科目 (広告宣伝費と販売促進費) */
+const AD_RE = /広告|宣伝|販促|販売促進/;
 export { isAdAccount, STORE_OWN_RE };
 
 /** 明細の文の中の店舗 (本部以外。名前・略称のどれか 1 店舗だけが書かれているとき) */
@@ -177,7 +178,7 @@ export function allocateBill(db: AllocDb, input: AllocInput): BillAllocation {
       // 仕入先の行にない科目は使わない。ただし広告宣伝費の言葉 (チラシ・ポスティング・デザインなど) は、行になくても使う (印刷会社の請求書のチラシ)
       const w = accountOfWords(words, text, rowAccounts) ?? (() => {
         const x = accountOfWords(words, text);
-        return x && AD_RE.test(x.account) ? x : undefined;
+        return x && AD_ACCOUNT_RE.test(x.account) ? x : undefined;
       })();
       if (w) setAccount(w.account, `品名「${w.word}」`);
     }

@@ -198,6 +198,10 @@ section("2. 広告宣伝費は本部按分・明細に「店舗独自」と書�
   a = AL.allocateBill(db, { supplierId: "s_print", amount: 12000, invoiceDate: "2026-11-30", items: [{ name: "チラシ デザイン・印刷", amount: 10000 }, { name: "名刺", amount: 2000 }] });
   eq(a.lines.map((l) => `${l.storeId}|${l.account}`), ["hq|広告宣伝費", "hq|事務用品費"], "振り分けの行になくてもチラシは広告宣伝費 (本部按分)");
   eq(AL.splitStoreLabel(db, "hq", "広告宣伝費"), "本部按分", "本部の広告宣伝費は「本部按分」と出す");
+  // 販売促進費 (販促品) は広告宣伝費の決まりにしない (仕入先の行の店舗のまま)
+  db.suppliers.push(sup("s_promo", "架空販促", { payProfile: { billRows: [{ storeId: "koshi", account: "販売促進費" }] } }));
+  a = AL.allocateBill(db, { supplierId: "s_promo", amount: 3000, invoiceDate: "2026-11-30", items: [{ name: "販促タオル", amount: 3000 }] });
+  ok(a.complete && a.splits[0].storeId === "koshi" && a.splits[0].account === "販売促進費", "販売促進費は本部按分にしない");
 }
 
 section("3. 自動で登録できるか (checkBillAuto)");
