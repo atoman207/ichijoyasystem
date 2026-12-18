@@ -8,7 +8,8 @@ import { gbpStatus } from "@/lib/google/business-reviews";
 import { fmtDateTime } from "@/lib/format";
 import { inPeriod, reviewMonths } from "@/lib/kpi";
 import { isPayable, isZeroPay, kpiSettings } from "@/lib/kpi-settings";
-import { competitionRanks } from "@/lib/incentive";
+import { competitionRanks, computeIncentives } from "@/lib/incentive";
+import { readIncentiveYear } from "@/lib/incentive-year";
 import { RankingBoard } from "@/components/kpi/RankingBoard";
 import { Camera } from "lucide-react";
 import { resolvePeriod } from "@/lib/kpi-period";
@@ -42,7 +43,7 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
     })
     .map((m) => (isZeroPay(m.userId, settings) ? { ...m, yen: 0, zeroPay: true } : { ...m, zeroPay: false }));
   const monthList = [...new Set(months.map((m) => m.month))];
-  // MVP ベスト 3 (口コミの獲得件数。全店舗の口コミで数え、支給の対象の社員だけ)
+  // MVP ベスト 3 (お客様のご指示 2026-12-19: 累計点数 = 口コミのポイントの合計。インセンティブの「口コミ MVP」・ランキングと同じ基準。支給の対象の社員だけ)
   const counted = db.reviews.filter((r) => isCountedReview(r) && inPeriod(r.postedOn, rp.period));
   const mvpCounts = new Map<string, { n: number; points: number }>();
   for (const r of counted) {
@@ -51,12 +52,20 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
     const cur = mvpCounts.get(u.id) ?? { n: 0, points: 0 };
     mvpCounts.set(u.id, { n: cur.n + 1, points: cur.points + r.points });
   }
-  const mvpIds = [...mvpCounts.keys()];
-  const mvpRank = competitionRanks(mvpIds, (id) => mvpCounts.get(id)!.n);
-  const mvpRows = mvpIds
-    .map((id) => ({ rank: mvpRank.get(id)!, name: userName(id), storeId: users.get(id)?.storeId, points: mvpCounts.get(id)!.n, detail: `${mvpCounts.get(id)!.points} ポイント` }))
-    .filter((x) => x.rank <= 3)
-    .sort((a, b) => a.rank - b.rank || b.points - a.points);
+  let mvpRows: { rank: number; name: string; storeId?: string; points: number; detail: string }[];
+  if (rp.fy !== null && rp.period) {
+    // 年度: インセンティブの計算そのもの (入社 4 か月目からの支給の対象・所属の月割りも同じ)
+    const year = readIncentiveYear(db, rp.fy);
+    const inc = computeIncentives(db, rp.period, settings, year.adjust, undefined, year);
+    mvpRows = (inc.rankings.find((x) => x.key === "reviews")?.rows ?? []).filter((x) => x.rank <= 3).map((x) => ({ rank: x.rank, name: x.name ?? userName(x.userId), storeId: users.get(x.userId)?.storeId, points: x.points, detail: `${mvpCounts.get(x.userId)?.n ?? 0} 件` }));
+  } else {
+    const mvpIds = [...mvpCounts.keys()].filter((id) => mvpCounts.get(id)!.points > 0);
+    const mvpRank = competitionRanks(mvpIds, (id) => mvpCounts.get(id)!.points);
+    mvpRows = mvpIds
+      .map((id) => ({ rank: mvpRank.get(id)!, name: userName(id), storeId: users.get(id)?.storeId, points: mvpCounts.get(id)!.points, detail: `${mvpCounts.get(id)!.n} 件` }))
+      .filter((x) => x.rank <= 3)
+      .sort((a, b) => a.rank - b.rank || b.points - a.points);
+  }
   // 会社全体の口コミの件数 (担当者なし・部署の口コミ・支給対象外の社員の口コミも数える)
   const noStaff = counted.filter((r) => !r.userId).length;
   const deptCount = counted.filter((r) => !r.userId && isDeptReview(r, gbp.settings)).length;
@@ -92,8 +101,8 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
       <RankingBoard
         testId="review-mvp"
         title={`Google 口コミ MVP ベスト 3 (${rp.label})`}
-        description={`この期間の口コミ 合計 ${counted.length} 件${noStaff ? ` (うち担当者のいない口コミ ${noStaff} 件${deptCount ? `・そのうちショールームなど部署の口コミ ${deptCount} 件` : ""})` : ""}。順位は口コミの獲得件数で、支給の対象外の社員は順位に入れません`}
-        rankings={[{ key: "reviews", label: "口コミの獲得件数", unit: "件", rows: mvpRows }]}
+        description={`この期間の口コミ 合計 ${counted.length} 件${noStaff ? ` (うち担当者のいない口コミ ${noStaff} 件${deptCount ? `・そのうちショールームなど部署の口コミ ${deptCount} 件` : ""})` : ""}。順位は累計点数 (口コミのポイントの合計。年間インセンティブの口コミ MVP と同じ基準) で、支給の対象外の社員は順位に入れません`}
+        rankings={[{ key: "reviews", label: "口コミの累計点数", unit: "点", rows: mvpRows }]}
         stores={db.stores}
       />
       <Card padded={false} id="months">
@@ -132,7 +141,7 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
             );
           })}
         </div>
-        <p className="px-5 py-3 text-[11px] text-ink-3">口コミの件数の順位 (年間) はインセンティブの「口コミ MVP」になります。担当者のいない口コミ (部署の口コミ・担当者なし) は支給に入りませんが、口コミの件数には入ります。</p>
+        <p className="px-5 py-3 text-[11px] text-ink-3">口コミのポイントの合計 (年間の累計点数) の順位が、インセンティブの「口コミ MVP」になります。担当者のいない口コミ (部署の口コミ・担当者なし) は支給に入りませんが、口コミの件数には入ります。</p>
       </Card>
       <Card className="mt-4" padded={false} id="list">
         <div className="px-5 pt-5">

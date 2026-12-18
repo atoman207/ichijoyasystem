@@ -4,6 +4,7 @@ import { writeFaxLines } from "@/lib/fax/lines-save";
 import { payablesSetupFix, payeeMasterFix } from "@/lib/data-fix/payables-1205";
 import { mandayAllowanceFix, postingTargetsFix } from "@/lib/data-fix/kpi-1210";
 import { incentivePeopleFix } from "@/lib/data-fix/kpi-1217";
+import { hireDatesFix } from "@/lib/data-fix/kpi-1219";
 import { cashlessRematchFix, duesRateFix } from "@/lib/data-fix/client-1207";
 import { surveyWrittenStaffFix } from "@/lib/data-fix/survey-staff-1214";
 import { surveyStoreFix } from "@/lib/data-fix/survey-store-1215";
@@ -223,6 +224,7 @@ export const maxDuration = 60;
  *   task = posting-targets: ポスティングの目標 (KPI → ポスティング の「目標」と同じ。お客様のご回答 2026-12-10「■4」。src/lib/posting-kpi.ts)。
  *     本文 (JSON) = { from (YYYY-MM-DD。その週の月曜から), stores: { 店舗の ID: 枚数 | null }, users: { 社員の ID: 枚数 | null }, reason }。既定は確認だけ、apply=1 で書き込み、変更履歴
  *   task = incentive-people: インセンティブの支給の対象外 (設定 → KPI・インセンティブ の「集計・順位・支給から外す社員」と「点数は表示し、支給額を 0 円にする社員」。
+ *   task = hire-dates: キャスタイムの CSV の入社日を社員の雇い入れ日 (有給の設定) に入れる (本文 { name, file (base64), reason, replace? }。空の雇い入れ日だけ。src/lib/data-fix/kpi-1219.ts)
  *     お客様のご要望 2026-12-17 夜「■1」。src/lib/data-fix/kpi-1217.ts)。本文 (JSON) = { excluded?: [社員の ID], zeroPay?: [社員の ID], reason }。
  *     既定は確認だけ (今年度の対象者と支給の状態)、apply=1 で書き込み、変更履歴。何度実行しても同じ
  *   task = tatami-defaults: 畳の材料原価の自動計算の設定 (管理会計 → 材料・単価の「畳の材料原価の自動計算」と同じ確かめ・保存。src/lib/mgmt/tatami-defaults.ts)。
@@ -323,6 +325,7 @@ export async function POST(req: Request) {
   if (task === "manday-allowance") return mandayAllowanceFix(url, req);
   if (task === "posting-targets") return postingTargetsFix(url, req);
   if (task === "incentive-people") return incentivePeopleFix(url, req);
+  if (task === "hire-dates") return hireDatesFix(url, req);
   if (task === "cashless-rematch") return cashlessRematchFix(url);
   if (task === "mail-senders") return mailSendersFix(url, req);
   if (task === "attendance-trial") return attendanceTrialFix(url);

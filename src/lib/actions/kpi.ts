@@ -653,7 +653,7 @@ export async function updateKpiSettings(formData: FormData) {
       craftsman: amountList("m_craftsman", "③ 職人対応 MVP"),
       replyTop: numField(formData, "m_replyTop"),
       finishTop: numField(formData, "m_finishTop"),
-      reviews: amountList("m_reviews", "口コミ件数 MVP"),
+      reviews: amountList("m_reviews", "口コミ MVP"),
       fewestQuality: numField(formData, "m_fewestQuality"),
       lowestQualityRate: numField(formData, "m_lowestQualityRate"),
     },

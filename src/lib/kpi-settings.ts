@@ -34,7 +34,7 @@ export interface IncentiveRules {
     replyTop: number;
     /** ④ 工事仕上り 1 位の店舗の職人 */
     finishTop: number;
-    /** Google 口コミの件数の順位 1〜3 位 */
+    /** Google 口コミの累計点数 (ポイントの合計) の順位 1〜3 位 */
     reviews: number[];
     /** クレーム・手直しの件数が最も少ない単位 (店舗または事務) の全員 */
     fewestQuality: number;

@@ -17,7 +17,9 @@ import { isCountedReview } from "@/lib/google-reviews";
  *  - ③ 職人対応 (本人の平均)  → 工事担当 (複数名なら全員に同じ点)
  *  - ④ 工事仕上り (店舗の平均) → 店舗の職人
  *  - クレーム・手直しポイント率 → 店舗の職人 / 事務 (マイナスあり)。クレーム 2 点・手直し 1 点、同じ案件は最大 3 点 (設定 qualityCaseMax)。分母は全案件数
- *  - MVP: ②③ の順位、返信率 1 位・④ 1 位の店舗、口コミ件数の順位、クレーム・手直しの件数最少・率最低
+ *  - MVP: ②③ の順位、返信率 1 位・④ 1 位の店舗、口コミの順位、クレーム・手直しの件数最少・率最低
+ *    ②③・口コミの順位は、評価期間 (12/1〜11/30) の累計点数 (② ③ = はがきの点数の合計・口コミ = ポイントの合計)。
+ *    画面の部門ごとのランキングと同じ基準 (お客様のご指示 2026-12-19「MVP も平均点ではなく累計点数で順位・賞金を決め、ランキングと基準を統一」。以前は ②③ が平均点・口コミが件数)
  *  - 合計がマイナスの人は 0 (マイナスにはならない)
  *  - 年度の途中で店舗を移った・途中から入った社員は、店舗・事務で決まる項目を月割り (所属ごとの金額 × 月数 ÷ 12。年度の設定 src/lib/incentive-year.ts)
  * 順位は同点を同じ順位にし、次の順位を飛ばす (2 位が 2 人なら 3 位はなし)。
@@ -266,9 +268,13 @@ export function computeIncentives(db: Pick<Database, "orders" | "customers" | "s
   const keys = targets.filter((t) => !withheldOf(t)).map((t) => t.key);
   const salesAvg = (id: string) => salesOf(id)?.avg ?? null;
   const craftAvg = (id: string) => craftOf(id)?.avg ?? null;
-  const salesRank = competitionRanks(keys, salesAvg);
-  const craftRank = competitionRanks(keys, craftAvg);
-  const reviewRank = competitionRanks(keys, (id) => (reviewCounts.get(id)?.n ? reviewCounts.get(id)!.n : null));
+  // MVP の順位 = 累計点数 (ランキングと同じ。0 点・記録なしは順位なし)
+  const salesSumOf = (id: string) => (salesOf(id)?.sum ? salesOf(id)!.sum : null);
+  const craftSumOf = (id: string) => (craftOf(id)?.sum ? craftOf(id)!.sum : null);
+  const reviewPointsOf = (id: string) => (reviewCounts.get(id)?.points ? reviewCounts.get(id)!.points : null);
+  const salesRank = competitionRanks(keys, salesSumOf);
+  const craftRank = competitionRanks(keys, craftSumOf);
+  const reviewRank = competitionRanks(keys, reviewPointsOf);
   const prize = (list: number[], rank: number | undefined) => (rank && rank <= list.length ? list[rank - 1] : 0);
 
   // 所属 (店舗・事務) で決まる項目の 1 人あたりの金額 (12 か月分)
@@ -343,21 +349,21 @@ export function computeIncentives(db: Pick<Database, "orders" | "customers" | "s
       const base = tierAtLeast(sa, rules.score);
       personal("sales", "② 営業対応 (本人)", Math.round(base * cardShare * hireShare), `平均 ${sa.toFixed(2)} (${salesOf(t.key)!.sum} 点 ÷ ${salesOf(t.key)!.n} 枚)${cardShare < 1 ? ` · 返信率が基準未満の店舗の月を除く (${Math.round(cardShare * 100)}%)` : ""}${hireText}`);
       const r = salesRank.get(t.key);
-      personal("salesMvp", "② 営業対応 MVP", prize(rules.mvp.sales, r), r ? `${r} 位` : undefined);
+      personal("salesMvp", "② 営業対応 MVP", prize(rules.mvp.sales, r), `累計 ${salesOf(t.key)!.sum} 点${r ? ` · ${r} 位` : ""}`);
     }
     const ca = craftAvg(t.key);
     if (ca !== null) {
       const base = tierAtLeast(ca, rules.score);
       personal("craft", "③ 職人対応 (本人)", Math.round(base * cardShare * hireShare), `平均 ${ca.toFixed(2)} (${craftOf(t.key)!.sum} 点 ÷ ${craftOf(t.key)!.n} 枚)${cardShare < 1 ? ` · 返信率が基準未満の店舗の月を除く (${Math.round(cardShare * 100)}%)` : ""}${hireText}`);
       const r = craftRank.get(t.key);
-      personal("craftMvp", "③ 職人対応 MVP", prize(rules.mvp.craftsman, r), r ? `${r} 位` : undefined);
+      personal("craftMvp", "③ 職人対応 MVP", prize(rules.mvp.craftsman, r), `累計 ${craftOf(t.key)!.sum} 点${r ? ` · ${r} 位` : ""}`);
     }
     unitLine("finish");
     unitLine("finishMvp");
     const rv = reviewCounts.get(t.key);
     if (rv) {
       const r = reviewRank.get(t.key);
-      personal("reviewMvp", "Google 口コミ件数 MVP", prize(rules.mvp.reviews, r), `${rv.n} 件${r ? ` · ${r} 位` : ""}`);
+      personal("reviewMvp", "Google 口コミ MVP", prize(rules.mvp.reviews, r), `累計 ${rv.points} 点 (${rv.n} 件)${r ? ` · ${r} 位` : ""}`);
     }
     unitLine("quality");
     unitLine("fewestMvp");
@@ -394,7 +400,7 @@ export function computeIncentives(db: Pick<Database, "orders" | "customers" | "s
       withheld,
     };
   });
-  // 部門ごとのベスト 5 (お客様のご要望 2026-12-17 夜「■1」): 対象期間の累計点数。支給の対象の社員だけ
+  // 部門ごとのベスト 5 (お客様のご要望 2026-12-17 夜「■1」): 対象期間の累計点数。支給の対象の社員だけ。MVP の順位と同じ基準 (salesRank・craftRank・reviewRank)
   const eligibleRows = rows.filter((r) => keys.includes(r.userId));
   const ranking = (key: Ranking["key"], label: string, value: (r: PersonIncentive) => number, detail: (r: PersonIncentive) => string): Ranking => {
     const list = eligibleRows.filter((r) => value(r) > 0);
