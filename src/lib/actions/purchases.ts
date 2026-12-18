@@ -15,6 +15,8 @@ import { BOOK_AS_LABEL, PURCHASE_ACCOUNTS, PURCHASE_PAY_METHOD_LABEL } from "@/l
 import { canEditSuppliers, canPay, canRegisterPurchase, canSeeAllStores, canViewPurchase } from "@/lib/auth/permissions";
 import { relinkDocumentAttachments } from "@/lib/attachments";
 import { onBillRegistered } from "@/lib/bills/register";
+import { allocationOfDoc } from "@/lib/bills/auto";
+import { learnFromPurchase } from "@/lib/bills/learn-lines";
 import { billFields, findNotice, isBillInboxDoc, setNoticeStatus } from "@/lib/bills/inbox";
 import { linkEvidence } from "@/lib/evidence/evidence";
 import { dueDateFor, supplierTermsOrDefault } from "@/lib/suppliers";
@@ -279,6 +281,8 @@ export async function createPurchase(formData: FormData) {
     const dup = supplierId ? duplicatePurchase(db, supplierId, f.supplierInvoiceNo) : undefined;
     if (dup) fail(back, `同じ仕入先・同じ請求書番号 (${f.supplierInvoiceNo}) の仕入が登録済みです (${dup.number})。二重に登録しないよう確かめてください。`);
     assertNotDuplicate(db, f, formData, back);
+    // 人が直した店舗・科目を明細ごとに覚えるため、登録の前の自動の振り分け (受信箱の請求書だけ)
+    const autoAlloc = doc && isBillInboxDoc(doc) && supplierId ? allocationOfDoc(db, doc, supplierId) : undefined;
     const p: PurchaseInvoice = {
       id,
       number: nextNumber(db, "AP", db.purchases, f.invoiceDate),
@@ -315,6 +319,7 @@ export async function createPurchase(formData: FormData) {
       // 請求書の受信箱から: 証憑を仕入請求書にもひも付け、差出人 → 仕入先を覚える (src/lib/bills/register.ts)
       if (isBillInboxDoc(doc)) {
         onBillRegistered(db, doc, p, user.id, now);
+        learnFromPurchase(db, autoAlloc, p, user.id, now);
         fromInbox = true;
       }
     }
@@ -371,6 +376,8 @@ export async function updatePurchase(id: string, formData: FormData) {
     if (dup) fail(back, `同じ仕入先・同じ請求書番号 (${f.supplierInvoiceNo}) の仕入が登録済みです (${dup.number})。`);
     assertNotDuplicate(db, f, formData, back, p.id);
     const before = { ...p };
+    const srcDoc = p.documentId ? db.documents.find((d) => d.id === p.documentId) : undefined;
+    const autoAlloc = srcDoc && isBillInboxDoc(srcDoc) && f.supplierId ? allocationOfDoc(db, srcDoc, f.supplierId) : undefined;
     Object.assign(p, {
       supplierId: f.supplierId,
       storeId: f.storeId,
@@ -393,6 +400,7 @@ export async function updatePurchase(id: string, formData: FormData) {
     if (JSON.stringify((before.items ?? []).map((i) => [i.name, i.qty, i.unitPrice])) !== JSON.stringify((p.items ?? []).map((i) => [i.name, i.qty, i.unitPrice]))) changes.push({ field: "items", before: `${before.items?.length ?? 0} 行`, after: `${p.items?.length ?? 0} 行` });
     if (changes.length) {
       p.updatedAt = nowIso();
+      if (changes.some((c) => c.field === "splits" || c.field === "storeId" || c.field === "account")) learnFromPurchase(db, autoAlloc, p, user.id, p.updatedAt);
       addAudit(db, { userId: user.id, action: "update", entity: "purchase", entityId: id, entityLabel: p.number, summary: `仕入請求書を修正 (${changes.map((c) => fieldLabel("purchase", c.field)).join("・")})`, storeId: p.storeId, changes });
     } else if (intent !== "submit") fail(back, "変更はありませんでした。");
     if (intent === "submit") ({ approvalId, auto } = request(db, p, user, p.status === "disputed" ? "照会後に再申請" : undefined));
@@ -531,6 +539,8 @@ export async function updatePurchaseAllocation(id: string, formData: FormData) {
     if (!p) fail("/purchases", "仕入請求書が見つかりません。");
     const account = str(formData, "account");
     const before = { account: p.account, bookAs: p.bookAs, splits: JSON.stringify(p.splits ?? []) };
+    const srcDoc = p.documentId ? db.documents.find((d) => d.id === p.documentId) : undefined;
+    const autoAlloc = srcDoc && isBillInboxDoc(srcDoc) ? allocationOfDoc(db, srcDoc, p.supplierId) : undefined;
     const splits = parseSplits(db, str(formData, "splits"), p.amount, back);
     p.bookAs = (Object.prototype.hasOwnProperty.call(BOOK_AS_LABEL, str(formData, "bookAs")) ? str(formData, "bookAs") : undefined) as BookAs | undefined;
     if ((PURCHASE_ACCOUNTS as readonly string[]).includes(account)) p.account = account;
@@ -542,6 +552,7 @@ export async function updatePurchaseAllocation(id: string, formData: FormData) {
     if (before.splits !== JSON.stringify(p.splits ?? [])) changes.push({ field: "splits", before: text(before.splits), after: text(JSON.stringify(p.splits ?? [])) });
     if (!changes.length) fail(back, "変更はありませんでした。");
     p.updatedAt = nowIso();
+    if (changes.some((c) => c.field !== "bookAs")) learnFromPurchase(db, autoAlloc, p, user.id, p.updatedAt);
     addAudit(db, { userId: user.id, action: "update", entity: "purchase", entityId: id, entityLabel: p.number, summary: `計上の区分・店舗と科目の内訳を変更 (${changes.map((c) => fieldLabel("purchase", c.field)).join("・")})`, storeId: p.storeId, changes });
   });
   revalidatePath(back);

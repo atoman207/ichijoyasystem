@@ -10,7 +10,7 @@ import { toDateKey } from "@/lib/format";
 import { billDocs, billMeta, billState, canSeeBillDoc } from "@/lib/bills/inbox";
 import { allocationOfDoc, billAutoSettings, checkBillAuto, registerCheckedBill, registerReadyBills, saveBillAutoSettings } from "@/lib/bills/auto";
 import { ACCOUNT_WORDS_ID, accountWordsText, parseAccountWords, readAccountWords, rememberLines } from "@/lib/bills/account-words";
-import { applyBillRows, billRowLabel, parseBillRowsText, planBillRows } from "@/lib/bills/bill-rows";
+import { applyBillRows, billRowLabel, mergeBillRows, parseBillRowsText, planBillRows } from "@/lib/bills/bill-rows";
 import { readTakeoverXlsx } from "@/lib/payables/takeover-batch";
 import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
@@ -187,26 +187,34 @@ export async function saveBillRowsText(formData: FormData) {
   redirect(withMsg(back, changed ? `${changed} 社の振り分けの行を保存しました。` : "変更はありませんでした。"));
 }
 
-/** 買掛一覧 (従来の Excel) の「仕入先 × 店舗 × 科目」の行を、仕入先の振り分けの行に登録する (本部・管理者。見つかった仕入先の行を置き換える) */
+/**
+ * 買掛一覧・買掛支払管理 (従来の Excel) の「仕入先 × 店舗 × 科目」の行を、仕入先の振り分けの行に登録する (本部・管理者。見つかった仕入先の行を置き換える)。
+ * 2 つのファイルを一緒に選ぶと、両方の行を合わせる (お客様のご指示 2026-12-18「■2」: 買掛一覧と買掛支払管理の振り分けの実績を使う)
+ */
 export async function importBillRowsFromLedger(formData: FormData) {
   const user = await requireActionUser();
   const back = safeReturn(str(formData, "returnTo"), RULES);
   if (!canEditBillRules(user)) fail(back, "仕入先の振り分けの行は本部・管理者が変更します。");
-  const file = formData.get("file");
-  if (!(file instanceof File) || !file.size) fail(back, "買掛一覧の Excel ファイルを選んでください。");
-  if (!/\.xlsx$/i.test(file.name)) fail(back, "買掛一覧は Excel (.xlsx) のファイルを選んでください。");
-  const table = readTakeoverXlsx([{ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) }]);
-  if (!table.lines.length) fail(back, "買掛一覧の「仕入先 × 店舗 × 科目」の行が見つかりませんでした (月の写しのシート「8.9」などがあるファイルを選んでください)。");
+  const files = formData.getAll("file").filter((f): f is File => f instanceof File && f.size > 0);
+  if (!files.length) fail(back, "買掛一覧・買掛支払管理の Excel ファイルを選んでください。");
+  if (files.length > 3) fail(back, "一度に選べるファイルは 3 つまでです。");
+  if (files.some((f) => !/\.xlsx$/i.test(f.name))) fail(back, "Excel (.xlsx) のファイルを選んでください。");
+  const tables = await Promise.all(files.map(async (f) => ({ name: f.name, table: readTakeoverXlsx([{ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) }]) })));
+  const table = { lines: tables.flatMap((t) => t.table.lines), ledgerSheet: tables.map((t) => t.table.ledgerSheet).filter(Boolean).join("・") };
+  const file = { name: files.map((f) => f.name).join("・") };
+  if (!table.lines.length) fail(back, "「仕入先 × 店舗 × 科目」の行が見つかりませんでした (買掛一覧は月の写しのシート「8.9」など、買掛支払管理は「月別買掛入力」のあるファイルを選んでください)。");
   let message = "";
   await mutate((db) => {
     const plan = planBillRows(db, table.lines, PURCHASE_ACCOUNTS);
+    // 「登録済みの行に足す」: 1 つずつ読み込むとき (買掛一覧と買掛支払管理は合わせると送れる大きさを超えることがある)
+    if (str(formData, "merge") === "1") for (const x of plan.suppliers) x.rows = mergeBillRows(x.before, x.rows);
     const now = nowIso();
     const ids = applyBillRows(db, plan.suppliers, now);
     for (const id of ids) {
       const p = plan.suppliers.find((x) => x.supplierId === id)!;
       addAudit(db, { userId: user.id, action: "update", entity: "supplier", entityId: id, entityLabel: p.name, summary: `買掛一覧 (${file.name}${table.ledgerSheet ? ` / ${table.ledgerSheet}` : ""}) から請求書の振り分けの行を登録`, storeId: "hq", changes: [{ field: "billRows", before: p.before.map((x) => billRowLabel(db, x) + " " + x.account).join(" / ") || "(なし)", after: p.rows.map((x) => billRowLabel(db, x) + " " + x.account).join(" / ") }] });
     }
-    message = `買掛一覧から ${plan.suppliers.length} 社の振り分けの行を読み取り、${ids.length} 社を登録しました。`;
+    message = `${files.length > 1 ? `${files.length} つのファイル` : "買掛一覧"}から ${plan.suppliers.length} 社の振り分けの行を読み取り、${ids.length} 社を登録しました。`;
     if (plan.unmatched.length) message += ` 仕入先マスタに見つからない ${plan.unmatched.length} 社は登録していません (${plan.unmatched.slice(0, 5).join("・")}${plan.unmatched.length > 5 ? " ほか" : ""})。`;
     if (plan.badAccounts.length) message += ` 使えない科目: ${plan.badAccounts.slice(0, 5).join("・")}。`;
   });

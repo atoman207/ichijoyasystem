@@ -90,6 +90,10 @@ const LED = await imp("lib/mgmt/ledger.ts");
 const EC = await imp("lib/mgmt/expense-class.ts");
 const A_AUTO = await imp("lib/actions/bill-auto.ts");
 const A_APR = await imp("lib/actions/approvals.ts");
+const LL = await imp("lib/bills/learn-lines.ts");
+const LEARN = await imp("lib/bills/learn.ts");
+const SH = await imp("lib/accountant/sheets.ts");
+const APS = await imp("lib/accountant/ap-sheet.ts");
 const { PURCHASE_ACCOUNTS } = await imp("lib/constants.ts");
 
 const at = "2026-11-01T00:00:00.000Z";
@@ -160,25 +164,39 @@ section("1. 明細ごとの店舗・科目 (allocate.ts)");
   ok(a.lines[1].storeId === "koshi", "値引きの行も店舗名で決まる");
 }
 
-section("2. 年間チラシ計画で広告宣伝費を分ける (planShares)");
+section("2. 広告宣伝費は本部按分・明細に「店舗独自」と書かれた分だけ店舗 (お客様のご指示 2026-12-18「■3」)");
 {
   const db = makeDb();
+  // 年間チラシ計画に店舗別の配布があっても、請求書の明細に書かれていなければ本部按分 (部数で分ける推定はしない)
   db.settings.push({ id: "promo_vendors", value: { vendors: [{ id: "pv1", name: "架空ポスティング", medium: "posting" }] }, updatedAt: at });
-  db.settings.push({ id: "promo_plan:2026", value: { lines: [
-    { id: "l1", storeId: "koshi", date: "2026-11-10", medium: "posting", vendorId: "pv1", content: "通常", alloc: "shared", copies: 30000, areas: [], createdBy: "x", createdAt: at },
-    { id: "l2", storeId: "nishi", date: "2026-11-20", medium: "posting", vendorId: "pv1", content: "イベント", alloc: "store", copies: 10000, areas: [], createdBy: "x", createdAt: at },
-    { id: "l3", storeId: "nishi", date: "2026-08-20", medium: "posting", vendorId: "pv1", content: "古い", alloc: "store", copies: 99999, areas: [], createdBy: "x", createdAt: at },
-  ] }, updatedAt: at });
+  db.settings.push({ id: "promo_plan:2026", value: { lines: [{ id: "l2", storeId: "nishi", date: "2026-11-20", medium: "posting", vendorId: "pv1", content: "イベント", alloc: "store", copies: 10000, areas: [], createdBy: "x", createdAt: at }] }, updatedAt: at });
   let a = AL.allocateBill(db, { supplierId: "s_post", amount: 44000, invoiceDate: "2026-11-30", items: [{ name: "ポスティング 11月分", amount: 44000 }] });
-  ok(a.complete && a.estimated && a.splits.length === 2, `按分と店舗別が混ざれば部数の割合で分けた推定 (${a.reason})`);
-  eq(a.splits.map((s) => [s.storeId, s.amount]), [["hq", 33000], ["nishi", 11000]], "本部按分 30,000 部 : 西店 10,000 部");
-  // 明細に店舗名があればチラシ計画は使わない
-  a = AL.allocateBill(db, { supplierId: "s_post", amount: 5000, invoiceDate: "2026-11-30", items: [{ name: "ポスティング", amount: 5000, storeName: "西店" }] });
-  ok(a.complete && !a.estimated && a.splits[0].storeId === "nishi", "明細の店舗名が先");
-  // 行き先が 1 つなら推定にしない
-  db.settings.find((s) => s.id === "promo_plan:2026").value.lines = db.settings.find((s) => s.id === "promo_plan:2026").value.lines.filter((l) => l.alloc === "shared");
-  a = AL.allocateBill(db, { supplierId: "s_post", amount: 44000, invoiceDate: "2026-11-30", items: [{ name: "ポスティング", amount: 44000 }] });
-  ok(a.complete && !a.estimated && a.splits[0].storeId === "hq", "按分の配布だけなら本部按分に決まる");
+  ok(a.complete && a.splits.length === 1 && a.splits[0].storeId === "hq" && a.splits[0].account === "広告宣伝費", `店舗の書かれていない広告宣伝費は本部按分 (${a.reason})`);
+  ok(a.lines[0].storeWhy === "広告宣伝費は本部按分", "根拠は「広告宣伝費は本部按分」");
+  // 店舗名だけ (配布エリア) は本部按分のまま
+  a = AL.allocateBill(db, { supplierId: "s_post", amount: 5000, invoiceDate: "2026-11-30", items: [{ name: "ポスティング 合志エリア", amount: 5000, storeName: "合志店" }] });
+  ok(a.complete && a.splits[0].storeId === "hq", "明細に店舗名が書かれているだけなら本部按分のまま");
+  // 「店舗独自」と書かれた明細だけ、その店舗
+  a = AL.allocateBill(db, { supplierId: "s_post", amount: 30000, invoiceDate: "2026-11-30", items: [{ name: "B4 チラシ配布", amount: 20000 }, { name: "B4 チラシ配布 追加", amount: 10000, storeName: "西店 独自分" }] });
+  ok(a.complete && a.splits.length === 2, `本部按分と店舗独自に分ける (${a.reason})`);
+  eq(a.splits.map((x) => [x.storeId, x.account, x.amount]), [["hq", "広告宣伝費", 20000], ["nishi", "広告宣伝費", 10000]], "本部按分 20,000 / 西店 独自 10,000");
+  // 見出しの行 (金額なし) の下の明細は見出しの区分。送料は前の明細に合わせる
+  a = AL.allocateBill(db, { supplierId: "s_post", amount: 18000, invoiceDate: "2026-11-30", items: [{ name: "【本部按分】" }, { name: "折込 30,000 部", amount: 9000 }, { name: "【玉名店 独自分】" }, { name: "折込 20,000 部", amount: 6000 }, { name: "送料", amount: 3000 }] });
+  ok(a.complete, `見出しの行は要確認にしない (${a.reason})`);
+  eq(a.lines.filter((l) => l.amount).map((l) => l.storeId), ["hq", "tamana", "tamana"], "見出しの区分が次の見出しまでの明細に当たり、送料は前の明細 (玉名 独自) と同じ");
+  // 「独自」と書かれていても店舗が分からなければ人が選ぶ
+  a = AL.allocateBill(db, { supplierId: "s_post", amount: 7000, invoiceDate: "2026-11-30", items: [{ name: "店舗独自分 チラシ", amount: 7000 }] });
+  ok(!a.complete && a.undecided.length === 1 && /どの店舗か/.test(a.lines[0].storeWhy ?? ""), "店舗の分からない「独自」は要確認");
+  // 人が選んだ店舗はそのまま。品名に店舗名のある明細は次から覚えた店舗
+  a = AL.allocateBill(db, { supplierId: "s_post", amount: 7000, invoiceDate: "2026-11-30", items: [{ name: "店舗独自分 チラシ", amount: 7000 }], overrides: { 0: { storeId: "koshi" } } });
+  ok(a.complete && a.splits[0].storeId === "koshi", "選んだ店舗で決まる");
+  AW.rememberLines(db, "s_post", [{ name: "合志店追加 B4", storeId: "koshi", account: "広告宣伝費" }, { name: "B4 チラシ", storeId: "nishi", account: "広告宣伝費" }], "u_admin", at);
+  a = AL.allocateBill(db, { supplierId: "s_post", amount: 9000, invoiceDate: "2026-11-30", items: [{ name: "合志店追加 B4", amount: 4000 }, { name: "B4 チラシ", amount: 5000 }] });
+  eq(a.lines.map((l) => l.storeId), ["koshi", "hq"], "品名に店舗名のある明細だけ覚えた店舗 (品名に店舗名のない明細は本部按分のまま)");
+  // 印刷会社 (振り分けの行が事務用品費だけ) のチラシも広告宣伝費
+  db.suppliers.push(sup("s_print", "架空印刷", { payProfile: { billRows: [{ storeId: "hq", account: "事務用品費", alloc: true }] } }));
+  a = AL.allocateBill(db, { supplierId: "s_print", amount: 12000, invoiceDate: "2026-11-30", items: [{ name: "チラシ デザイン・印刷", amount: 10000 }, { name: "名刺", amount: 2000 }] });
+  eq(a.lines.map((l) => `${l.storeId}|${l.account}`), ["hq|広告宣伝費", "hq|事務用品費"], "振り分けの行になくてもチラシは広告宣伝費 (本部按分)");
   eq(AL.splitStoreLabel(db, "hq", "広告宣伝費"), "本部按分", "本部の広告宣伝費は「本部按分」と出す");
 }
 
@@ -227,6 +245,8 @@ section("3. 自動で登録できるか (checkBillAuto)");
 section("4. 登録と支払依頼・承認も自動 (registerCheckedBill)");
 {
   const db0 = makeDb();
+  eq(AUTO.billAutoSettings(db0).approve, "auto", "支払の承認の既定は自動 (お客様のご指示 2026-12-18「■1」B)");
+  db0.settings.push({ id: "bill_auto", value: { enabled: true, approve: "bulk" }, updatedBy: "u_admin", updatedAt: at });
   const d1 = doc("d1", "s_mat", { supplier: "架空建材", invoiceNumber: "B-1", invoiceDate: "2026-11-30", amount: 11000, taxAmount: 1000, items: [{ name: "襖紙", amount: 6000 }, { name: "ガムテープ", amount: 4000, storeName: "合志" }] });
   const d2 = doc("d2", "s_one", { supplier: "架空警備", invoiceNumber: "C-1", invoiceDate: "2026-11-30", amount: 9446, taxAmount: 834, items: [{ name: "警備料金", amount: 9446 }] });
   const d3 = doc("d3", "s_mat", { supplier: "架空建材", invoiceDate: "2026-11-30", amount: 5000, items: [{ name: "謎の部材", amount: 5000 }] });
@@ -338,7 +358,7 @@ section("7. 主な科目・材料マスタ・現場の案件・チラシの業�
   db.settings.push({ id: "promo_vendors", value: { vendors: [{ id: "v1", name: "架空チラシ社", medium: "posting" }] }, updatedBy: "u_admin", updatedAt: at });
   db.suppliers.push(sup("s_flyer", "架空チラシ社", { payProfile: { billRows: [{ storeId: "chuo", account: "広告宣伝費" }, { storeId: "chuo", account: "消耗品費" }] } }));
   a = AL.allocateBill(db, { supplierId: "s_flyer", amount: 8000, invoiceDate: "2026-11-30", items: [{ name: "11月分 配布", amount: 8000 }] });
-  ok(a.lines[0].account === "広告宣伝費" && a.lines[0].storeId === "chuo", `チラシの業者の請求書は広告宣伝費 ${JSON.stringify(a.lines[0])}`);
+  ok(a.lines[0].account === "広告宣伝費" && a.lines[0].storeId === "hq", `チラシの業者の請求書は広告宣伝費・本部按分 ${JSON.stringify(a.lines[0])}`);
 
   // 買掛一覧の割合を計算する (月の仕入の合計)
   const plan = ROWS.planBillRows(db, [
@@ -346,6 +366,51 @@ section("7. 主な科目・材料マスタ・現場の案件・チラシの業�
     { code: "", name: "架空建材", storeRaw: "合志", account: "消耗品", months: { "2026-11": { bill: 200 } } },
   ], PURCHASE_ACCOUNTS);
   eq(plan.suppliers.find((x) => x.supplierId === "s_mat").rows.map((r) => r.share), [0.9, 0.1], "買掛一覧の仕入の割合を行に残す");
+}
+
+section("8. 人が直した内容を覚える・発注番号だけで振り分け・税理士への資料 (お客様のご指示 2026-12-18)");
+{
+  const db = makeDb();
+  // 内訳を 1 つに直した → すべての明細をその店舗・科目で覚える
+  let alloc = AL.allocateBill(db, { supplierId: "s_free", amount: 3000, items: [{ name: "部材A", amount: 1000 }, { name: "部材B", amount: 2000 }, { name: "送料", amount: 0 }] });
+  ok(!alloc.complete, "はじめは決まらない");
+  let n = LL.learnFromSplits(db, alloc, "s_free", [{ storeId: "koshi", account: "消耗品費", amount: 3000 }], "u_admin", at);
+  eq(n, 2, "直した内訳 (1 つ) の店舗・科目を明細ごとに覚える (送料・金額のない行は覚えない)");
+  alloc = AL.allocateBill(db, { supplierId: "s_free", amount: 3000, items: [{ name: "部材A", amount: 1000 }, { name: "部材B", amount: 2000 }] });
+  ok(alloc.complete && alloc.splits[0].storeId === "koshi" && alloc.lines.every((l) => l.storeWhy === "前に選んだ店舗"), "次の請求書から自動で同じ振り分け");
+  // 内訳が 2 つ: 自動のまま残った明細は覚えず、直された明細だけ残りの内訳で覚える
+  alloc = AL.allocateBill(db, { supplierId: "s_mat", amount: 5000, items: [{ name: "襖紙", amount: 3000 }, { name: "謎の部材2", amount: 2000 }] });
+  n = LL.learnFromSplits(db, alloc, "s_mat", [{ storeId: "hq", account: "襖材料", amount: 3000 }, { storeId: "nishi", account: "消耗品費", amount: 2000 }], "u_admin", at);
+  eq(n, 1, "自動の振り分けが内訳に残る明細は覚えない");
+  eq(AW.readLineMemory(db)[AW.lineMemoryKey("s_mat", "謎の部材2")]?.storeId, "nishi", "直された明細は残りの内訳 (西店 消耗品費) で覚える");
+  // 内訳から明細が決められなければ覚えない
+  alloc = AL.allocateBill(db, { supplierId: "s_mat", amount: 5000, items: [{ name: "謎X", amount: 3000 }, { name: "謎Y", amount: 2000 }] });
+  n = LL.learnFromSplits(db, alloc, "s_mat", [{ storeId: "koshi", account: "消耗品費", amount: 3000 }, { storeId: "nishi", account: "消耗品費", amount: 2000 }], "u_admin", at);
+  eq(n, 0, "どの明細がどの内訳か分からなければ覚えない");
+
+  // 何行かある発注書: 品名の一部・数量 × 単価で発注書の行を決める (発注番号だけで区分が決まる)
+  db.purchaseOrders = [{ id: "po1", number: "PO-2026-0101", supplierId: "s_mat", storeId: "tamana", status: "sent", orderIds: [], lines: [{ id: "a", name: "襖紙 のぞみ 177", qty: 4, unitPrice: 2500, itemCategory: "fusuma" }, { id: "b", name: "ロールスクリーン", qty: 1, unitPrice: 30000, itemCategory: "curtain" }] }];
+  let hit = LEARN.itemFromPo(db, "s_mat", { name: "のぞみ177", poNumber: "PO-2026-0101" });
+  ok(hit.storeId === "tamana" && hit.account === "襖材料", `品名の一部が同じ行の区分 (${JSON.stringify(hit)})`);
+  hit = LEARN.itemFromPo(db, "s_mat", { name: "特注品", poNumber: "PO-2026-0101", qty: 1, unitPrice: 30000 });
+  ok(hit.account === "カーテン材料", "品名が違っても数量と単価が同じ行の区分");
+  hit = LEARN.itemFromPo(db, "s_mat", { name: "特注品", poNumber: "PO-2026-0101" });
+  ok(hit.storeId === "tamana" && !hit.account, "行が決まらなくても発注した店舗は決まる");
+
+  // 税理士への資料: 広告宣伝費の内訳・買掛一覧の 本部按分 / 店舗独自
+  db.purchases = [{ id: "p_ad2", number: "AP-20", supplierId: "s_post", storeId: "hq", invoiceDate: "2026-11-30", dueDate: "2026-12-31", amount: 30000, taxAmount: 0, account: "広告宣伝費", splits: [{ storeId: "hq", account: "広告宣伝費", amount: 20000 }, { storeId: "nishi", account: "広告宣伝費", amount: 10000 }], status: "approved", source: "ocr", registeredBy: "u_admin", createdAt: at, updatedAt: at }];
+  db.expenses = [{ id: "e1", number: "EX-1", storeId: "koshi", submittedBy: "u_admin", date: "2026-11-15", vendor: "架空広告", amount: 5000, taxAmount: 454, account: "広告宣伝費", paymentMethod: "card", description: "ネット広告", status: "approved", source: "manual", createdAt: at, updatedAt: at }];
+  const c = { month: "2026-11", inScope: () => true, canViewPurchase: () => true };
+  const sheet = SH.adSplitSheet(db, c);
+  const cells = sheet.rows.map((r) => r.map((x) => (x && typeof x === "object" ? x.v : x)));
+  const line = cells.find((r) => r[0] === "架空ポスティング");
+  ok(line && line[1] === 20000 && line.includes(10000) && line[line.length - 1] === 30000, `仕入先ごとに本部按分 20,000 と 西 独自 10,000 (${JSON.stringify(line)})`);
+  ok(cells.some((r) => r[0] === "架空広告" && r.includes(5000)), "経費の広告宣伝費 (合志 独自) も入る");
+  const ap = APS.apFormSheets(db, c);
+  const labels = ap[0].rows.map((r) => (r[0] && typeof r[0] === "object" ? r[0].v : r[0]));
+  ok(labels.some((v) => /広告宣伝費 \(本部按分\)/.test(String(v))) && labels.some((v) => /広告宣伝費 \(西 独自\)/.test(String(v))), `買掛一覧の集計は 本部按分 と 店舗独自 を分ける (${labels.filter((v) => /広告/.test(String(v))).join(" / ")})`);
+  const detailStores = ap[1].rows.map((r) => (r[2] && typeof r[2] === "object" ? r[2].v : r[2]));
+  ok(detailStores.includes("本部按分") && detailStores.includes("西"), "買掛一覧の明細の店舗の欄も 本部按分 / 西");
 }
 
 console.log(`\n${pass} passed, ${fails.length} failed`);

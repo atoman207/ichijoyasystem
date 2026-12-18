@@ -30,14 +30,18 @@ export default async function BillRulesPage() {
       <PageHeader title="請求書の振り分けの決まり" description="届いた請求書の明細ごとに、店舗と科目を決めるための決まりです。決まらない明細だけが受信箱の「要確認」に残ります" back={{ href: "/payables/inbox", label: "請求書の受信箱" }} />
 
       <Card id="rows">
-        <CardHeader title="仕入先ごとの振り分けの行 (店舗 × 科目)" description={`買掛一覧の「仕入先 × 店舗 × 科目」の行です。届いた請求書の明細は、この行の中から店舗・科目を決めます (行が 1 つなら全額をその行に)。登録済み ${withRows.length} 社 / 未登録 ${without.length} 社`} />
+        <CardHeader title="仕入先ごとの振り分けの行 (店舗 × 科目)" description={`買掛一覧・買掛支払管理の「仕入先 × 店舗 × 科目」の行です。届いた請求書の明細は、この行の中から店舗・科目を決めます (行が 1 つなら全額をその行に)。登録済み ${withRows.length} 社 / 未登録 ${without.length} 社`} />
         <div className="space-y-4 text-sm">
           <form action={importBillRowsFromLedger} className="flex flex-wrap items-end gap-2 rounded-md bg-subtle p-3" data-testid="bill-rows-import">
             <NoEnterSubmit />
             <input type="hidden" name="returnTo" value={returnTo} />
-            <Field label="買掛一覧 (Excel) から登録" hint="一番新しい月のシート (例: 8.9) の行を読み取り、見つかった仕入先の行を置き換えます (4.5 MB まで)">
-              <input type="file" name="file" accept=".xlsx" required className="field" />
+            <Field label="買掛一覧・買掛支払管理 (Excel) から登録" hint="買掛一覧は一番新しい月のシート (例: 8.9)、買掛支払管理は「月別買掛入力」の行を読み取り、見つかった仕入先の行を置き換えます。2 つのファイルを一緒に選ぶと両方の行を合わせます (合わせて 4.5 MB まで)">
+              <input type="file" name="file" accept=".xlsx" multiple required className="field" />
             </Field>
+            <label className="flex items-center gap-1.5 text-xs">
+              <input type="checkbox" name="merge" value="1" />
+              登録済みの行に足す (ファイルを 1 つずつ読み込むとき)
+            </label>
             <Button type="submit" variant="secondary" size="sm">読み取って登録</Button>
           </form>
           <form action={saveBillRowsText} className="space-y-2" data-testid="bill-rows-form">

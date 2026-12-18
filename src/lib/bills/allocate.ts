@@ -1,6 +1,7 @@
 import type { Database, PurchaseAccountSplit, PurchaseInvoice, StoreId, SupplierBillRow } from "@/lib/db/types";
 import { isOpeningPurchase } from "@/lib/payables/opening";
-import { readPlan, readVendors } from "@/lib/promo-plan/model";
+import { readVendors } from "@/lib/promo-plan/model";
+import { AD_ACCOUNT_RE, HQ_SHARE_RE, isAdAccount, STORE_OWN_RE } from "@/lib/ad-account";
 import { nameScore } from "./inbox";
 import { apportion, itemFromPo, storeOfAddressee, storeOfName, type SuggestItem } from "./learn";
 import { accountOfWords, followsNeighbor, lineMemoryKey, readAccountWords, readLineMemory } from "./account-words";
@@ -15,8 +16,11 @@ import { accountOfWords, followsNeighbor, lineMemoryKey, readAccountWords, readL
  *   科目 = 人が選んだ科目 → 発注番号・区分の科目 → 前に人が選んだ科目 → 以前の同じ品名の科目 → 品名の言葉 (対応表。仕入先の行があればその中の科目)
  *          → 仕入先の行で 1 つに決まる科目 → 前回までいつも同じ科目
  *   送料・手数料・値引きの行は、同じ請求書の前 (なければ後) の明細と同じ店舗・科目
- * チラシの印刷・ポスティングの業者 (年間チラシ計画の業者と同じ名前の仕入先) で、明細から店舗が分からない広告宣伝費は、
- *   年間チラシ計画のその期間の配布の行 (按分 = 本部按分 / 店舗別 = その店舗) の部数の割合で分ける。1 つの行き先に決まらなければ「推定」(人が確かめる)
+ * 広告宣伝費 (お客様のご指示 2026-12-18「■3」): 原則としてすべて本部按分 (本部 + 広告宣伝費。デザインも)。
+ *   請求書の明細に「店舗独自」(独自・店舗負担) と書かれた明細だけ、その店舗の店舗独自経費 (店舗は明細の店舗名・明細の文の店舗名)。
+ *   店舗名だけ書かれた明細 (配布エリアの店舗) は本部按分のまま。「独自」と書かれていても店舗が分からなければ人が選ぶ。
+ *   明細の見出しの行 (金額のない「合志店 独自分」「本部按分」) は、次の見出しまでの明細に当てる。各店舗への按分の計算は税理士事務所が行うので、システムでは分けない
+ *   (以前の「年間チラシ計画の部数で分ける」推定はやめた)。人が選んだ店舗は、明細の品名に店舗名があるときだけ次から覚えた店舗を使う
  * 決まらない明細は undecided (人がその明細の店舗・科目だけを選ぶ)
  */
 
@@ -31,12 +35,6 @@ export interface AllocLine {
   decided: boolean;
 }
 
-export interface PlanShare {
-  storeId: StoreId;
-  copies: number;
-  label: string;
-}
-
 export interface BillAllocation {
   lines: AllocLine[];
   /** 内訳 (complete のときだけ。合計 = 請求金額) */
@@ -47,8 +45,6 @@ export interface BillAllocation {
   complete: boolean;
   /** 店舗・科目の決まらない明細の番号 */
   undecided: number[];
-  /** 年間チラシ計画の部数から分けた推定 (人が確かめる) */
-  estimated?: { shares: PlanShare[] };
   /** 金額の問題 (値引きの行だけの店舗・金額のない明細など) */
   problem?: string;
   /** 仕入先の振り分けの行 */
@@ -68,7 +64,16 @@ export interface AllocInput {
 
 type AllocDb = Pick<Database, "purchases" | "stores" | "suppliers" | "settings"> & Partial<Pick<Database, "purchaseOrders" | "orders" | "customers" | "materials">>;
 
-const AD_RE = /広告|宣伝|販促|販売促進/;
+const AD_RE = AD_ACCOUNT_RE;
+export { isAdAccount, STORE_OWN_RE };
+
+/** 明細の文の中の店舗 (本部以外。名前・略称のどれか 1 店舗だけが書かれているとき) */
+export function storeInText(stores: Pick<Database["stores"][number], "id" | "name" | "shortName" | "kind">[], text: string | undefined): StoreId | undefined {
+  const t = (text ?? "").normalize("NFKC").replace(/[\s　]/g, "");
+  if (!t) return undefined;
+  const hits = stores.filter((s) => s.kind !== "hq" && [s.name, s.shortName, (s.shortName || s.name).replace(/店$/, "")].some((n) => n && n.normalize("NFKC").replace(/[\s　]/g, "").length >= 2 && t.includes(n.normalize("NFKC").replace(/[\s　]/g, ""))));
+  return hits.length === 1 ? hits[0].id : undefined;
+}
 const itemKey = (name: string) => name.normalize("NFKC").toLowerCase().replace(/[\s　()（）・\-‐ー]/g, "").slice(0, 40);
 const lineAmount = (i: SuggestItem) => i.amount ?? (i.qty !== undefined && i.unitPrice !== undefined ? Math.round(i.qty * i.unitPrice) : 0);
 const uniq = <T,>(xs: T[]) => [...new Set(xs)];
@@ -115,34 +120,6 @@ export function splitStoreLabel(db: Pick<Database, "stores">, storeId: StoreId, 
   const st = db.stores.find((s) => s.id === storeId);
   if (st?.kind === "hq" && (alloc || AD_RE.test(account ?? ""))) return "本部按分";
   return st?.shortName || st?.name || storeId;
-}
-
-/**
- * 年間チラシ計画の配布の行 (この仕入先 = チラシの業者、請求日までの期間)。行き先は 按分 = 本部 / 店舗別 = その店舗。
- * 期間 = 前回の請求日の翌日〜今回の請求日 (前回がなければ 45 日前から)
- */
-export function planShares(db: AllocDb, supplierId: string | undefined, invoiceDate: string | undefined): PlanShare[] | undefined {
-  if (!supplierId || !invoiceDate) return undefined;
-  const sup = db.suppliers.find((s) => s.id === supplierId);
-  if (!sup) return undefined;
-  const vendor = readVendors(db).find((v) => nameScore(v.name, sup.name) >= 0.8);
-  if (!vendor) return undefined;
-  const prev = (db.purchases as PurchaseInvoice[]).filter((p) => p.supplierId === supplierId && p.status !== "rejected" && !isOpeningPurchase(p) && p.invoiceDate < invoiceDate).map((p) => p.invoiceDate).sort().pop();
-  const from = prev ?? new Date(Date.parse(`${invoiceDate}T00:00:00Z`) - 45 * 86400000).toISOString().slice(0, 10);
-  const y = Number(invoiceDate.slice(0, 4));
-  const hq = db.stores.find((s) => s.kind === "hq")?.id ?? "hq";
-  const out = new Map<string, PlanShare>();
-  for (const fy of [y - 1, y]) {
-    for (const l of readPlan(db, fy).lines) {
-      if (l.vendorId !== vendor.id || !(l.date > from && l.date <= invoiceDate) || !(l.copies > 0)) continue;
-      const storeId = l.alloc === "store" ? l.storeId : hq;
-      const label = l.alloc === "store" ? db.stores.find((s) => s.id === l.storeId)?.shortName ?? l.storeId : "本部按分";
-      const cur = out.get(storeId) ?? { storeId, copies: 0, label };
-      cur.copies += l.copies;
-      out.set(storeId, cur);
-    }
-  }
-  return out.size ? [...out.values()] : undefined;
 }
 
 export function allocateBill(db: AllocDb, input: AllocInput): BillAllocation {
@@ -196,7 +173,12 @@ export function allocateBill(db: AllocDb, input: AllocInput): BillAllocation {
     setAccount(mem?.account, "前に選んだ科目");
     setAccount(old?.account, "以前の同じ品名");
     if (!account && !followsNeighbor(it.name)) {
-      const w = accountOfWords(words, `${it.name} ${(it as { spec?: string }).spec ?? ""}`, rowAccounts);
+      const text = `${it.name} ${(it as { spec?: string }).spec ?? ""}`;
+      // 仕入先の行にない科目は使わない。ただし広告宣伝費の言葉 (チラシ・ポスティング・デザインなど) は、行になくても使う (印刷会社の請求書のチラシ)
+      const w = accountOfWords(words, text, rowAccounts) ?? (() => {
+        const x = accountOfWords(words, text);
+        return x && AD_RE.test(x.account) ? x : undefined;
+      })();
       if (w) setAccount(w.account, `品名「${w.word}」`);
     }
     if (!account && !followsNeighbor(it.name) && allowed("畳材料")) {
@@ -241,60 +223,69 @@ export function allocateBill(db: AllocDb, input: AllocInput): BillAllocation {
     return { index, name: it.name, amount: lineAmount(it), storeId, account, storeWhy, accountWhy, decided: false };
   });
 
-  // 送料・手数料・値引き: 同じ請求書の前 (なければ後) の明細に合わせる (同じ現場・店舗名の明細を優先)
+  // 広告宣伝費: 原則すべて本部按分。明細に「店舗独自」と書かれた明細だけその店舗 (金額のない見出しの行は次の見出しまでの明細に当てる)
+  const hqId = db.stores.find((s) => s.kind === "hq")?.id;
+  let section: { own: boolean; storeId?: StoreId } | undefined;
   for (const l of lines) {
-    if (!followsNeighbor(l.name) || (l.storeId && l.account)) continue;
+    const it = items[l.index] as { name: string; spec?: string; storeName?: string };
+    const text = `${it.storeName ?? ""} ${it.name} ${it.spec ?? ""}`.normalize("NFKC");
+    const own = STORE_OWN_RE.test(text);
+    const shared = !own && HQ_SHARE_RE.test(text);
+    const lineStore = own ? (storeOfName(db.stores, it.storeName) ?? storeInText(db.stores, text)) : undefined;
+    if (!l.amount && (own || shared)) {
+      section = own ? { own: true, storeId: lineStore } : { own: false };
+      continue;
+    }
+    if (!hqId || !isAdAccount(l.account) || l.storeWhy === "選択" || followsNeighbor(l.name)) continue;
+    const ctx = own ? { own: true, storeId: lineStore } : shared ? { own: false } : section;
+    if (ctx?.own) {
+      if (ctx.storeId && ctx.storeId !== hqId) [l.storeId, l.storeWhy] = [ctx.storeId, "明細の「店舗独自」"];
+      else [l.storeId, l.storeWhy] = [undefined, "「店舗独自」と書かれていますが、どの店舗か分かりません"];
+      continue;
+    }
+    // 前に人が店舗を選んだ同じ品名で、品名にその店舗名がある明細 (「合志店追加分 B4 チラシ」など) は、その店舗
+    const mem = supplierId ? lineMem[lineMemoryKey(supplierId, it.name)] : undefined;
+    if (mem && mem.storeId !== hqId && isAdAccount(mem.account) && storeInText(db.stores, it.name) === mem.storeId) {
+      [l.storeId, l.storeWhy] = [mem.storeId, "前に選んだ店舗 (品名の店舗)"];
+      continue;
+    }
+    [l.storeId, l.storeWhy] = [hqId, "広告宣伝費は本部按分"];
+  }
+
+  // 送料・手数料・値引き: 同じ請求書の前 (なければ後) の明細に合わせる (同じ現場・店舗名の明細を優先)。広告宣伝費の明細に付いた行は、その明細の店舗 (本部按分・店舗独自) に合わせる
+  for (const l of lines) {
+    if (!followsNeighbor(l.name) || l.storeWhy === "選択") continue;
     const it = items[l.index] as { siteName?: string; storeName?: string };
     const others = lines.filter((x) => x !== l && x.storeId && x.account && !followsNeighbor(x.name));
     const same = others.filter((x) => (it.siteName && (items[x.index] as { siteName?: string }).siteName === it.siteName) || (it.storeName && (items[x.index] as { storeName?: string }).storeName === it.storeName));
     const pick = (same.length ? same : others).filter((x) => x.index < l.index).pop() ?? (same.length ? same : others).find((x) => x.index > l.index);
-    if (!pick) continue;
-    if (!l.storeId) [l.storeId, l.storeWhy] = [pick.storeId, "前の明細と同じ"];
+    if (!pick) {
+      if (hqId && isAdAccount(l.account)) [l.storeId, l.storeWhy] = [hqId, "広告宣伝費は本部按分"];
+      continue;
+    }
+    const adPick = isAdAccount(pick.account) && (!l.account || isAdAccount(l.account));
+    if (l.storeId && l.account && !adPick) continue;
+    if (!l.storeId || adPick) [l.storeId, l.storeWhy] = [pick.storeId, "前の明細と同じ"];
     if (!l.account) [l.account, l.accountWhy] = [pick.account, "前の明細と同じ"];
   }
 
-  // チラシの業者の広告宣伝費: 明細から店舗が分からなければ、年間チラシ計画の配布の行で決める
-  let estimated: BillAllocation["estimated"];
-  const adOnly = lines.every((l) => (l.account ? AD_RE.test(l.account) : rowAccounts.length > 0 && rowAccounts.every((a) => AD_RE.test(a))));
-  const explicitStore = lines.some((l) => l.storeWhy && /選択|明細の店舗名|発注番号/.test(l.storeWhy));
-  const shares = adOnly && !explicitStore ? planShares(db, supplierId, input.invoiceDate) : undefined;
-  if (shares) {
-    const adAccount = lines.find((l) => l.account)?.account ?? rowAccounts[0] ?? "広告宣伝費";
-    if (shares.length === 1) {
-      for (const l of lines) {
-        [l.storeId, l.storeWhy] = [shares[0].storeId, `年間チラシ計画 (${shares[0].label})`];
-        if (!l.account) [l.account, l.accountWhy] = [adAccount, "年間チラシ計画"];
-      }
-    } else {
-      estimated = { shares };
-      for (const l of lines) {
-        [l.storeId, l.storeWhy] = [undefined, `年間チラシ計画の部数で分ける (${shares.map((s) => `${s.label} ${s.copies.toLocaleString("ja-JP")} 部`).join("・")})`];
-        if (!l.account) [l.account, l.accountWhy] = [adAccount, "年間チラシ計画"];
-      }
-    }
-  }
-
-  for (const l of lines) l.decided = Boolean((l.storeId || estimated) && l.account);
+  // 金額のない行 (見出し・注記) は内訳に入らないので、店舗・科目が決まらなくても構わない
+  for (const l of lines) l.decided = Boolean(l.storeId && l.account) || l.amount === 0;
   const undecided = lines.filter((l) => !l.decided).map((l) => l.index);
   const total = input.amount;
   let splits: PurchaseAccountSplit[] = [];
   let problem: string | undefined;
   if (total === undefined || !(total > 0)) problem = "請求金額を読み取れていません";
   else if (!undecided.length) {
-    if (estimated) {
-      const account = lines[0].account!;
-      const parts = apportion(total, estimated.shares.map((s) => s.copies));
-      splits = estimated.shares.map((s, i) => ({ storeId: s.storeId, account, amount: parts[i] })).filter((s) => s.amount !== 0);
-    } else {
-      const group = new Map<string, number>();
-      for (const l of lines) group.set(`${l.storeId}|${l.account}`, (group.get(`${l.storeId}|${l.account}`) ?? 0) + l.amount);
-      const entries = [...group.entries()];
-      if (entries.length === 1) splits = [{ storeId: entries[0][0].split("|")[0], account: entries[0][0].split("|").slice(1).join("|"), amount: total }];
-      else if (entries.some(([, v]) => v <= 0)) problem = "値引き・調整の行の店舗・科目を確かめてください (その店舗・科目の金額がマイナスになります)";
-      else {
-        const parts = apportion(total, entries.map(([, v]) => v));
-        splits = entries.map(([k], i) => ({ storeId: k.split("|")[0], account: k.split("|").slice(1).join("|"), amount: parts[i] })).filter((s) => s.amount !== 0);
-      }
+    const group = new Map<string, number>();
+    for (const l of lines.filter((x) => x.storeId && x.account && x.amount !== 0)) group.set(`${l.storeId}|${l.account}`, (group.get(`${l.storeId}|${l.account}`) ?? 0) + l.amount);
+    const entries = [...group.entries()];
+    if (!entries.length) problem = "明細の金額を読み取れていません";
+    else if (entries.length === 1) splits = [{ storeId: entries[0][0].split("|")[0], account: entries[0][0].split("|").slice(1).join("|"), amount: total }];
+    else if (entries.some(([, v]) => v <= 0)) problem = "値引き・調整の行の店舗・科目を確かめてください (その店舗・科目の金額がマイナスになります)";
+    else {
+      const parts = apportion(total, entries.map(([, v]) => v));
+      splits = entries.map(([k], i) => ({ storeId: k.split("|")[0], account: k.split("|").slice(1).join("|"), amount: parts[i] })).filter((s) => s.amount !== 0);
     }
     splits.sort((a, b) => b.amount - a.amount);
   }
@@ -306,9 +297,9 @@ export function allocateBill(db: AllocDb, input: AllocInput): BillAllocation {
   const label = (s: { storeId: StoreId; account: string }) => `${splitStoreLabel(db, s.storeId, s.account, rows.find((r) => r.storeId === s.storeId && r.account === s.account)?.alloc)} ${s.account}`;
   const whys = uniq(lines.flatMap((l) => [l.storeWhy, l.accountWhy]).filter((w): w is string => Boolean(w) && w !== "選択").map((w) => w.replace(/「.*」/, "").replace(/ \(.*\)$/, "").replace(/ PO-.*$/, "")));
   const reason = complete
-    ? `${splits.length > 1 ? `明細ごとに ${splits.map(label).join(" / ")} に分けました` : `${label(splits[0])}`}${estimated ? " (年間チラシ計画の部数の割合。確かめてください)" : ""}${whys.length ? ` (${whys.join("・")}から)` : ""}`
+    ? `${splits.length > 1 ? `明細ごとに ${splits.map(label).join(" / ")} に分けました` : `${label(splits[0])}`}${whys.length ? ` (${whys.join("・")}から)` : ""}`
     : problem
       ? problem
       : `店舗・科目の決まらない明細が ${undecided.length} 行あります`;
-  return { lines, splits, ...(head ? { storeId: head.storeId, account: head.account } : {}), complete, undecided, ...(estimated ? { estimated } : {}), ...(problem ? { problem } : {}), rows, reason };
+  return { lines, splits, ...(head ? { storeId: head.storeId, account: head.account } : {}), complete, undecided, ...(problem ? { problem } : {}), rows, reason };
 }

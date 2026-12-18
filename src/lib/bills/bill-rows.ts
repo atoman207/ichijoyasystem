@@ -114,6 +114,13 @@ export function planBillRows(db: Pick<Database, "suppliers" | "stores">, lines: 
   };
 }
 
+/** 登録済みの行に足す (同じ店舗・科目の行は新しい行の割合。ほかの登録済みの行は残す。ファイルを 1 つずつ読み込むとき) */
+export function mergeBillRows(before: SupplierBillRow[], next: SupplierBillRow[]): SupplierBillRow[] {
+  const out = next.map((r) => ({ ...r }));
+  for (const r of before) addRow(out, r);
+  return out;
+}
+
 /** 振り分けの行を書く (mutate の中で呼ぶ)。変えた仕入先の数 */
 export function applyBillRows(db: Pick<Database, "suppliers">, rows: { supplierId: string; rows: SupplierBillRow[] }[], now: string): string[] {
   const changed: string[] = [];

@@ -47,12 +47,35 @@ export function itemFromPo(db: LearnDb, supplierId: string, i: SuggestItem): { s
   const po = num ? (db.purchaseOrders ?? []).find((p) => p.number === num && p.supplierId === supplierId && p.status !== "cancelled") : undefined;
   const k = itemKey(i.name);
   const code = (i.code ?? "").normalize("NFKC").toLowerCase().trim();
-  const poLine = po ? (po.lines.length === 1 ? po.lines[0] : po.lines.find((l) => (code && (l.code ?? "").normalize("NFKC").toLowerCase().trim() === code) || (itemKey(l.name) && itemKey(l.name) === k))) : undefined;
+  const poLine = po ? (po.lines.length === 1 ? po.lines[0] : matchPoLine(po.lines, i, code, k)) : undefined;
   const poCats = po ? new Set(po.lines.map((l) => l.itemCategory ?? "")) : new Set<string>();
   const category = writtenSalesCategory(i.category) ?? poLine?.itemCategory ?? (poCats.size === 1 && !poCats.has("") ? [...poCats][0] : undefined);
   const partner = db.suppliers?.find((x) => x.id === supplierId)?.kind === "partner";
   const order = poLine?.orderId ? db.orders?.find((o) => o.id === poLine.orderId) : po?.orderIds.length === 1 ? db.orders?.find((o) => o.id === po.orderIds[0]) : undefined;
   return { storeId: order?.storeId ?? po?.storeId, account: salesCategoryAccount(category, partner), po: po?.number };
+}
+
+/**
+ * 何行かある発注書の、請求書の明細に当たる行 (お客様のご確認 2026-12-18「■2」: 明細に発注番号だけ書いていただければ振り分けられるように)。
+ * 品番 → 品名が同じ → 品名の片方がもう片方を含む (3 文字以上) → 数量と単価が同じ、の順で 1 行に決まるときだけ
+ */
+function matchPoLine<T extends { name: string; code?: string; qty?: number; unitPrice?: number }>(lines: T[], i: SuggestItem, code: string, k: string): T | undefined {
+  const one = (xs: T[]) => (xs.length === 1 ? xs[0] : undefined);
+  if (code) {
+    const byCode = one(lines.filter((l) => (l.code ?? "").normalize("NFKC").toLowerCase().trim() === code));
+    if (byCode) return byCode;
+  }
+  if (k) {
+    const exact = one(lines.filter((l) => itemKey(l.name) === k));
+    if (exact) return exact;
+    const part = one(lines.filter((l) => {
+      const x = itemKey(l.name);
+      return x.length >= 3 && k.length >= 3 && (x.includes(k) || k.includes(x));
+    }));
+    if (part) return part;
+  }
+  if (i.qty !== undefined && i.unitPrice !== undefined) return one(lines.filter((l) => l.qty === i.qty && l.unitPrice === i.unitPrice));
+  return undefined;
 }
 
 /** 合計を割合で分ける (端数は一番大きい行で合わせる。合計は必ず total) */

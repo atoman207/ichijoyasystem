@@ -22,7 +22,7 @@ import { onBillRegistered } from "./register";
  *   - 明細ごとの店舗・科目がすべて決まる (src/lib/bills/allocate.ts。年間チラシ計画の部数で分けた推定は人が確かめる)
  *   - AI が金額・日付などの読み取りに自信がないとした点がない (振込先・住所・電話など、登録に使わない項目の注意は除く)
  *   - 送信元の確認に失敗したメール (なりすましの可能性)・分け方の確認が必要な PDF でない
- * 支払の承認は設定 (settings の id = `bill_auto`) で、bulk = 管理者が一覧で確かめてまとめて承認 (既定) / auto = 条件を満たす請求書は承認も自動
+ * 支払の承認は設定 (settings の id = `bill_auto`) で、auto = 条件を満たす請求書は承認も自動 (既定。お客様のご指示 2026-12-18「■1」B) / bulk = 管理者が一覧で確かめてまとめて承認
  * 登録した人は system (自動) か、まとめての登録を押した人。登録のやり方は画面の登録 (src/lib/actions/purchases.ts の createPurchase) と同じ
  */
 
@@ -31,7 +31,7 @@ export const BILL_AUTO_ID = "bill_auto";
 export interface BillAutoSettings {
   /** 読み取ったときに自動で登録する */
   enabled: boolean;
-  /** bulk = 管理者がまとめて承認 / auto = 承認も自動 */
+  /** auto = 承認も自動 (既定) / bulk = 管理者がまとめて承認 */
   approve: "bulk" | "auto";
   by?: string;
   at?: string;
@@ -39,7 +39,7 @@ export interface BillAutoSettings {
 
 export function billAutoSettings(db: Pick<Database, "settings">): BillAutoSettings {
   const v = db.settings.find((s) => s.id === BILL_AUTO_ID)?.value as Partial<BillAutoSettings> | undefined;
-  return { enabled: v?.enabled !== false, approve: v?.approve === "auto" ? "auto" : "bulk", ...(v?.by ? { by: v.by } : {}), ...(v?.at ? { at: v.at } : {}) };
+  return { enabled: v?.enabled !== false, approve: v?.approve === "bulk" ? "bulk" : "auto", ...(v?.by ? { by: v.by } : {}), ...(v?.at ? { at: v.at } : {}) };
 }
 
 export function saveBillAutoSettings(db: Pick<Database, "settings">, s: Pick<BillAutoSettings, "enabled" | "approve">, by: string, now: string): void {
@@ -157,7 +157,6 @@ export function checkBillAuto(db: Database, d: CapturedDocument, today: string):
   // 明細ごとの店舗・科目
   const alloc = supplier ? allocationOfDoc(db, d, supplier.id) : undefined;
   if (alloc && !alloc.complete) reasons.push(alloc.problem ?? `店舗・科目の決まらない明細が ${alloc.undecided.length} 行あります`);
-  if (alloc?.complete && alloc.estimated) reasons.push("年間チラシ計画の部数の割合で分けました (内訳を確かめてください)");
   if (reasons.length || !supplier || !alloc?.complete || !f.invoiceDate || !target) return { ok: false, reasons, ...(alloc ? { alloc } : {}), ...(carryCheck ? { carry: carryCheck } : {}) };
   const dueDate = f.dueDate && f.dueDate >= f.invoiceDate ? f.dueDate : dueDateFor(f.invoiceDate, supplierTermsOrDefault(supplier));
   const taxRaw = carry ? carry.currentTax : f.taxAmount;

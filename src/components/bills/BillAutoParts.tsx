@@ -57,8 +57,10 @@ export function BillAutoCard({ user, settings, ready, needsCheck, pendingApprova
             <li>請求金額・消費税・明細の合計が合っている。読み取りに自信のない明細や、金額・日付の読み取りの注意がない</li>
             <li>前回の繰越を含む請求書は、繰越がすべて支払済み・登録済みの未払いで説明できる (当月分だけを登録します)</li>
             <li>同じ請求書の二重の登録の疑いがない</li>
-            <li>明細ごとの店舗・科目がすべて決まっている (明細の店舗名・発注番号・区分・現場名の案件 → 前に選んだ店舗と科目 → 品名・材料の名前 → 仕入先の振り分けの行 (買掛一覧の主な科目) → 宛名)</li>
+            <li>明細ごとの店舗・科目がすべて決まっている (明細の店舗名・発注番号・区分・現場名の案件 → 前に選んだ店舗と科目 → 品名・材料の名前 → 仕入先の振り分けの行 (買掛一覧・買掛支払管理の主な科目) → 宛名)</li>
+            <li>広告宣伝費は本部按分。明細に「店舗独自」と書かれた明細だけ、その店舗の店舗独自経費</li>
           </ul>
+          <p className="mt-1">受信箱で選んだ店舗・科目や、登録の画面・登録のあとに直した店舗と科目の内訳は、明細の品名ごとに覚え、次の請求書から自動で振り分けます。仕入先を選び直したときは差出人を覚え、読み取りの違い (繰越を含む金額・締め日など) も仕入先ごとに覚えて次の読み取りに伝えます。</p>
         </details>
         <span data-testid="bill-auto-card" className="hidden" />
         {canManageBillAuto(user) && (
@@ -72,8 +74,8 @@ export function BillAutoCard({ user, settings, ready, needsCheck, pendingApprova
             <label className="flex items-center gap-1.5">
               支払の承認
               <Select name="approve" defaultValue={settings.approve} className="w-auto">
-                <option value="bulk">管理者が一覧で確かめてまとめて承認する</option>
                 <option value="auto">条件を満たす請求書は承認も自動にする</option>
+                <option value="bulk">管理者が一覧で確かめてまとめて承認する</option>
               </Select>
             </label>
             <Button type="submit" variant="secondary" size="sm">設定を保存</Button>
@@ -125,7 +127,7 @@ export function BillLinesCard({ db, d, alloc, check, returnTo, editable }: { db:
                   <td className="py-1 pr-2">
                     {editable ? (
                       <Select name={`ls.${l.index}`} defaultValue={l.storeWhy === "選択" ? l.storeId ?? "" : ""} className="w-auto min-w-[7rem] py-0.5 text-xs" aria-label={`${l.index + 1} 行目の店舗`}>
-                        <option value="">{l.storeId ? `自動: ${storeName(l.storeId, l.account)}` : alloc.estimated ? "自動: チラシ計画で分ける" : "(選んでください)"}</option>
+                        <option value="">{l.storeId ? `自動: ${storeName(l.storeId, l.account)}` : "(選んでください)"}</option>
                         {db.stores.map((s) => <option key={s.id} value={s.id}>{s.kind === "hq" ? "本部 (本部按分)" : s.name}</option>)}
                       </Select>
                     ) : (

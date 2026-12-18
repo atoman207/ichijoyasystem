@@ -93,7 +93,7 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
       )}
       {alloc ? (
         <div className="mt-3" data-testid="purchase-alloc">
-          <Note tone={alloc.complete && !alloc.estimated ? "accent" : "warn"}>
+          <Note tone={alloc.complete ? "accent" : "warn"}>
             {alloc.reason}。{alloc.complete ? "違っていれば店舗・科目・内訳を直してください (直した振り分けが次の初期値になります)。" : <>受信箱の「店舗・科目の振り分け」で、決まらない明細の店舗・科目だけを選べます (<a href={`/payables/inbox?doc=${doc!.id}`} className="underline">受信箱で選ぶ</a>)。</>}
           </Note>
         </div>

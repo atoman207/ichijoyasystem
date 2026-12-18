@@ -4,6 +4,7 @@ import { apMonthly, inApScope, monthEnd, type ApMonthly } from "@/lib/payables/a
 import { codeOrder } from "@/lib/accountant/transfer-detail";
 import { payDateOf } from "@/lib/suppliers";
 import { splitsOf } from "@/lib/payables/book";
+import { isAdAccount } from "@/lib/ad-account";
 import { colName, type XCell, type XSheet, type XStyle } from "@/lib/xlsx-write";
 
 /**
@@ -29,6 +30,15 @@ const addMonths = (month: string, n: number): string => {
   return `${Math.floor(k / 12)}-${String((k % 12) + 1).padStart(2, "0")}`;
 };
 const monthNo = (month: string) => Number(month.slice(5, 7));
+/**
+ * 科目の表示 (お客様のご指示 2026-12-18「■3」: 広告関係の仕入先は、本部按分の金額と各店舗の独自経費の金額が分かるように)。
+ * 広告宣伝費は 本部 = 「広告宣伝費 (本部按分)」/ 店舗 = 「広告宣伝費 (合志 独自)」に分ける。ほかの科目はそのまま
+ */
+function accountLabel(db: Database, storeId: StoreId, account: string): string {
+  if (!isAdAccount(account)) return account;
+  const st = db.stores.find((s) => s.id === storeId);
+  return st?.kind === "hq" || !st ? `${account} (本部按分)` : `${account} (${(st.shortName || st.name).replace(/店$/, "")} 独自)`;
+}
 const nonZero = (v: number): number | "" => v || "";
 
 export function apFormSheets(db: Database, c: SheetCtx): XSheet[] {
@@ -49,7 +59,7 @@ function nextPayments(db: Database, c: SheetCtx): Map<string, number> {
     if ((paid ?? payDateOf(p)) > nextEnd) continue;
     for (const sp of splitsOf(p)) {
       if (c.storeId && sp.storeId !== c.storeId) continue;
-      const key = `${p.supplierId}|${sp.account}`;
+      const key = `${p.supplierId}|${accountLabel(db, sp.storeId, sp.account)}`;
       out.set(key, (out.get(key) ?? 0) + sp.amount);
     }
   }
@@ -74,9 +84,10 @@ function apPivotSheet(db: Database, c: SheetCtx): XSheet {
   for (const s of ordered(db, a)) {
     const accounts = new Map<string, number[]>();
     for (const r of s.rows) {
-      const x = accounts.get(r.account) ?? [0, 0, 0, 0, 0];
+      const label = accountLabel(db, r.storeId, r.account);
+      const x = accounts.get(label) ?? [0, 0, 0, 0, 0];
       [r.opening, r.purchases, r.payments, r.closing].forEach((v, i) => (x[i] += v));
-      accounts.set(r.account, x);
+      accounts.set(label, x);
     }
     for (const [k, x] of accounts) x[4] = next.get(`${s.supplierId}|${k}`) ?? 0;
     const sum = [...accounts.values()].reduce((t, x) => t.map((v, i) => v + x[i]), [0, 0, 0, 0, 0]);
@@ -146,7 +157,7 @@ function apDetailSheet(db: Database, c: SheetCtx): XSheet {
       return [
         { v: r.code && Number.isFinite(code) ? code : r.code, border: true, align: "center" },
         { v: `${r.nonInvoice ? "☆" : ""}${r.name}`, ...text, ...fill, shrink: true },
-        { v: storeName.get(r.storeId) ?? r.storeId, ...text, align: "center" },
+        { v: isAdAccount(r.account) && db.stores.find((x) => x.id === r.storeId)?.kind === "hq" ? "本部按分" : (storeName.get(r.storeId) ?? r.storeId), ...text, align: "center" },
         { v: r.account, ...text, shrink: true },
         { v: r.opening, ...money },
         ...r.months.flatMap((x, k): XCell[] => [

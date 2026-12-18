@@ -196,7 +196,7 @@ export const maxDuration = 60;
  *   task = supplier-formal-names: 仕入先の正式名称 (発注書の宛名。お客様のご要望 2026-12-17「■2」。src/lib/supplier-formal.ts)。
  *     空の仕入先だけ、届いた請求書の発行元 (呼び名と同じ会社らしいもの) を入れる。本文 (JSON・任意) = { names: { 仕入先の ID か呼び名: 正式名称 } } (指定した仕入先はその名前)。
  *     既定は確認だけ、apply=1 で書く (変更履歴)
- *   task = bill-rows: 仕入先ごとの請求書の振り分けの行 (店舗 × 科目) を買掛一覧 (Excel) から登録 (お客様のご要望 2026-12-17「■2」。src/lib/bills/bill-rows.ts)。
+ *   task = bill-rows: 仕入先ごとの請求書の振り分けの行 (店舗 × 科目) を買掛一覧・買掛支払管理 (Excel。本文 { files: [{ name, file }] } で何個でも合わせる) から登録 (お客様のご要望 2026-12-17「■2」。src/lib/bills/bill-rows.ts)。
  *     本文 (JSON) = { name, file (.xlsx の base64) }。見つかった仕入先の行を置き換える (画面 /payables/bill-rules の「買掛一覧から登録」と同じ)。既定は確認だけ、apply=1 で書き込み、変更履歴
  *   task = bill-auto: 請求書の受信箱の未処理の請求書を、自動登録の条件で確かめる (src/lib/bills/auto.ts)。既定は確認だけ (請求書ごとの 登録できる / 要確認の理由)、
  *     apply=1 で条件を満たす請求書を登録して支払依頼 (画面の「まとめて登録」と同じ。登録した人はシステム)
@@ -1767,9 +1767,13 @@ async function supplierFormalNamesFix(url: URL, req: Request) {
 
 /** 買掛一覧から仕入先ごとの請求書の振り分けの行を登録 (本文 = { name, file (base64) }。src/lib/bills/bill-rows.ts) */
 async function billRowsFix(url: URL, req: Request) {
-  const body = (await req.json().catch(() => null)) as { name?: string; file?: string } | null;
-  if (!body?.file) return NextResponse.json({ error: "本文 (JSON) の file (買掛一覧の .xlsx の base64) を送ってください" }, { status: 400 });
-  const table = readTakeoverXlsx([{ name: body.name ?? "買掛一覧.xlsx", bytes: new Uint8Array(Buffer.from(body.file, "base64")) }]);
+  const body0 = (await req.json().catch(() => null)) as { name?: string; file?: string; files?: { name?: string; file?: string }[] } | null;
+  // files = 買掛一覧と買掛支払管理など何個でも (行を合わせる。お客様のご指示 2026-12-18「■2」)。以前の { name, file } も受ける
+  const list = (body0?.files?.length ? body0.files : body0?.file ? [{ name: body0.name, file: body0.file }] : []).filter((f) => f.file);
+  if (!list.length) return NextResponse.json({ error: "本文 (JSON) の files: [{ name, file (.xlsx の base64) }] を送ってください" }, { status: 400 });
+  const body = { name: list.map((f) => f.name ?? "買掛一覧.xlsx").join("・") };
+  const read = list.map((f) => readTakeoverXlsx([{ name: f.name ?? "買掛一覧.xlsx", bytes: new Uint8Array(Buffer.from(f.file!, "base64")) }]));
+  const table = { lines: read.flatMap((t) => t.lines), ledgerSheet: read.map((t) => t.ledgerSheet).filter(Boolean).join("・"), problems: read.flatMap((t) => t.problems) };
   if (!table.lines.length) return NextResponse.json({ error: "買掛一覧の「仕入先 × 店舗 × 科目」の行が見つかりません", problems: table.problems }, { status: 400 });
   const label = (db: Database, rows: SupplierBillRow[]) => rows.map((r) => `${billRowLabel(db, r)} ${r.account}`).join(" / ");
   const db0 = await syncDb();

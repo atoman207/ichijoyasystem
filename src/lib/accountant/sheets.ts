@@ -12,6 +12,9 @@ import { DEPOSIT_KIND_LABEL, depositReport, type DepositKind } from "@/lib/accou
 import { transferDetail } from "@/lib/accountant/transfer-detail";
 import { cardPurchaseRows } from "@/lib/company-card/journal";
 import { storeNumbers } from "@/lib/cash-marks";
+import { isAdAccount } from "@/lib/ad-account";
+import { isOpeningPurchase } from "@/lib/payables/opening";
+import { splitsOf } from "@/lib/payables/book";
 
 /**
  * 税理士事務所に渡す月次の資料 (経理の第 1 段階 2026-12-03)。1 つの資料 = .xlsx のシート 1 枚 (いまの資料と同じ並び)。
@@ -227,4 +230,58 @@ export function cardPurchaseSheet(db: Database, c: SheetCtx): XSheet {
     rows.push(row(["", "", "", "", acc, "", rate, non, v]));
   }
   return { name: "会社のカードの購入明細", rows, widths: [11, 10, 26, 44, 16, 6, 7, 10, 13, 16, 14], page: { ...A4L, fitToWidth: true } };
+}
+
+/**
+ * 広告宣伝費の内訳 (お客様のご指示 2026-12-18「■3」: 広告関係の仕入先ごとに、本部按分の金額と各店舗の独自経費の金額が分かるように)。
+ * その月の請求日の仕入請求書 (支払方法を問わない。引き継いだ以前の買掛残高・支払却下は除く) の広告宣伝費の内訳と、その月の日付の経費 (却下・差戻しを除く) の広告宣伝費。
+ * 本部 = 本部按分 / 店舗 = その店舗の独自経費。各店舗への按分の計算は税理士事務所が行うため、ここでは分けない
+ */
+export function adSplitSheet(db: Database, c: SheetCtx): XSheet {
+  const from = `${c.month}-01`;
+  const to = `${c.month}-31`;
+  const hq = new Set(db.stores.filter((s) => s.kind === "hq").map((s) => s.id));
+  const own = db.stores.filter((s) => s.kind !== "hq");
+  const shortOf = (id: StoreId) => {
+    const st = db.stores.find((s) => s.id === id);
+    return (st?.shortName || st?.name || id).replace(/店$/, "");
+  };
+  const kindOf = (id: StoreId) => (hq.has(id) ? "本部按分" : "店舗独自");
+  const day = (v: string) => v.replaceAll("-", "/");
+  const detail: { date: string; party: string; number: string; storeId: StoreId; amount: number; note: string; source: string }[] = [];
+  for (const p of db.purchases) {
+    if (p.status === "rejected" || isOpeningPurchase(p) || p.invoiceDate < from || p.invoiceDate > to || !c.canViewPurchase(p)) continue;
+    for (const sp of splitsOf(p)) {
+      if (!isAdAccount(sp.account) || (c.storeId && sp.storeId !== c.storeId)) continue;
+      const sup = db.suppliers.find((s) => s.id === p.supplierId)?.name ?? "(仕入先不明)";
+      detail.push({ date: p.invoiceDate, party: sup, number: p.number, storeId: sp.storeId, amount: sp.amount, note: (p.items ?? []).map((i) => i.name).join("・").slice(0, 80), source: "仕入請求書" });
+    }
+  }
+  for (const e of db.expenses) {
+    if (["draft", "rejected", "denied"].includes(e.status) || e.date < from || e.date > to || !isAdAccount(e.account) || !c.inScope(e.storeId)) continue;
+    detail.push({ date: e.date, party: e.vendor || "(支払先なし)", number: e.number, storeId: e.storeId, amount: e.amount, note: (e.description ?? "").slice(0, 80), source: "経費" });
+  }
+  detail.sort((a, b) => a.party.localeCompare(b.party, "ja") || a.date.localeCompare(b.date) || a.number.localeCompare(b.number));
+  // 仕入先・支払先ごとの 本部按分 / 店舗ごとの独自経費
+  const parties = new Map<string, Map<string, number>>();
+  for (const d of detail) {
+    const m = parties.get(d.party) ?? new Map<string, number>();
+    const k = hq.has(d.storeId) ? "hq" : d.storeId;
+    m.set(k, (m.get(k) ?? 0) + d.amount);
+    parties.set(d.party, m);
+  }
+  const cols = ["hq", ...own.map((s) => s.id)];
+  const rows: XCell[][] = [title(`${ym(c.month)} 広告宣伝費の内訳 (本部按分・店舗独自)`), ["本部按分 = 本部の広告宣伝費 (各店舗への按分は税理士事務所)。店舗独自 = 請求書の明細に「店舗独自」と書かれた、その店舗の独自経費"], []];
+  rows.push(head(["仕入先・支払先", "本部按分", ...own.map((s) => `${shortOf(s.id)} 独自`), "合計"]));
+  const sums = cols.map(() => 0);
+  for (const [party, m] of [...parties].sort(([a], [b]) => a.localeCompare(b, "ja"))) {
+    const v = cols.map((k) => m.get(k) ?? 0);
+    v.forEach((x, i) => (sums[i] += x));
+    rows.push(row([party, ...v.map((x) => x || ""), v.reduce((a, x) => a + x, 0)]));
+  }
+  rows.push(row(["合計", ...sums, sums.reduce((a, x) => a + x, 0)], T));
+  rows.push([], head(["日付", "仕入先・支払先", "番号", "区分", "店舗", "金額 (税込)", "明細・内容", "元の記録"]));
+  for (const d of detail) rows.push(row([day(d.date), d.party, d.number, kindOf(d.storeId), hq.has(d.storeId) ? "本部" : shortOf(d.storeId), d.amount, d.note, d.source]));
+  if (!detail.length) rows.push(["この月の広告宣伝費はありません。"]);
+  return { name: "広告宣伝費の内訳", rows, widths: [26, 14, 26, 10, 8, 13, 44, 12], page: { ...A4L, fitToWidth: true } };
 }
