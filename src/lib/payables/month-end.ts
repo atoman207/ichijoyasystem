@@ -5,6 +5,7 @@ import { payMonthSettings } from "@/lib/payables/schedule";
 import { bankProblems } from "@/lib/payables/zengin";
 import { billFields, billMeta, billNotices } from "@/lib/bills/inbox";
 import { billMonth } from "@/lib/payables/arrival";
+import { storeOfAddressee } from "@/lib/bills/learn";
 import { carryIncluded, carryoverCheck, carrySettledText, closeOnOrBefore, isCarryPurchase, type CarryCheck } from "@/lib/payables/carryover";
 import { OPENING_PURCHASE_PREFIX } from "@/lib/payables/opening";
 import { fixedRows } from "@/lib/payables/fixed-lines";
@@ -253,7 +254,9 @@ export function monthEndPlan(db: Database, month: string, today: string): MonthE
     const s = meta?.supplierId ? suppliers.get(meta.supplierId) : undefined;
     const href = `/payables/inbox?doc=${d.id}`;
     const name = s?.name ?? f.supplierName ?? d.fileName;
-    const label = [f.invoiceNo ? `請求書 ${f.invoiceNo}` : "", f.addressee ? `宛名 ${f.addressee}` : "", d.fileName].filter(Boolean).join(" / ");
+    const addrStore = storeOfAddressee(db.stores, f.addressee);
+    const storeName = addrStore ? db.stores.find((x) => x.id === addrStore)?.name : undefined;
+    const label = [f.invoiceNo ? `請求書 ${f.invoiceNo}` : f.invoiceDate ? `${Number(f.invoiceDate.slice(5, 7))}/${Number(f.invoiceDate.slice(8, 10))} の請求書` : "請求書", storeName ? `(${storeName}宛て)` : ""].filter(Boolean).join(" ") || d.fileName;
     const total = f.carry ? f.carry.total : f.amount;
     const supKey = s?.id ?? `n:${nameKey(f.supplierName)}`;
     // 二重の取り込み (登録済み・ほかの受信箱の請求書と同じ請求書)
