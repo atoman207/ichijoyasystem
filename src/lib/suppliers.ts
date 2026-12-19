@@ -88,6 +88,25 @@ export function dueDateFor(invoiceDate: string, terms: PayTerms | undefined): st
   return ymd(year, month0, terms.payDay);
 }
 
+/**
+ * 仕入先の請求書の支払期限 (締め日に発行が遅れた請求書を考える。お客様のご連絡 2026-12-19: 今月末の支払を漏れなく)。
+ * 月末締めの仕入先が月の初め (1〜10 日) に発行した請求書は、前の月の締めの請求書 (例: 11/30 締め・12/1 発行) なので、前の月末から支払日を計算する
+ * (請求書の到着チェックの billMonth と同じ決まり)。それ以外は dueDateFor のまま
+ */
+export function billDueDate(invoiceDate: string, terms: PayTerms | undefined): string {
+  return dueDateFor(billCloseDate(invoiceDate, terms), terms);
+}
+
+/** 請求書の締め日の目安 (月末締めで 1〜10 日の発行 → 前の月末。ほかは請求日のまま) */
+export function billCloseDate(invoiceDate: string, terms: PayTerms | undefined): string {
+  if (!terms || terms.payMonthOffset === null || terms.closingDay < 28 || !/^\d{4}-\d{2}-\d{2}$/.test(invoiceDate)) return invoiceDate;
+  const [y, m, d] = invoiceDate.split("-").map(Number);
+  if (d > 10) return invoiceDate;
+  const py = m === 1 ? y - 1 : y;
+  const pm = m === 1 ? 11 : m - 2;
+  return ymd(py, pm, 31);
+}
+
 /** 支払条件の表示 (例: 月末締め 翌月末払い) */
 export function termsLabel(s: Supplier | undefined): string {
   const t = supplierTerms(s);

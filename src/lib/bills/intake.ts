@@ -394,7 +394,10 @@ export async function resplitBill(docId: string, ranges: [number, number][], met
 }
 
 /** 1 通を AI で読み取る (読み取り待ち・確認待ち・読み取れなかった請求書)。戻り値 = 読み取った (分け直したときは新しい) 請求書の ID */
-export async function readBillDoc(id: string, userId = "system"): Promise<{ ids: string[]; error?: string; queued?: boolean }> {
+/** 後ろで読む (画面を待たせない) ときの AI を待つ時間の上限。明細の多い 2 ページの請求書が 50 秒では読み終わらなかった (2026-12-19 佐藤株式会社) */
+export const BACKGROUND_READ_DEADLINE_MS = 170_000;
+
+export async function readBillDoc(id: string, userId = "system", opts: { deadlineMs?: number } = {}): Promise<{ ids: string[]; error?: string; queued?: boolean }> {
   await syncDb();
   const db0 = getDb();
   const doc = db0.documents.find((d) => d.id === id);
@@ -427,7 +430,7 @@ export async function readBillDoc(id: string, userId = "system"): Promise<{ ids:
       const turned = g.rotations.some((r) => r !== 0);
       if (g.ranges.length > 1 || turned) {
         const re = await resplitBill(id, g.ranges, "ai", userId, { rotations: g.rotations });
-        if (re.ids?.length === 1) return readBillDoc(re.ids[0], userId);
+        if (re.ids?.length === 1) return readBillDoc(re.ids[0], userId, opts);
         if (re.ids?.length) {
           // 何通にも分けたときは 1 通ずつ順に読み取る (画面の「読み取る」から呼んでも待たせない)
           readBillsLater(re.ids, userId);
@@ -463,7 +466,7 @@ export async function readBillDoc(id: string, userId = "system"): Promise<{ ids:
       images = undefined;
     }
   }
-  const result = await withAiContext({ kind: "bill_inbox", userId }, () => extractDocument({ kind: "supplier_invoice", fileName: att.fileName, mimeType: att.contentType, base64: bytes.toString("base64"), ...(images ? { images } : {}), products: db0.products, storeId: doc.storeId, ...(hint ? { hint } : {}) }));
+  const result = await withAiContext({ kind: "bill_inbox", userId }, () => extractDocument({ kind: "supplier_invoice", fileName: att.fileName, mimeType: att.contentType, base64: bytes.toString("base64"), ...(images ? { images } : {}), products: db0.products, storeId: doc.storeId, ...(hint ? { hint } : {}), ...(opts.deadlineMs ? { deadlineMs: opts.deadlineMs } : {}) }));
   if (result.provider === "mock" || (result.provider === "error" && !result.error)) return fail(AI_FAIL_NO_KEY);
   // 和暦の年の読み違い (令和 8 年を 1996 年・2018 年など) を受け取った日から直す
   if (!result.error) {
@@ -544,7 +547,7 @@ async function worker(): Promise<void> {
   try {
     while (queue.ids.length) {
       const job = queue.ids.shift()!;
-      await readBillDoc(job.id, job.userId).catch((err) => console.warn("[bills] read failed:", job.id, (err as Error).message));
+      await readBillDoc(job.id, job.userId, { deadlineMs: BACKGROUND_READ_DEADLINE_MS }).catch((err) => console.warn("[bills] read failed:", job.id, (err as Error).message));
     }
   } finally {
     queue.running--;

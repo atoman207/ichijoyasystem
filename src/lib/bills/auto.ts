@@ -6,7 +6,7 @@ import { duplicatePurchase } from "@/lib/mgmt/purchase-lines";
 import { similarPurchases } from "@/lib/payables/match";
 import { carryoverCheck, isCarryLine, type CarryCheck } from "@/lib/payables/carryover";
 import { requestPurchaseApproval } from "@/lib/payables/purchase-request";
-import { dueDateFor, supplierTermsOrDefault } from "@/lib/suppliers";
+import { billDueDate, supplierTermsOrDefault } from "@/lib/suppliers";
 import { billDuplicates, billFields, billMeta, normRegistration } from "./inbox";
 import { allocateBill, type BillAllocation } from "./allocate";
 import { onBillRegistered } from "./register";
@@ -158,7 +158,7 @@ export function checkBillAuto(db: Database, d: CapturedDocument, today: string):
   const alloc = supplier ? allocationOfDoc(db, d, supplier.id) : undefined;
   if (alloc && !alloc.complete) reasons.push(alloc.problem ?? `店舗・科目の決まらない明細が ${alloc.undecided.length} 行あります`);
   if (reasons.length || !supplier || !alloc?.complete || !f.invoiceDate || !target) return { ok: false, reasons, ...(alloc ? { alloc } : {}), ...(carryCheck ? { carry: carryCheck } : {}) };
-  const dueDate = f.dueDate && f.dueDate >= f.invoiceDate ? f.dueDate : dueDateFor(f.invoiceDate, supplierTermsOrDefault(supplier));
+  const dueDate = f.dueDate && f.dueDate >= f.invoiceDate ? f.dueDate : billDueDate(f.invoiceDate, supplierTermsOrDefault(supplier));
   const taxRaw = carry ? carry.currentTax : f.taxAmount;
   const taxAmount = taxRaw !== undefined && taxRaw >= 0 && taxRaw <= target ? Math.round(taxRaw) : Math.floor(target - target / 1.1);
   const purchaseItems: PurchaseItem[] = items.slice(0, 100).map((i) => {

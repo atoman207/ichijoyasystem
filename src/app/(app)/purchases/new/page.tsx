@@ -13,7 +13,7 @@ import { HabitNote } from "@/components/bills/HabitNote";
 import { fixedDraft, fixedRows } from "@/lib/payables/fixed-lines";
 import { billNotices } from "@/lib/bills/inbox";
 import { noticeAmountText, noticeInvoiceNo, readNoticeAmount } from "@/lib/bills/notice-amount";
-import { dueDateFor, supplierTermsOrDefault } from "@/lib/suppliers";
+import { billDueDate, supplierTermsOrDefault } from "@/lib/suppliers";
 import { supplierDraftFromBill } from "@/lib/bills/new-supplier";
 import { NewSupplierFromBill } from "@/components/bills/NewSupplierFromBill";
 import { carryoverCheck, isCarryLine } from "@/lib/payables/carryover";
@@ -137,7 +137,7 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
             supplierId: nSupplier?.id,
             ...(nSug ? { storeId: nSug.storeId, account: nSug.account, bookAs: nSug.bookAs, splits: nSug.splits } : { storeId: notice.storeId }),
             invoiceDate: nInvoiceDate,
-            dueDate: nAmt.dueDate ?? (nSupplier ? dueDateFor(nInvoiceDate, supplierTermsOrDefault(nSupplier)) : undefined),
+            dueDate: nAmt.dueDate ?? (nSupplier ? billDueDate(nInvoiceDate, supplierTermsOrDefault(nSupplier)) : undefined),
             amount: nAmt.amount,
             taxAmount: nAmt.tax,
             supplierInvoiceNo: noticeInvoiceNo(nAmt),

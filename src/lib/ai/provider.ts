@@ -145,6 +145,8 @@ export interface JsonRequest {
   schemaName: string;
   maxTokens?: number;
   effort?: AiEffort;
+  /** 待つ時間の上限 (ミリ秒。既定 50 秒。後ろで読む請求書のように画面を待たせない読み取りは長くしてよい) */
+  deadlineMs?: number;
 }
 
 export interface AiResult<T> {
@@ -165,6 +167,7 @@ export async function generateJson<T>(req: JsonRequest): Promise<AiResult<T>> {
       maxTokens: req.maxTokens ?? 8000,
       effort: effortFromEnv(req.effort ?? "low"),
       schema: req.schema,
+      ...(req.deadlineMs ? { deadlineMs: req.deadlineMs } : {}),
     });
     return { data: parseJson<T>(text), provider: "claude", model, ms: Date.now() - t0 };
   }
@@ -178,6 +181,7 @@ export async function generateJson<T>(req: JsonRequest): Promise<AiResult<T>> {
     maxTokens: req.maxTokens ?? 8000,
     effort: effortFromEnv(req.effort ?? "low"),
     responseFormat: { type: "json_schema", json_schema: { name: req.schemaName, strict: true, schema: req.schema } },
+    ...(req.deadlineMs ? { deadlineMs: req.deadlineMs } : {}),
   });
   return { data: parseJson<T>(text), provider: "openai", model, ms: Date.now() - t0 };
 }

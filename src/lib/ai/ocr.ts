@@ -369,6 +369,8 @@ export async function extractDocument(params: {
   mode?: OcrMode;
   /** この書類に固有の注意 (仕入先ごとの読み取りの癖。src/lib/bills/reading-habits.ts) */
   hint?: string;
+  /** AI を待つ時間の上限 (ミリ秒。後ろで読む請求書の受信箱は長め) */
+  deadlineMs?: number;
 }): Promise<OcrResult> {
   const { kind, fileName, mimeType, base64, products } = params;
   const mode = kind === "handwritten_quote" ? params.mode : undefined;
@@ -393,6 +395,7 @@ export async function extractDocument(params: {
       schema: SCHEMAS[kind],
       schemaName: `ichijoya_${kind}`,
       maxTokens: 8000,
+      ...(params.deadlineMs ? { deadlineMs: params.deadlineMs } : {}),
     });
   try {
     let r = await request(ask);

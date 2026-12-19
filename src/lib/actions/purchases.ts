@@ -19,8 +19,10 @@ import { allocationOfDoc } from "@/lib/bills/auto";
 import { learnFromPurchase } from "@/lib/bills/learn-lines";
 import { billFields, findNotice, isBillInboxDoc, setNoticeStatus } from "@/lib/bills/inbox";
 import { linkEvidence } from "@/lib/evidence/evidence";
-import { dueDateFor, supplierTermsOrDefault } from "@/lib/suppliers";
-import { carryoverCheck, carryPurchaseId, carrySettledText, supplierOfBillDoc, type CarryCheck } from "@/lib/payables/carryover";
+import { billDueDate, supplierTermsOrDefault } from "@/lib/suppliers";
+import { carryoverCheck, carrySettledText, supplierOfBillDoc } from "@/lib/payables/carryover";
+import { addCarryPurchase } from "@/lib/payables/carry-purchase";
+import { allocPending, clearAllocPending } from "@/lib/payables/month-end-prepare";
 import { planWithdraw, settleCarryOnlyDoc, withdrawCarryPurchase } from "@/lib/payables/carry-only";
 import { storeOfAddressee } from "@/lib/bills/learn";
 import { fieldLabel } from "@/lib/field-labels";
@@ -111,7 +113,7 @@ function readFields(db: Database, user: User, formData: FormData, back: string, 
   const invoiceDate = str(formData, "invoiceDate") || toDateKey(new Date());
   if (!isDate(invoiceDate)) fail(back, "請求日を正しく入力してください。");
   const dueRaw = str(formData, "dueDate");
-  const dueDate = dueRaw || dueDateFor(invoiceDate, supplierTermsOrDefault(supplier));
+  const dueDate = dueRaw || billDueDate(invoiceDate, supplierTermsOrDefault(supplier));
   if (!isDate(dueDate)) fail(back, "支払期限を正しく入力してください。");
   if (dueDate < invoiceDate) fail(back, "支払期限は請求日以降の日付にしてください。");
   const payRaw = str(formData, "scheduledPayDate");
@@ -151,36 +153,6 @@ function readFields(db: Database, user: User, formData: FormData, back: string, 
     bookAs: (Object.prototype.hasOwnProperty.call(BOOK_AS_LABEL, str(formData, "bookAs")) ? str(formData, "bookAs") : undefined) as BookAs | undefined,
     splits: parseSplits(db, str(formData, "splits"), amount, back),
   };
-}
-
-/** 繰越のうち、まだ払っていない残りを「前月までの繰越」の仕入請求書にする (以前の買掛残高と同じ扱い = 仕入の計上には数えない) */
-function addCarryPurchase(db: Database, user: User, check: CarryCheck, from: { storeId: StoreId; account?: string; bookAs?: BookAs; invoiceNo?: string; refText: string; documentId?: string }, now: string): PurchaseInvoice {
-  const yen = (n: number) => `¥${n.toLocaleString("ja-JP")}`;
-  const cf: PurchaseInvoice = {
-    id: carryPurchaseId(check.supplierId, check.closeDate),
-    number: nextNumber(db, "AP", db.purchases, check.closeDate),
-    supplierId: check.supplierId,
-    storeId: from.storeId,
-    invoiceDate: check.closeDate,
-    dueDate: check.dueDate,
-    scheduledPayDate: check.dueDate,
-    amount: check.unregistered,
-    taxAmount: 0,
-    account: from.account,
-    supplierInvoiceNo: from.invoiceNo ? `${from.invoiceNo}-繰越`.slice(0, 40) : `繰越-${check.closeDate.slice(0, 7).replace("-", "")}`,
-    description: `前月までの繰越 (未払い分) / ${from.refText} の繰越 ${yen(check.own)}${check.siblings.length ? ` + 同じ締めのほかの ${check.siblings.length} 通の繰越 ${yen(check.carryover - check.own)}` : ""} − システムの未払い ${yen(check.openTotal)} − 締め日のあとの支払 ${yen(check.paidAfterTotal)}`.slice(0, 300),
-    bookAs: from.bookAs,
-    status: "received",
-    source: "manual",
-    documentId: from.documentId,
-    registeredBy: user.id,
-    createdAt: now,
-    updatedAt: now,
-  };
-  db.purchases.push(cf);
-  const name = db.suppliers.find((s) => s.id === check.supplierId)?.name ?? "";
-  addAudit(db, { userId: user.id, action: "create", entity: "purchase", entityId: cf.id, entityLabel: cf.number, summary: `前月までの繰越 (未払い分) を登録 (${name} ${yen(cf.amount)} / 支払日 ${cf.dueDate} / ${from.refText} の繰越から。仕入の計上には数えない)`, storeId: cf.storeId });
-  return cf;
 }
 
 /**
@@ -400,7 +372,10 @@ export async function updatePurchase(id: string, formData: FormData) {
     if (JSON.stringify((before.items ?? []).map((i) => [i.name, i.qty, i.unitPrice])) !== JSON.stringify((p.items ?? []).map((i) => [i.name, i.qty, i.unitPrice]))) changes.push({ field: "items", before: `${before.items?.length ?? 0} 行`, after: `${p.items?.length ?? 0} 行` });
     if (changes.length) {
       p.updatedAt = nowIso();
-      if (changes.some((c) => c.field === "splits" || c.field === "storeId" || c.field === "account")) learnFromPurchase(db, autoAlloc, p, user.id, p.updatedAt);
+      if (changes.some((c) => c.field === "splits" || c.field === "storeId" || c.field === "account")) {
+        learnFromPurchase(db, autoAlloc, p, user.id, p.updatedAt);
+        clearAllocPending(db, p.id, user.id, p.updatedAt);
+      }
       addAudit(db, { userId: user.id, action: "update", entity: "purchase", entityId: id, entityLabel: p.number, summary: `仕入請求書を修正 (${changes.map((c) => fieldLabel("purchase", c.field)).join("・")})`, storeId: p.storeId, changes });
     } else if (intent !== "submit") fail(back, "変更はありませんでした。");
     if (intent === "submit") ({ approvalId, auto } = request(db, p, user, p.status === "disputed" ? "照会後に再申請" : undefined));
@@ -550,9 +525,15 @@ export async function updatePurchaseAllocation(id: string, formData: FormData) {
     if (before.account !== p.account) changes.push({ field: "account", before: before.account, after: p.account });
     if (before.bookAs !== p.bookAs) changes.push({ field: "bookAs", before: before.bookAs, after: p.bookAs });
     if (before.splits !== JSON.stringify(p.splits ?? [])) changes.push({ field: "splits", before: text(before.splits), after: text(JSON.stringify(p.splits ?? [])) });
-    if (!changes.length) fail(back, "変更はありませんでした。");
+    // 今月末の支払のために仮の内訳で登録した請求書 (振り分け未確定) は、内訳を変えずに保存しても「確定」として印を外す
+    const wasPending = Boolean(allocPending(db.settings)[id]);
+    if (!changes.length && !wasPending) fail(back, "変更はありませんでした。");
     p.updatedAt = nowIso();
-    if (changes.some((c) => c.field !== "bookAs")) learnFromPurchase(db, autoAlloc, p, user.id, p.updatedAt);
+    if (wasPending) {
+      clearAllocPending(db, id, user.id, p.updatedAt);
+      changes.push({ field: "allocPending", before: "未確定", after: "確定" });
+    }
+    if (changes.some((c) => c.field !== "bookAs" && c.field !== "allocPending")) learnFromPurchase(db, autoAlloc, p, user.id, p.updatedAt);
     addAudit(db, { userId: user.id, action: "update", entity: "purchase", entityId: id, entityLabel: p.number, summary: `計上の区分・店舗と科目の内訳を変更 (${changes.map((c) => fieldLabel("purchase", c.field)).join("・")})`, storeId: p.storeId, changes });
   });
   revalidatePath(back);

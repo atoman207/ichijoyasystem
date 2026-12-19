@@ -16,6 +16,7 @@ import { ApTab } from "./tab-ap";
 import { ScheduleTab } from "./tab-schedule";
 import { TransferTab } from "./tab-transfer";
 import { SourcesTab } from "./tab-sources";
+import { MonthEndTab } from "./tab-monthend";
 
 /** 支払の管理 (経理の第 1 段階): 支払の台帳・請求書の到着チェック・定期の支払・月の買掛一覧・支払予定表・総合振込 */
 export default async function PayablesPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
@@ -28,7 +29,7 @@ export default async function PayablesPage({ searchParams }: { searchParams: Pro
   const manage = canManageFinance(user);
   const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(sp.month ?? "") ? sp.month! : today.slice(0, 7);
   const store = all && db.stores.some((s) => s.id === sp.store) ? (sp.store as StoreId) : undefined;
-  const TABS = ["ledger", "arrival", "sources", "recurring", "ap", "schedule", ...(canPay(user) ? ["transfer"] : [])];
+  const TABS = ["ledger", "arrival", "sources", "recurring", "ap", "schedule", ...(canPay(user) ? ["monthend", "transfer"] : [])];
   const tab = TABS.includes(sp.tab ?? "") ? sp.tab! : "ledger";
   const late = overduePurchases(db, today).filter((p) => canViewPurchase(user, p));
   const missing = manage ? missingBills(db, today) : [];
@@ -44,7 +45,7 @@ export default async function PayablesPage({ searchParams }: { searchParams: Pro
         title="支払の管理"
         description="仕入・経費・口座振替・カード・店舗の現金の支払を 1 つにまとめ、請求書の未着・支払の漏れ・二重払いを防ぎます"
         back={{ href: "/purchases", label: "仕入・買掛" }}
-        actions={<><LinkButton href="/payables/inbox" variant="secondary">請求書の受信箱{inbox ? ` (未処理 ${inbox})` : ""}</LinkButton>{manage && <LinkButton href="/payables/takeover" variant="secondary">仕入先・買掛残高の引き継ぎ</LinkButton>}{canManageBank(user) && <LinkButton href="/finance/bank?tab=out" variant="secondary">銀行の明細と照合</LinkButton>}<LinkButton href="/finance/month" variant="secondary">月末の確認と月次の資料</LinkButton><LinkButton href="/purchases/new">+ 仕入請求書を登録</LinkButton></>}
+        actions={<>{canPay(user) && <LinkButton href="/payables?tab=monthend">今月末の支払</LinkButton>}<LinkButton href="/payables/inbox" variant="secondary">請求書の受信箱{inbox ? ` (未処理 ${inbox})` : ""}</LinkButton>{manage && <LinkButton href="/payables/takeover" variant="secondary">仕入先・買掛残高の引き継ぎ</LinkButton>}{canManageBank(user) && <LinkButton href="/finance/bank?tab=out" variant="secondary">銀行の明細と照合</LinkButton>}<LinkButton href="/finance/month" variant="secondary">月末の確認と月次の資料</LinkButton><LinkButton href="/purchases/new">+ 仕入請求書を登録</LinkButton></>}
       />
       <div className="mb-6 grid grid-cols-2 gap-3 @3xl:grid-cols-4">
         <Stat label="未払いの仕入請求書" value={yen(open.reduce((a, p) => a + p.amount, 0))} sub={`${open.length} 件`} href="/payables?tab=ledger&kind=purchase" />
@@ -60,7 +61,7 @@ export default async function PayablesPage({ searchParams }: { searchParams: Pro
           { href: `/payables?tab=recurring${q}`, label: "定期の支払" },
           { href: `/payables?tab=ap${q}`, label: "買掛一覧 (月)" },
           { href: `/payables?tab=schedule${q}`, label: "支払予定表" },
-          ...(canPay(user) ? [{ href: `/payables?tab=transfer${q}`, label: "総合振込" }] : []),
+          ...(canPay(user) ? [{ href: `/payables?tab=monthend${q}`, label: "今月末の支払" }, { href: `/payables?tab=transfer${q}`, label: "総合振込" }] : []),
         ]}
       />
       {tab === "ledger" && <LedgerTab db={db} user={user} sp={sp} today={today} store={store} />}
@@ -69,6 +70,7 @@ export default async function PayablesPage({ searchParams }: { searchParams: Pro
       {tab === "recurring" && <RecurringTab db={db} user={user} month={month} today={today} store={store} edit={sp.edit} />}
       {tab === "ap" && <ApTab db={db} user={user} month={month} store={store} scope={sp.scope} />}
       {tab === "schedule" && <ScheduleTab db={db} user={user} month={month} store={store} />}
+      {tab === "monthend" && <MonthEndTab db={db} user={user} month={month} today={today} />}
       {tab === "transfer" && <TransferTab db={db} month={month} today={today} />}
     </div>
   );
