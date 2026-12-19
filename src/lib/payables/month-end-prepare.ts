@@ -11,6 +11,7 @@ import { billFields, billMeta } from "@/lib/bills/inbox";
 import { allocationOfDoc } from "@/lib/bills/auto";
 import { storeOfAddressee } from "@/lib/bills/learn";
 import { onBillRegistered } from "@/lib/bills/register";
+import { fixedDraft, fixedRef } from "@/lib/payables/fixed-lines";
 import { coveredByPaidBatches, monthEndPlan, prepareTargets } from "./month-end";
 
 /**
@@ -55,6 +56,8 @@ export function clearAllocPending(db: Pick<Database, "settings">, purchaseId: st
 
 export interface PrepareResult {
   registered: { docId: string; number: string; amount: number; pending: boolean }[];
+  /** 毎月定額の支払 (請求書なし) の登録 */
+  fixed: { number: string; amount: number }[];
   carries: { number: string; amount: number }[];
   approved: string[];
   requested: string[];
@@ -131,7 +134,7 @@ function requestAndApprove(db: Database, p: PurchaseInvoice, user: Pick<User, "i
 export function prepareMonthEnd(db: Database, user: Pick<User, "id" | "role">, month: string, today: string, now: string): PrepareResult {
   const plan = monthEndPlan(db, month, today);
   const t = prepareTargets(plan);
-  const result: PrepareResult = { registered: [], carries: [], approved: [], requested: [], requestedIds: [], dueFixed: [], skipped: [] };
+  const result: PrepareResult = { registered: [], fixed: [], carries: [], approved: [], requested: [], requestedIds: [], dueFixed: [], skipped: [] };
   const pendingList = allocPending(db.settings);
   let pendingChanged = false;
 
@@ -206,6 +209,37 @@ export function prepareMonthEnd(db: Database, user: Pick<User, "id" | "role">, m
       relinkDocumentAttachments(db, d.id, { type: "purchase", id: linkTo.id, storeId: linkTo.storeId });
       onBillRegistered(db, d, linkTo, user.id, now);
     }
+  }
+  // 毎月定額の支払 (請求書なし): 請求書番号 定額-YYYY-MM の仕入請求書 (到着チェックの「定額分を登録」と同じ内容)
+  for (const fx of t.fixed) {
+    const s = db.suppliers.find((x) => x.id === fx.supplierId);
+    if (!s || db.purchases.some((p) => p.supplierId === s.id && p.status !== "rejected" && p.supplierInvoiceNo === fixedRef(fx.month))) continue;
+    const dr = fixedDraft(s, fx.month, "hq");
+    if (!dr) continue;
+    const p: PurchaseInvoice = {
+      id: newId("ap_inv"),
+      number: nextNumber(db, "AP", db.purchases, dr.invoiceDate),
+      supplierId: s.id,
+      storeId: dr.storeId,
+      invoiceDate: dr.invoiceDate,
+      dueDate: billDueDate(dr.invoiceDate, supplierTermsOrDefault(s)),
+      amount: dr.amount,
+      taxAmount: 0,
+      items: dr.items.map((i) => ({ id: newId("pi"), ...i, amount: i.unitPrice * i.qty })),
+      account: dr.account,
+      supplierInvoiceNo: dr.supplierInvoiceNo,
+      description: dr.description,
+      ...(dr.splits ? { splits: dr.splits } : {}),
+      status: "received",
+      source: "manual",
+      registeredBy: user.id,
+      createdAt: now,
+      updatedAt: now,
+    };
+    db.purchases.push(p);
+    addAudit(db, { userId: user.id, action: "create", entity: "purchase", entityId: p.id, entityLabel: p.number, summary: `仕入請求書を登録 (毎月定額・請求書なし / ${s.name} ${fx.month} 分 ${yen(p.amount)} / 今月末の支払のため)`, storeId: p.storeId });
+    requestAndApprove(db, p, user, now, result);
+    result.fixed.push({ number: p.number, amount: p.amount });
   }
   if (pendingChanged) writeAllocPending(db, pendingList, user.id, now);
   return result;

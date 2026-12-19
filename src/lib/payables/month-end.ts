@@ -3,9 +3,11 @@ import { billCloseDate, billDueDate, payDateOf, supplierTermsOrDefault, termsLab
 import { bankDayOnOrBefore, liveTransferOf, transferBatches } from "@/lib/payables/transfer";
 import { payMonthSettings } from "@/lib/payables/schedule";
 import { bankProblems } from "@/lib/payables/zengin";
-import { billFields, billMeta } from "@/lib/bills/inbox";
+import { billFields, billMeta, billNotices } from "@/lib/bills/inbox";
+import { billMonth } from "@/lib/payables/arrival";
 import { carryIncluded, carryoverCheck, carrySettledText, closeOnOrBefore, isCarryPurchase, type CarryCheck } from "@/lib/payables/carryover";
 import { OPENING_PURCHASE_PREFIX } from "@/lib/payables/opening";
+import { fixedRows } from "@/lib/payables/fixed-lines";
 
 /**
  * 今月末の支払一覧 (お客様のご連絡 2026-12-19「今月末の支払いを漏れなく、二重払いもなく確実に」)
@@ -21,7 +23,7 @@ import { OPENING_PURCHASE_PREFIX } from "@/lib/payables/opening";
  * 振込手数料: 先方負担は「支払金額 − 手数料」を振り込む (12/1 の総合振込の明細と同じ。インターネットバンキングで受取人マスタから入れるときは支払金額を入れれば銀行が差し引く)
  */
 
-export type MonthEndItemKind = "purchase" | "bill" | "carry";
+export type MonthEndItemKind = "purchase" | "bill" | "carry" | "fixed";
 
 export interface MonthEndItem {
   key: string;
@@ -40,6 +42,8 @@ export interface MonthEndItem {
   dueFix?: string;
   /** 作成中の総合振込の番号 */
   batchNo?: string;
+  /** 毎月定額の支払 (請求書なし) の月 */
+  fixedMonth?: string;
 }
 
 export type MonthEndMethod = "bulk_transfer" | "transfer" | "unset";
@@ -113,6 +117,12 @@ const nameKey = (v: string | undefined) => (v ?? "").normalize("NFKC").replace(/
 const fileStem = (n: string) => n.replace(/\s*\(\d+-\d+\)(?=\.[a-z]+$)/i, "").toLowerCase();
 const dayDiff = (a: string, b: string) => Math.abs(Math.round((Date.parse(`${a}T00:00:00Z`) - Date.parse(`${b}T00:00:00Z`)) / 86400000));
 const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+
+function addMonth(month: string, n: number): string {
+  const [y, m] = month.split("-").map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + n, 1));
+  return d.toISOString().slice(0, 7);
+}
 
 function lastDayOf(month: string): string {
   const [y, m] = month.split("-").map(Number);
@@ -310,6 +320,53 @@ export function monthEndPlan(db: Database, month: string, today: string): MonthE
     }
   }
 
+  // 2b. 毎月定額で請求書のない支払 (栄工業団地の一般賦課金・固定資産税など。src/lib/payables/fixed-lines.ts)。支払日がこの月になる月の分で、まだ登録していないもの
+  for (let back = 1; back <= 3; back++) {
+    const fm = addMonth(month, -back);
+    for (const fr of fixedRows(db, fm)) {
+      if (fr.purchase) continue;
+      const s = fr.supplier;
+      const due = billDueDate(lastDayOf(fm), supplierTermsOrDefault(s));
+      if (due.slice(0, 7) !== month) continue;
+      const [fy, fmo] = fm.split("-").map(Number);
+      place(s, { key: `f:${s.id}:${fm}`, kind: "fixed", label: `${fy}年${fmo}月分の毎月定額 (請求書なし: ${(s.payProfile?.fixedLines ?? []).map((l) => l.label).join("・")})`, invoiceDate: lastDayOf(fm), dueDate: due, amount: fr.total, href: `/purchases/new?fixed=${s.id}&month=${fm}`, notes: ["未登録 (毎月定額)"], fixedMonth: fm });
+    }
+  }
+
+  // 2c. 取り込み漏れの心配: 前の月までに振込で払っていた仕入先で、前の月の分の請求書 (登録済み・受信箱) がまだないもの / 取得が必要な Web の請求書のお知らせ
+  const billingMonth = addMonth(month, -1);
+  const recentPaid = new Map<string, { date: string; amount: number }>();
+  for (const b of transferBatches(db.settings)) {
+    if (!b.paid || b.cancelled || b.date < `${addMonth(month, -2)}-01`) continue;
+    for (const r of b.rows) if (r.supplierId && !recentPaid.has(r.supplierId)) recentPaid.set(r.supplierId, { date: b.date, amount: r.pay ?? r.invoiced });
+  }
+  for (const p of db.purchases) {
+    if (p.status !== "paid" || !p.paidAt || p.paidAt < `${addMonth(month, -2)}-01` || recentPaid.has(p.supplierId)) continue;
+    const s = suppliers.get(p.supplierId);
+    if (s && (s.payMethod === "bulk_transfer" || s.payMethod === "transfer")) recentPaid.set(p.supplierId, { date: p.paidAt, amount: p.amount });
+  }
+  const docMonths = new Map<string, Set<string>>();
+  for (const d of db.documents) {
+    if (d.kind !== "supplier_invoice" || d.status === "discarded") continue;
+    const sid = billMeta(d)?.supplierId ?? (d.linkedId ? db.purchases.find((p) => p.id === d.linkedId)?.supplierId : undefined);
+    const date = billFields(d).invoiceDate;
+    if (!sid || !date) continue;
+    (docMonths.get(sid) ?? docMonths.set(sid, new Set()).get(sid)!).add(billMonth({ invoiceDate: date }));
+  }
+  for (const [sid, last] of recentPaid) {
+    const s = suppliers.get(sid);
+    if (!s || s.active === false) continue;
+    const has = db.purchases.some((p) => p.supplierId === sid && p.status !== "rejected" && billMonth(p) === billingMonth) || docMonths.get(sid)?.has(billingMonth);
+    if (has) continue;
+    const [by, bm] = billingMonth.split("-").map(Number);
+    problems.push({ level: "check", supplierId: sid, name: s.name, text: `${by}年${bm}月分の請求書がまだ取り込まれていません (${last.date} に ${yen(last.amount)} を振り込んだ仕入先です)。${bm}月の取引がなかったか、請求書が届いていないか (メール・Web の請求書を含む) を確かめてください`, href: `/suppliers/${sid}` });
+  }
+  const openNotices = billNotices(db).filter((n) => n.status === "open");
+  if (openNotices.length) {
+    const names = [...new Set(openNotices.map((n) => (n.supplierId ? suppliers.get(n.supplierId)?.name : undefined) ?? n.fromName ?? n.fromAddress ?? "差出人不明"))];
+    problems.push({ level: "check", name: "Web の請求書", text: `取得が必要な請求書のお知らせが ${openNotices.length} 件あります (${names.slice(0, 8).join("・")}${names.length > 8 ? " ほか" : ""})。請求書のサイトから PDF を取得して受信箱に入れるか、関係のないお知らせは「対応不要」にしてください`, href: "/payables/inbox" });
+  }
+
   // 3. 仕入先ごとの合計・手数料・注意
   const list = [...rows.values()].filter((r) => r.items.length);
   const batch1201 = transferBatches(db.settings).filter((b) => b.paid && !b.cancelled).sort((a, b) => b.date.localeCompare(a.date));
@@ -351,11 +408,12 @@ export function monthEndPlan(db: Database, month: string, today: string): MonthE
 }
 
 /** 支払の準備 (未登録の請求書の登録・繰越の登録・支払依頼と承認・支払予定日の手直し) をする対象 */
-export function prepareTargets(plan: MonthEndPlan): { bills: string[]; carries: string[]; approve: string[]; dueFix: { purchaseId: string; date: string }[] } {
+export function prepareTargets(plan: MonthEndPlan): { bills: string[]; carries: string[]; fixed: { supplierId: string; month: string }[]; approve: string[]; dueFix: { purchaseId: string; date: string }[] } {
   const items = plan.suppliers.filter((r) => r.method !== "unset").flatMap((r) => r.items);
   return {
     bills: items.filter((i) => i.kind === "bill").map((i) => i.documentId!),
     carries: items.filter((i) => i.kind === "carry").map((i) => i.documentId!),
+    fixed: plan.suppliers.filter((r) => r.method !== "unset").flatMap((r) => r.items.filter((i) => i.kind === "fixed").map((i) => ({ supplierId: r.supplierId, month: i.fixedMonth! }))),
     approve: items.filter((i) => i.kind === "purchase" && (i.status === "received" || i.status === "pending_approval")).map((i) => i.purchaseId!),
     dueFix: items.filter((i) => i.kind === "purchase" && i.dueFix).map((i) => ({ purchaseId: i.purchaseId!, date: plan.payDate })),
   };

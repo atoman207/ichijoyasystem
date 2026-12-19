@@ -19,7 +19,7 @@ export function monthEndSheets(db: Pick<Database, "suppliers">, plan: MonthEndPl
   rows.push([], [`当方負担の手数料 (目安) ${plan.totals.fee.toLocaleString("ja-JP")} 円。口座から出る額 (目安) ${plan.totals.outflow.toLocaleString("ja-JP")} 円`], ["インターネットバンキングで手入力するときは「支払金額」を入れてください (先方負担は、受取人マスタの手数料区分で銀行が手数料を差し引きます)。総合振込のファイルの金額は「振込額」です。"]);
   if (plan.problems.some((p) => p.level === "block")) rows.push([{ v: `金額が決まっていない請求書が ${plan.problems.filter((p) => p.level === "block").length} 件あります (「確かめること」のシート)。この一覧の合計には入っていません。`, bold: true, color: "C0392B" }]);
   const detail: XCell[][] = [[H("仕入先"), H("種類"), H("内容"), H("請求日"), H("支払日"), H("金額"), H("状態"), H("注意")]];
-  for (const r of plan.suppliers) for (const x of r.items) detail.push([C(r.name), C(x.kind === "purchase" ? "登録済み" : x.kind === "bill" ? "受信箱 (未登録)" : "繰越の未払い分 (未登録)"), C(x.label), C(x.invoiceDate), C(x.dueDate), C(x.amount), C(x.status === "approved" ? "支払承認済み" : x.status === "received" ? "受領" : x.status === "pending_approval" ? "承認待ち" : "未登録"), C(x.notes.join("\n"))]);
+  for (const r of plan.suppliers) for (const x of r.items) detail.push([C(r.name), C(x.kind === "purchase" ? "登録済み" : x.kind === "bill" ? "受信箱 (未登録)" : x.kind === "fixed" ? "毎月定額 (未登録)" : "繰越の未払い分 (未登録)"), C(x.label), C(x.invoiceDate), C(x.dueDate), C(x.amount), C(x.status === "approved" ? "支払承認済み" : x.status === "received" ? "受領" : x.status === "pending_approval" ? "承認待ち" : "未登録"), C(x.notes.join("\n"))]);
   const REASON: Record<string, string> = { paid: "支払済み", duplicate: "二重の取り込み", debit: "口座振替など", later: "来月以降" };
   const ex: XCell[][] = [[H("理由"), H("仕入先"), H("内容"), H("日付"), H("金額"), H("説明")]];
   for (const e of plan.excluded) ex.push([C(REASON[e.reason]), C(e.name), C(e.label), C(e.date), C(e.amount), C(e.text)]);

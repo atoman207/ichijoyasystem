@@ -29,6 +29,7 @@ export async function prepareMonthEndPayments(formData: FormData) {
   const parts = [
     res.registered.length ? `受信箱の請求書 ${res.registered.length} 通を仕入請求書に登録${res.registered.some((x) => x.pending) ? ` (うち ${res.registered.filter((x) => x.pending).length} 通は店舗・科目の振り分けがまだです。あとで直せます)` : ""}` : "",
     res.carries.length ? `前月までの繰越の未払い分 ${res.carries.length} 件を登録` : "",
+    res.fixed.length ? `毎月定額の支払 ${res.fixed.length} 件を登録` : "",
     res.approved.length ? `${res.approved.length} 件の支払を承認済みに` : "",
     res.requested.length ? `${res.requested.length} 件の支払依頼を管理者へ申請 (承認を待っています)` : "",
     res.dueFixed.length ? `支払予定日を直した請求書 ${res.dueFixed.length} 件` : "",

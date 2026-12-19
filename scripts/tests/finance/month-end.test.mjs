@@ -198,6 +198,16 @@ section("2. 今月末の支払一覧 (monthEndPlan)");
   ok(plan.problems.some((p) => p.level === "block" && /読み取れていません/.test(p.text)), "読み取れなかった請求書は要対応");
   eq(plan.totals.payAmount, 700000 + 164482 + 261800, "合計 = 仕入先ごとの支払金額の合計");
   ok(!plan.suppliers.some((r) => r.ready), "未登録・受領の請求書があれば支払の準備が必要");
+  ok(!plan.problems.some((p) => /まだ取り込まれていません/.test(p.text) && (p.supplierId === "s1" || p.supplierId === "s2")), "11 月分の請求書がある仕入先は知らせない");
+  {
+    const db2 = scenario();
+    db2.suppliers.push({ id: "s6", name: "石川製畳", kana: "イシカワ", category: "", paymentTerms: "", closingDay: 31, payMonthOffset: 1, payDay: 31, payMethod: "bulk_transfer", payProfile: { bank: bank("1000006"), feeBearer: "theirs", fee: 165 } });
+    db2.settings.find((x) => x.id === "bulk_transfer:b1201").value.rows.push(row("s6", 144540));
+    db2.settings.push({ id: "bill_notices:2026-12", value: { list: [{ id: "n1", month: "2026-12", receivedAt: at, fromName: "電話会社のお知らせ", subject: "ご請求額のお知らせ", status: "open" }] }, updatedAt: at });
+    const p2 = ME.monthEndPlan(db2, "2026-12", "2026-12-19");
+    ok(p2.problems.some((p) => p.supplierId === "s6" && /11月分の請求書がまだ取り込まれていません/.test(p.text)), "12/1 に払ったのに 11 月分の請求書がない仕入先を知らせる (取り込み漏れ)");
+    ok(p2.problems.some((p) => p.name === "Web の請求書" && /1 件/.test(p.text)), "取得が必要な Web の請求書のお知らせを知らせる");
+  }
   const sheets = MX.monthEndSheets(db, plan);
   eq(sheets.map((s) => s.name), ["振込一覧", "請求書ごとの内訳", "外したもの", "確かめること"], "Excel のシート");
   ok(XW.writeXlsx(sheets).length > 1000, "Excel を書き出せる");
@@ -234,6 +244,22 @@ section("3. 支払の準備 (prepareMonthEnd)");
   // 2 回目の準備は何もしない
   const r2 = MP.prepareMonthEnd(db, admin, "2026-12", "2026-12-19", now);
   eq([r2.registered.length, r2.carries.length, r2.dueFixed.length], [0, 0, 0], "もう一度押しても重ねて登録しない");
+}
+
+section("3b. 毎月定額で請求書のない支払 (栄工業団地の一般賦課金など)");
+{
+  const db = makeDb();
+  db.suppliers.push({ id: "s5", name: "工業団地組合", kana: "コウギヨウダンチ", category: "", paymentTerms: "", closingDay: 31, payMonthOffset: 1, payDay: 31, payMethod: "bulk_transfer", payProfile: { bank: bank("1000005"), feeBearer: "ours", fee: 165, fixedLines: [{ label: "一般賦課金", amount: 35000, account: "諸会費", storeId: "hq" }, { label: "固定資産税", amount: 4676, account: "租税公課", storeId: "hq" }] } });
+  // 10 月分は 12/1 に払った (支払日 11/30 = 今月ではない)・11 月分が今月末
+  let plan = ME.monthEndPlan(db, "2026-12", "2026-12-19");
+  const s5 = plan.suppliers.find((r) => r.supplierId === "s5");
+  eq(s5?.items.map((i) => [i.kind, i.fixedMonth, i.amount, i.dueDate]), [["fixed", "2026-11", 39676, "2026-12-31"]], "支払日が今月になる月 (11 月分) の定額だけ");
+  const r = MP.prepareMonthEnd(db, admin, "2026-12", "2026-12-19", "2026-12-19T03:00:00.000Z");
+  eq(r.fixed.length, 1, "支払の準備で定額分を登録");
+  const p = db.purchases.find((x) => x.supplierInvoiceNo === "定額-2026-11");
+  ok(p && p.amount === 39676 && p.status === "approved" && p.dueDate === "2026-12-31" && p.splits?.length === 2, "請求書番号 定額-YYYY-MM・科目ごとの内訳・承認済み");
+  plan = ME.monthEndPlan(db, "2026-12", "2026-12-19");
+  eq(plan.suppliers.find((x) => x.supplierId === "s5")?.items.map((i) => i.kind), ["purchase"], "登録のあとは登録済みの仕入請求書として数える (二重にしない)");
 }
 
 section("4. 12/1 の総合振込で支払済みにする (markPaidByEarlierBatch)");

@@ -21,7 +21,7 @@ const EXCLUDED_TITLE: Record<MonthEndExcludedReason, string> = {
 export function MonthEndTab({ db, user, month, today }: { db: Database; user: User; month: string; today: string }) {
   const plan = monthEndPlan(db, month, today);
   const targets = prepareTargets(plan);
-  const prepCount = new Set([...targets.bills, ...targets.carries]).size + targets.approve.length + targets.dueFix.length;
+  const prepCount = new Set([...targets.bills, ...targets.carries]).size + targets.fixed.length + targets.approve.length + targets.dueFix.length;
   const blocks = plan.problems.filter((p) => p.level === "block");
   const checks = plan.problems.filter((p) => p.level === "check");
   const pending = allocPending(db.settings);
@@ -138,6 +138,7 @@ export function MonthEndTab({ db, user, month, today }: { db: Database; user: Us
               <ul className="list-disc pl-5 text-xs text-ink-2">
                 {targets.bills.length > 0 && <li>受信箱の請求書 {targets.bills.length} 通を仕入請求書に登録します (当月分)。店舗・科目の決まらない明細は仮の内訳で登録し、「振り分け未確定」として下に残します (支払のあとでも直せます)</li>}
                 {targets.carries.length > 0 && <li>繰越のうち未払いの分 {targets.carries.length} 件を「前月までの繰越」として登録します</li>}
+                {targets.fixed.length > 0 && <li>毎月定額の支払 (請求書なし) {targets.fixed.length} 件を登録します</li>}
                 {targets.approve.length > 0 && <li>受領・承認待ちの仕入請求書 {targets.approve.length} 件の支払を承認します</li>}
                 {targets.dueFix.length > 0 && <li>前の月の締めの請求書 {targets.dueFix.length} 件の支払予定日を {fmtDate(plan.payDate)} にします</li>}
                 <li>「先に確かめてください」の請求書は登録しません (直してからもう一度押してください)</li>
