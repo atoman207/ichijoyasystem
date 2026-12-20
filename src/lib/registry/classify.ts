@@ -117,7 +117,7 @@ export const SOURCE_FOLDERS: SourceFolder[] = [
   { folder: "10_補助金・助成金", label: "補助金・助成金", holds: "補助金・助成金・くまモンの申請 (計画・様式・実績報告・写真)", action: "materials", category: "補助金・申請", visibility: "hq" },
   { folder: "11_取引先・仕入先", label: "取引先・仕入先", holds: "取引先の請求書・見積書・発注書と発注の管理 (リフォーム発注管理票)・契約と取引先の情報・税理士送付の買掛一覧・支払予定・買掛支払管理 (1ファイル化の試作。総合振込分のみ)・支払予定", action: "materials", category: "協力業者・仕入先", visibility: "hq" },
   { folder: "12_商品・価格", label: "商品・価格", holds: "縁 (ヘリ) のラインナップと在庫・取扱商品 (クロス・クラッシーノ)・ミニ畳体験・畳材料原価の単価表 (新原本)", action: "materials", category: "商品・価格", visibility: "hq" },
-  { folder: "13_店舗・設備・車両", label: "店舗・設備・車両", holds: "車両点検表・設備・畳の製造と材料 (発注・移動・棚卸)", action: "materials", category: "店舗・設備・車両", visibility: "hq" },
+  { folder: "13_店舗・設備・車両", label: "店舗・設備・車両", holds: "車両点検表・設備・整理整頓チェックシート (店舗ごとの月次の表・合志店の区画と当番)・畳の製造と材料 (発注・移動・棚卸)", action: "materials", category: "店舗・設備・車両", visibility: "hq" },
   { folder: "14_施工事例", label: "施工事例", holds: "施工事例の写真と資料 (畳・襖・クロス・畳勉強会)", action: "materials", category: "施工・作業手順", visibility: "all" },
   { folder: "15_人事・労務", label: "人事・労務", holds: "求人・勤怠の月次 (令和○年度.xlsx)。社員・ご家族の個人の情報 (健康診断・就労証明・有給・慶弔・給与・社員の写真) は「個人の情報（取り込まない）」に置く (中身を読まない)", action: "materials", category: "人事・労務", visibility: "admin" },
   { folder: "16_社外の参考資料", label: "社外の参考資料", holds: "社外の講座・SNS の資料・地域の事業の案内", action: "materials", category: "参考資料 (社外)", visibility: "manager" },

@@ -84,9 +84,9 @@ export default async function IncentivesPage({ searchParams }: { searchParams: P
 
       {/* 部門ごとのベスト 5 (お客様のご要望 2026-12-17 夜「■1」。対象期間の累計点数。支給の対象の社員だけ) */}
       <RankingBoard
-        title={`部門別ランキング ベスト ${5} (${fy}年度の累計点数)`}
-        description={`${period.from.replace(/-/g, "/")}〜${today < period.to ? `${today.replace(/-/g, "/")} 時点` : period.to.replace(/-/g, "/")} · ② 営業対応・③ 職人対応 = アンケートはがきの点数の合計、Google 口コミ = ポイントの合計。MVP の順位・賞金も同じ基準です。支給の対象外の社員は順位に入れません`}
-        rankings={result.rankings.map((k) => ({ key: k.key, label: k.label, unit: "点", rows: k.rows.map((x) => ({ rank: x.rank, name: x.name ?? userName(x.userId), storeId: users.get(x.userId)?.storeId, points: x.points, detail: x.detail })) }))}
+        title={`部門別ランキング ベスト ${5} (${fy}年度の累計)`}
+        description={`${period.from.replace(/-/g, "/")}〜${today < period.to ? `${today.replace(/-/g, "/")} 時点` : period.to.replace(/-/g, "/")} · ② 営業対応・③ 職人対応 = アンケートはがきの点数の合計、Google 口コミ = 口コミの件数。MVP の順位・賞金も同じ基準です。支給の対象外の社員は順位に入れません`}
+        rankings={result.rankings.map((k) => ({ key: k.key, label: k.label, unit: k.key === "reviews" ? "件" : "点", rows: k.rows.map((x) => ({ rank: x.rank, name: x.name ?? userName(x.userId), storeId: users.get(x.userId)?.storeId, points: x.points, detail: x.detail })) }))}
         stores={db.stores}
       />
 
@@ -183,7 +183,7 @@ export default async function IncentivesPage({ searchParams }: { searchParams: P
         <ul className="space-y-0.5 px-5 pb-4 text-[11px] text-ink-3">
           <li>・金額の上にカーソルを置くと、評価値 (平均・率・順位) を表示します。ルールは 設定 → KPI・インセンティブ で変更できます (管理者)。</li>
           <li>・① 電話対応は全社の平均で事務の全員に、② は営業担当本人、③ は工事担当本人、④・返信率・クレーム率は店舗の職人全員に付きます。事務は事務のクレーム率で判定します。</li>
-          <li>・評価期間は 12/1〜11/30。② 営業・③ 職人・口コミの MVP の順位と賞金は、上のランキングと同じく期間の累計点数 (はがきの点数の合計・口コミのポイントの合計) で決めます。同点は同じ順位にし、次の順位を飛ばします。「点数は表示し、支給額を 0 円にする社員」(設定) は点数だけを表示し、支給額は 0 円・MVP とランキングの順位には入れません。「集計・順位・支給から外す社員」はこの一覧にも出しません。</li>
+          <li>・評価期間は 12/1〜11/30。② 営業・③ 職人・口コミの MVP の順位と賞金は、上のランキングと同じく期間の累計 (② ③ = はがきの点数の合計・口コミ = 口コミの件数) で決めます。同点は同じ順位にし、次の順位を飛ばします。「点数は表示し、支給額を 0 円にする社員」(設定) は点数だけを表示し、支給額は 0 円・MVP とランキングの順位には入れません。「集計・順位・支給から外す社員」はこの一覧にも出しません。</li>
           <li>・入社した月を 1 か月目と数え、締めの月 (年度の最後の月) で入社 {HIRE_PAY_FROM_MONTH} か月目以降の社員に支給します。年度の途中の入社は、在籍の月数で月割りします (例: 5 月入社 → 11 月の締めで 7 か月目 → 12 か月分 × 7/12)。入社日は下の「対象者と所属の月割り」で入れます。</li>
           <li>・店舗・事務で決まる項目 (返信率・④・クレーム率・それぞれの MVP・① 電話対応) は、所属の月割り (所属ごとの金額 × 月数 ÷ 12、円未満は四捨五入) です。② 営業・③ 職人・口コミの MVP は本人の値なので月割りしません。</li>
           <li>・Google 口コミは月ごとに翌月末に別払い (1 ポイント {yen(settings.reviewYenPerPoint)})。月間人日・伝票件数の手当は月ごとの別払いで、下の「月次の手当」で決めます。</li>

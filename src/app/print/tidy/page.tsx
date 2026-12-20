@@ -2,13 +2,13 @@ import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { syncDb } from "@/lib/db/store";
 import { canViewAllTidyChecks, canViewTidyCheck } from "@/lib/auth/permissions";
-import { TIDY_SHEET_LEGEND, tidySheetDays, tidySheetDefaultMonth, tidySheetLines, tidySheetPrintRows, tidyStoreSheet } from "@/lib/tidy-sheet";
+import { TIDY_SHEET_LEGEND, tidyItemPrintLabel, tidySheetDays, tidySheetDefaultMonth, tidySheetLines, tidySheetPages, tidyStoreSheet } from "@/lib/tidy-sheet";
 import { isClosedDay } from "@/lib/schedule-capacity";
 import { PrintToolbar } from "@/components/features/PrintToolbar";
 
 export const dynamic = "force-dynamic";
 
-/** 整理整頓チェックシートの印刷 (A4 横。月の日付・曜日を自動。空欄に手で〇△×) */
+/** 整理整頓チェックシートの印刷 (A4 横。区画ごとに 1 枚・月の日付・曜日と週ごとの当番を自動。空欄に手で〇△×) */
 export default async function TidySheetPrintPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
   const user = await requireUser();
@@ -21,7 +21,7 @@ export default async function TidySheetPrintPage({ searchParams }: { searchParam
   const sheet = tidyStoreSheet(db, storeId);
   // 会社の休業日の列は灰色 (チェックしない日が分かるように)
   const days = tidySheetDays(month).map((d) => ({ ...d, closed: isClosedDay(db, d.date) }));
-  const blocks = tidySheetPrintRows(sheet, db.users);
+  const pages = tidySheetPages(sheet, db.users, month);
   const back = `/kpi/tidy/sheet?store=${storeId}&month=${month}`;
   const titleMonth = `${Number(month.slice(0, 4))}年${Number(month.slice(5))}月`;
 
@@ -38,6 +38,7 @@ export default async function TidySheetPrintPage({ searchParams }: { searchParam
         .ts tr { break-inside: avoid; }
         .ts .closed { background: #e5e7eb; }
         .ts .grp td { background: #f3f4f6; font-weight: 600; text-align: left; }
+        .ts .duty th { font-weight: 600; font-size: 10px; }
         .ts-page + .ts-page { break-before: page; }
       `}</style>
       <PrintToolbar backHref={back} />
@@ -45,11 +46,11 @@ export default async function TidySheetPrintPage({ searchParams }: { searchParam
         {!days.length ? (
           <p className="text-sm text-critical">月 (YYYY-MM) を指定してください。</p>
         ) : (
-          blocks.map((block, bi) => (
-            <div key={bi} className={`ts-page ${bi ? "mt-6 print:mt-0" : ""}`}>
+          pages.map((page, pi) => (
+            <div key={page.area ?? "_"} className={`ts-page ${pi ? "mt-6 print:mt-0" : ""}`} data-testid="tidy-print-page">
               <div className="mb-1 flex flex-wrap items-end justify-between gap-2">
                 <h1 className="text-base font-semibold tracking-wide">
-                  {titleMonth}　{store.name}　整理整頓チェックシート{block.assignee ? `　担当: ${block.assignee}` : ""}
+                  {titleMonth}　{store.name}　{page.area ? `${page.area}　` : ""}整理整頓チェックシート
                 </h1>
                 <p className="text-[10px] text-ink-2">
                   {TIDY_SHEET_LEGEND.map((l) => (
@@ -61,6 +62,14 @@ export default async function TidySheetPrintPage({ searchParams }: { searchParam
               </div>
               <table className="ts w-full border-collapse text-[9px]">
                 <thead>
+                  {page.weeks && (
+                    <tr className="duty">
+                      <th className="item">当番</th>
+                      {page.weeks.map((w) => (
+                        <th key={w.from} colSpan={w.days}>{w.name}</th>
+                      ))}
+                    </tr>
+                  )}
                   <tr className="bg-subtle">
                     <th className="item min-w-[4.5rem]">項目</th>
                     {days.map((d) => (
@@ -72,14 +81,14 @@ export default async function TidySheetPrintPage({ searchParams }: { searchParam
                   </tr>
                 </thead>
                 <tbody>
-                  {tidySheetLines(block.items).map((line, li) =>
+                  {tidySheetLines(page.items).map((line, li) =>
                     line.kind === "group" ? (
                       <tr key={`g${li}`} className="grp">
                         <td colSpan={days.length + 1}>{line.label}</td>
                       </tr>
                     ) : (
                       <tr key={line.item.key}>
-                        <td className="item">{line.item.label}</td>
+                        <td className="item">{tidyItemPrintLabel(line.item, sheet, db.users)}</td>
                         {days.map((d) => (
                           <td key={d.date} className={`cell ${d.closed ? "closed" : ""}`} />
                         ))}

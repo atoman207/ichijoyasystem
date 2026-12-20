@@ -114,7 +114,7 @@ eq(saved.items.find((i) => i.label === "迷子").assigneeKey, undefined, "ない
 eq(saved.assignees.map((a) => [a.label, a.userId ?? null]), [["担当A", koshiStaff[0].id], ["担当B", null], ["担当C", null]], "3 名の担当 (いない社員は外す)");
 ok(saved.updatedBy === koshiMgr.id && saved.updatedAt, "店舗ごとに最後に保存した人と日時");
 ok(db().auditLogs.some((l) => l.entityId === "tidy_sheet" && l.changes?.some((c) => c.field === "tidySheet" && /作業台A \(担当A\)/.test(c.after))), "変更履歴に項目の前後");
-eq(TS.tidyStoreSheet(db(), "nishi").items.length, TS.SAMPLE_TIDY_SHEET_ITEMS.length, "ほかの店舗は変わらない (見本のまま)");
+eq(TS.tidyStoreSheet(db(), "nishi").items.length, TS.defaultTidySheet("nishi").items.length, "ほかの店舗は変わらない (社内資料の既定のまま)");
 
 section("並べ替え・削除・担当の社員の差し替え (翌月以降も引き継ぐ)");
 const next = { items: [saved.items[2], saved.items[0], saved.items[3]].map(({ key, ...i }) => i), assignees: saved.assignees.map((a) => (a.key === "a1" ? { ...a, userId: koshiStaff[1]?.id ?? admin.id } : a)) };
@@ -132,6 +132,11 @@ section("文章でまとめて貼り付け");
 r = await act(koshiMgr, () => A.saveTidyStoreSheet(form({ storeId: "koshi", text: "■定位置確認\nデスク\n担当: 担当A\nテーブル\n" })));
 saved = TS.tidySheetSettings(db()).byStore.koshi;
 eq(saved.items.map((i) => [i.label, i.assigneeKey ? "担当" : "共通"]), [["デスク", "共通"], ["テーブル", "担当"]], "貼り付けでも保存できる");
+r = await act(koshiMgr, () => A.saveTidyStoreSheet(form({ storeId: "koshi", rotationFrom: "2026-11-30", text: "区画: 畳工場\n当番: 担当A, 担当B\n掃除セット\n■包丁\n包丁 @担当A\n包丁 @担当B\n区画: 事務所\n給湯室\n" })));
+saved = TS.tidySheetSettings(db()).byStore.koshi;
+eq([saved.areas?.map((a) => [a.name, a.rotation.length]), saved.rotationFrom], [[["畳工場", 2]], "2026-11-30"], `貼り付けで区画・当番・1 人目の週を保存 (${r.msg ?? r.err})`);
+eq(saved.items.filter((i) => i.group === "包丁").length, 2, "持ち物の行は担当ごとに別々");
+ok(db().auditLogs.some((l) => l.entityId === "tidy_sheet" && l.changes?.some((c) => /当番 畳工場: 担当A → 担当B/.test(c.after))), "変更履歴に当番の順番");
 
 console.log(`\n${pass} 件成功 / ${fails.length} 件失敗`);
 fs.rmSync(work, { recursive: true, force: true });

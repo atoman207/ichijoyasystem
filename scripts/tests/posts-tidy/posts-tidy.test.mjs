@@ -333,34 +333,50 @@ section("整理整頓チェックシート (月次印刷・店舗の項目・担
   eq([days[0].day, days[0].weekday], [1, "火"], "2026-12-01 は火曜 (社内資料の見本と同じ)");
   eq(days[5].weekday, "日", "6 日は日曜");
   eq(TS.tidySheetDays("2026-02").length, 28, "うるう年でない 2 月");
-  const parsed = TS.parseTidySheetText("■定位置確認\nデスク\nテーブル\n担当: 担当A\n■道具数確認\n調整\n紙切り\n担当: 担当B\n枠外し\n");
-  eq(parsed.assignees.map((a) => a.label), ["担当A", "担当B"], "担当の行で枠を作る");
-  ok(parsed.items.filter((i) => i.assigneeKey === parsed.assignees[0].key).map((i) => i.label).join(",") === "調整,紙切り", "担当A の下の項目");
-  ok(parsed.items.filter((i) => !i.assigneeKey).map((i) => i.label).join(",") === "デスク,テーブル", "担当の前の項目は共通");
-  const sheet = { items: parsed.items, assignees: parsed.assignees.map((a, i) => ({ ...a, userId: i === 0 ? "u_ks" : undefined })) };
-  const rows = TS.tidySheetPrintRows(sheet, [{ id: "u_ks", name: "合志太郎" }]);
-  eq(rows[0].items.map((i) => i.label), ["デスク", "テーブル"], "印刷: 共通が先");
-  eq(rows[1].assignee, "合志太郎", "印刷: 社員が付いていれば名前");
-  eq(rows[2].assignee, "担当B", "印刷: 社員なしは呼び名");
+  // 貼り付け: 区画・当番・まとまり・持ち物の行 (@)
+  const parsed = TS.parseTidySheetText("区画: 畳工場\n当番: 担当A, 担当B, 担当C\n掃除セット\n■包丁\n包丁 @担当B\n包丁 @担当C\n包丁 @担当A\n区画: 襖工場\n当番: 担当B、担当C、担当A\n■工具箱\n枠外し\n■棚\n枠外し\n");
+  eq(parsed.assignees.map((a) => a.label), ["担当A", "担当B", "担当C"], "当番の行で担当者枠を作る");
+  eq(parsed.areas.map((a) => [a.name, a.rotation.length]), [["畳工場", 3], ["襖工場", 3]], "区画ごとの当番");
+  eq(parsed.items.filter((i) => i.group === "包丁").map((i) => parsed.assignees.find((a) => a.key === i.assigneeKey)?.label), ["担当B", "担当C", "担当A"], "@ で持ち物の行の担当 (同じ名前の行も別々)");
+  eq(parsed.items.filter((i) => i.label === "枠外し").length, 2, "まとまりが違えば同じ名前の項目も別々");
+  const sheet = TS.readTidyStoreSheet({ items: parsed.items, assignees: parsed.assignees.map((a, i) => ({ ...a, userId: i === 0 ? "u_ks" : undefined })), areas: parsed.areas, rotationFrom: "2026-11-30" });
+  const users = [{ id: "u_ks", name: "合志太郎" }];
+  const pages = TS.tidySheetPages(sheet, users, "2026-12");
+  eq(pages.map((p) => p.area), ["畳工場", "襖工場"], "印刷: 区画ごとに 1 枚");
+  eq(pages[0].weeks.map((w) => [w.from, w.days, w.name]), [["2026-12-01", 6, "合志太郎"], ["2026-12-07", 7, "担当B"], ["2026-12-14", 7, "担当C"], ["2026-12-21", 7, "合志太郎"], ["2026-12-28", 4, "担当B"]], "当番: 月曜はじまりの週ごとに順番 (社内資料の 12 月と同じ並び)");
+  eq(TS.tidySheetPages(sheet, users, "2027-01")[0].weeks.map((w) => w.name), ["担当B", "担当C", "合志太郎", "担当B", "担当C"], "翌月も順番が続く (12/28 の週の当番が 1/1〜3 も)");
+  eq(pages[1].weeks[0].name, "担当B", "襖工場は別の順番");
+  eq(pages[0].items.filter((i) => i.group === "包丁").map((i) => TS.tidyItemPrintLabel(i, sheet, users)), ["担当B", "担当C", "合志太郎"], "持ち物の行は担当の名前で印刷");
+  const swapped = { ...sheet, assignees: sheet.assignees.map((a) => (a.label === "担当B" ? { ...a, userId: "u_new" } : a)) };
+  eq(TS.tidySheetPages(swapped, [{ id: "u_new", name: "新人花子" }], "2026-12")[0].weeks[1].name, "新人花子", "担当の社員を差し替えると当番・持ち物の名前だけ変わる");
+  const back = TS.tidySheetText(sheet);
+  ok(back.includes("区画: 畳工場") && back.includes("当番: 担当A, 担当B, 担当C") && back.includes("包丁 @担当B") && back.includes("■工具箱"), "貼り付け文に戻せる");
+  eq(TS.parseTidySheetText(back).items.length, parsed.items.length, "戻した文を読み直しても同じ項目");
   const db = { settings: [{ id: "tidy_sheet", value: { byStore: { koshi: sheet }, provisional: false } }] };
   eq(TS.tidyStoreSheet(db, "koshi").items.length, parsed.items.length, "店舗の設定を読む");
-  eq(TS.tidyStoreSheet(db, "nishi").items.length, TS.SAMPLE_TIDY_SHEET_ITEMS.length, "未設定の店舗は見本の項目");
-  ok(TS.tidySheetText(sheet).includes("担当: 担当A") && TS.tidySheetText(sheet).includes("■定位置確認"), "貼り付け文に戻せる");
+  // 既定 = 社内資料の店舗ごとのシート
+  const koshi = TS.defaultTidySheet("koshi");
+  eq(TS.tidySheetPages(koshi, [], "2026-12").map((p) => p.area), ["畳工場", "襖工場", "軽トラ・畳表在庫（2F）", "事務所・トイレ"], "合志店の既定は 4 枚");
+  eq(TS.tidySheetPages(koshi, [], "2026-12").map((p) => p.weeks[0].name), ["担当A", "担当B", "担当C", "担当C"], "合志店の既定の当番 (12 月のシートの 1 週目)");
+  eq(TS.tidySheetPages(koshi, [], "2026-12").map((p) => p.items.length), [26, 25, 14, 18], "合志店の既定の項目の数 (社内資料と同じ)");
+  eq(TS.tidyStoreSheet({ settings: [] }, "nishi").items.length, 22, "西店の既定 (共通 14 + 西店の 8)");
+  ok(TS.tidyStoreSheet({ settings: [] }, "chuo").items.some((i) => i.label === "洗車（第1月曜）"), "中央店の既定 (頻度は項目名に)");
+  eq(TS.tidyStoreSheet({ settings: [] }, "tamana").items.length, 27, "玉名店の既定 (共通 14 + 玉名店の 13)");
+  eq(TS.tidyStoreSheet({ settings: [] }, "x_new").items.length, TS.SAMPLE_TIDY_SHEET_ITEMS.length, "あとから足した店舗は共通の項目");
   // 画面の編集欄 (1 行ずつ) から送る JSON
   const js = TS.readTidyStoreSheet({
     items: [{ label: "デスク", group: "定位置確認" }, { label: "作業台A", group: "定位置確認", assigneeKey: "a1" }, { label: "作業台A", group: "定位置確認", assigneeKey: "a2" }, { label: " " }, { label: "調整", group: "道具数確認", assigneeKey: "a1" }],
     assignees: [{ key: "a1", label: "担当A", userId: "u_ks" }, { key: "a2", label: "担当B" }],
+    areas: [{ name: "ない区画", rotation: ["a1"] }],
   });
   eq(js.items.map((i) => i.label), ["デスク", "作業台A", "作業台A", "調整"], "並べた順のまま・空の項目は外す・担当の違う同じ名前の項目は別々");
+  eq(js.areas, undefined, "項目のない区画の当番は持たない");
   eq(TS.readTidyStoreSheet({ items: [], assignees: [] }), undefined, "項目がなければ保存しない");
   eq(TS.tidySheetLines(js.items).map((l) => (l.kind === "group" ? `■${l.label}` : l.item.label)), ["■定位置確認", "デスク", "作業台A", "作業台A", "■道具数確認", "調整"], "印刷: まとまりの見出しの行を挟む");
+  eq(TS.tidySheetPages(js, users, "2026-12").map((p) => [p.area ?? "なし", p.weeks ? "当番" : "-", p.items.length]), [["なし", "-", 4]], "区画のないシートは 1 枚・当番なし");
   eq([TS.tidyNextMonth("2026-12"), TS.tidyNextMonth("2027-01")], ["2027-01", "2027-02"], "翌月 (年をまたぐ)");
   eq(TS.tidySheetDays("2027-01")[0].weekday, "金", "2027-01-01 は金曜 (翌月の曜日も自動)");
   eq(TS.tidySheetDays("2028-02").length, 29, "うるう年の 2 月");
-  const rows2 = TS.tidySheetPrintRows(js, [{ id: "u_ks", name: "合志太郎" }]);
-  eq(rows2.map((r) => [r.assignee ?? "共通", r.items.length]), [["共通", 1], ["合志太郎", 2], ["担当B", 1]], "印刷: 共通 → 担当者ごと (人員が変わっても項目の割り振りはそのまま)");
-  const swapped = { ...js, assignees: js.assignees.map((a) => (a.key === "a1" ? { ...a, userId: "u_new" } : a)) };
-  eq(TS.tidySheetPrintRows(swapped, [{ id: "u_new", name: "新人花子" }])[1].assignee, "新人花子", "担当の社員を差し替えると印刷の名前だけ変わる");
 }
 
 console.log(`\n${pass} 件成功 / ${fails.length} 件失敗`);

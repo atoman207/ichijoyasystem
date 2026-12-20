@@ -66,7 +66,7 @@ export function KpiSettingsCard({ db, admin }: { db: Database; admin: boolean })
           <div className="grid grid-cols-2 gap-3 @3xl:grid-cols-4">
             <Field label="② 営業 MVP 1〜3 位 (円)"><Input name="m_sales" defaultValue={i.mvp.sales.join(", ")} /></Field>
             <Field label="③ 職人 MVP 1〜3 位 (円)"><Input name="m_craftsman" defaultValue={i.mvp.craftsman.join(", ")} /></Field>
-            <Field label="口コミ MVP 1〜3 位 (円・累計点数の順位)"><Input name="m_reviews" defaultValue={i.mvp.reviews.join(", ")} /></Field>
+            <Field label="口コミ MVP 1〜3 位 (円・累計件数の順位)"><Input name="m_reviews" defaultValue={i.mvp.reviews.join(", ")} /></Field>
             <Field label="返信率 1 位の店舗 (円/人)"><Input type="number" name="m_replyTop" defaultValue={i.mvp.replyTop} /></Field>
             <Field label="④ 仕上り 1 位の店舗 (円/人)"><Input type="number" name="m_finishTop" defaultValue={i.mvp.finishTop} /></Field>
             <Field label="件数最少の単位 (円/人)"><Input type="number" name="m_fewestQuality" defaultValue={i.mvp.fewestQuality} /></Field>

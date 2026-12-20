@@ -96,7 +96,7 @@ const stores = [
 ];
 const mk = (id, name, storeId, role = "store_staff", extra = {}) => ({ id, name, kana: "", email: `${id}@x.jp`, role, storeId, title: "", active: true, ...extra });
 
-section("1. MVP は累計点数で順位・賞金 (ランキングと同じ基準。お客様のご指示 2026-12-19)");
+section("1. ②③ の MVP は累計点数・口コミの MVP は累計件数で順位・賞金 (ランキングと同じ基準。お客様のご指示 2026-12-19)");
 {
   const users = [mk("u_many", "架空 多数", "koshi"), mk("u_few", "架空 少数", "koshi"), mk("u_c", "架空 写真", "chuo"), mk("u_d", "架空 件数", "chuo")];
   let seq = 0;
@@ -114,8 +114,11 @@ section("1. MVP は累計点数で順位・賞金 (ランキングと同じ基�
   eq(line("u_few", "salesMvp")?.yen, s.incentive.mvp.sales[1] ?? 0, "平均 5.0 でも累計 10 点の社員は 2 位");
   eq(line("u_many", "craftMvp")?.yen, s.incentive.mvp.craftsman[0], "③ MVP も累計点数");
   ok(/累計 40 点 · 1 位/.test(line("u_many", "salesMvp")?.note ?? ""), `MVP の説明に累計点数と順位 (${line("u_many", "salesMvp")?.note})`);
-  eq(line("u_c", "reviewMvp")?.yen, s.incentive.mvp.reviews[0], "口コミ MVP 1 位は累計 9 点 (3 件) の社員 (件数の多い 4 件・4 点の社員ではない)");
-  eq(line("u_d", "reviewMvp")?.yen, s.incentive.mvp.reviews[1] ?? 0, "口コミ 4 件・4 点の社員は 2 位");
+  // 口コミ MVP は年間の累計口コミ件数 (ポイントの合計ではない。お客様のご指示 2026-12-19 の訂正)
+  eq(line("u_d", "reviewMvp")?.yen, s.incentive.mvp.reviews[0], "口コミ MVP 1 位は累計 4 件 (4 点) の社員 (ポイントの多い 3 件・9 点の社員ではない)");
+  eq(line("u_c", "reviewMvp")?.yen, s.incentive.mvp.reviews[1] ?? 0, "口コミ 3 件・9 点の社員は 2 位");
+  ok(/累計 4 件 \(4 点\) · 1 位/.test(line("u_d", "reviewMvp")?.note ?? ""), `口コミ MVP の説明に件数と順位 (${line("u_d", "reviewMvp")?.note})`);
+  eq(r.rankings.find((k) => k.key === "reviews").rows.map((x) => [x.userId, x.points]), [["u_d", 4], ["u_c", 3]], "口コミのランキングも件数の順");
   // ランキングと MVP の順位が同じ
   for (const k of r.rankings) {
     const key = { sales: "salesMvp", craft: "craftMvp", reviews: "reviewMvp" }[k.key];

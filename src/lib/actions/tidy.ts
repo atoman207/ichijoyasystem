@@ -335,7 +335,7 @@ export async function saveTidyStoreSheet(formData: FormData) {
     const assigneesIn = read.assignees.map((a) => (a.userId && !users.some((u) => u.id === a.userId) ? { key: a.key, label: a.label } : a));
     const keys = new Set(assigneesIn.map((a) => a.key));
     const itemsIn = read.items.map((i) => (i.assigneeKey && !keys.has(i.assigneeKey) ? { ...i, assigneeKey: undefined } : i));
-    await writeTidyStoreSheet(user.id, storeId, { items: itemsIn, assignees: assigneesIn });
+    await writeTidyStoreSheet(user.id, storeId, { items: itemsIn, assignees: assigneesIn, ...(read.areas ? { areas: read.areas } : {}), ...(read.rotationFrom ? { rotationFrom: read.rotationFrom } : {}) });
     revalidatePath(LIST);
     revalidatePath("/kpi/tidy/sheet");
     revalidatePath("/print/tidy");
@@ -357,10 +357,21 @@ export async function saveTidyStoreSheet(formData: FormData) {
   }
   const byKey = new Map(fromForm.map((a) => [a.key, a]));
   for (const a of parsed.assignees) if (!byKey.has(a.key)) byKey.set(a.key, a);
-  // 項目が参照する担当だけ残す + 画面で足した枠
-  const used = new Set(parsed.items.map((i) => i.assigneeKey).filter(Boolean) as string[]);
+  // 貼り付けの呼び名が画面の枠の呼び名と同じなら、画面の枠 (社員の紐付け) に寄せる
+  const toFormKey = new Map<string, string>();
+  for (const a of parsed.assignees) {
+    const f = fromForm.find((x) => x.label === a.label);
+    if (f && f.key !== a.key) toFormKey.set(a.key, f.key);
+  }
+  const remap = (k?: string) => (k ? toFormKey.get(k) ?? k : k);
+  const items = parsed.items.map((i) => (i.assigneeKey ? { ...i, assigneeKey: remap(i.assigneeKey) } : i));
+  const areas = parsed.areas.map((a) => ({ ...a, rotation: a.rotation.map((k) => remap(k)!) }));
+  for (const k of toFormKey.keys()) byKey.delete(k);
+  // 項目・当番が参照する担当だけ残す + 画面で足した枠
+  const used = new Set([...items.map((i) => i.assigneeKey), ...areas.flatMap((a) => a.rotation)].filter(Boolean) as string[]);
   const assignees = [...byKey.values()].filter((a) => used.has(a.key) || fromForm.some((f) => f.key === a.key)).slice(0, 12);
-  const sheet: TidyStoreSheet = { items: parsed.items, assignees };
+  const rotationFrom = str(formData, "rotationFrom") || tidySheetSettings(getDb()).byStore[storeId]?.rotationFrom;
+  const sheet = readTidyStoreSheet({ items, assignees, areas, rotationFrom }) as TidyStoreSheet;
   await writeTidyStoreSheet(user.id, storeId, sheet);
   revalidatePath(LIST);
   revalidatePath("/kpi/tidy/sheet");
@@ -370,8 +381,12 @@ export async function saveTidyStoreSheet(formData: FormData) {
 
 /** 店舗のシートを保存して変更履歴 (項目の前後) を残す */
 async function writeTidyStoreSheet(userId: string, storeId: StoreId, sheet: TidyStoreSheet): Promise<void> {
-  const lineOf = (sh: TidyStoreSheet | undefined) =>
-    (sh?.items ?? []).map((i) => `${i.group ? `${i.group} / ` : ""}${i.label}${i.assigneeKey ? ` (${sh?.assignees.find((a) => a.key === i.assigneeKey)?.label ?? "担当"})` : ""}`).join("\n");
+  const lineOf = (sh: TidyStoreSheet | undefined) => {
+    if (!sh) return "";
+    const name = (k: string) => sh.assignees.find((a) => a.key === k)?.label ?? "担当";
+    const rot = (sh.areas ?? []).map((a) => `当番 ${a.name}: ${a.rotation.map(name).join(" → ")}`);
+    return [...sh.items.map((i) => `${i.area ? `${i.area} / ` : ""}${i.group ? `${i.group} / ` : ""}${i.label}${i.assigneeKey ? ` (${name(i.assigneeKey)})` : ""}`), ...rot].join("\n");
+  };
   await mutate((db) => {
     const before = tidySheetSettings(db);
     const now = nowIso();
