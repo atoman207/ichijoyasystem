@@ -1,5 +1,6 @@
 import type { Database, LeaveSlot, LeaveType, User } from "@/lib/db/types";
 import { attendanceSettings } from "./timecard";
+import type { CastimeRecord } from "./castime-record";
 import { LEAVE_SLOT, LEAVE_TYPE, addMonthsKey, currentBaseOn, daysBetweenKeys, fmtDays, hrSettings, isDateKey, leaveEmployees, matchEmployee, md, overlappingLeave, leaveDates, parseDateLoose, parseDaysLoose, parseOpeningImport, serviceMonths, shiftDays, statutoryGrantDays, type OpeningRow } from "./leave";
 
 /**
@@ -29,6 +30,23 @@ export interface ImportTable {
   /** ファイル名 (貼り付けは「貼り付け」) */
   name: string;
   rows: string[][];
+  /**
+   * fifo = 有給の残りが合計だけで、古い付与から使う決まりの勤怠システム (キャスタイムの勤務記録表)。
+   * 1 回の付与より多い残りは 当年度分 = 今回の付与の日数・繰越分 = 残り に分ける (古い付与から使うため、繰越分が残っている間は今回の付与は減っていない)
+   */
+  split?: "fifo";
+}
+
+/**
+ * キャスタイムの勤務記録表 (PDF) の 休暇残時間 (集計時点 = 締めの日) → 残日数の表 (有給の残りは合計だけ → 古い付与から使う決まりで分ける)。
+ * 出力日時点の残りは使わない (締めの日より後の休暇は新システムで申請・登録する)
+ */
+export function castimeBalanceTable(records: CastimeRecord[], fileName: string): ImportTable {
+  return {
+    name: `${fileName} (勤務記録表 ${records[0]?.yearMonth.replace("-", "年")}月分)`,
+    split: "fifo",
+    rows: [["ユーザー名", "有休残り日数", "振休残り日数", "時点"], ...records.map((r) => [r.name, String(r.remaining.paid), String(r.remaining.comp), r.to])],
+  };
 }
 
 export type ImportKind = "balance" | "leaves" | "unknown";
@@ -272,6 +290,8 @@ interface BalanceInput {
   year?: boolean;
   /** 当年度分の表だけで、繰越分の表がない */
   needCarry?: boolean;
+  /** 合計を古い付与から使う決まりで分ける (ImportTable.split) */
+  fifo?: boolean;
 }
 
 export function planLeaveImport(db: Pick<Database, "users" | "stores" | "settings" | "leaveRequests" | "leaveGrants" | "holidays" | "holidayWorks">, tables: ImportTable[], today: string, edits: Record<string, BalanceEdit> = {}): LeaveImportPlan {
@@ -331,7 +351,7 @@ export function planLeaveImport(db: Pick<Database, "users" | "stores" | "setting
           const x = get(r, k);
           if (x) v[k] = x;
         }
-        const input: BalanceInput = { file: t.name, line, raw, name, who, v, period: periods[ti], nameAsOf: periods[ti] ? undefined : fileAsOf(t.name, today) };
+        const input: BalanceInput = { file: t.name, line, raw, name, who, v, period: periods[ti], nameAsOf: periods[ti] ? undefined : fileAsOf(t.name, today), fifo: t.split === "fifo" };
         if (role.get(ti) === "carry") carryRows.push(input);
         else {
           if (role.get(ti) === "current") {
@@ -432,8 +452,11 @@ function planBalanceRow(db: Pick<Database, "users" | "stores" | "settings">, x: 
         row.warnings.push(`本年基準日は${prof.baseDate ? "社員の設定の基準日" : "入社日の 6 か月後"}から ${slash(b)} としました`);
       }
     }
-    const line6 = [user?.id ?? x.name, baseKey, days(cur || (carry ? "" : paid)), days(carry), asKey, comp ? days(comp) : ""].map((c) => c.replace(/[\t\n]/g, " ")).join("\t");
-    const op = parseOpeningImport(db, `社員\t本年基準日\t当年度\t繰越\t時点\t振休\n${line6}`, today)[0];
+    const openingOf = (c: string, k: string) => {
+      const line6 = [user?.id ?? x.name, baseKey, days(c), days(k), asKey, comp ? days(comp) : ""].map((t) => t.replace(/[\t\n]/g, " ")).join("\t");
+      return parseOpeningImport(db, `社員\t本年基準日\t当年度\t繰越\t時点\t振休\n${line6}`, today)[0];
+    };
+    let op = openingOf(cur || (carry ? "" : paid), carry);
     if (op) {
       op.line = x.line;
       op.note = edit?.reason;
@@ -451,13 +474,31 @@ function planBalanceRow(db: Pick<Database, "users" | "stores" | "settings">, x: 
       const months = hired && op.baseDate ? serviceMonths(hired, op.baseDate) : undefined;
       const one = months !== undefined && statutoryGrantDays(months, weekly) > 0 ? statutoryGrantDays(months, weekly) : statutoryGrantDays(78, weekly);
       if (split && op.current > one) row.warnings.push(`当年度分 ${fmtDays(op.current)} は法定の付与日数 (${fmtDays(one)}) より多くなっています。会社で多く付与しているとき以外は、内訳を確かめてください`);
-      if (user && !cur && paid && !carry) {
+      if (user && !cur && paid && !carry && x.fifo && op.current > one) {
+        // 古い付与から使う決まり: 繰越分が残っている = 今回の付与は使っていない → 当年度分 = 今回の付与の日数・繰越分 = 残り
+        const total = op.current;
+        const prev = months === undefined ? one : months >= 18 ? statutoryGrantDays(months - 12, weekly) : 0;
+        const k = total - one;
+        if (k > prev) {
+          row.errors.push(`有給の残り ${fmtDays(total)}は、今回の付与 (${fmtDays(one)}) と前回の付与 (${fmtDays(prev)}) の合計より多くなっています。当年度分と繰越分の内訳を「直す」で入れてください`);
+        } else {
+          const again = openingOf(String(one), String(k));
+          if (again) {
+            again.line = x.line;
+            again.note = edit?.reason;
+            op = again;
+            row.opening = again;
+            row.errors.push(...again.errors.filter((e) => !row.errors.includes(e) && !e.startsWith(BASE_MISSING)));
+          }
+          row.warnings.push(`有給の残り ${fmtDays(total)}を、当年度分 ${fmtDays(one)}・繰越分 ${fmtDays(k)} に分けました (古い付与から使うため、今回の付与 ${fmtDays(one)}${months === undefined ? " (入社日が分からないため最大の日数)" : ""} はまだ使っていません)。違うときは「直す」で内訳を入れてください`);
+        }
+      } else if (user && !cur && paid && !carry) {
         // 合計だけ: 1 回の付与 (法定の日数) より多ければ、必ず繰越分が入っている (すべて当年度分にすると、期限の来た日数が 1 年長く残る)
         const total = op.current;
         if (total > one) {
           row.errors.push(`有給の残り ${fmtDays(total)}は 1 回の付与 (${fmtDays(one)}) より多く、繰越分が入っています。当年度分と繰越分の内訳を「直す」で入れるか、付与日の期間を 1 年ずつにした CSV を 2 つ選んでください (繰越分は 1 年早く期限が来るため)`);
         } else if (total > 0) {
-          row.warnings.push("当年度分と繰越分に分かれていないため、すべて当年度分 (本年基準日から 2 年) としました。繰越分があるときは「直す」で内訳を入れてください");
+          row.warnings.push(x.fifo ? "有給の残りは今回の付与の日数以下のため、すべて当年度分 (本年基準日から 2 年) としました (古い付与から使うため、繰越分は使い切っています)" : "当年度分と繰越分に分かれていないため、すべて当年度分 (本年基準日から 2 年) としました。繰越分があるときは「直す」で内訳を入れてください");
         }
       }
       if (x.needCarry && !(edit && (edit.current !== undefined || edit.carry !== undefined))) row.errors.push("繰越分の表がありません (付与日の期間がその前の 1 年の CSV もいっしょに選ぶか、「直す」で繰越分を入れてください)");

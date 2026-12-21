@@ -1,5 +1,5 @@
 import type { Database, JobSpec, Order, OrderHandover, Quote, ScheduleEvent } from "@/lib/db/types";
-import { HANDOVER_WORK_KEY, classifyLine, handoverLabel, parseHandoverRef, splitLabelBase } from "@/lib/handover";
+import { HANDOVER_WORK_KEY, classifyLines, handoverLabel, parseHandoverRef, splitLabelBase } from "@/lib/handover";
 import { loadMasters, type Masters } from "@/lib/scheduling/masters";
 import { specId } from "@/lib/scheduling/spec";
 import { NEW_WORK, countsFromLines, countsFromText, emptyCounts, hasWork, isCountsOnlyText, maxCounts, mergeCounts, type WorkCounts, type WorkKey, type WorkLine } from "@/lib/work-summary";
@@ -43,7 +43,10 @@ interface Lookup {
   masters?: Masters;
 }
 
-function lookup(db: Database): Lookup {
+/** 数えるのに使う表 (問い合わせがなければ問い合わせの文からは数えない) */
+export type WorkDb = Parameters<typeof loadMasters>[0] & Pick<Database, "jobSpecs" | "quotes" | "orders" | "products"> & Partial<Pick<Database, "inquiries">>;
+
+function lookup(db: WorkDb): Lookup {
   const specs = new Map((db.jobSpecs ?? []).filter((s) => s.items?.length).map((s) => [s.id, s]));
   let masters: Masters | undefined;
   if (specs.size) {
@@ -65,7 +68,7 @@ function lookup(db: Database): Lookup {
     quotes: new Map(db.quotes.map((q) => [q.id, q])),
     products: new Map((db.products ?? []).map((p) => [p.id, p.category as string])),
     specs,
-    inquiries: new Map(db.inquiries.map((i) => [i.id, i])),
+    inquiries: new Map((db.inquiries ?? []).map((i) => [i.id, i])),
     quotesByInquiry,
     masters,
   };
@@ -150,7 +153,9 @@ function splitQty(siblings: OrderHandover[], key: WorkKey | undefined, total: nu
 function handoverCounts(lk: Lookup, order: Order, rowIds: string[]): WorkCounts {
   const all = order.handovers ?? [];
   const rows = all.filter((r) => rowIds.includes(r.id));
-  const lines = orderLines(lk, order).map((l) => ({ l, item: classifyLine(l.name, l.productCategory, l.spec) }));
+  const all0 = orderLines(lk, order);
+  const items = classifyLines(all0);
+  const lines = all0.map((l, i) => ({ l, item: items[i] }));
   let out = emptyCounts();
   for (const item of new Set(rows.map((r) => r.item))) {
     const key = HANDOVER_WORK_KEY[item];
@@ -266,7 +271,7 @@ function eventCounts(lk: Lookup, e: ScheduleEvent): WorkCounts | undefined {
 export { workNoteOf } from "@/lib/work-summary";
 
 /** 予定ごとの仕事内容と数量 (案件の予定だけ。仕事内容の分からない予定は入れない) */
-export function scheduleWork(db: Database, events: ScheduleEvent[]): Map<string, WorkCounts> {
+export function scheduleWork(db: WorkDb, events: ScheduleEvent[]): Map<string, WorkCounts> {
   const out = new Map<string, WorkCounts>();
   const targets = events.filter((e) => CASE_KINDS.has(e.kind) || Boolean(e.work?.trim()));
   if (!targets.length) return out;

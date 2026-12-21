@@ -59,6 +59,9 @@ export interface EditorInitial {
   remarks: string;
   subject: string;
   body: string;
+  /** カーテン縫製原票: 引き継いだ生地の発注書 (お客様のご要望 2026-12-21「■5」) */
+  fabricPoIds?: string[];
+  fabricPos?: { id: string; number: string }[];
 }
 
 interface Props {
@@ -148,7 +151,7 @@ export function PurchaseOrderEditor({ action, initial, suppliers, products, stor
   // 縫製原票の行がまだなければ、明細の生地 (品番) から 1 行ずつ (画面に出すだけ。保存するときに送る)
   const shownRows = curtainRows.length ? curtainRows : curtainRowsFor(undefined, lines);
   const updateRow = (i: number, patch: Partial<PoCurtainRow>) => setCurtainRows(() => shownRows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
-  const formJson = JSON.stringify(form === "curtain" ? { kind: form, curtain: { rows: shownRows, tassels, railM, remarks } } : isHandwrittenForm(form) ? { kind: form, subject, body } : { kind: form });
+  const formJson = JSON.stringify(form === "curtain" ? { kind: form, curtain: { rows: shownRows, tassels, railM, remarks }, fabricPoIds: initial.fabricPoIds ?? [] } : isHandwrittenForm(form) ? { kind: form, subject, body } : { kind: form });
   const json = JSON.stringify(lines.map(({ id, catAuto: _a, catHint: _h, ...rest }) => ({ id: id?.startsWith("new-") ? undefined : id, ...rest, itemCategory: categoryOf({ ...rest, catAuto: _a, catHint: _h }) || undefined })));
 
   const update = (i: number, patch: Partial<EditorLine>) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
@@ -529,6 +532,11 @@ export function PurchaseOrderEditor({ action, initial, suppliers, products, stor
               </button>
             </div>
           </div>
+          {initial.fabricPos?.length ? (
+            <p className="mb-2 rounded-lg bg-accent-soft/50 px-3 py-1.5 text-xs text-ink-2" data-testid="po-curtain-fabric">
+              生地の発注書 {initial.fabricPos.map((f) => f.number).join("・")} の案件・生地を引き継いでいます。採寸した寸法を入れてください
+            </p>
+          ) : null}
           <p className="mb-3 text-xs text-ink-3">得意先名 (一畳屋 + 発注店舗)・受注日 (発注日)・納期 (着日)・現場名 (〇〇邸)・TEL・係員 (担当者) と、右の欄の生地 (明細の品番・仕様・数量) は自動で入ります。1 行 = 1 窓。出来上り寸法 (巾・丈) は必ず入れてください (mm)</p>
           <div className="overflow-x-auto">
             <table className="min-w-[1180px] text-xs">

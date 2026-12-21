@@ -87,6 +87,8 @@ export function cleanFormSheet(raw: unknown): PoFormSheet | undefined {
     const c = (r.curtain ?? {}) as Record<string, unknown>;
     const rows = (Array.isArray(c.rows) ? c.rows : []).map(cleanCurtainRow).filter((x): x is PoCurtainRow => Boolean(x)).slice(0, MAX_CURTAIN_ROWS);
     out.curtain = { rows, ...(t(c.tassels, 20) ? { tassels: t(c.tassels, 20) } : {}), ...(t(c.railM, 20) ? { railM: t(c.railM, 20) } : {}), ...(tm(c.remarks, 400) ? { remarks: tm(c.remarks, 400) } : {}) };
+    const fabric = (Array.isArray(r.fabricPoIds) ? r.fabricPoIds : []).map((x) => String(x)).filter((x) => /^po_[A-Za-z0-9_-]+$/.test(x));
+    if (fabric.length) out.fabricPoIds = [...new Set(fabric)].slice(0, 10);
   }
   if (isHandwrittenForm(kind)) {
     if (t(r.subject, 80)) out.subject = t(r.subject, 80);

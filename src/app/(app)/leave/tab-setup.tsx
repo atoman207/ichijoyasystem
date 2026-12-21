@@ -112,11 +112,11 @@ async function ImportCard({ ctx }: { ctx: Ctx }) {
   const periods = [...new Map((plan?.balances ?? []).filter((b) => b.period).map((b) => [`${b.file}`, b])).values()];
   return (
     <Card id="import">
-      <CardHeader title="勤怠システムからの引き継ぎ (CSV・Excel)" description="入社日・有給の基準日 (付与日)・有給の残日数 (当年度分・繰越分)・振休の残日数と、切り替えのあとの承認済みの休暇を、ファイルからまとめて登録します。列の順番は自由です (見出しの言葉で見分けます)。キャスタイムの「休暇残数」の CSV もそのまま読めます" />
+      <CardHeader title="勤怠システムからの引き継ぎ (CSV・Excel・勤務記録表の PDF)" description="入社日・有給の基準日 (付与日)・有給の残日数 (当年度分・繰越分)・振休の残日数と、切り替えのあとの承認済みの休暇を、ファイルからまとめて登録します。列の順番は自由です (見出しの言葉で見分けます)。キャスタイムの「休暇残数」の CSV と「勤務記録表」の PDF (締めの日の有休・振休の残り) もそのまま読めます" />
       {!plan ? (
         <form action={uploadLeaveImport} className="space-y-2" encType="multipart/form-data">
-          <Field label="CSV・Excel (.xlsx) のファイル (残日数の表と休暇の一覧を一緒に選べます)">
-            <Input type="file" name="files" accept=".csv,.tsv,.txt,.xlsx,text/csv" multiple />
+          <Field label="CSV・Excel (.xlsx)・勤務記録表 (PDF) のファイル (残日数の表と休暇の一覧を一緒に選べます)">
+            <Input type="file" name="files" accept=".csv,.tsv,.txt,.xlsx,.pdf,text/csv,application/pdf" multiple />
           </Field>
           <details className="text-sm">
             <summary className="cursor-pointer text-xs text-accent">表を貼り付ける・見出しの言葉を見る</summary>

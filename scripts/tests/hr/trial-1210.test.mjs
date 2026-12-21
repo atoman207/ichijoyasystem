@@ -123,7 +123,8 @@ section("4. 打刻端末からの申請と同じ処理: 承認で予定表・勤
   TA.decideAttendanceRequest(db, mgr, fix.request.id, "approved", "");
   const rec = db.attendanceDays.find((x) => x.id === T.dayRecordId(staff.id, "2026-12-09"));
   eq([new Date(rec.clockIn).toTimeString().slice(0, 5), new Date(rec.clockOut).toTimeString().slice(0, 5)], ["08:10", "17:40"], "承認で打刻を直す (遅刻・早退・残業は直した打刻から計算)");
-  // 確認の期間を決めて消すと、この申請と予定も一緒に消える
+  // 確認の期間を決めて消すと、この申請と予定も一緒に消える (申請の日時は今の時刻になるため、期間中の 12/10 にそろえる)
+  for (const x of [r.request, fix.request]) x.requestedAt = "2026-12-10T01:00:00.000Z";
   TR.armTrial(db, "2026-12-20", "system", now0);
   const plan = TR.planTrialReset(db, "2026-12-20");
   ok(plan.leaves.some((x) => x.id === r.request.id) && plan.events.some((e) => e.id === d.request.eventId), "期間中の休暇の申請と予定表の「休暇」は消去の対象");

@@ -7,7 +7,11 @@ import { incentiveNote, monthIncentives } from "@/lib/hr/incentive-month";
 import { changeHolidayWork, requestAttendance } from "@/lib/actions/timecard";
 import { compGateOf, fmtDays, LEAVE_SLOT, LEAVE_TYPE, type CompGate } from "@/lib/hr/leave";
 import { PUNCH_LOG_LABEL, jstStamp, punchLogText } from "@/lib/hr/punch-log";
-import { KIND_LABEL, attendancePeriod, clock, fmtHm, periodSummary, STAFF_CATEGORY, type DayCalc } from "@/lib/hr/timecard";
+import { KIND_LABEL, attendancePeriod, clock, fixedOvertimeOf, fmtHm, periodSummary, STAFF_CATEGORY, type DayCalc } from "@/lib/hr/timecard";
+import { matchCastimeRecords } from "@/lib/hr/castime-month";
+import { readCastimeFile } from "@/lib/hr/castime-store";
+import { beforeTimecards, simpleFromCastime, simpleFromSummary } from "@/lib/hr/simple-sheet";
+import { SheetDayTable, SheetFigures } from "@/components/attendance/SimpleSheetView";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { CompDateGate } from "@/components/attendance/CompDateGate";
 import { Badge, Card, CardHeader, Field, Input, Select, Stat, buttonClass } from "@/components/ui";
@@ -17,10 +21,12 @@ const hm = (m?: number) => (m === undefined ? "" : clock(m));
 const zero = (m: number) => (m > 0 ? fmtHm(m) : "");
 
 /**
- * 勤務表。いちばん上は「労務士に提出する数字」(自動集計。この数字がそのまま労務士の書式に入る)、次に「確かめること」(打刻漏れなど) だけを出し、
- * 日ごとの表は要点だけ (くわしくに切り替えると休憩・遅刻・早退・深夜も。お客様のご要望 2026-12-01「■6 情報量が多く、必要な情報が分かりにくい」)
+ * 勤務表。いちばん上は出勤表の 5 つの数字 (出勤日数・実働時間・残業時間・有給・振休の取得と残り。お客様のご要望 2026-12-21)、
+ * 労務士に提出する数字と計算の内訳は開いたときだけ。次に「確かめること」(打刻漏れなど) だけを出し、日ごとの表は要点だけ
+ * (くわしくに切り替えると休憩・遅刻・早退・深夜も。お客様のご要望 2026-12-01「■6 情報量が多く、必要な情報が分かりにくい」)。
+ * 打刻を使う前の月は、取り込んだキャスタイムの勤務記録表を同じ形で (読むだけ)
  */
-export function SheetTab({ ctx }: { ctx: Ctx }) {
+export async function SheetTab({ ctx }: { ctx: Ctx }) {
   const { db, user, sp, today, clerks } = ctx;
   const employees = visibleEmployees(ctx);
   const target = employees.find((u) => u.id === sp.user) ?? user;
@@ -43,8 +49,11 @@ export function SheetTab({ ctx }: { ctx: Ctx }) {
   const except = canExceptLeave(user);
   const comp = compGateOf(db, target.id, balance);
   const store = db.stores.find((s) => s.id === target.storeId);
-  return (
-    <div className="space-y-4">
+  const castime = beforeTimecards(ctx.settings.startDate, to) ? await readCastimeFile(ym) : null;
+  const castimeRec = castime ? matchCastimeRecords(db, castime.records).find((m) => m.user?.id === target.id)?.rec : undefined;
+  const fixed = fixedOvertimeOf(ctx.settings, target, clerks, from);
+  const simple = castime ? (castimeRec ? simpleFromCastime(castimeRec, { part, fixedMin: fixed.on ? fixed.min : undefined, showBalance: balance }) : undefined) : simpleFromSummary(sum, balance);
+  const picker = (
       <Card>
         <form method="get" action="/attendance" className="flex flex-wrap items-end gap-2">
           <input type="hidden" name="tab" value="sheet" />
@@ -75,14 +84,40 @@ export function SheetTab({ ctx }: { ctx: Ctx }) {
           </Link>
         </form>
       </Card>
+  );
+  if (castime) {
+    return (
+      <div className="space-y-4">
+        {picker}
+        <Card>
+          <CardHeader title={`${target.name} · ${ymLabel(ym)}`} description={`${Number(from.slice(5, 7))}/${Number(from.slice(8))}〜${Number(to.slice(5, 7))}/${Number(to.slice(8))} · ${store?.shortName ?? ""} · キャスタイムの勤務記録表から (打刻を使う前の月)`} />
+          {simple ? <SheetFigures sheet={simple} /> : <p className="text-sm text-ink-3">この月の勤務記録表に {target.name} さんの記録はありません。</p>}
+        </Card>
+        {simple && (
+          <Card padded={false}>
+            <div className="px-4 pt-3 text-sm font-medium text-ink">日ごとの記録</div>
+            <div className="mt-2 overflow-x-auto">
+              <SheetDayTable sheet={simple} />
+            </div>
+          </Card>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-4">
+      {picker}
 
       <Card>
         <CardHeader
           title={`${target.name} · ${ymLabel(ym)}`}
           description={`${Number(from.slice(5, 7))}/${Number(from.slice(8))}〜${Number(to.slice(5, 7))}/${Number(to.slice(8))} · ${store?.shortName ?? ""} · ${STAFF_CATEGORY[sum.category].label} · シフト ${sum.shift.name} ${sum.shift.start}〜${sum.shift.end}`}
         />
-        <div className="rounded-xl border-2 border-accent/40 p-3" data-testid="sheet-form-numbers">
-          <div className="mb-2 text-xs font-semibold text-accent-ink">{officer ? "集計 (役員は労務士へ送る勤務表に載せません)" : "労務士に提出する数字 (打刻・申請から自動で集計)"}</div>
+        {simple && <SheetFigures sheet={simple} />}
+        <details className="mt-3 text-sm" open={full}>
+          <summary className="cursor-pointer text-xs text-accent">{officer ? "集計の内訳 (役員は労務士へ送る勤務表に載せません)" : "労務士に提出する数字と計算の内訳"}</summary>
+        <div className="mt-2 rounded-xl border border-line p-3" data-testid="sheet-form-numbers">
+          <div className="mb-2 text-xs font-semibold text-accent-ink">{officer ? "集計" : "労務士に提出する数字 (打刻・申請から自動で集計)"}</div>
           <div className="grid grid-cols-2 gap-3 @xl:grid-cols-3 @4xl:grid-cols-6">
             <Stat label="出勤日数" value={`${sum.attendDays} 日`} />
             {!part && <Stat label="欠勤" value={`${sum.absentDays} 日`} tone={sum.absentDays ? "warn" : undefined} />}
@@ -95,8 +130,7 @@ export function SheetTab({ ctx }: { ctx: Ctx }) {
             </div>
           </div>
         </div>
-        <details className="mt-3 text-sm" open={full}>
-          <summary className="cursor-pointer text-xs text-accent">計算の内訳 (実際の残業・休日労働・深夜・残日数)</summary>
+          <div className="mt-3 text-xs font-semibold text-ink-2">計算の内訳</div>
           <div className="mt-2 grid grid-cols-2 gap-3 @xl:grid-cols-4">
             <Stat label="勤務時間" value={fmtHm(sum.workedMin)} />
             {!part && <Stat label="実際の残業" value={fmtHm(sum.targetMin)} sub={sum.fixed.on ? `固定残業 ${sum.fixed.hours} 時間${sum.fixed.from ? ` (${sum.fixed.from.replace(/-/g, "/")} から)` : ""}` : "固定残業制の適用なし"} />}

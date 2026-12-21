@@ -14,10 +14,16 @@ import { salesCategoryOptions } from "@/lib/sales-category";
 import { lineCategoryOf } from "@/lib/purchase-orders";
 import { PO_FORM_KINDS, formKindOf, lastFormFor } from "@/lib/po-form";
 import type { PoFormKind } from "@/lib/db/types";
+import { fabricLines, sewingSupplierId } from "@/lib/curtain-sewing";
 
 /** 発注書の作成・編集の画面に渡すデータ (仕入先・商品マスタ・店舗・案件・初期値) */
-export function editorData(db: Database, user: User, opts: { po?: PurchaseOrder; orderIds?: string[]; supplierId?: string; form?: string }) {
+export function editorData(db: Database, user: User, opts: { po?: PurchaseOrder; orderIds?: string[]; supplierId?: string; form?: string; fabricPoId?: string }) {
   const { po } = opts;
+  // 生地の発注書から縫製の発注書を作る (お客様のご要望 2026-12-21「■5」。案件・発注した店舗・生地の明細を引き継ぐ)
+  const fabric = !po && opts.fabricPoId ? db.purchaseOrders.find((p) => p.id === opts.fabricPoId && p.status !== "cancelled" && canAccessStore(user, p.storeId) && fabricLines(p).length > 0) : undefined;
+  if (fabric) {
+    opts = { ...opts, form: "curtain", orderIds: fabric.orderIds, supplierId: opts.supplierId ?? sewingSupplierId(db) };
+  }
   // 様式: 登録済みの発注書はその様式 / 新しい発注書は ?form= → 仕入先に前回送った様式
   const asked = PO_FORM_KINDS.includes(opts.form as PoFormKind) ? (opts.form as PoFormKind) : undefined;
   const lastForms: Record<string, PoFormKind> = {};
@@ -34,8 +40,10 @@ export function editorData(db: Database, user: User, opts: { po?: PurchaseOrder;
     remarks: sheet?.curtain?.remarks ?? "",
     subject: sheet?.subject ?? "",
     body: sheet?.body ?? "",
+    fabricPoIds: fabric ? [fabric.id] : (sheet?.fabricPoIds ?? []),
+    fabricPos: (fabric ? [fabric.id] : (sheet?.fabricPoIds ?? [])).flatMap((id) => db.purchaseOrders.filter((p) => p.id === id).map((p) => ({ id: p.id, number: p.number }))),
   };
-  const storeId = po?.storeId ?? db.orders.find((o) => o.id === opts.orderIds?.[0])?.storeId ?? user.storeId;
+  const storeId = po?.storeId ?? fabric?.storeId ?? db.orders.find((o) => o.id === opts.orderIds?.[0])?.storeId ?? user.storeId;
   const safeStore = canAccessStore(user, storeId) ? storeId : user.storeId;
   const delivery = defaultDelivery(db, safeStore);
   const orderIds = po ? po.orderIds : (opts.orderIds ?? []);
@@ -68,7 +76,9 @@ export function editorData(db: Database, user: User, opts: { po?: PurchaseOrder;
         faxTo: "",
         notes: "",
         showCustomer: false,
-        lines: [],
+        lines: fabric
+          ? fabricLines(fabric).map((l) => ({ orderId: l.orderId, productId: l.productId, name: l.name, code: l.code, spec: l.spec, qty: String(l.qty), unit: l.unit, itemCategory: "curtain" }))
+          : [],
         ...formInit,
       };
   const stores = db.stores

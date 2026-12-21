@@ -8,6 +8,7 @@ import { addMaterialRow } from "@/lib/actions/material-orders";
 import { MATERIAL_CATEGORIES, MATERIAL_CATEGORY, MATERIAL_STATUS, MATERIAL_STATUSES, materialRows, statusCounts } from "@/lib/material-orders/plan";
 import { materialTableReady } from "@/lib/material-orders/tables";
 import { toDateKey } from "@/lib/format";
+import { PendingSewing } from "@/components/material-orders/PendingSewing";
 import { MaterialList } from "@/components/material-orders/MaterialList";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { Card, CardHeader, Field, Input, LinkTabs, Note, PageHeader, Select, buttonClass } from "@/components/ui";
@@ -62,6 +63,11 @@ export default async function MaterialOrdersPage({ searchParams }: { searchParam
       {urgent > 0 && (
         <div className="mb-3">
           <Note tone="warn">未発注で、必要な日 (納品・工事の日) まで 3 日以内の材料が {urgent} 件あります (「急ぎ」)。</Note>
+        </div>
+      )}
+      {(!category || category === "curtain") && (
+        <div className="mb-3">
+          <PendingSewing db={db} user={user} storeId={store !== "all" ? store : undefined} title="縫製の発注がまだのカーテンの生地 (採寸のあとに発注)" />
         </div>
       )}
       <LinkTabs

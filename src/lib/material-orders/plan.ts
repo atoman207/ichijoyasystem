@@ -1,6 +1,6 @@
 import type { Database, MaterialOrder, MaterialOrderCategory, MaterialOrderStatus, Order, Quote, QuoteItem, StoreId } from "@/lib/db/types";
 import type { Tone } from "@/lib/constants";
-import { lineKind } from "@/lib/line-kind";
+import { lineKind, lineKinds } from "@/lib/line-kind";
 import { stockItemsFor, stockMatch, type StockItem } from "./stock-list";
 import { brandIndex, findBrand, heriText, tatamiLineInfo, type BrandIndex } from "@/lib/mgmt/tatami-auto";
 import { quoteLineSalesCategory } from "@/lib/mgmt/categories";
@@ -145,7 +145,8 @@ function brandWords(text: string): string {
  */
 function tatamiMaterials(o: Pick<Order, "id">, items: QuoteItem[], brands?: BrandIndex): AutoMaterial[] {
   const out: AutoMaterial[] = [];
-  const infos = items.map((it) => ({ it, info: tatamiLineInfo(it.name, it.spec, it.qty) }));
+  const kinds = lineKinds(items);
+  const infos = items.map((it, i) => ({ it, info: tatamiLineInfo(it.name, it.spec, it.qty, kinds[i]) }));
   const hasHeriLines = infos.some((x) => x.info?.kind === "heri");
   for (const { it, info } of infos) {
     if (!info) continue;

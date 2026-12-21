@@ -67,6 +67,10 @@ const HERI = /縁|へり|ヘリ/;
 const CURTAIN = /カーテン|ブラインド|ロールスクリーン|プリーツスクリーン|バーチカル/;
 const TATAMI = /畳|たたみ|タタミ|表替|裏返|新床|ござ|ゴザ/;
 const TATAMI_NEW = /新調|新床|新畳/;
+/** 畳表を替える・作る言葉 (縁の言葉があっても畳の明細。「畳表替え・縁替え」の 1 行) */
+const OMOTE_WORK = /表替|表がえ|畳表|裏返|新調|新床|新畳/;
+/** 仕様が縁の説明で始まる (「ヘリ、アラ 550」「縁 アラベスク510」「畳縁 紋縁」)。へり無し・縁代込みなどの畳の言い方は除く */
+const HERI_SPEC = /^[\s、,・:：()（）[\]「」]*(?:畳)?(?:縁|へり|ヘリ)(?!\s*(?:無|な|ナ|レス|代|込|付|共))/;
 const NOT_TATAMI_NEW = /建具|ドア|扉|サッシ|窓/;
 const REFORM = /クロス|壁紙|フローリング|クッションフロア|内装|リフォーム|塗装|左官|大工|工事/;
 const HALF = /半畳|半帖|縁無し?半|ヘリ無し?半|半\s*\d/;
@@ -95,7 +99,7 @@ function kindOfText(raw: string): LineInfo | undefined {
   if (SHOJI.test(t)) return { kind: "shoji" };
   if (FUSUMA.test(t)) return { kind: "fusuma" };
   if (herinashi) return { kind: "tatami", tatami: tatamiWork(t), herinashi: true, ...(half ? { half: true } : {}) };
-  if (HERI.test(t)) return { kind: "heri" };
+  if (HERI.test(t) && !OMOTE_WORK.test(t)) return { kind: "heri" };
   if (CURTAIN.test(t)) return { kind: "curtain" };
   if (TATAMI.test(t) || (TATAMI_NEW.test(t) && !NOT_TATAMI_NEW.test(t))) return { kind: "tatami", tatami: tatamiWork(t), ...(half ? { half: true } : {}) };
   if (REFORM.test(t)) return { kind: "reform" };
@@ -143,6 +147,26 @@ export function lineKind(name: string | undefined, spec?: string, productCategor
     if (!info.half && HALF.test(s)) info = { ...info, half: true };
   }
   return info ?? kindOfProduct(productCategory);
+}
+
+export interface KindLine {
+  name?: string;
+  spec?: string;
+  productCategory?: string;
+}
+
+/**
+ * 明細の一覧の種類 (畳の枚数を数えるときは lineKind ではなくこちら)。
+ * お客様のご要望 2026-12-21「■4」: 畳は畳表が書いてある明細の数量を数える。品名を「畳表替え」にして仕様に縁だけを書いた行
+ * (「畳表替え | ヘリ、アラ 550 (居間) | 8畳」) は縁の明細 (表と縁を別の行に書くと枚数が二重になっていた)。
+ * ほかに畳の明細がないときは、その行しか畳の枚数が分からないので畳のまま
+ */
+export function lineKinds(lines: readonly KindLine[]): (LineInfo | undefined)[] {
+  const infos = lines.map((l) => lineKind(l.name, l.spec, l.productCategory));
+  const heriSpec = lines.map((l, i) => infos[i]?.kind === "tatami" && !infos[i]?.herinashi && HERI_SPEC.test(norm(l.spec)));
+  if (!heriSpec.some(Boolean)) return infos;
+  const otherTatami = infos.some((k, i) => k?.kind === "tatami" && !heriSpec[i]);
+  return otherTatami ? infos.map((k, i) => (heriSpec[i] ? { kind: "heri" } : k)) : infos;
 }
 
 /* ---------------- 単位 ---------------- */

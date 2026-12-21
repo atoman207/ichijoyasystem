@@ -1,8 +1,8 @@
 import type { Database, Order, OrderHandover, ScheduleEvent, StoreId, TatamiProduction, TatamiRoom } from "@/lib/db/types";
 import { cleanRooms, roomTotals, roomsFromSheetMemo, fmtQty, type TatamiWork } from "@/lib/tatami-spec";
 import { orderRooms } from "@/lib/tatami-rooms";
-import { classifyLine, HANDOVER_ITEM } from "@/lib/handover";
-import { lineKind } from "@/lib/line-kind";
+import { classifyLines, HANDOVER_ITEM } from "@/lib/handover";
+import { lineKinds } from "@/lib/line-kind";
 import { countsFromLines, countsFromText, maxCounts, stripKindWords, type WorkLine } from "@/lib/work-summary";
 import { addDays } from "@/lib/format";
 import { isClosedDay } from "@/lib/schedule-capacity";
@@ -124,7 +124,9 @@ function orderCandidates(db: Database, events: ScheduleEvent[], today: string): 
   for (const o of db.orders) {
     if (o.source === "import" || o.status === "cancelled") continue;
     const lines = orderLines(ix, o);
-    const kinds = lines.map((l) => ({ l, k: lineKind(l.name, l.spec, l.productCategory) }));
+    const lk = lineKinds(lines);
+    const lineItems = classifyLines(lines);
+    const kinds = lines.map((l, i) => ({ l, k: lk[i], item: lineItems[i] }));
     const tatamiLines = kinds.filter((x) => x.k?.kind === "tatami");
     const heriLines = kinds.filter((x) => x.k?.kind === "heri");
     const tatamiRows = (o.handovers ?? []).filter((r) => r.item.startsWith("tatami_"));
@@ -150,7 +152,7 @@ function orderCandidates(db: Database, events: ScheduleEvent[], today: string): 
       const sharedItem = new Set(itemsInGroups.filter((it, i) => itemsInGroups.indexOf(it) !== i));
       for (const [b, rows] of groups) {
         const items = new Set(rows.map((r) => r.item));
-        const mine = tatamiLines.filter((x) => items.has(classifyLine(x.l.name, x.l.productCategory, x.l.spec) ?? "other"));
+        const mine = tatamiLines.filter((x) => items.has(x.item ?? "other"));
         // 同じ品目 (例: 表替え) を別の日に分けたときは、明細では分けられないので日程の行の名前 (「畳 表替え 6枚」) の数量
         const counts = rows.some((r) => sharedItem.has(r.item)) || !mine.length ? countsFromText(rows.map((r) => r.label?.trim() || HANDOVER_ITEM[r.item].label).join(" / ")) : countsFromLines(mine.map((x) => x.l));
         const herinashi = countsFromLines(mine.map((x) => x.l));

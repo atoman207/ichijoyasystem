@@ -4,11 +4,13 @@ import type { AttendanceLine } from "@/lib/db/types";
 import { canManageAttendance, canSeeAllStores } from "@/lib/auth/permissions";
 import { attendanceLineStoreId, attendanceMonthLabel, attendanceStatusLabel } from "@/lib/hr/attendance";
 import { addAttendanceLine, createAttendanceMonth, deleteAttendanceLine, importAttendanceWorkbook, saveAttendanceLines, setAttendanceFinal } from "@/lib/actions/attendance";
-import { buildAttendanceMonthFromTimecards, sendAttendanceMonth } from "@/lib/actions/timecard";
+import { buildAttendanceMonthFromTimecards, importCastimeRecordPdf, sendAttendanceMonth } from "@/lib/actions/timecard";
+import { CASTIME_SOURCE_LABEL } from "@/lib/hr/castime-month";
 import { buildAttendanceMonth, mailDraft } from "@/lib/hr/attendance-build";
 import { attendanceFileName } from "@/lib/hr/attendance-xlsx";
 import { fmtDays } from "@/lib/hr/leave";
-import { attendanceMonthOf, fmtHm } from "@/lib/hr/timecard";
+import { attendanceMonthOf, attendancePeriod, fmtHm } from "@/lib/hr/timecard";
+import { beforeTimecards } from "@/lib/hr/simple-sheet";
 import { jstStamp } from "@/lib/hr/punch-log";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { Button, Card, CardHeader, Field, Input, Note, Select, Textarea, buttonClass } from "@/components/ui";
@@ -35,9 +37,11 @@ export function MonthlyTab({ ctx }: { ctx: Ctx }) {
   const part = lines.filter((l) => l.kind === "part");
   const draft = selected?.status === "draft";
   const editable = manage && draft && ready;
-  const preview = manage ? buildAttendanceMonth(db, targetMonth, today) : undefined;
+  const castime = selected?.sourceLabel === CASTIME_SOURCE_LABEL;
+  const preview = manage && !castime ? buildAttendanceMonth(db, targetMonth, today) : undefined;
   const mail = mailDraft(db, targetMonth);
   const autoLines = allLines.some((l) => l.source === "auto");
+  const beforePunch = beforeTimecards(ctx.settings.startDate, attendancePeriod(db, targetMonth).to);
 
   return (
     <div className="grid grid-cols-1 gap-4 @4xl:grid-cols-[16rem_minmax(0,1fr)]">
@@ -58,18 +62,36 @@ export function MonthlyTab({ ctx }: { ctx: Ctx }) {
         </ul>
         {manage && ready && (
           <div className="mt-4 space-y-3 border-t border-line pt-3">
-            <form action={buildAttendanceMonthFromTimecards} className="space-y-2">
-              <Field label="打刻・休暇から作る" hint="下書きの月は作り直します (手で足した行は残ります)">
-                <Select name="yearMonth" defaultValue={targetMonth}>
-                  {choices.map((m) => (
-                    <option key={m} value={m}>
-                      {ymLabel(m)}
-                    </option>
-                  ))}
-                </Select>
+            {beforePunch && (
+              <Note tone="accent">
+                {ymLabel(targetMonth)} は打刻を使い始める前の月です。キャスタイムの勤務記録表 (PDF) から作ってください。
+              </Note>
+            )}
+            <form action={importCastimeRecordPdf} className="space-y-2 rounded-xl border border-accent/40 bg-accent-soft/40 px-3 py-2" encType="multipart/form-data" data-testid="castime-pdf-form">
+              <input type="hidden" name="returnTo" value="/attendance?tab=monthly" />
+              <div className="text-sm font-semibold text-ink">キャスタイムの勤務記録表 (PDF) から作る</div>
+              <Field label="勤務記録表の PDF" hint="キャスタイムの「勤務記録一括出力」で保存した PDF (1 人 1 ページ)。打刻を使う前の月の勤務表を、キャスタイムの集計から作ります。インセンティブ (Google 口コミを含む) は、いまの口コミの記録から計算して備考に入れます">
+                <Input type="file" name="file" accept=".pdf,application/pdf" required />
               </Field>
-              <PendingButton type="submit" className={buttonClass("primary", "sm")}>勤務表を作る</PendingButton>
+              <label className="flex items-center gap-2 text-xs text-ink-2">
+                <input type="checkbox" name="replace" value="1" /> 今の勤務表を置き換える (打刻から作った下書きがあるとき)
+              </label>
+              <PendingButton type="submit" className={buttonClass(beforePunch ? "primary" : "secondary", "sm")} data-testid="castime-pdf-submit">PDF から勤務表を作る</PendingButton>
             </form>
+            {!beforePunch && (
+              <form action={buildAttendanceMonthFromTimecards} className="space-y-2">
+                <Field label="打刻・休暇から作る" hint="下書きの月は作り直します (手で足した行は残ります)">
+                  <Select name="yearMonth" defaultValue={targetMonth}>
+                    {choices.map((m) => (
+                      <option key={m} value={m}>
+                        {ymLabel(m)}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <PendingButton type="submit" className={buttonClass("primary", "sm")}>勤務表を作る</PendingButton>
+              </form>
+            )}
             <details className="text-sm">
               <summary className="cursor-pointer text-xs text-ink-2">以前の表 (令和○年度.xlsx) の取込・空の月</summary>
               <div className="mt-2 space-y-3">
@@ -151,6 +173,7 @@ export function MonthlyTab({ ctx }: { ctx: Ctx }) {
                 </Link>
               </div>
               {!allStores && <Note tone="accent">店長は自店舗の社員の行だけを表示しています。労務士へ送るのは本部・管理者です。</Note>}
+              {castime && <Note>キャスタイムの勤務記録表の集計から作った勤務表です (残業 = シフト外残業 − 固定残業・インセンティブは新システムで計算)。取り込み直すと作り直します。</Note>}
               {editable && autoLines && <Note>打刻から作った行です。ここで直した値は「勤務表を作る」で作り直すと元に戻ります (直した理由は月のメモに)。</Note>}
               <div className="space-y-4">
                 {editable && (

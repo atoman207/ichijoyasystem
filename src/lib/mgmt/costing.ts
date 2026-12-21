@@ -1,5 +1,5 @@
 import type { Bom, BomLine, Database, Material, MaterialCost, MaterialKind, MaterialUsage, Order } from "@/lib/db/types";
-import { lineKind, miteKindOf } from "@/lib/line-kind";
+import { lineKind, lineKinds, miteKindOf } from "@/lib/line-kind";
 import type { OrderFact } from "@/lib/assistant/facts";
 import { qtyTimesCost, round4 } from "./decimal";
 import { ruleAt, prevDay } from "./rules";
@@ -107,15 +107,28 @@ export interface CostingLine {
   unit?: string;
   /** 移行した受注の明細 (売上台帳・販売管理ソフトの経過メモ。読み方が違う) */
   ledger?: boolean;
+  /** 品名は畳 (「畳表替え」) だが仕様が縁だけの行 = 縁の明細 (src/lib/line-kind.ts の lineKinds) */
+  heriOnly?: boolean;
 }
 
 export function costingLines(db: Pick<Database, "quotes" | "products">, order: Pick<Order, "quoteId" | "category" | "total">, fact: Pick<OrderFact, "items" | "itemSource" | "total"> | undefined): CostingLine[] {
   const q = order.quoteId ? db.quotes.find((x) => x.id === order.quoteId) : undefined;
   if (q && q.items.length) {
     const products = new Map(db.products.map((p) => [p.id, p]));
-    return q.items
-      .filter((i) => i.qty > 0)
-      .map((i) => ({ key: i.id, productId: i.productId, label: [i.name, i.spec].filter(Boolean).join(" "), qty: i.qty, itemCategory: lineItemCategory(i, products.get(i.productId ?? ""), order.category), dokoMaterialId: i.dokoMaterialId, name: i.name, spec: i.spec, unit: i.unit }));
+    const items = q.items.filter((i) => i.qty > 0);
+    const kinds = lineKinds(items);
+    return items.map((i, ix) => ({
+      key: i.id,
+      productId: i.productId,
+      label: [i.name, i.spec].filter(Boolean).join(" "),
+      qty: i.qty,
+      itemCategory: lineItemCategory(i, products.get(i.productId ?? ""), order.category),
+      dokoMaterialId: i.dokoMaterialId,
+      name: i.name,
+      spec: i.spec,
+      unit: i.unit,
+      ...(kinds[ix]?.kind === "heri" && lineKind(i.name, i.spec)?.kind === "tatami" ? { heriOnly: true } : {}),
+    }));
   }
   // 移行した受注 (売上台帳の明細): 雑工事は売上の品目と同じくリフォーム
   return (fact?.items ?? [])
@@ -279,7 +292,7 @@ function lineInfoOf(index: BrandIndex, line: CostingLine): TatamiLineInfo | "dok
   const name = line.name ?? line.label;
   const specText = line.name ? line.spec : undefined;
   const qty = Number(line.qty);
-  const info = tatamiLineInfo(name, specText, qty);
+  const info = tatamiLineInfo(name, specText, qty, line.heriOnly ? { kind: "heri" } : undefined);
   if (info) return info;
   if (!(qty > 0)) return "none";
   const text = `${name} ${specText ?? ""}`;

@@ -1971,6 +1971,8 @@ export interface PoFormSheet {
   body?: string;
   /** 取り込んだ手書きの発注書 (選んだ順に 1 つの PDF にして送る) */
   scans?: PoScan[];
+  /** カーテン縫製原票: 引き継いだ生地の発注書 (お客様のご要望 2026-12-21「■5」。src/lib/curtain-sewing.ts) */
+  fabricPoIds?: string[];
 }
 
 export type FaxDirection = "inbound" | "outbound";

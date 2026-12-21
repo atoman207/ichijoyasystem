@@ -17,7 +17,7 @@
 import type { HandoverItem, HandoverSlot, OrderHandover } from "@/lib/db/types";
 import { isDateKey, normTime, shortDate, toMinutes } from "@/lib/calendar";
 import { addDays } from "@/lib/format";
-import { lineKind, type LineInfo } from "@/lib/line-kind";
+import { lineKind, lineKinds, type LineInfo } from "@/lib/line-kind";
 import type { WorkKey } from "@/lib/work-summary";
 
 export interface HandoverItemDef {
@@ -124,14 +124,25 @@ interface ItemGroup {
   mixedUnit: boolean;
 }
 
-/** 明細を品目ごとにまとめる (出てきた順。数量は単位がそろうときだけ足す) */
+/**
+ * 明細の一覧の品目 (一覧で決める。品名を「畳表替え」にして仕様に縁だけを書いた行は縁 = 品目にしない。
+ * src/lib/line-kind.ts の lineKinds。お客様のご要望 2026-12-21「■4」)
+ */
+export function classifyLines(lines: readonly HandoverLine[]): (HandoverItem | undefined)[] {
+  return lineKinds(lines).map(itemOfKind);
+}
+
+/** 明細を品目ごとにまとめる (出てきた順。数量は単位がそろうときだけ足す。縁付きの半畳は 1 枚 = 0.5 畳) */
 export function groupLines(lines: HandoverLine[], category?: string): ItemGroup[] {
   const groups: ItemGroup[] = [];
-  for (const l of lines) {
-    const item = classifyLine(l.name, l.productCategory, l.spec);
+  const kinds = lineKinds(lines);
+  for (const [i, l] of lines.entries()) {
+    const k = kinds[i];
+    const item = itemOfKind(k);
     if (!item) continue;
     const unit = l.unit?.trim() || undefined;
-    const qty = typeof l.qty === "number" && Number.isFinite(l.qty) && l.qty > 0 ? l.qty : 0;
+    const qty0 = typeof l.qty === "number" && Number.isFinite(l.qty) && l.qty > 0 ? l.qty : 0;
+    const qty = k?.kind === "tatami" && k.half && !k.herinashi ? qty0 / 2 : qty0;
     const g = groups.find((x) => x.item === item);
     if (!g) groups.push({ item, qty, unit, mixedUnit: false });
     else {

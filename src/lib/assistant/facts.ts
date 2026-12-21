@@ -3,6 +3,7 @@ import type { Database, Order, OrderAmounts, Product, QuoteItem } from "@/lib/db
 import { ITEM_KEY, taxRate } from "@/lib/sales-ledger";
 import { compactName, orderStaffIndex } from "@/lib/order-staff";
 import { AMOUNT_TO_CATEGORY, itemToAmountKey, lineItemCategory } from "@/lib/mgmt/categories";
+import { lineKind, lineKinds } from "@/lib/line-kind";
 
 /**
  * 売上の分析用データ (受注 1 件 = 1 行、明細 1 行 = 1 行)
@@ -40,6 +41,8 @@ export interface ItemFact {
   amount: number;
   /** 管理会計の品目 (新システムの見積・請求の明細だけ。明細で選んだ品目 → 商品の品目 → 見積の種別。src/lib/mgmt/categories.ts) */
   mgmtCat?: string;
+  /** 品名は畳 (「畳表替え」) だが仕様が縁だけの行 = 縁の明細 (畳の枚数に数えない。src/lib/line-kind.ts の lineKinds) */
+  heriOnly?: boolean;
 }
 
 export interface OrderFact {
@@ -100,7 +103,8 @@ export function parseLedgerItems(body: string, date: string): ItemFact[] | null 
 
 function itemsFromQuote(items: QuoteItem[], taxIncluded: boolean | undefined, date: string, cat: AmountKey, products: Map<string, Product>, serviceCategory: Order["category"], taxExempt?: boolean): ItemFact[] {
   const factor = taxIncluded || taxExempt ? 1 : 1 + taxRate(date);
-  return items.map((i) => {
+  const kinds = lineKinds(items);
+  return items.map((i, ix) => {
     const product = i.productId ? products.get(i.productId) : undefined;
     const productKey = product ? (CATEGORY_TO_AMOUNT[product.category] ?? "misc") : undefined;
     const money = { qty: i.qty, unitPrice: Math.round(i.unitPrice * factor), amount: Math.round(i.amount * factor) };
@@ -110,7 +114,8 @@ function itemsFromQuote(items: QuoteItem[], taxIncluded: boolean | undefined, da
     const mgmtCat = lineItemCategory(i, product, serviceCategory);
     const c: AmountKey = defaultKey !== "discount" && AMOUNT_TO_CATEGORY[defaultKey] === mgmtCat ? defaultKey : itemToAmountKey(mgmtCat);
     const label = [AMOUNT_LABEL[c], i.name, i.spec].filter(Boolean).join(" ");
-    return { cat: c, product: label, ...money, mgmtCat };
+    const heriOnly = kinds[ix]?.kind === "heri" && lineKind(i.name, i.spec)?.kind === "tatami";
+    return { cat: c, product: label, ...money, mgmtCat, ...(heriOnly ? { heriOnly: true } : {}) };
   });
 }
 

@@ -10,9 +10,12 @@ import { LeaveError, decideLeave } from "@/lib/hr/apply";
 import { LEAVE_SLOT } from "@/lib/hr/leave";
 import { attendanceTablesMissing } from "@/lib/hr/tables";
 import { currentPunchDevice } from "@/lib/hr/punch-cookie";
-import { ATTENDANCE_SETTINGS_ID, ATTENDANCE_DEFAULTS, HM_RE, STAFF_CATEGORY, attendanceSettings, fixedOvertimeOf, shiftOn, staffNameKey, toMin, type AttendanceSettings, type FixedOvertimeRule, type ExtraStaff, type IncentivePay, type IncentivePeriod, type ShiftDef, type StaffCategory, type StaffProfile } from "@/lib/hr/timecard";
+import { ATTENDANCE_SETTINGS_ID, ATTENDANCE_DEFAULTS, HM_RE, STAFF_CATEGORY, attendancePeriod, attendanceSettings, fixedOvertimeOf, shiftOn, staffNameKey, toMin, type AttendanceSettings, type FixedOvertimeRule, type ExtraStaff, type IncentivePay, type IncentivePeriod, type ShiftDef, type StaffCategory, type StaffProfile } from "@/lib/hr/timecard";
+import { beforeTimecards } from "@/lib/hr/simple-sheet";
 import { cancelAttendanceRequest, changeHolidayWorkDate, createAttendanceRequest, decideAttendanceRequest, requestSummary, stamp, undoRecentStamp, type RequestResult } from "@/lib/hr/timecard-apply";
 import { applyBuiltMonth, buildAttendanceMonth } from "@/lib/hr/attendance-build";
+import { CASTIME_SOURCE_LABEL, buildCastimeMonth, castimeImportSummary, matchCastimeRecords } from "@/lib/hr/castime-month";
+import { isPdf, readCastimePdf, saveCastimeFile } from "@/lib/hr/castime-store";
 import { attendanceFileName, attendanceXlsx } from "@/lib/hr/attendance-xlsx";
 import { incentiveAdjustId, readIncentiveAdjust, type IncentiveAdjust } from "@/lib/hr/incentive-month";
 import { attendanceMonthLabel } from "@/lib/hr/attendance";
@@ -269,8 +272,12 @@ export async function buildAttendanceMonthFromTimecards(formData: FormData) {
   if (!/^\d{4}-\d{2}$/.test(yearMonth)) fail(back, "対象月を選んでください。");
   await ready(back);
   const today = toDateKey(new Date());
+  const startDate = attendanceSettings(getDb()).startDate;
+  if (beforeTimecards(startDate, attendancePeriod(getDb(), yearMonth).to)) fail(back, `${attendanceMonthLabel(yearMonth)} は打刻を使い始める前の月です。キャスタイムの勤務記録表 (PDF) から作ってください。`);
   const r = await mutate((db) =>
     run(back, () => {
+      const existing = db.attendanceMonths.find((m) => m.yearMonth === yearMonth);
+      if (existing?.sourceLabel === CASTIME_SOURCE_LABEL) fail(back, `${attendanceMonthLabel(yearMonth)} はキャスタイムの勤務記録表から作った勤務表です (打刻を使う前の月)。作り直すときは、勤務記録表の PDF をもう一度取り込んでください。`);
       const built = buildAttendanceMonth(db, yearMonth, today);
       const res = applyBuiltMonth(db, built, { userId: user.id, now: nowIso(), makeId: newId });
       addAudit(db, { userId: user.id, action: "update", entity: "attendance_month", entityId: res.month.id, entityLabel: yearMonth, summary: `勤務表 ${yearMonth} を打刻・休暇・インセンティブから作成 (${res.lines} 行)` });
@@ -279,6 +286,38 @@ export async function buildAttendanceMonthFromTimecards(formData: FormData) {
   );
   revalidate();
   redirect(withMsg(`${BACK}?tab=monthly&month=${yearMonth}`, `${attendanceMonthLabel(yearMonth)} の勤務表を作りました (${r.lines} 人)。${r.warnings ? `確かめること ${r.warnings} 件を見てから確定してください。` : "内容を確かめて確定してください。"}`));
+}
+
+/** キャスタイムの勤務記録表 (PDF) から勤務表を作る (打刻を使う前の月。下書き。数字はキャスタイムの集計・インセンティブは新システム) */
+export async function importCastimeRecordPdf(formData: FormData) {
+  const user = await requireActionUser();
+  const back = safeReturn(str(formData, "returnTo"), `${BACK}?tab=monthly`);
+  if (!canManageAttendance(user)) fail(back, "勤務表の作成は本部スタッフ・管理者が行います。");
+  const file = formData.get("file");
+  if (!(file instanceof File) || !file.size) fail(back, "キャスタイムの勤務記録表 (PDF) を選んでください。");
+  if (file.size > 10 * 1024 * 1024) fail(back, "PDF は 10 MB までにしてください。");
+  const bytes = Buffer.from(await file.arrayBuffer());
+  if (!isPdf(file.name, bytes)) fail(back, "キャスタイムの「勤務記録一括出力」で保存した PDF を選んでください。");
+  await ready(back);
+  const parsed = await readCastimePdf(bytes);
+  if (!parsed.records.length || parsed.problems.length) fail(back, parsed.problems.slice(0, 3).join(" / ") || "勤務記録表を読めませんでした。");
+  const yearMonth = parsed.records[0].yearMonth;
+  const today = toDateKey(new Date());
+  const r = await mutate((db) =>
+    run(back, () => {
+      const month = db.attendanceMonths.find((m) => m.yearMonth === yearMonth);
+      if (month?.status === "final") fail(back, `${attendanceMonthLabel(yearMonth)} の勤務表は確定済みです。取り込み直すときは確定を取り消してください。`);
+      if (month && month.sourceLabel !== CASTIME_SOURCE_LABEL && str(formData, "replace") !== "1") fail(back, `${attendanceMonthLabel(yearMonth)} の勤務表はもうあります (${month.sourceLabel ?? "手入力"})。置き換えるときは「今の勤務表を置き換える」に印を付けてください。`);
+      const built = buildCastimeMonth(db, parsed.records, today);
+      const res = applyBuiltMonth(db, built, { userId: user.id, now: nowIso(), makeId: newId, sourceLabel: CASTIME_SOURCE_LABEL });
+      const summary = castimeImportSummary(built, matchCastimeRecords(db, parsed.records));
+      addAudit(db, { userId: user.id, action: "import", entity: "attendance_month", entityId: res.month.id, entityLabel: yearMonth, summary: `${summary} (${file.name.slice(0, 80)})` });
+      return { id: res.month.id, summary };
+    }),
+  );
+  await saveCastimeFile({ yearMonth, fileName: file.name.slice(0, 120), by: user.id, at: nowIso(), records: parsed.records });
+  revalidate();
+  redirect(withMsg(`${BACK}?tab=monthly&id=${r.id}`, r.summary));
 }
 
 /** 勤務表を労務士へメールで送る (.xlsx を添付。確定した月だけ) */

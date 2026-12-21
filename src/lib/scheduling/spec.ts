@@ -1,5 +1,6 @@
 import type { Database, JobItem, JobPriority, JobSpec, Order, PlanSlot, PreferenceStrength, Quote, ScheduleEvent, ScheduleKind, ServiceCategory } from "@/lib/db/types";
 import { SCHEDULE_KIND } from "@/lib/constants";
+import { lineKinds } from "@/lib/line-kind";
 import { workOf, type Work } from "@/lib/schedule-capacity";
 import { matchWorkType, type Masters, type WorkCategory, type WorkType } from "./masters";
 
@@ -111,8 +112,11 @@ const SERVICE_TO_WORK: Partial<Record<ServiceCategory, WorkCategory>> = { tatami
 export function itemsFromQuote(m: Masters, db: Pick<Database, "products">, q: Quote | undefined): JobItem[] {
   if (!q) return [];
   const byType = new Map<string, number>();
-  for (const it of q.items ?? []) {
-    if (ACCESSORY.test(it.name) || !/枚|畳|帖|本|式/.test(it.unit)) continue;
+  const items = q.items ?? [];
+  // 品名が「畳表替え」でも、ほかに畳表の明細があって仕様が縁だけの明細は縁替え (line-kind.ts の lineKinds)
+  const kinds = lineKinds(items.map((it) => ({ name: it.name, spec: it.spec, productCategory: it.productId ? db.products.find((p) => p.id === it.productId)?.category : undefined })));
+  for (const [i, it] of items.entries()) {
+    if (ACCESSORY.test(it.name) || kinds[i]?.kind === "heri" || !/枚|畳|帖|本|式/.test(it.unit)) continue;
     const prod = it.productId ? db.products.find((p) => p.id === it.productId) : undefined;
     const cat = (prod ? SERVICE_TO_WORK[prod.category as ServiceCategory] : undefined) ?? (/畳/.test(it.name) ? "tatami" : /襖/.test(it.name) ? "fusuma" : /障子/.test(it.name) ? "shoji" : /網戸/.test(it.name) ? "amido" : undefined);
     if (!cat) continue;

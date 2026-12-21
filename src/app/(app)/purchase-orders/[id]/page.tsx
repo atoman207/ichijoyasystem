@@ -5,7 +5,8 @@ import { notFound, redirect } from "next/navigation";
 import { randomUUID } from "node:crypto";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canEditPurchaseOrder, canViewPurchaseOrder, canViewSuppliers } from "@/lib/auth/permissions";
+import { canEditPurchaseOrder, canManagePurchaseOrders, canViewPurchaseOrder, canViewSuppliers } from "@/lib/auth/permissions";
+import { fabricPoIdsOf, isFabricPo, sewingHref, sewingOrdersFor, sewingSupplierId } from "@/lib/curtain-sewing";
 import { cancelPurchaseOrder, completePurchaseOrder, duplicatePurchaseOrder, issuePurchaseOrder, recordManualSend, removePurchaseOrderScan, reopenPurchaseOrder, sendPurchaseOrder, sendPurchaseOrderByLine, sendPurchaseOrderByMail } from "@/lib/actions/purchase-orders";
 import { PO_FORM_LABEL, curtainProblems, formKindOf, isHandwrittenForm } from "@/lib/po-form";
 import { poLineTargets } from "@/lib/po-line";
@@ -19,7 +20,7 @@ import { lineCategoryOf, poAmount, poFaxText, siteLabel } from "@/lib/purchase-o
 import { SALES_CATEGORY_SHORT } from "@/lib/sales-category";
 import { faxConnection } from "@/lib/fax/adapter";
 import { fmtFax } from "@/lib/fax/numbers";
-import { Badge, Button, Card, CardHeader, Dl, Flash, Input, LinkButton, Note, PageHeader, StatusBadge, StoreTag, Table, Td, Textarea, Th, Tr } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, Dl, Flash, Input, LinkButton, buttonClass, Note, PageHeader, StatusBadge, StoreTag, Table, Td, Textarea, Th, Tr } from "@/components/ui";
 import { HistoryCard } from "@/components/features/History";
 import { FaxConnectionNote, FaxHistoryCard } from "@/components/fax/FaxParts";
 
@@ -64,6 +65,11 @@ export default async function PurchaseOrderPage({ params, searchParams }: { para
   const sendMethod = sendMethodOf(db, supplier, { hasLine: lineTargets.length > 0 });
   const sendProblems = supplier ? sendMethodProblems(sendMethod?.via, supplier, lineTargets.length > 0) : [];
   const usual = (c: PoChannel) => channelsOf(sendMethod?.via).includes(c);
+  // カーテンの生地と縫製の発注 (お客様のご要望 2026-12-21「■5」)
+  const fabricPo = isFabricPo(po);
+  const sewing = fabricPo ? sewingOrdersFor(db, po) : [];
+  const sewer = fabricPo ? db.suppliers.find((s) => s.id === sewingSupplierId(db)) : undefined;
+  const fabricOf = fabricPoIdsOf(po).map((fid) => db.purchaseOrders.find((p) => p.id === fid)).filter((p): p is NonNullable<typeof p> => Boolean(p));
 
   // 送信の欄 (仕入先ごとの送り方の欄を先に出す。FAX 連携の第 1 段階「仕入先ごとの送り方の登録」)
   const sendCards: Record<PoChannel, ReactNode> = {
@@ -250,6 +256,35 @@ export default async function PurchaseOrderPage({ params, searchParams }: { para
         </div>
 
         <div className="space-y-4">
+          {fabricPo && (
+            <Card id="sewing">
+              <CardHeader title="カーテンの縫製の発注" description="生地の発注と同じ案件で、縫製原票 (寸法・縫製の仕様) を作って送ります。採寸がまだのときは、あとから受注の画面・材料発注からも作れます" />
+              {sewing.length > 0 ? (
+                <ul className="mb-2 space-y-1 text-sm" data-testid="po-sewing-list">
+                  {sewing.map((p) => (
+                    <li key={p.id}>
+                      <Link href={`/purchase-orders/${p.id}`} className="font-mono text-accent hover:underline">{p.number}</Link> · {db.suppliers.find((s) => s.id === p.supplierId)?.name ?? "-"} · <StatusBadge value={p.status} map={PURCHASE_ORDER_STATUS} />
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mb-2 text-xs text-warn-ink" data-testid="po-sewing-pending">縫製の発注はまだです。</p>
+              )}
+              {canManagePurchaseOrders(user) && po.status !== "cancelled" && (
+                <Link href={sewingHref(po.id)} className={buttonClass(sewing.length ? "secondary" : "primary", "md", "w-full")} data-testid="po-sewing-create">
+                  {sewing.length ? "縫製の発注書をもう 1 枚作る" : `続けて${sewer ? `${sewer.name}へ` : ""}縫製を発注する`}
+                </Link>
+              )}
+              {!sewer && <p className="mt-2 text-[11px] text-ink-3">縫製の発注先は、材料発注の設定の「カーテンの縫製の発注先」で決めておくと自動で入ります。</p>}
+            </Card>
+          )}
+          {fabricOf.length > 0 && (
+            <Note tone="neutral">
+              <span data-testid="po-fabric-link">
+                生地の発注書: {fabricOf.map((f, i) => <Fragment key={f.id}>{i > 0 && "・"}<Link href={`/purchase-orders/${f.id}`} className="font-mono text-accent hover:underline">{f.number}</Link> ({db.suppliers.find((s) => s.id === f.supplierId)?.name ?? "-"})</Fragment>)}
+              </span>
+            </Note>
+          )}
           {handwritten && editable && po.status !== "cancelled" && po.status !== "completed" && (
             <Card id="scans">
               <CardHeader title="手書きの発注書の取り込み" description="① 「手書き用の用紙を印刷」で印刷 → ② 手書き → ③ 撮影・スキャンして取り込み → ④ FAX・LINE で送信。何枚でも取り込めます (取り込んだ順に送ります)" />

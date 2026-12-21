@@ -5,6 +5,8 @@ import { loadMasters, type WorkType } from "@/lib/scheduling/masters";
 import { resolveJob, type SpecSource } from "@/lib/scheduling/spec";
 import { workRoleOfKind } from "@/lib/work-staff";
 import { toDateKey } from "@/lib/format";
+import { scheduleWork } from "@/lib/schedule-work";
+import { isCountsOnlyText } from "@/lib/work-summary";
 
 /**
  * 作業日報 (F-11) の自動集計
@@ -180,7 +182,7 @@ function side(lines: WorkLine[], f: WorkReportFactors): SideTotals {
 
 const caseKey = (e: Pick<ScheduleEvent, "orderId" | "quoteId" | "inquiryId">) => (e.orderId ? `o:${e.orderId}` : e.quoteId ? `q:${e.quoteId}` : e.inquiryId ? `i:${e.inquiryId}` : "");
 
-type ReportDb = Pick<Database, "schedule" | "orders" | "quotes" | "customers" | "users" | "settings" | "stores" | "jobSpecs" | "products" | "holidays" | "workReportDays">;
+type ReportDb = Pick<Database, "schedule" | "orders" | "quotes" | "customers" | "users" | "settings" | "stores" | "jobSpecs" | "products" | "holidays" | "workReportDays"> & Partial<Pick<Database, "inquiries">>;
 
 /** 店舗・月の作業日報 */
 export function buildWorkReport(db: ReportDb, storeId: StoreId, month: string): WorkReport {
@@ -202,6 +204,9 @@ export function buildWorkReport(db: ReportDb, storeId: StoreId, month: string): 
     if (k && keys.has(k) && (e.kind === "pickup" || e.kind === "delivery" || e.kind === "install" || e.kind === "reform" || e.kind === "measure")) byCase.set(k, [...(byCase.get(k) ?? []), e]);
   }
 
+  // 畳の枚数は予定表と同じ数え方 (src/lib/schedule-work.ts。予定表で直した枚数「タ15半」・畳表の明細の数量。
+  // お客様のご要望 2026-12-21「■4」: 表と縁を別の明細に書いた案件が二重に数えられ、人日の枚数にも入っていた)
+  const scheduleCounts = scheduleWork(db, events);
   const toLine = (e: ScheduleEvent): WorkLine => {
     const order: Order | undefined = e.orderId ? orders.get(e.orderId) : undefined;
     const quote: Quote | undefined = (e.quoteId ? quotes.get(e.quoteId) : undefined) ?? (order?.quoteId ? quotes.get(order.quoteId) : undefined);
@@ -233,6 +238,13 @@ export function buildWorkReport(db: ReportDb, storeId: StoreId, month: string): 
         other.push(`${wt.name} ${it.qty}${wt.unit}`);
       }
     }
+    const sc = scheduleCounts.get(e.id);
+    const manual = Boolean(e.work?.trim() && isCountsOnlyText(e.work));
+    if (sc && sc.tatami > 0 && (manual || job.source !== "spec")) {
+      const fresh = Math.min(sc.tatami, sc.fresh.tatami ?? 0);
+      units.tatamiNew = fresh;
+      units.tatamiOmote = round1(sc.tatami - fresh);
+    }
     const customer = e.customerId ? customers.get(e.customerId) : order ? customers.get(order.customerId) : undefined;
     // 確定した作業の担当 (売上登録の前に確定。「なし」を選んだ作業は担当なし)。確定していなければ予定の担当者
     const role = workRoleOfKind(e.kind);
@@ -255,7 +267,7 @@ export function buildWorkReport(db: ReportDb, storeId: StoreId, month: string): 
       assigneeIds: ids,
       assignees: ids.map((id) => users.get(id) ?? id),
       source: job.source,
-      noQty: job.items.length === 0,
+      noQty: job.items.length === 0 && !(sc && sc.tatami > 0),
     };
   };
 

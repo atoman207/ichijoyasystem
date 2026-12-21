@@ -33,7 +33,7 @@ export function noteFor(sum: Pick<PeriodSummary, "compDays" | "holidayWorkDays" 
 }
 
 /** 前の月の表の並び (社員 ID・アカウントのない人の氏名 → 順番、社員 ID → 社員番号) */
-function previousOrder(db: BuildDb, yearMonth: string): { order: Map<string, number>; byName: Map<string, number>; numbers: Map<string, string> } {
+export function previousOrder(db: BuildDb, yearMonth: string): { order: Map<string, number>; byName: Map<string, number>; numbers: Map<string, string> } {
   const months = [...(db.attendanceMonths ?? [])].filter((m) => m.yearMonth < yearMonth).sort((a, b) => b.yearMonth.localeCompare(a.yearMonth));
   const order = new Map<string, number>();
   const byName = new Map<string, number>();
@@ -152,7 +152,7 @@ export function buildAttendanceMonth(db: BuildDb, yearMonth: string, today: stri
 }
 
 /** アカウントのない社員の行 (数字は空 = 手で入れる。打刻がないので計算しない) */
-function extraLine(e: ExtraStaff, sort: number, from: string, to: string, warnings: string[]): BuiltLine {
+export function extraLine(e: ExtraStaff, sort: number, from: string, to: string, warnings: string[]): BuiltLine {
   const w = ["アカウントがないため打刻から計算できません。出勤日数などを手で入力してください"];
   warnings.push(`${e.name}: ${w[0]}`);
   return {
@@ -167,15 +167,16 @@ function extraLine(e: ExtraStaff, sort: number, from: string, to: string, warnin
 }
 
 /** 作った勤務表を書き込む (mutate の中)。確定済みは断る。手で足した行 (source = manual) は残す */
-export function applyBuiltMonth(db: Database, built: BuiltMonth, opts: { userId: string; now: string; makeId: (p: string) => string }): { month: AttendanceMonth; lines: number } {
+export function applyBuiltMonth(db: Database, built: BuiltMonth, opts: { userId: string; now: string; makeId: (p: string) => string; sourceLabel?: string }): { month: AttendanceMonth; lines: number } {
+  const label = opts.sourceLabel ?? "打刻・休暇から作成";
   let month = (db.attendanceMonths ?? []).find((m) => m.yearMonth === built.yearMonth);
   if (month?.status === "final") throw new Error(`${built.yearMonth} の勤務表は確定済みです。作り直すときは確定を取り消してください。`);
   if (!month) {
-    month = { id: opts.makeId("attm"), yearMonth: built.yearMonth, payLabel: built.payLabel, status: "draft", sourceLabel: "打刻・休暇から作成", createdBy: opts.userId, createdAt: opts.now, updatedBy: opts.userId, updatedAt: opts.now };
+    month = { id: opts.makeId("attm"), yearMonth: built.yearMonth, payLabel: built.payLabel, status: "draft", sourceLabel: label, createdBy: opts.userId, createdAt: opts.now, updatedBy: opts.userId, updatedAt: opts.now };
     db.attendanceMonths.push(month);
   } else {
     month.payLabel = month.payLabel || built.payLabel;
-    month.sourceLabel = "打刻・休暇から作成";
+    month.sourceLabel = label;
     month.updatedBy = opts.userId;
     month.updatedAt = opts.now;
   }

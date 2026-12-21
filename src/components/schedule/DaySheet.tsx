@@ -87,7 +87,17 @@ function rowLabel(ctx: CalendarContext, r: SheetRow): string {
   return `${timeLabel(e)} ${titleOf(ctx, e)} ${load}${colsText(r.cols)} ${staff}`.replace(/\s+/g, " ").trim();
 }
 
-function SideTable({ side, rows, totals, ctx, set }: { side: SheetSide; rows: SheetRow[]; totals: SheetCols; ctx: CalendarContext; set: DayLoadSettings }) {
+/** 休みの行の文: 「有給 (終日)」「振休 (午前)」。件名から本人の名前を除く */
+function leaveText(ctx: CalendarContext, e: ScheduleEvent): { who: string; what: string; when: string } {
+  const names = staffNames(ctx, e.assigneeIds);
+  let what = e.title;
+  for (const n of names) what = what.replace(n, "");
+  what = what.replace(/\((午前|午後|終日)\)/, "").replace(/\s+/g, " ").trim() || "休み";
+  const when = e.slot === "am" ? "午前" : e.slot === "pm" ? "午後" : e.startTime ? timeLabel(e) : "終日";
+  return { who: names.map(shortName).join("・") || e.title, what, when };
+}
+
+function SideTable({ side, rows, totals, ctx, set, leaves = [] }: { side: SheetSide; rows: SheetRow[]; totals: SheetCols; ctx: CalendarContext; set: DayLoadSettings; leaves?: ScheduleEvent[] }) {
   const bands = BANDS.filter((b) => b.id !== "none" || rows.some((r) => r.band === "none"));
   const holds = rows.some((r) => r.hold && (hasCols(r.cols) || r.mode === "fixed"));
   const fixedRows = rows.filter((r) => r.mode === "fixed" && r.counted);
@@ -150,7 +160,30 @@ function SideTable({ side, rows, totals, ctx, set }: { side: SheetSide; rows: Sh
                     {b.label} <span className="font-normal tnum">{list.length} 件</span>
                   </th>
                 </tr>
-                {list.length === 0 && (
+                {b.id === "am" &&
+                  leaves.map((e) => {
+                    const l = leaveText(ctx, e);
+                    return (
+                      <tr key={e.id} className="border-t border-line bg-critical-soft/40 align-top" data-testid="day-sheet-leave">
+                        <td className="px-1 py-1 font-semibold whitespace-nowrap text-critical-ink">休み</td>
+                        <td className="px-1 py-1" />
+                        <td className="truncate px-1 py-1" title={`${l.who} ${l.what} (${l.when})`}>
+                          <Link href={eventHref(e)} data-ev={e.id} className="font-semibold text-critical-ink hover:underline">
+                            {l.who}
+                          </Link>
+                        </td>
+                        <td className="px-1 py-1">
+                          <KindMark kind={e.kind} />
+                        </td>
+                        <td colSpan={8} className="border-l border-line px-1 py-1 text-critical-ink">
+                          {l.what} ({l.when})
+                        </td>
+                        <td className="border-l border-line" />
+                        <td className="truncate px-1 py-1 text-ink-2">{l.who}</td>
+                      </tr>
+                    );
+                  })}
+                {list.length === 0 && !(b.id === "am" && leaves.length > 0) && (
                   <tr className="border-t border-line">
                     <td colSpan={14} className="px-1.5 py-1.5 text-ink-3">
                       予定なし
@@ -222,7 +255,23 @@ function SideTable({ side, rows, totals, ctx, set }: { side: SheetSide; rows: Sh
             <li key={`h-${b.id}`} className={clsx("px-2 py-1 text-[11px] font-semibold", b.id === "am" ? "bg-am-soft text-am-ink" : b.id === "pm" ? "bg-pm-soft text-pm-ink" : "bg-subtle text-ink-2")}>
               {b.label} <span className="font-normal tnum">{list.length} 件</span>
             </li>,
-            ...(list.length === 0
+            ...(b.id === "am"
+              ? leaves.map((e) => {
+                  const l = leaveText(ctx, e);
+                  return (
+                    <li key={e.id} className="bg-critical-soft/40 px-2 py-1.5" data-testid="day-sheet-leave">
+                      <Link href={eventHref(e)} data-ev={e.id} className="flex min-w-0 items-center gap-1.5 text-[13px]">
+                        <span className="w-11 shrink-0 text-[11px] font-semibold text-critical-ink">休み</span>
+                        <KindMark kind={e.kind} />
+                        <span className="min-w-0 truncate font-semibold text-critical-ink">
+                          {l.who} {l.what} ({l.when})
+                        </span>
+                      </Link>
+                    </li>
+                  );
+                })
+              : []),
+            ...(list.length === 0 && !(b.id === "am" && leaves.length > 0)
               ? [
                   <li key={`n-${b.id}`} className="px-2 py-1.5 text-xs text-ink-3">
                     予定なし
@@ -541,7 +590,8 @@ export function DaySheetView({
             </header>
             {/* 広い画面は左 = 引取など・右 = 納品。スマートフォンを横向きにしたときも左右に並べる (お客様のご要望 2026-11-27「■4」。globals.css の .phone-pair) */}
             <div className="phone-pair grid grid-cols-1 gap-4 @7xl:grid-cols-2" data-testid="day-sheet-pair">
-              <SideTable side="left" rows={left} totals={s.totals.left} ctx={ctx} set={set} />
+              {/* 休みの社員 (有給・振休など) は午前の引取の一番上 (お客様のご要望 2026-12-21「■1」) */}
+              <SideTable side="left" rows={left} totals={s.totals.left} ctx={ctx} set={set} leaves={s.leaves} />
               <SideTable side="right" rows={right} totals={s.totals.right} ctx={ctx} set={set} />
             </div>
             <LoadFooter s={s} ctx={ctx} set={set} filtered={filtered} day={day} returnTo={returnTo} canFix={canFixCarry(s.storeId)} />

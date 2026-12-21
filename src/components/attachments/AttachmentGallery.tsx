@@ -225,7 +225,9 @@ export function AttachmentGallery({
   const shown = filter ? items.filter((i) => i.category === filter) : items;
   const photos = shown.filter((i) => i.kind === "photo");
   const files = shown.filter((i) => i.kind === "file");
-  const [open, setOpen] = useState<number | null>(null);
+  // 拡大表示の写真は ID で持つ (書き込み・向き・名前の変更を保存して一覧を読み込み直しても、同じ写真のまま。
+  // 書き込みの保存のあとは保存した新しい写真を開く = want、一覧に出るまでは元の写真 = fallback。お客様のご要望 2026-12-21「■2」)
+  const [view, setView] = useState<{ want: string; fallback?: string } | null>(null);
   const [annotate, setAnnotate] = useState<AttachmentView | null>(null);
   const [editing, setEditing] = useState<AttachmentView | null>(null);
   // 拡大表示で回した向き (保存の前。写真を移ると元に戻す) と、保存した写真の新しい版 (?v= で読み直す。お客様のご要望 2026-12-11「■9」)
@@ -240,37 +242,40 @@ export function AttachmentGallery({
     return `/api/attachments/${p.id}${s ? `?${s}` : ""}`;
   };
   const count = photos.length;
+  const indexOf = (id?: string) => (id ? photos.findIndex((p) => p.id === id) : -1);
+  const wantIx = view ? indexOf(view.want) : -1;
+  const openIx = wantIx >= 0 ? wantIx : view ? indexOf(view.fallback) : -1;
+  const open = openIx >= 0 ? openIx : null;
+  const setOpen = (i: number | null) => setView(i === null || !photos[i] ? null : { want: photos[i].id });
   const close = () => {
-    setOpen(null);
+    setView(null);
     setTurn(0);
   };
   const move = (d: number) => {
     setTurn(0);
-    setOpen((i) => (i === null ? i : (i + d + count) % count));
+    if (open !== null && count) setOpen((open + d + count) % count);
   };
+  const moveRef = useRef(move);
+  useEffect(() => {
+    moveRef.current = move;
+  });
 
   const editingRef = useRef(false);
   useEffect(() => {
     editingRef.current = Boolean(editing);
   }, [editing]);
 
+  const isOpen = open !== null;
   useEffect(() => {
-    if (open === null) return;
-    const step = (d: number) => setOpen((i) => (i === null ? i : (i + d + count) % count));
+    if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (editingRef.current) return;
       if (e.key === "Escape") {
-        setOpen(null);
+        setView(null);
         setTurn(0);
       }
-      if (e.key === "ArrowRight") {
-        setTurn(0);
-        step(1);
-      }
-      if (e.key === "ArrowLeft") {
-        setTurn(0);
-        step(-1);
-      }
+      if (e.key === "ArrowRight") moveRef.current(1);
+      if (e.key === "ArrowLeft") moveRef.current(-1);
     };
     window.addEventListener("keydown", onKey);
     const prev = document.body.style.overflow;
@@ -279,7 +284,7 @@ export function AttachmentGallery({
       window.removeEventListener("keydown", onKey);
       document.body.style.overflow = prev;
     };
-  }, [open, count]);
+  }, [isOpen]);
 
   const current = open !== null ? photos[open] : null;
 
@@ -446,9 +451,10 @@ export function AttachmentGallery({
           parentType={annotate.parentType}
           parentId={annotate.parentId}
           onClose={() => setAnnotate(null)}
-          onSaved={() => {
+          onSaved={(newId) => {
             setAnnotate(null);
-            setOpen(null);
+            if (newId && current) setView({ want: newId, fallback: current.id });
+            toast.success("書き込んだ写真を保存しました (元の写真も残っています)。");
             if (onChanged) onChanged();
             else router.refresh();
           }}

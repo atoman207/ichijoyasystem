@@ -7,7 +7,8 @@ import type { LeaveRequest, LeaveSlot, LeaveType, User } from "@/lib/db/types";
 import { canManageLeaveGrants, canManageLeaveSettings, canRegisterHolidayWork, canRequestLeaveFor } from "@/lib/auth/permissions";
 import { toDateKey } from "@/lib/format";
 import { LEAVE_SLOT, LEAVE_TYPE, fmtDays, parseOpeningImport } from "@/lib/hr/leave";
-import { balancePlanText, parseImportDate, planLeaveImport, type BalanceEdit, type ImportTable } from "@/lib/hr/leave-import";
+import { balancePlanText, castimeBalanceTable, parseImportDate, planLeaveImport, type BalanceEdit, type ImportTable } from "@/lib/hr/leave-import";
+import { isPdf, readCastimePdf } from "@/lib/hr/castime-store";
 import { readLeaveBatch, removeLeaveBatch, rowsOfText, saveLeaveBatch, saveLeaveBatchEdits, tablesOfFile } from "@/lib/hr/leave-import-batch";
 import { LeaveError, addGrant, addHolidayWork, applyLeaveImport, applyOpeningImport, cancelLeave, changeLeaveDate, createLeave, decideLeave, removeGrant, removeHolidayWork, saveProfile, saveRules, updateGrant, type LeaveResult } from "@/lib/hr/apply";
 import { hrTablesMissing } from "@/lib/hr/tables";
@@ -244,10 +245,17 @@ export async function uploadLeaveImport(formData: FormData) {
   for (const f of formData.getAll("files")) {
     if (typeof f !== "object" || !("arrayBuffer" in f) || (f as File).size === 0) continue;
     const file = f as File;
-    if (file.size > 3 * 1024 * 1024) fail(back, `${file.name}: ファイルは 3 MB までにしてください。`);
-    if (!/\.(csv|tsv|txt|xlsx)$/i.test(file.name)) fail(back, `${file.name}: CSV か Excel (.xlsx) のファイルを選んでください。`);
+    if (file.size > 10 * 1024 * 1024) fail(back, `${file.name}: ファイルは 10 MB までにしてください。`);
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (isPdf(file.name, bytes)) {
+      const parsed = await readCastimePdf(Buffer.from(bytes));
+      if (!parsed.records.length || parsed.problems.length) fail(back, `${file.name}: ${parsed.problems.slice(0, 2).join(" / ") || "キャスタイムの勤務記録表として読めませんでした。"}`);
+      tables.push(castimeBalanceTable(parsed.records, file.name));
+      continue;
+    }
+    if (!/\.(csv|tsv|txt|xlsx)$/i.test(file.name)) fail(back, `${file.name}: CSV・Excel (.xlsx)・キャスタイムの勤務記録表 (PDF) のファイルを選んでください。`);
     try {
-      tables.push(...tablesOfFile(file.name, new Uint8Array(await file.arrayBuffer())));
+      tables.push(...tablesOfFile(file.name, bytes));
     } catch {
       fail(back, `${file.name} を読めませんでした。CSV か Excel (.xlsx) で保存し直して、もう一度選んでください。`);
     }

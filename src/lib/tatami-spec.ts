@@ -12,7 +12,7 @@
  * ブラウザー (入力の部品) とサーバーの両方から使う純粋関数。データベースには触れない
  */
 import type { QuoteItem, SiteInfo, TatamiRoom, TatamiSize } from "@/lib/db/types";
-import { lineKind, miteKindOf } from "@/lib/line-kind";
+import { lineKinds, miteKindOf } from "@/lib/line-kind";
 
 export type TatamiWork = TatamiRoom["work"];
 export const TATAMI_WORK_LABEL: Record<TatamiWork, string> = { omote: "表替え", ura: "裏返し", new: "新調" };
@@ -179,6 +179,8 @@ function omoteIn(name: string, spec: string | undefined, work: TatamiWork): stri
 function heriIn(name: string, spec: string | undefined): string | undefined {
   const t = nk(`${name} ${spec ?? ""}`)
     .replace(/畳縁|畳へり|縁代|へり|ヘリ|縁/g, " ")
+    .replace(/畳表替え?|表替え?|替え/g, " ")
+    .replace(/^[\s、,・:：]+/, "")
     .replace(/(?<![\w])\d+(?:\.\d)?\s*(?:畳|帖|枚|m)(?![\w])/g, " ")
     .replace(/(^|\s)畳(?=\s|$)/g, " ");
   return nk(t) || undefined;
@@ -209,7 +211,8 @@ export interface LineSource {
  * 畳床の厚みは明細に書いてあるときだけ (建材床は見積の時点で決まらないことが多いため、備考の数字からは決めない)
  */
 export function roomsFromLines(src: LineSource): TatamiRoom[] {
-  const lines = src.items.map((it) => ({ it, k: lineKind(it.name, it.spec, it.productId ? src.productCategory?.(it.productId) : undefined) }));
+  const kinds = lineKinds(src.items.map((it) => ({ name: it.name, spec: it.spec, productCategory: it.productId ? src.productCategory?.(it.productId) : undefined })));
+  const lines = src.items.map((it, i) => ({ it, k: kinds[i] }));
   const tatami = lines.filter((x) => x.k?.kind === "tatami");
   const heriLines = lines.filter((x) => x.k?.kind === "heri").map((x) => ({ name: heriIn(x.it.name, x.it.spec), qty: pieceQty(x.it.qty, x.it.unit) })).filter((x) => x.name);
   const siteSizeText = nk(src.siteInfo?.sizes);

@@ -9,6 +9,7 @@ import { toDateKey } from "@/lib/format";
 import { PendingButton } from "@/components/ui/PendingButton";
 import { Card, CardHeader, Note, buttonClass } from "@/components/ui";
 import { MaterialList } from "./MaterialList";
+import { PendingSewing } from "./PendingSewing";
 
 /**
  * 案件・受注の画面の「材料の発注」(お客様のご要望 2026-11-27「■5 案件画面と材料発注の連動」「■6 リフォーム案件の発注管理」)。
@@ -37,6 +38,7 @@ export function MaterialOrdersCard({ db, user, orderIds, returnTo }: { db: Datab
       />
       {!ready && <Note tone="warn">材料発注の表がまだデータベースにありません。管理者がデプロイするまで、発注の状況は保存できません。</Note>}
       <MaterialList db={db} user={user} rows={rows} returnTo={`${returnTo}#materials`} showCase={orders.length > 1} foldStock />
+      <PendingSewing db={db} user={user} orderIds={orderIds} title="縫製の発注がまだのカーテンの生地 (採寸のあとに発注)" />
       {editable.map((o) => {
         const quote = o.quoteId ? db.quotes.find((q) => q.id === o.quoteId) : undefined;
         const lines = reformLines(quote);

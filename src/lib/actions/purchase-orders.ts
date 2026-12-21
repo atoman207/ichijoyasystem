@@ -65,6 +65,12 @@ export async function savePurchaseOrder(poId: string | null, formData: FormData)
       } catch {
         throw new FaxError("発注書の様式を読めませんでした。画面を開き直してください。");
       }
+      // 縫製原票が引き継いだ生地の発注書 (curtain-sewing.ts)。ない・取り消した発注書は外す
+      if (formSheet?.fabricPoIds) {
+        const live = formSheet.fabricPoIds.filter((fid) => fid !== poId && db.purchaseOrders.some((p) => p.id === fid && p.status !== "cancelled"));
+        formSheet = { ...formSheet, fabricPoIds: live };
+        if (!live.length) delete formSheet.fabricPoIds;
+      }
       if (intent === "issue") {
         const problem = curtainProblems(formSheet)[0];
         if (problem) throw new FaxError(problem);

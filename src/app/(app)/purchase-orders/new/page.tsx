@@ -10,15 +10,20 @@ import { editorData } from "@/components/fax/editor-data";
 
 export const metadata: Metadata = { title: "発注書を作成" };
 
-/** 発注書の作成。?orderId=<受注ID> (複数可) で案件を、?supplierId= で仕入先を、?form= で様式 (standard・curtain・freehand・tategu) を選んだ状態で開く */
+/**
+ * 発注書の作成。?orderId=<受注ID> (複数可) で案件を、?supplierId= で仕入先を、?form= で様式 (standard・curtain・freehand・tategu) を選んだ状態で開く。
+ * ?fabric=<生地の発注書> = カーテンの縫製の発注 (案件・生地を引き継ぐ。src/lib/curtain-sewing.ts)
+ */
 export default async function NewPurchaseOrderPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const sp = await searchParams;
   const user = await requireUser();
   if (!canManagePurchaseOrders(user)) redirect("/purchase-orders?err=" + encodeURIComponent("発注書を作成する権限がありません。"));
   const db = getDb();
   const orderIds = ([] as string[]).concat(sp.orderId ?? []).slice(0, 10);
-  const data = editorData(db, user, { orderIds, supplierId: typeof sp.supplierId === "string" ? sp.supplierId : undefined, form: typeof sp.form === "string" ? sp.form : undefined });
-  const back = orderIds.length === 1 ? { href: `/orders/${orderIds[0]}`, label: "受注・施工" } : typeof sp.supplierId === "string" ? { href: `/suppliers/${sp.supplierId}`, label: "仕入先" } : { href: "/purchase-orders", label: "発注書" };
+  const fabricPoId = typeof sp.fabric === "string" ? sp.fabric : undefined;
+  const data = editorData(db, user, { orderIds, supplierId: typeof sp.supplierId === "string" ? sp.supplierId : undefined, form: typeof sp.form === "string" ? sp.form : undefined, fabricPoId });
+  const fabric = data.initial.fabricPos?.[0];
+  const back = fabric ? { href: `/purchase-orders/${fabric.id}`, label: `生地の発注書 ${fabric.number}` } : orderIds.length === 1 ? { href: `/orders/${orderIds[0]}`, label: "受注・施工" } : typeof sp.supplierId === "string" ? { href: `/suppliers/${sp.supplierId}`, label: "仕入先" } : { href: "/purchase-orders", label: "発注書" };
   return (
     <div>
       <Flash msg={typeof sp.msg === "string" ? sp.msg : undefined} err={typeof sp.err === "string" ? sp.err : undefined} />

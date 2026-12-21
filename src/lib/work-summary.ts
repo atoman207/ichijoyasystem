@@ -12,7 +12,7 @@
  *
  * ブラウザーとサーバーの両方から使う純粋関数。
  */
-import { isPieceUnit, lineKind } from "@/lib/line-kind";
+import { isPieceUnit, lineKinds } from "@/lib/line-kind";
 
 export type WorkKey = "tatami" | "fusuma" | "shoji" | "amido" | "curtain";
 
@@ -71,15 +71,21 @@ export interface WorkLine {
   productCategory?: string;
 }
 
-/** 明細から数える (縁・引手・値引き・諸経費は数えない。仏間は襖があることだけ) */
+/**
+ * 明細から数える (縁・引手・値引き・諸経費は数えない。仏間は襖があることだけ)。
+ * 畳は畳表の明細の数量 (品名が「畳表替え」でも仕様が縁だけの行は縁。src/lib/line-kind.ts の lineKinds)。
+ * 縁付きの半畳の行は 1 枚 = 0.5 畳 (お客様のご要望 2026-12-21「■4」: 15 畳 + 半畳 1 枚 = 15.5 枚)。へり無しの半畳は今までどおり枚数
+ */
 export function countsFromLines(lines: WorkLine[]): WorkCounts {
   const c = emptyCounts();
-  for (const l of lines) {
-    const k = lineKind(l.name, l.spec, l.productCategory);
-    if (!k) continue;
+  const kinds = lineKinds(lines);
+  lines.forEach((l, i) => {
+    const k = kinds[i];
+    if (!k) return;
     const key: WorkKey | undefined = k.kind === "tatami" ? "tatami" : k.kind === "fusuma" || k.kind === "shoji" || k.kind === "amido" || k.kind === "curtain" ? k.kind : k.kind === "butsuma" ? "fusuma" : undefined;
-    if (!key) continue;
-    const qty = typeof l.qty === "number" && Number.isFinite(l.qty) && l.qty > 0 ? l.qty : 0;
+    if (!key) return;
+    const qty0 = typeof l.qty === "number" && Number.isFinite(l.qty) && l.qty > 0 ? l.qty : 0;
+    const qty = k.kind === "tatami" && k.half && !k.herinashi ? qty0 / 2 : qty0;
     // 仏間 (一式) は枚数が分からないので「襖がある」だけ。m・㎡ の行も数えない
     const n = k.kind === "butsuma" || !isPieceUnit(l.unit) ? 0 : qty;
     if (n) c[key] = round(c[key] + n);
@@ -91,7 +97,7 @@ export function countsFromLines(lines: WorkLine[]): WorkCounts {
       if (n) c.herinashi = round(c.herinashi + n);
       if (k.half) c.herinashiHalf = true;
     }
-  }
+  });
   return c;
 }
 

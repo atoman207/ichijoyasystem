@@ -11,6 +11,7 @@ import { readOrderMemory, writeOrderMemory } from "@/lib/material-orders/order-m
 import { MATERIAL_CATEGORY } from "@/lib/material-orders/plan";
 import { MAX_SUPPLIER_DEFAULTS, defaultKey, mergeSupplierDefaults, planSupplierDefaults, readSupplierDefaults, writeSupplierDefaults, type SupplierDefault } from "@/lib/material-orders/supplier-defaults";
 import { PO_SEND_VIA_LABEL, inferSendVia, isPoSendVia, readSendMethods, writeSendMethods, type PoSendVia } from "@/lib/po-send-method";
+import { CURTAIN_SEWING_ID, readCurtainSewing, writeCurtainSewing } from "@/lib/curtain-sewing";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
 
 /**
@@ -218,6 +219,27 @@ export async function deleteSupplierDefault(formData: FormData) {
   });
   revalidateAll();
   redirect(withMsg(ret, "消しました。"));
+}
+
+/** カーテンの縫製の発注先 (お客様のご要望 2026-12-21「■5」。空 = 前回カーテン縫製原票を送った発注先) */
+export async function saveCurtainSewingSupplier(formData: FormData) {
+  const user = await requireActionUser();
+  const ret = safeReturn(str(formData, "returnTo"), `${PAGE}?tab=suppliers`);
+  if (!canManageOrderRules(user)) fail(ret, "縫製の発注先を変える権限がありません (店長・本部・管理者)。");
+  const supplierId = str(formData, "supplierId") || undefined;
+  let changed = false;
+  await mutate((db) => {
+    const sup = supplierId ? db.suppliers.find((s) => s.id === supplierId && s.active !== false) : undefined;
+    if (supplierId && !sup) fail(ret, "発注先が見つかりません。画面を開き直してください。");
+    const before = readCurtainSewing(db).supplierId;
+    if (before === supplierId) return;
+    changed = true;
+    const name = (id: string | undefined) => (id ? (db.suppliers.find((s) => s.id === id)?.name ?? id) : "決めない (前回の発注先)");
+    writeCurtainSewing(db, supplierId, user.id, nowIso());
+    addAudit(db, { userId: user.id, action: "update", entity: "setting", entityId: CURTAIN_SEWING_ID, entityLabel: "カーテンの縫製の発注先", summary: `カーテンの縫製の発注先を「${name(supplierId)}」にしました`, changes: [{ field: "curtainSewingSupplier", before: name(before), after: name(supplierId) }] });
+  });
+  revalidateAll();
+  redirect(withMsg(`${ret}#curtain-sewing`, changed ? "縫製の発注先を保存しました。" : "変更はありません。"));
 }
 
 /** 送り方の文 (変更履歴・知らせ)。空 = 登録から推定 */

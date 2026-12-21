@@ -320,8 +320,9 @@ export interface TatamiLineInfo extends LineInfo {
  * - 半畳の印のある行: 枚数 = 数量、1 枚分 = 数量 × 0.5
  * - 数量が 4.5 のような端数: 1 枚分 = 数量、枚数 = 切り上げ (4 枚 + 半畳 1 枚 = 5 枚)
  */
-export function tatamiLineInfo(name: string | undefined, spec: string | undefined, qty: number): TatamiLineInfo | undefined {
-  const info = lineKind(name, spec);
+export function tatamiLineInfo(name: string | undefined, spec: string | undefined, qty: number, known?: LineInfo): TatamiLineInfo | undefined {
+  // known = 明細の一覧で決めた種類 (src/lib/line-kind.ts の lineKinds。仕様が縁だけの「畳表替え」の行は縁)
+  const info = known ?? lineKind(name, spec);
   if (!info || !(qty > 0)) return undefined;
   if (info.kind !== "tatami" && info.kind !== "heri" && info.kind !== "mite") return undefined;
   const text = `${name ?? ""} ${spec ?? ""}`.normalize("NFKC");

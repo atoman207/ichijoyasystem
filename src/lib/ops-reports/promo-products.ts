@@ -198,9 +198,14 @@ export function omoteGrade(i: Pick<ItemFact, "product">, s: PromoKpiSettings): G
   return s.omote.find((r) => hasAny(t, r.keywords));
 }
 
-/** 本体の明細か (付属 = 縁・防虫加工・引手などは枚数に数えない) */
-export function isMainLine(i: Pick<ItemFact, "product" | "qty">, s: PromoKpiSettings): boolean {
-  return i.qty > 0 && !hasAny(lineName(i), s.accessory);
+/**
+ * 本体の明細か (付属 = 縁・防虫加工・引手などは枚数に数えない)。畳は畳表の明細だけ: 品名が「畳表替え」でも仕様が縁だけの行は縁
+ * (お客様のご要望 2026-12-21「■4」)。ヘリ無しの言葉 (「縁無」) は付属の「縁」に当てない
+ */
+export function isMainLine(i: Pick<ItemFact, "product" | "qty" | "heriOnly">, s: PromoKpiSettings): boolean {
+  if (!(i.qty > 0) || i.heriOnly) return false;
+  const core = s.heriNashi.reduce((t, w) => (w ? t.split(w).join(" ") : t), lineName(i));
+  return !hasAny(core, s.accessory);
 }
 
 /** 受注 1 件の商品の KPI (個人のお客様の受注だけを呼ぶ) */

@@ -4,12 +4,13 @@ import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import type { MaterialOrderCategory } from "@/lib/db/types";
 import { canEditStockList, canManageOrderRules, canViewMaterialOrders, canViewSuppliers } from "@/lib/auth/permissions";
-import { deleteOrderMemoryEntry, deleteSupplierDefault, importSupplierDefaults, saveDeliveryRules, saveOrderMemoryEntry, saveStockList, saveSupplierDefault, saveSupplierSendMethods } from "@/lib/actions/order-rules";
+import { deleteOrderMemoryEntry, deleteSupplierDefault, saveCurtainSewingSupplier, importSupplierDefaults, saveDeliveryRules, saveOrderMemoryEntry, saveStockList, saveSupplierDefault, saveSupplierSendMethods } from "@/lib/actions/order-rules";
 import { PO_SEND_VIAS, PO_SEND_VIA_LABEL, inferSendVia, readSendMethods, sendMethodProblems } from "@/lib/po-send-method";
 import { poLineTargets } from "@/lib/po-line";
 import { fmtFax } from "@/lib/fax/numbers";
 import Link from "@/components/ui/Link";
 import { readSupplierDefaults } from "@/lib/material-orders/supplier-defaults";
+import { readCurtainSewing, sewingSupplierId } from "@/lib/curtain-sewing";
 import { MATERIAL_CATEGORIES, MATERIAL_CATEGORY } from "@/lib/material-orders/plan";
 import { ALL_STORES_STOCK, readStockLists, stockListOf } from "@/lib/material-orders/stock-list";
 import { readDeliveryRules } from "@/lib/purchase-delivery";
@@ -213,7 +214,36 @@ function SuppliersTab({ db, q, canEdit }: { db: ReturnType<typeof getDb>; q: str
   const suppliers = db.suppliers.filter((s) => s.active !== false);
   const by = list.updatedBy ? db.users.find((u) => u.id === list.updatedBy)?.name : undefined;
   const returnTo = `/material-orders/settings?tab=suppliers${q ? `&q=${encodeURIComponent(q)}` : ""}`;
+  const sewSet = readCurtainSewing(db).supplierId;
+  const sewAuto = sewingSupplierId(db);
   return (
+    <>
+    <Card className="mb-4" id="curtain-sewing">
+      <CardHeader
+        title="カーテンの縫製の発注先"
+        description="カーテンの生地の発注書から「続けて縫製を発注」を押したときに、縫製原票の発注先として初めから入ります (発注のときに変えられます)。空欄のときは、前回カーテン縫製原票を送った発注先を使います。生地だけの発注先は上の「材料ごとの発注先」・前回の発注先のまま、発注書を作るときにいつでも変えられます"
+      />
+      <form action={saveCurtainSewingSupplier} className="flex flex-wrap items-end gap-2">
+        <input type="hidden" name="returnTo" value={returnTo} />
+        <Field label="縫製の発注先">
+          <Select name="supplierId" defaultValue={sewSet ?? ""} disabled={!canEdit} data-testid="curtain-sewing-supplier">
+            <option value="">決めない (前回の発注先)</option>
+            {suppliers.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.kind === "partner" ? "[協力業者] " : ""}
+                {s.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        {canEdit && (
+          <PendingButton type="submit" className={buttonClass("secondary", "md")}>
+            保存する
+          </PendingButton>
+        )}
+        <span className="text-xs text-ink-3">今の発注先: {db.suppliers.find((s) => s.id === sewAuto)?.name ?? "未定 (発注書で選んでください)"}</span>
+      </form>
+    </Card>
     <Card>
       <CardHeader
         title="材料ごとの発注先"
@@ -301,6 +331,7 @@ function SuppliersTab({ db, q, canEdit }: { db: ReturnType<typeof getDb>; q: str
         </ul>
       )}
     </Card>
+    </>
   );
 }
 
