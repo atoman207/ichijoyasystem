@@ -146,6 +146,13 @@ const SE = await imp("lib/bills/senders.ts");
   eq(MK.billMailKind(notice("mypage@bill.tsushin.example", "ご利用料金のご案内", "ご利用料金は My Page でご確認いただけます。https://bill.tsushin.example/"), web), "bill_notice", "利用料金のお知らせ (リンクつき)");
   eq([MK.billMailKind(notice("info@card.example", "ご利用代金確定のお知らせ", "今月のご利用代金が確定しました。"), web), MK.billMailKind(notice("info@card.example", "年末年始の営業のご案内", "営業日のご案内です。https://card.example/"), web)], [undefined, undefined], "リンク・ログインの案内がない / 料金・代金の言葉がないお知らせはそのまま");
   eq([MK.billMailKind(notice("info@mail-shop.example", "ご利用代金のお知らせ", "サイトでご確認ください"), web), MK.billMailKind(notice("info@partner.example", "ご利用代金のお知らせ", "サイトでご確認ください"), web), MK.billMailKind(notice("info@unknown.example", "ご利用代金確定のお知らせ", "会員サイトにログインしてご確認ください"), web)], [undefined, undefined, undefined], "受け取り方がメールの仕入先・協力業者・登録のない送信元には使わない");
+  const orico = (subject, text, from = "mail@s.onet.orico.co.jp") => ({ fromAddress: from, fromName: "オリコWeb明細サービス 『 Orico My BtoB 』", subject, text, fileNames: [], bulk: true });
+  eq(MK.billMailKind(orico("【オリコ】 Web明細サービス 『 Orico My BtoB 』 お支払い案内書発行のお知らせ", "お支払い案内書を発行しました。ログインしてご確認ください。https://www.orico.co.jp/mybtob/"), []), "bill_notice", "Orico My BtoB のお支払い案内書 (仕入先の登録がなくても・「請求」と書かない)");
+  eq(MK.billService(orico("ご利用代金明細のご案内", ""))?.name, "Orico My BtoB", "サービスの名前は Orico My BtoB");
+  eq(MK.noticeSenderTrust({ fromAddress: "mail@s.onet.orico.co.jp" }), "service", "orico.co.jp の差出人はサービスのお知らせ (リンクを開ける)");
+  eq([MK.billMailKind(orico("【オリコ】 Web明細サービス 『 Orico My BtoB 』 本登録のお願い", "本登録を完了してください。ご請求の確認にご利用いただけます。https://www.orico.co.jp/"), []), MK.billMailKind(orico("【オリコ】 Web明細サービス 『 Orico My BtoB 』 ID/パスワード変更完了のご案内", "ID・パスワードを変更しました。https://www.orico.co.jp/"), [])], [undefined, undefined], "会員サイトの本登録・ID とパスワードのお知らせは請求書のお知らせにしない");
+  eq(MK.billMailKind(orico("ご利用明細更新のお知らせ", "ご利用代金はログインしてご確認ください。https://bridge.example.store/x", "chaos@ggiyhj.asia"), []), undefined, "オリコを名乗るほかのドメインからのメールはお知らせにしない");
+  eq(MK.billMailKind(notice("billing@zac.example", "請求書送付のご案内 (パスワードは別送)", "請求書を送付しました。https://zac.example/"), web), "bill_notice", "件名に「請求」があればパスワードの言葉があってもお知らせ");
   eq(MK.billMailKind(notice("info@card.example", "キャンペーンのご案内", "ご利用代金がお得に。会員サイトへ"), web), undefined, "キャンペーン・メールマガジンの件名は除く");
 }
 

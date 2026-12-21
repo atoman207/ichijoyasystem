@@ -417,6 +417,19 @@ section("8. 人が直した内容を覚える・発注番号だけで振り分�
   ok(detailStores.includes("本部按分") && detailStores.includes("西"), "買掛一覧の明細の店舗の欄も 本部按分 / 西");
 }
 
+section("仕入先のいつもの勘定科目 (はじめての請求書の初期値)");
+{
+  const db = makeDb();
+  db.suppliers.push(sup("s_tel", "架空通信", { category: "通信費", payMethod: "debit" }), sup("s_plain", "架空商店", { category: "仕入高" }), sup("s_text", "架空工務", { category: "畳表 / クロス工事" }));
+  eq(LEARN.supplierUsualAccount(db.suppliers.find((s) => s.id === "s_tel")), "通信費", "いつもの勘定科目を返す");
+  eq([LEARN.supplierUsualAccount(db.suppliers.find((s) => s.id === "s_plain")), LEARN.supplierUsualAccount(db.suppliers.find((s) => s.id === "s_text"))], [undefined, undefined], "仕入高・取扱品目の文章は使わない");
+  let a = AL.allocateBill(db, { supplierId: "s_tel", amount: 13388, addressee: "株式会社一畳屋 本部 御中", items: [{ name: "フリーダイヤル通話料", amount: 11168 }] });
+  ok(a.complete && a.lines[0].account === "通信費" && a.lines[0].accountWhy === "仕入先のいつもの勘定科目", `はじめての請求書は いつもの勘定科目 (${a.lines[0].account} / ${a.lines[0].accountWhy})`);
+  db.purchases = [{ id: "p_tel", number: "AP-30", supplierId: "s_tel", storeId: "hq", invoiceDate: "2026-11-18", dueDate: "2026-11-30", amount: 17761, taxAmount: 1614, account: "雑費", status: "paid", source: "manual", registeredBy: "u_admin", createdAt: at, updatedAt: at }];
+  a = AL.allocateBill(db, { supplierId: "s_tel", amount: 13388, addressee: "株式会社一畳屋 本部 御中", items: [{ name: "フリーダイヤル通話料", amount: 11168 }] });
+  eq(a.lines[0].account, "雑費", "前の請求書があれば前回の科目が先");
+}
+
 console.log(`\n${pass} passed, ${fails.length} failed`);
 if (fails.length) {
   for (const f of fails) console.log("  ✗", f);

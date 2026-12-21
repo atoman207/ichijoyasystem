@@ -33,6 +33,8 @@ const NOTICE_SUBJECT_RE = /請求書.{0,12}(発行|届|送付|お送り|ご案�
 const LINKISH_RE = /https?:\/\/|ログイン|ダウンロード|URL|サイト|こちらから|ポータル|マイページ/i;
 /** 利用料金・利用代金のお知らせの言葉 (NTT・カード会社などは「請求」と書かないことがある。登録した Web の請求書の送信元だけに使う) */
 const CHARGE_RE = /請求|料金|代金|利用額|利用金額|利用明細|ご利用分|お支払|支払金額|引落|引き落とし|振替/;
+/** 会員サイトの登録・ID・パスワードなどのお知らせの件名 (Web 明細のサービスから届いても請求書のお知らせではない) */
+const ACCOUNT_SUBJECT_RE = /本登録|仮登録|会員登録|利用登録|登録完了|パスワード|ログインID|ID\s*[/・]\s*パスワード|認証コード|ワンタイム|メールアドレス.{0,6}(変更|登録)/i;
 /** 「請求書の受け取り方」が Web で受け取る (メールの PDF ではない) 仕入先 */
 const WEB_VIA = new Set(["web", "zac", "billone"]);
 
@@ -41,6 +43,7 @@ export const BILL_SERVICES: { name: string; re: RegExp; via?: "zac" | "billone" 
   { name: "Bill One", re: /bill[\s-]?one|sansan/i, via: "billone" },
   { name: "ZAC", re: /\bZAC\b|zac[-.]?(web|cloud)|@zac\./i, via: "zac" },
   { name: "楽楽明細", re: /楽楽明細|rakuraku[-.]?meisai|rakurakumeisai|eco-serv\.jp/i, via: "web" },
+  { name: "Orico My BtoB", re: /orico\s*my\s*btob|onet\.orico\.co\.jp/i, via: "web" },
   { name: "Web帳票", re: /web\s*帳票|ウェブ帳票|Web明細|web請求書/i, via: "web" },
   { name: "MakeLeaps", re: /makeleaps|メイクリープス/i, via: "web" },
   { name: "freee", re: /freee/i, via: "web" },
@@ -59,7 +62,7 @@ const nfkc = (s: string | undefined) => (s ?? "").normalize("NFKC");
  * 差出人がこのドメインなら、仕入先に登録していなくてもサービスのお知らせとみなし、このドメインのリンクを開けるようにする。
  * 差出人の名前・本文の言葉 (「Web明細」など) は偽れるので使わない (なりすましのメールが「取得が必要な請求書」に出て、リンクを開けた)
  */
-export const BILL_SERVICE_DOMAINS: readonly string[] = ["bill-one.com", "zac.ai", "eco-serv.jp", "makeleaps.com", "misoca.jp", "freee.co.jp", "infomart.co.jp", "moneyforward.com"];
+export const BILL_SERVICE_DOMAINS: readonly string[] = ["bill-one.com", "zac.ai", "eco-serv.jp", "makeleaps.com", "misoca.jp", "freee.co.jp", "infomart.co.jp", "moneyforward.com", "orico.co.jp"];
 
 const SECOND_LEVEL = /^(co|ne|or|ac|go|ed|gr|lg|ad)\.jp$|^(com|net|org|co|ac|gov|edu|ne|or)\.[a-z]{2}$/;
 
@@ -143,7 +146,7 @@ export function billMailKind(m: FinanceMailLike, suppliers: (Pick<Supplier, "ema
     return undefined;
   }
   // 添付のないメール: Web で受け取る請求書の発行のお知らせ
-  if (newsletter) return undefined;
+  if (newsletter || (ACCOUNT_SUBJECT_RE.test(subject) && !/請求/.test(subject))) return undefined;
   const words = `${subject}\n${body}`;
   const service = billService(m);
   if (service && /請求/.test(words) && SERVICE_SUBJECT_RE.test(subject) && !QUOTE_RE.test(subject)) return "bill_notice";
@@ -153,6 +156,11 @@ export function billMailKind(m: FinanceMailLike, suppliers: (Pick<Supplier, "ema
     const reg = supplierBySender(suppliers, m.fromAddress);
     const domain = baseDomain(m.fromAddress);
     if ((reg && reg.supplier.kind !== "partner") || (domain && BILL_SERVICE_DOMAINS.includes(domain))) return "bill_notice";
+  }
+  // 請求書のサービスのドメインからの「お支払い案内書」「ご利用代金明細」など (「請求」と書かない。Orico My BtoB)
+  if (service && CHARGE_RE.test(words) && SERVICE_SUBJECT_RE.test(subject) && !QUOTE_RE.test(subject) && LINKISH_RE.test(body)) {
+    const domain = baseDomain(m.fromAddress);
+    if (domain && BILL_SERVICE_DOMAINS.includes(domain)) return "bill_notice";
   }
   if (NOTICE_SUBJECT_RE.test(subject) && LINKISH_RE.test(body)) return "bill_notice";
   // 「請求書の受け取り方」で登録した Web の請求書の送信元 (NTT の My Page・カード会社の会員サイトなど) からの、利用料金・代金のお知らせ

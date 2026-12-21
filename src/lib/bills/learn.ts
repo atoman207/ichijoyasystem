@@ -2,6 +2,7 @@ import type { BookAs, Database, PurchaseAccountSplit, PurchaseInvoice, StoreId }
 import { isOpeningPurchase } from "@/lib/payables/opening";
 import { companyKey } from "./inbox";
 import { poNumbersIn, salesCategoryAccount, writtenSalesCategory } from "@/lib/sales-category";
+import { PURCHASE_ACCOUNTS } from "@/lib/constants";
 
 /**
  * 仕入先の請求書の振り分けの覚え (請求書の受信箱。import は型と小さな関数だけ)
@@ -115,6 +116,12 @@ export function storeOfName(stores: Pick<Database["stores"][number], "id" | "nam
     return (a && (a === k || k.includes(a))) || (b && b.length >= 2 && (b === k || k.includes(b)));
   });
   return hits.length === 1 ? hits[0].id : undefined;
+}
+
+/** 仕入先の「いつもの勘定科目」(仕入先の category。仕入高・未分類・取扱品目の文章は使わない) */
+export function supplierUsualAccount(s: { category?: string } | undefined): string | undefined {
+  const c = s?.category?.trim();
+  return c && c !== "仕入高" && (PURCHASE_ACCOUNTS as readonly string[]).includes(c) ? c : undefined;
 }
 
 const itemAmount = (i: SuggestItem) => i.amount ?? (i.qty !== undefined && i.unitPrice !== undefined ? Math.round(i.qty * i.unitPrice) : undefined);

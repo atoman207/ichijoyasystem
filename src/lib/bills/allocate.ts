@@ -3,7 +3,7 @@ import { isOpeningPurchase } from "@/lib/payables/opening";
 import { readVendors } from "@/lib/promo-plan/model";
 import { AD_ACCOUNT_RE, HQ_SHARE_RE, isAdAccount, STORE_OWN_RE } from "@/lib/ad-account";
 import { nameScore } from "./inbox";
-import { apportion, itemFromPo, storeOfAddressee, storeOfName, type SuggestItem } from "./learn";
+import { apportion, itemFromPo, storeOfAddressee, storeOfName, supplierUsualAccount, type SuggestItem } from "./learn";
 import { accountOfWords, followsNeighbor, lineMemoryKey, readAccountWords, readLineMemory } from "./account-words";
 
 /**
@@ -145,6 +145,7 @@ export function allocateBill(db: AllocDb, input: AllocInput): BillAllocation {
   const mats = materialKeys(db);
   // チラシの業者 (年間チラシ計画の業者と同じ名前の仕入先): 科目は広告宣伝費
   const supName = supplierId ? db.suppliers.find((s) => s.id === supplierId)?.name : undefined;
+  const usual = supplierId ? supplierUsualAccount(db.suppliers.find((s) => s.id === supplierId)) : undefined;
   const promoVendor = supName ? readVendors(db).some((v) => nameScore(v.name, supName) >= 0.8) : false;
   const allowed = (a: string) => !rowAccounts.length || rowAccounts.includes(a);
 
@@ -221,6 +222,7 @@ export function allocateBill(db: AllocDb, input: AllocInput): BillAllocation {
       if (!storeId && steady && pastStores.length === 1) setStore(pastStores[0], "前回までと同じ店舗");
       if (!account && steady && pastAccounts.length === 1 && !followsNeighbor(it.name)) setAccount(pastAccounts[0], "前回までと同じ科目");
     }
+    if (!account && !past.length && usual && !followsNeighbor(it.name)) setAccount(usual, "仕入先のいつもの勘定科目");
     return { index, name: it.name, amount: lineAmount(it), storeId, account, storeWhy, accountWhy, decided: false };
   });
 

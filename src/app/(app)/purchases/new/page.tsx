@@ -1,13 +1,14 @@
 import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
+import type { BookAs, PurchaseAccountSplit, StoreId } from "@/lib/db/types";
 import { canEditSuppliers, canRegisterPurchase } from "@/lib/auth/permissions";
 import { createPurchase } from "@/lib/actions/purchases";
 import { toDateKey } from "@/lib/format";
 import { Card, Flash, Note, PageHeader } from "@/components/ui";
 import { PurchaseForm } from "@/components/features/PurchaseForm";
 import { billDuplicates, billFields, billMeta, canSeeBillDoc, matchSupplier, normRegistration } from "@/lib/bills/inbox";
-import { storeOfAddressee, suggestFor } from "@/lib/bills/learn";
+import { storeOfAddressee, suggestFor, supplierUsualAccount } from "@/lib/bills/learn";
 import { readingHabits } from "@/lib/bills/reading-habits";
 import { HabitNote } from "@/components/bills/HabitNote";
 import { fixedDraft, fixedRows } from "@/lib/payables/fixed-lines";
@@ -43,9 +44,10 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
   // 店舗: 請求書の宛名の店舗 → 明細の店舗名・発注番号から決めた内訳 → その仕入先の前回 → 取り込んだ店舗
   // 受信箱の請求書: 明細ごとの店舗・科目 (明細の店舗名・発注番号・区分・前に選んだ店舗と科目・品名・仕入先の振り分けの行・宛名。src/lib/bills/allocate.ts)
   const alloc = inbox && doc && supplierId ? allocationOfDoc(db, doc, supplierId) : undefined;
-  const storeInit = alloc && (alloc.complete || alloc.storeId)
+  const storeInitBase: { storeId?: StoreId; account?: string; bookAs?: BookAs; splits?: PurchaseAccountSplit[] } = alloc && (alloc.complete || alloc.storeId)
     ? { storeId: alloc.storeId ?? addresseeStore ?? doc!.storeId, account: alloc.account ?? sug?.account, bookAs: sug?.bookAs, ...(alloc.complete && alloc.splits.length > 1 ? { splits: alloc.splits } : {}) }
     : addresseeStore && !sug?.byItems ? { storeId: addresseeStore, ...(sug ? { account: sug.account, bookAs: sug.bookAs } : {}) } : sug ? { storeId: sug.storeId, account: sug.account, bookAs: sug.bookAs, splits: sug.splits } : inbox && doc ? { storeId: doc.storeId } : {};
+  const storeInit = { ...storeInitBase, account: storeInitBase.account ?? supplierUsualAccount(db.suppliers.find((s) => s.id === supplierId)) };
   const today = toDateKey(new Date());
   const carryCheck = carry && supplierId && docInvoiceDate ? carryoverCheck(db, { supplierId, closeDate: docInvoiceDate, carryover: carry.carryover, today, documentId: doc?.id }) : undefined;
   const dups = inbox && doc ? billDuplicates(db, doc, supplierId) : [];
@@ -135,7 +137,7 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
           initial={notice && nAmt ? {
             noticeId: notice.id,
             supplierId: nSupplier?.id,
-            ...(nSug ? { storeId: nSug.storeId, account: nSug.account, bookAs: nSug.bookAs, splits: nSug.splits } : { storeId: notice.storeId }),
+            ...(nSug ? { storeId: nSug.storeId, account: nSug.account, bookAs: nSug.bookAs, splits: nSug.splits } : { storeId: notice.storeId, account: supplierUsualAccount(nSupplier) }),
             invoiceDate: nInvoiceDate,
             dueDate: nAmt.dueDate ?? (nSupplier ? billDueDate(nInvoiceDate, supplierTermsOrDefault(nSupplier)) : undefined),
             amount: nAmt.amount,
