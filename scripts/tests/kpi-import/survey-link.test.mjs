@@ -95,6 +95,29 @@ section("4. AI の読み取り");
   ok(F.CAPTURE_LAYOUT.survey_postcard.top.some((f) => f.key === "orderNumber"), "確認の画面に受注番号の欄 (直して登録できる)");
 }
 
+section("5. 評価の整え (○なしは 3・すべて 1 で次も頼みたいなら 5)");
+{
+  const blank = OCR.normalizeExtracted("survey_postcard", { postcardNo: "13338", orderNumber: "O-2031-0123", phoneScore: 5, salesScore: 4, craftsmanScore: null, finishScore: 5, wouldUseAgain: "はい" }, []);
+  eq([blank.extracted.phoneScore, blank.extracted.salesScore, blank.extracted.craftsmanScore, blank.extracted.finishScore], [5, 4, 3, 5], "○が付いていない設問は 3");
+  ok(blank.warnings.some((w) => w.includes("③") && w.includes("3")), "○なしを 3 にしたことを知らせる");
+  const flip = OCR.normalizeExtracted("survey_postcard", { postcardNo: "13338", phoneScore: 1, salesScore: 1, craftsmanScore: 1, finishScore: 1, wouldUseAgain: "次も頼みたい" }, []);
+  eq([flip.extracted.phoneScore, flip.extracted.salesScore, flip.extracted.craftsmanScore, flip.extracted.finishScore, flip.extracted.wouldUseAgain], [5, 5, 5, 5, "はい"], "すべて 1 で次も頼みたい → すべて 5");
+  ok(flip.warnings.some((w) => w.includes("5")), "取り違えとして 5 にしたことを知らせる");
+  const no = OCR.normalizeExtracted("survey_postcard", { postcardNo: "13338", phoneScore: 1, salesScore: 1, craftsmanScore: 1, finishScore: 1, wouldUseAgain: "いいえ" }, []);
+  eq([no.extracted.phoneScore, no.extracted.salesScore, no.extracted.craftsmanScore, no.extracted.finishScore], [1, 1, 1, 1], "すべて 1 でも次も頼みたいがなければ 1 のまま");
+  const partial = OCR.normalizeExtracted("survey_postcard", { postcardNo: "13338", phoneScore: 1, salesScore: 1, craftsmanScore: 1, finishScore: 2, wouldUseAgain: "はい" }, []);
+  eq([partial.extracted.phoneScore, partial.extracted.finishScore], [1, 2], "一部だけ 1 なら直さない");
+  const kept = OCR.normalizeExtracted("survey_postcard", { postcardNo: "13338", phoneScore: 1, salesScore: 1, craftsmanScore: 1, finishScore: 1, wouldUseAgain: "はい" }, [], { surveyKeepScores: true });
+  eq([kept.extracted.phoneScore, kept.extracted.finishScore], [1, 1], "確認の画面で直した点数は残す");
+  const staff = SL.fillSurveyStaff(db, confirmed, { deliveryUserIds: [] });
+  const r = SL.surveyFromExtracted({ surveys: [] }, { extracted: { postcardNo: "19999", phoneScore: null, salesScore: 1, craftsmanScore: 1, finishScore: 1, wouldUseAgain: "はい" }, order: confirmed, storeId: "koshi", ...staff, userId: "u_clerk", source: "capture" });
+  eq([r.survey.phoneScore, r.survey.salesScore, r.survey.craftsmanScore, r.survey.finishScore], [3, 1, 1, 1], "登録でも ○なしは 3 (一部が 1 なら 5 にしない)");
+  const r2 = SL.surveyFromExtracted({ surveys: [] }, { extracted: { postcardNo: "19998", phoneScore: 1, salesScore: 1, craftsmanScore: 1, finishScore: 1, wouldUseAgain: "はい" }, order: confirmed, storeId: "koshi", ...staff, userId: "u_clerk", source: "capture" });
+  eq([r2.survey.phoneScore, r2.survey.salesScore, r2.survey.craftsmanScore, r2.survey.finishScore], [5, 5, 5, 5], "登録でもすべて 1 で次も頼みたいなら 5");
+  const man = SL.surveyFromExtracted({ surveys: [] }, { extracted: { postcardNo: "19997", phoneScore: null, salesScore: 4, craftsmanScore: 4, finishScore: 4, wouldUseAgain: "はい" }, storeId: "koshi", deliveryUserIds: [], userId: "u_clerk", source: "manual" });
+  eq(man.survey.phoneScore, undefined, "手入力の空欄は今までどおり空のまま");
+}
+
 console.log(`\n${pass} passed, ${fails.length} failed`);
 if (fails.length) {
   for (const f of fails) console.log("  ✗", f);

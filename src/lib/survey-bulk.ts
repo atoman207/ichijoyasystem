@@ -4,6 +4,7 @@ import { chosenPostcardStore, findSurveyByPostcard, matchStaff, orderSurveyStaff
 
 const storeLabel = (db: Pick<Database, "stores">, id: string) => db.stores.find((s) => s.id === id)?.name ?? id;
 import { kpiSettings } from "@/lib/kpi-settings";
+import { SURVEY_SCORE_KEYS, applySurveyScoreRules, surveyScoresReviewed } from "@/lib/survey-score";
 
 /**
  * アンケートはがきをまとめて読み取る画面 (/kpi/surveys/bulk。お客様のご要望 2026-12-10「■9」) の一覧の 1 行。
@@ -24,8 +25,8 @@ export interface PostcardRow {
   postcardNo?: string;
   orderNumber?: string;
   answeredOn?: string;
-  /** ①〜④ の評価 (読めなかった設問は null) */
-  scores: (number | null)[];
+  /** ①〜④ の評価 (○なしは 3。すべて 1 で次も頼みたいなら 5) */
+  scores: number[];
   orderId?: string;
   orderLabel?: string;
   /** 案件をどう決めたか */
@@ -46,8 +47,7 @@ export interface PostcardRow {
   reasons: string[];
 }
 
-const SCORE_KEYS = ["phoneScore", "salesScore", "craftsmanScore", "finishScore"] as const;
-const SCORE_LABEL = ["①", "②", "③", "④"];
+const SCORE_KEYS = SURVEY_SCORE_KEYS;
 const NAME_SPLIT = /[、,，・/／\n]+/;
 
 const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
@@ -94,7 +94,7 @@ export function postcardRow(db: Database, user: User, doc: CapturedDocument): Po
   const storeId = (st.storeId ?? "") as StoreId;
   const staff = postcardStaff(db, ex, order, st.storeId ?? doc.storeId);
   const original = db.attachments.find((a) => a.parentType === "document" && a.parentId === doc.id);
-  const scores = SCORE_KEYS.map((k) => (typeof ex[k] === "number" ? (ex[k] as number) : null));
+  const scores = SCORE_KEYS.map((k) => applySurveyScoreRules(ex, { flip: !surveyScoresReviewed(ex) }).scores[k]);
   const reasons: string[] = [];
   let status: PostcardStatus = "ready";
   const customer = order ? db.customers.find((c) => c.id === order.customerId) : undefined;
@@ -110,7 +110,6 @@ export function postcardRow(db: Database, user: User, doc: CapturedDocument): Po
       status = "duplicate";
       reasons.push(`はがき No.${dup.postcardNo} (同じ店舗・1 年以内) はすでに登録されています`);
     } else {
-      scores.forEach((s, i) => s === null && reasons.push(`${SCORE_LABEL[i]} の評価が読めていません (空欄なら 0 点で集計します)`));
       if (!st.storeId) reasons.push("はがきの店舗が決まりません。右の「店舗」で選んでください (本部はインセンティブの対象でないため、はがきの店舗にしません)");
       else if (st.from === "order" && st.numberStore && st.numberStore !== st.storeId) reasons.push(`はがき No. の決まりでは${storeLabel(db, st.numberStore)}ですが、案件は${storeLabel(db, st.storeId)}です。違うときは「店舗」で選び直してください`);
       if (!order) reasons.push(no || text(ex.orderNumber) ? "はがき No.・受注番号に当たる案件が見つかりません (店舗が決まっていれば、案件なしでも登録できます)" : "はがき No.・受注番号が読めていません");

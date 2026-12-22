@@ -7,6 +7,7 @@ import { matchProduct } from "@/lib/product-match";
 import { miteKindOf } from "@/lib/line-kind";
 import { calcSheet } from "@/lib/quote-sheet-calc";
 import { COMMENT_TAGS, MEDIA_OPTIONS, PRIORITY_OPTIONS, normPostcardNo, tagComment } from "@/lib/survey";
+import { SURVEY_SCORE_KEYS, applySurveyScoreRules, wouldUseAgainOf } from "@/lib/survey-score";
 import { DOKO_OPTIONS, EQUIPMENT_OPTIONS, PAYMENT_OPTIONS, SITE_MEDIA_OPTIONS, paymentOption } from "@/lib/site-info";
 import { toKatakana } from "@/lib/kana";
 import { AiError, aiEnabled, generateJson, type AiPart } from "./provider";
@@ -325,7 +326,7 @@ const KIND_HINT: Record<DocumentKind, string> = {
   receipt: "レシートまたは領収書です。店名・日付・品目・支払金額・消費税額・支払方法を読み取り、勘定科目を選んでください。",
   contract: "工事の契約書です。契約者・契約日・工事名・現場・契約金額・明細を読み取ってください。",
   survey_postcard:
-    "株式会社一畳屋のお客様アンケートはがき (手書きの記入・○囲み) です。左上の No.、書き足された受注番号 (O-2026-0123 の形。あれば)、右上の日付、設問①〜④は○が付いた番号 (1〜5)、⑤⑥は○が付いた項目すべて、⑦ははい/いいえ、⑧は自由記述、下部の営業担当・工事担当の名前を読み取ってください。○が数字と項目名のどちらに付いていても、その選択肢を選んだものとして扱ってください。○が 2 つにまたがるなど判断できない設問は null にして warnings に書いてください。",
+    "株式会社一畳屋のお客様アンケートはがき (手書きの記入・○囲み) です。左上の No.、書き足された受注番号 (O-2026-0123 の形。あれば)、右上の日付、設問①〜④は○が付いた番号 (1〜5)、⑤⑥は○が付いた項目すべて、⑦ははい/いいえ (「次も頼みたい」に○ならはい)、⑧は自由記述、下部の営業担当・工事担当の名前を読み取ってください。○が数字と項目名のどちらに付いていても、その選択肢を選んだものとして扱ってください。○が付いていない設問は null にしてください (あとで 3 として扱います)。○が 2 つにまたがるなど判断できない設問は null にして warnings に書いてください。①〜④がすべて 1 でも、読んだとおり返してください (次も頼みたいとの組み合わせはシステムが直します)。",
   reception: "来店・イベント・電話のときに社員が書いた手書きの受付メモです。お客様のお名前・電話番号・住所・用件・内容を読み取ってください。",
   other: "書類の内容を読み取り、件名・日付・取引先・要約と主な項目をまとめてください。",
 };
@@ -587,7 +588,7 @@ export function applyCalcTotals(ex: Record<string, unknown>): Record<string, unk
 }
 
 /** AI・手入力の値を同じ形にそろえ、合計の食い違いなどを warnings にする */
-export function normalizeExtracted(kind: DocumentKind, raw: Record<string, unknown>, products: Product[], opts: { mode?: OcrMode } = {}): { extracted: Record<string, unknown>; warnings: string[] } {
+export function normalizeExtracted(kind: DocumentKind, raw: Record<string, unknown>, products: Product[], opts: { mode?: OcrMode; surveyKeepScores?: boolean } = {}): { extracted: Record<string, unknown>; warnings: string[] } {
   const warnings = Array.isArray(raw.warnings) ? (raw.warnings as unknown[]).filter((w): w is string => typeof w === "string" && w.trim() !== "").map((w) => w.trim()) : [];
   const ex: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(raw)) {
@@ -632,7 +633,8 @@ export function normalizeExtracted(kind: DocumentKind, raw: Record<string, unkno
       const p = normPostcardNo(String(v));
       if (p) ex.postcardNo = p;
     } else if (k === "wouldUseAgain") {
-      if (v === "はい" || v === "いいえ") ex.wouldUseAgain = v;
+      const again = wouldUseAgainOf(v);
+      if (again) ex.wouldUseAgain = again;
     } else if (k === "commentTone") {
       if (["praise", "request", "complaint", "neutral"].includes(String(v))) ex.commentTone = v;
     } else if (k === "accountCandidates") {
@@ -661,7 +663,9 @@ export function normalizeExtracted(kind: DocumentKind, raw: Record<string, unkno
       ex.commentTags = t.tags;
       ex.commentTone ??= t.tone;
     }
-    for (const k of SCORE_FIELDS) if (ex[k] === undefined) warnings.push(`${({ phoneScore: "①", salesScore: "②", craftsmanScore: "③", finishScore: "④" } as Record<string, string>)[k]} の評価が読み取れていません`);
+    const scores = applySurveyScoreRules(ex, { flip: !opts.surveyKeepScores });
+    for (const k of SURVEY_SCORE_KEYS) ex[k] = scores.scores[k];
+    warnings.push(...scores.warnings);
     if (!ex.postcardNo && !ex.orderNumber) warnings.push("はがきの No.・受注番号が読み取れていません (案件との紐づけに使います)");
     return { extracted: ex, warnings: [...new Set(warnings)] };
   }

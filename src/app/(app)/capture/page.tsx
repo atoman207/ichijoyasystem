@@ -18,6 +18,7 @@ import type { CapturedDocument, Customer, DocumentKind } from "@/lib/db/types";
 import { CaptureUploader } from "@/components/features/CaptureUploader";
 import { DocumentReview, type SurveyLinkProps } from "@/components/features/DocumentReview";
 import { chosenPostcardStore, findSurveyByPostcard, isSurveyStore, postcardStoreOf, surveyOrderOf } from "@/lib/survey-link";
+import { applySurveyScoreRules, surveyScoresReviewed, withSurveyScoreRules } from "@/lib/survey-score";
 import { postcardStaff } from "@/lib/survey-bulk";
 import { kpiSettings } from "@/lib/kpi-settings";
 import { userCanCreateCustomer } from "@/lib/ops-settings";
@@ -74,8 +75,11 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
   const kind = (sp.kind && DOCUMENT_KIND_LABEL[sp.kind as DocumentKind] ? sp.kind : "handwritten_quote") as DocumentKind;
   const paged = paginate(docs, sp.page, 50);
 
-  const ex = (selected?.extracted ?? {}) as Record<string, unknown>;
-  const warnings = Array.isArray(ex._warnings) ? (ex._warnings as string[]) : [];
+  const rawEx = (selected?.extracted ?? {}) as Record<string, unknown>;
+  // 以前に読み取ったはがき (決まりより前) も、確認の画面では ○なし = 3・すべて 1 で次も頼みたい = 5 で出す
+  const surveyFix = selected?.kind === "survey_postcard" && !surveyScoresReviewed(rawEx) ? applySurveyScoreRules(rawEx) : undefined;
+  const ex = surveyFix ? (withSurveyScoreRules(rawEx) as Record<string, unknown>) : rawEx;
+  const warnings = [...new Set([...(Array.isArray(rawEx._warnings) ? (rawEx._warnings as string[]) : []), ...(surveyFix?.warnings ?? [])])];
   const edited = ex._edited as { by?: string; at?: string } | undefined;
   const calcCheck = ex._calcCheck as { checked?: number; issues?: string[] } | undefined;
   const providerText = selected ? `${PROVIDER_LABEL[String(ex._provider)] ?? "読取"}${ex._model ? ` (${ex._model})` : ""}` : "";

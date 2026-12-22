@@ -2,6 +2,7 @@ import "server-only";
 import type { Database, Order, StoreId, SurveyResponse, User } from "@/lib/db/types";
 import { newId, nowIso } from "@/lib/db/store";
 import { normPostcardNo, tagComment } from "@/lib/survey";
+import { applySurveyScoreRules, surveyScoreOf, surveyScoresReviewed, wouldUseAgainOf } from "@/lib/survey-score";
 import { deliveryStaffOf, workStaffOf } from "@/lib/work-staff";
 import { foldName } from "@/lib/survey-workbook/staff";
 import { staffInitials } from "@/lib/schedule-sheet/initials";
@@ -245,7 +246,6 @@ export function matchStaff(users: User[], names: string | undefined, storeId?: S
 }
 
 const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
-const score = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 5 ? v : undefined);
 const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim() !== "") : []);
 
 /** 「価格、評判、その他 (○○)」の形 (一覧・旧集計表と同じ書き方) */
@@ -258,7 +258,7 @@ function joinAnswers(items: string[], other?: string): string | undefined {
 
 export function surveyFromExtracted(
   db: Pick<Database, "surveys">,
-  opts: { extracted: Record<string, unknown>; order?: Order; storeId: StoreId; clerkUserId?: string; salesUserId?: string; deliveryUserIds: string[]; documentId?: string; userId: string; source?: SurveyResponse["source"] },
+  opts: { extracted: Record<string, unknown>; order?: Order; storeId: StoreId; clerkUserId?: string; salesUserId?: string; deliveryUserIds: string[]; documentId?: string; userId: string; source?: SurveyResponse["source"]; ocrScores?: boolean },
 ): { survey: SurveyResponse } | { error: string } {
   const ex = opts.extracted;
   const postcardNo = normPostcardNo(text(ex.postcardNo)) || undefined;
@@ -271,6 +271,11 @@ export function surveyFromExtracted(
   const auto = tagComment(comment);
   const tags = list(ex.commentTags);
   const now = nowIso();
+  // 読み取り: ○なしは 3、すべて 1 で次も頼みたいなら 5。手入力と、確認の画面で直したあとは入れた点数のまま
+  const fromRead = (opts.source ?? "capture") !== "manual" && opts.ocrScores !== false;
+  const scores = fromRead
+    ? applySurveyScoreRules(ex, { flip: !surveyScoresReviewed(ex) }).scores
+    : { phoneScore: surveyScoreOf(ex.phoneScore), salesScore: surveyScoreOf(ex.salesScore), craftsmanScore: surveyScoreOf(ex.craftsmanScore), finishScore: surveyScoreOf(ex.finishScore) };
   return {
     survey: {
       id: newId("sv"),
@@ -279,17 +284,17 @@ export function surveyFromExtracted(
       storeId: opts.storeId,
       orderId: opts.order?.id,
       customerId: opts.order?.customerId,
-      phoneScore: score(ex.phoneScore),
+      phoneScore: scores.phoneScore,
       salesName: text(ex.salesName),
       salesUserId: opts.salesUserId,
-      salesScore: score(ex.salesScore),
+      salesScore: scores.salesScore,
       craftsmanName: text(ex.craftsmanName),
       craftsmanUserId: delivery[0],
-      craftsmanScore: score(ex.craftsmanScore),
-      finishScore: score(ex.finishScore),
+      craftsmanScore: scores.craftsmanScore,
+      finishScore: scores.finishScore,
       priorities: joinAnswers(priorityList, text(ex.priorityOther)),
       media: joinAnswers(mediaList, text(ex.mediaOther)),
-      wouldUseAgain: ex.wouldUseAgain === "はい" || ex.wouldUseAgain === "いいえ" ? ex.wouldUseAgain : undefined,
+      wouldUseAgain: wouldUseAgainOf(ex.wouldUseAgain),
       answeredOn: text(ex.answeredOn),
       clerkUserId: opts.clerkUserId,
       deliveryUserIds: delivery,

@@ -532,7 +532,7 @@ export async function updateSurvey(id: string, formData: FormData) {
     if (postcardNo && findSurveyByPostcard(db, postcardNo, { exceptId: sv.id, storeId, date: f.answeredOn || sv.answeredOn })) fail(back, `はがき No.${postcardNo} (同じ店舗・1 年以内) は別のアンケートで登録されています。`);
     const picked = staffLinks(formData, new Set(db.users.map((u) => u.id)));
     const links = { ...picked, ...fillSurveyStaff(db, order ?? db.orders.find((o) => o.id === sv.orderId), picked) };
-    const r = surveyFromExtracted({ surveys: [] }, { extracted: { ...f, postcardNo }, order: order ?? db.orders.find((o) => o.id === sv.orderId), storeId, ...links, userId: user.id, source: sv.source });
+    const r = surveyFromExtracted({ surveys: [] }, { extracted: { ...f, postcardNo }, order: order ?? db.orders.find((o) => o.id === sv.orderId), storeId, ...links, userId: user.id, source: sv.source, ocrScores: false });
     if ("error" in r) fail(back, r.error);
     // 集計月の欄がないフォーム (古い画面) からの修正では、いまの集計月を残す
     const countMonth = formData.has("countMonth") ? f.countMonth || undefined : sv.countMonth;

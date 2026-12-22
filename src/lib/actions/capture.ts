@@ -266,7 +266,7 @@ function parseEdited(formData: FormData, kind: DocumentKind, back: string): Reco
   return Object.fromEntries(Object.entries(data as Record<string, unknown>).filter(([k]) => allowed.has(k)).map(([k, v]) => [k, clip(v)]));
 }
 
-const META_KEYS = ["_case", "_provider", "_model", "_aiWarnings", "_error", "_ms", "_readAt", "_sample", "_ai", "_accountCandidates", "_mode", "_calc", "_calcCheck", "_patternQuotes", "_carryIgnored", "_store", "_bulk", "_split"];
+const META_KEYS = ["_case", "_provider", "_model", "_aiWarnings", "_error", "_ms", "_readAt", "_sample", "_ai", "_accountCandidates", "_mode", "_calc", "_calcCheck", "_patternQuotes", "_carryIgnored", "_store", "_bulk", "_split", "_surveyReviewed"];
 // _store = 一覧で選んだはがきの店舗・_bulk / _split = まとめて読み取ったはがきの印 (1 枚ずつの確認の画面で「修正を保存」しても残す)
 
 /** 確認の画面で明細を直しても、AI が読み取った明細のパターン (src/lib/quote-patterns.ts) を行の順に引き継ぐ (行の数が同じとき) */
@@ -318,7 +318,8 @@ export async function saveExtraction(formData: FormData) {
   const doc0 = findDoc(db, user, id);
   assertEditable(doc0, back);
   if (intent !== "save" && intent !== "confirm" && !REGISTER_TARGETS[doc0.kind].includes(intent)) fail(back, "この種類の書類は、その登録先には登録できません。");
-  const { extracted, warnings } = normalizeExtracted(doc0.kind, parseEdited(formData, doc0.kind, back), db.products, { mode: calcMode(doc0) });
+  const { extracted, warnings } = normalizeExtracted(doc0.kind, parseEdited(formData, doc0.kind, back), db.products, { mode: calcMode(doc0), surveyKeepScores: doc0.kind === "survey_postcard" });
+  if (doc0.kind === "survey_postcard") extracted._surveyReviewed = true;
   const confirmed = formData.get("confirmedUncertain") === "on";
   if (intent !== "save" && intent !== "confirm" && needsConfirmation(doc0.extracted, extracted) && !confirmed) {
     // 入力した修正は保存してから断る (修正が消えないように)
@@ -447,7 +448,8 @@ export async function attachDocument(formData: FormData) {
   if (!target0) fail(back, `「${ref}」に当たる受注・問い合わせ・顧客が見つかりません。番号を確認してください。`);
   // 店長はほかの店舗の受注・問い合わせ・顧客にも保存できる (permissions.ts の canEditCaseStore)
   assertCaseStore(user, target0.storeId, back);
-  const { extracted, warnings } = normalizeExtracted(doc0.kind, parseEdited(formData, doc0.kind, back), db.products, { mode: calcMode(doc0) });
+  const { extracted, warnings } = normalizeExtracted(doc0.kind, parseEdited(formData, doc0.kind, back), db.products, { mode: calcMode(doc0), surveyKeepScores: doc0.kind === "survey_postcard" });
+  if (doc0.kind === "survey_postcard") extracted._surveyReviewed = true;
   let label = "";
   let href = "";
   await mutate((d) => {
