@@ -197,6 +197,7 @@ section("2. 今月末の支払一覧 (monthEndPlan)");
   ok(plan.problems.some((p) => p.level === "block" && p.name === "Coding8" && p.amount === 33000), "仕入先の決まらない請求書は要対応 (合計に入れない)");
   ok(plan.problems.some((p) => p.level === "block" && /読み取れていません/.test(p.text)), "読み取れなかった請求書は要対応");
   eq(plan.totals.payAmount, 700000 + 164482 + 261800, "合計 = 仕入先ごとの支払金額の合計");
+  eq(plan.spot.length, 0, "都度振込がなければ別の一覧は空");
   ok(!plan.suppliers.some((r) => r.ready), "未登録・受領の請求書があれば支払の準備が必要");
   ok(!plan.problems.some((p) => /まだ取り込まれていません/.test(p.text) && (p.supplierId === "s1" || p.supplierId === "s2")), "11 月分の請求書がある仕入先は知らせない");
   {
@@ -260,6 +261,24 @@ section("3b. 毎月定額で請求書のない支払 (栄工業団地の一般�
   ok(p && p.amount === 39676 && p.status === "approved" && p.dueDate === "2026-12-31" && p.splits?.length === 2, "請求書番号 定額-YYYY-MM・科目ごとの内訳・承認済み");
   plan = ME.monthEndPlan(db, "2026-12", "2026-12-19");
   eq(plan.suppliers.find((x) => x.supplierId === "s5")?.items.map((i) => i.kind), ["purchase"], "登録のあとは登録済みの仕入請求書として数える (二重にしない)");
+}
+
+section("3c. 総合振込だけを合計し、都度振込は別に出す");
+{
+  const db = makeDb();
+  db.suppliers.push({ id: "s7", name: "個別払いの業者", kana: "ベツ", category: "", paymentTerms: "", closingDay: 31, payMonthOffset: 1, payDay: 31, payMethod: "transfer", payProfile: { feeBearer: "ours", fee: 165 } });
+  db.documents = [doc("d_s7", "s7", { invoiceNumber: "T-12", invoiceDate: "2026-11-30", amount: 33000 })];
+  db.suppliers.push({ id: "s5", name: "工業団地組合", kana: "コウギヨウダンチ", category: "", paymentTerms: "", closingDay: 31, payMonthOffset: 1, payDay: 31, payMethod: "bulk_transfer", payProfile: { bank: bank("1000005"), feeBearer: "ours", fee: 165, fixedLines: [{ label: "一般賦課金", amount: 35000, account: "諸会費", storeId: "hq" }, { label: "固定資産税", amount: 4676, account: "租税公課", storeId: "hq" }] } });
+  db.documents.push(doc("d_s5a", "s5", { invoiceNumber: "K-1", invoiceDate: "2026-11-30", amount: 1390 }), doc("d_s5b", "s5", { invoiceNumber: "K-2", invoiceDate: "2026-11-30", amount: 9446 }));
+  const plan = ME.monthEndPlan(db, "2026-12", "2026-12-19");
+  ok(!plan.suppliers.some((r) => r.supplierId === "s7"), "都度振込は総合振込の一覧に入れない");
+  eq(plan.spot.map((r) => [r.supplierId, r.payAmount, r.transfer]), [["s7", 33000, 33000]], "都度振込は別の一覧");
+  const s5 = plan.suppliers.find((r) => r.supplierId === "s5");
+  eq(s5?.payAmount, 1390 + 9446 + 39676, "届いた請求書と毎月定額を合算する");
+  ok(s5?.notes.some((n) => /合算した金額が支払依頼額/.test(n)), "合算した支払依頼額だと知らせる");
+  eq(plan.totals.payAmount, 1390 + 9446 + 39676, "合計は総合振込だけ");
+  const sheets = MX.monthEndSheets(db, plan);
+  ok(sheets.some((s) => s.name === "都度振込"), "Excel にも都度振込のシート");
 }
 
 section("4. 12/1 の総合振込で支払済みにする (markPaidByEarlierBatch)");

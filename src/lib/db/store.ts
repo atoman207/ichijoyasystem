@@ -410,6 +410,11 @@ export function getDb(): Database {
   return state.db!;
 }
 
+/** いまメモリにあるデータのリビジョン (画面の計算の使い回し。JSON は書き込みのたびに進める) */
+export function dbRevision(): number {
+  return state.revision;
+}
+
 /* ---------------- 書き込み ---------------- */
 
 function diff(db: Database): Changes & { next: Map<string, RowCache>; count: number } {
@@ -462,6 +467,7 @@ export function mutate<T>(fn: (db: Database) => T): Promise<T> {
     if (changes.count === 0) return result;
     if (BACKEND === "json") {
       persistJson(db);
+      state.revision += 1;
     } else {
       const before = state.revision;
       try {

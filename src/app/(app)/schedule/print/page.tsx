@@ -13,6 +13,7 @@ import { ORDER_STATUS } from "@/lib/constants";
 import { Button, Card, Flash, Note, PageHeader, StatusBadge, buttonClass } from "@/components/ui";
 import { Printer } from "lucide-react";
 import { scheduleWeekHref } from "@/lib/msg-link";
+import { LaterDeliveryConfirm } from "@/components/features/LaterDeliveryConfirm";
 
 export const dynamic = "force-dynamic";
 
@@ -214,6 +215,7 @@ export default async function SchedulePrintPage({ searchParams }: { searchParams
               </Card>
             );
           })}
+          <LaterDeliveryConfirm items={rows.flatMap((r) => r.laterDeliveries ?? [])} />
           <div className="sticky bottom-3 z-10 flex flex-wrap items-center gap-3 rounded-2xl border border-line bg-panel/95 px-4 py-3 shadow-pop backdrop-blur">
             <Button type="submit" data-testid="day-docs-submit" className="h-auto! min-h-9 max-w-full py-1.5 text-left whitespace-normal!">
               <Printer />

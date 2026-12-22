@@ -53,7 +53,7 @@ export default async function PostcardBulkPage({ searchParams }: { searchParams:
       <Card>
         <CardHeader
           title="1. はがきを読み取る → 2. 確かめる → 3. まとめて登録"
-          description="「登録できます」のはがきは、はじめから選んだ状態です。「要確認」は理由を見て「確認・修正」で直すか、そのまま選んで登録できます。登録すると返信率・評価・KPI・インセンティブの集計に入ります。"
+          description="「登録できます」のはがきは、はじめから選んだ状態です。「要確認」は担当や店舗が決まらないときなど、本当に確かめが要るときだけ出します。一覧は左上のナンバー順です。登録すると返信率・評価・KPI・インセンティブの集計に入ります。"
         />
         <PostcardBulk rows={rows} names={names} storeNames={storeNames} stores={stores} rowStores={rowStores} defaultStoreId={defaultStoreId} />
       </Card>

@@ -10,7 +10,7 @@ import { surveyTallyView, surveyView } from "@/lib/survey-tally-view";
 import { kpiSettings } from "@/lib/kpi-settings";
 import { resolvePeriod } from "@/lib/kpi-period";
 import { fmtDate, toDateKey } from "@/lib/format";
-import { SCORE_QUESTIONS } from "@/lib/survey";
+import { comparePostcardNo, SCORE_QUESTIONS } from "@/lib/survey";
 import { KpiTabs } from "@/components/kpi/KpiTabs";
 import { PeriodSelect } from "@/components/kpi/PeriodSelect";
 import { Card, CardHeader, Flash, LinkButton, PageHeader, Pager, Select, StoreTag, paginate } from "@/components/ui";
@@ -51,7 +51,7 @@ export default async function SurveysPage({ searchParams }: { searchParams: Prom
   const { basis, store, unnamed, counted } = view;
   // 担当の名前が未記入のはがき (シートの「ノーカウント」)。集計には入れず、一覧で確かめられるようにする
   let rows = sp.unnamed === "1" ? unnamed : view.rows;
-  rows = [...rows].sort((a, b) => surveyKpiDate(b).localeCompare(surveyKpiDate(a)) || surveyDate(b).localeCompare(surveyDate(a)));
+  rows = [...rows].sort((a, b) => comparePostcardNo(a.postcardNo, b.postcardNo) || surveyKpiDate(b).localeCompare(surveyKpiDate(a)));
   const paged = paginate(rows, sp.page, 50);
   const counts = answerCounts(counted);
   // 集計表: 列 = 月 (店舗ごとの表) / 店舗 (シートの合計の表)。月の列は 24 か月まで

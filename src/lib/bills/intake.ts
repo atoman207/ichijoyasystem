@@ -19,7 +19,7 @@ import { splitPages } from "./split";
 import { classifyPages, renderPdfPages } from "./ai-pages";
 import { groupPages } from "./page-split";
 import { fixBillDate } from "./date-fix";
-import { billService, noticeDocKeys, noticeIssuer, noticeLinks } from "./mail-kind";
+import { billService, isAeonSpamMail, noticeDocKeys, noticeIssuer, noticeLinks } from "./mail-kind";
 import { storeOfAddressee, suggestFor } from "./learn";
 import { HABIT_TRUSTED_BY, habitPrompt, readingHabits } from "./reading-habits";
 import { SYSTEM_ACTOR, billAutoSettings, checkBillAuto, registerCheckedBill } from "./auto";
@@ -210,6 +210,10 @@ export async function intakeBill(input: IncomingBill): Promise<IntakeResult> {
   const result: IntakeResult = { ids: [], skipped: [], existing: [], evidenceIds: [] };
   await syncDb();
   const db0 = getDb();
+  if (isAeonSpamMail({ fromName: input.from, fromAddress: input.fromAddress, subject: input.subject })) {
+    result.skipped.push("請求書ではないメールのため、請求書の受信箱には入れません");
+    return result;
+  }
   const sourceKey = input.sourceKey;
   if (sourceKey && billDocs(db0).some((d) => billMeta(d)!.sourceKey === sourceKey)) {
     result.existing = billDocs(db0).filter((d) => billMeta(d)!.sourceKey === sourceKey).map((d) => d.id);
@@ -597,6 +601,7 @@ export interface IncomingNotice {
  */
 export async function intakeBillNotice(input: IncomingNotice): Promise<{ id?: string; created: boolean; reminderOf?: string }> {
   await syncDb();
+  if (isAeonSpamMail(input)) return { created: false };
   const db0 = getDb();
   const same = noticeOfSource(db0, input.sourceKey);
   if (same) return { id: same.id, created: false };

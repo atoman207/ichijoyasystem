@@ -15,6 +15,12 @@ import { toDateKey } from "@/lib/format";
 export interface PostingEntry {
   orderId: string;
   orderNumber: string;
+  /** 段階ごとの保存 (見積時・引取時・納品時。お客様のご要望 2026-12-22「■4」) */
+  recordType?: "order" | "quote" | "inquiry";
+  recordId?: string;
+  stage?: "quote" | "pickup" | "delivery";
+  stageLabel?: string;
+  pickup?: { done: boolean; label: string };
   /** 入力済み (枚数か「配れてない」) */
   done: boolean;
   /** 「田中 50枚 (計 50枚)」/「配れてない」/「未登録」 */

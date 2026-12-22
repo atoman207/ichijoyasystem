@@ -225,7 +225,6 @@ export async function readPostcardPage(key: string, page: number, card?: number)
     addAudit(d, { userId: user.id, action: "create", entity: "document", entityId: id, entityLabel: file.name, summary: `アンケートはがきを取込・AI読取 (まとめて読み取り${failed ? `: ${result.error}` : ""})`, storeId: meta.storeId });
   });
   if (card !== undefined) await removeObjects([postcardUploadKey(user.id, key, `p${page}c${card}.jpg`)]).catch(() => undefined);
-  revalidatePath("/kpi/surveys/bulk");
   return failed ? { ok: true, failed: true, docId: id, message: `「${file.name}」は読み取れませんでした (${result.error ?? "原因不明"})。` } : { ok: true, docId: id, message: `「${file.name}」を読み取りました。` };
 }
 

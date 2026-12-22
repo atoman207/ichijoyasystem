@@ -22,6 +22,7 @@ import { shortDate } from "@/lib/calendar";
 import { Button, Field, Input, Select } from "@/components/ui";
 import { AssigneePicker, type FormStore, type FormUser } from "./form-parts";
 import { TimeSelect } from "@/components/ui/TimeSelect";
+import { duplicateDeliveries, duplicateDeliveryMessage } from "@/lib/delivery-dup";
 
 /** 時間の指定: なし / 午前 (AM) / 午後 (PM) / 時刻 */
 type TimeMode = "" | "am" | "pm" | "time";
@@ -349,6 +350,7 @@ export function HandoverEditor({
     return r ? r.label.trim() || HANDOVER_ITEM[r.item].label : "";
   };
   const blocked = Boolean(pendingNote) || Boolean(check.error);
+  const dupMsg = duplicateDeliveryMessage(duplicateDeliveries(plan));
 
   return (
     <form action={action} className="@container space-y-4">
@@ -572,6 +574,15 @@ export function HandoverEditor({
         </Field>
       </div>
 
+      {dupMsg && (
+        <div className="rounded-lg border border-warn/40 bg-warn-soft/50 px-3 py-2 text-xs text-warn-ink" data-testid="delivery-dup-confirm">
+          <p className="font-medium">{dupMsg}</p>
+          <label className="mt-1.5 inline-flex cursor-pointer items-center gap-2">
+            <input type="checkbox" name="duplicateDeliveryOk" value="1" required className="h-4 w-4 accent-accent" />
+            重複を承知で保存する
+          </label>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-3">
         <Button type="submit" disabled={blocked}>
           {diff.needsApproval && !own ? "保存して変更を申請" : (submitLabel ?? "保存する")}

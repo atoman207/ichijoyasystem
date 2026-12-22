@@ -1,7 +1,7 @@
 import Link from "@/components/ui/Link";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canImportData, canSeeAllStores, scopeByStore } from "@/lib/auth/permissions";
+import { canImportData, canSeeAllStores } from "@/lib/auth/permissions";
 import { userName } from "@/lib/db/queries";
 import { fmtDate, fmtDateTime, toDateKey } from "@/lib/format";
 import { CATEGORY_LABEL, CHANNEL_LABEL, INQUIRY_STATUS } from "@/lib/constants";
@@ -32,10 +32,19 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
   const sp = await searchParams;
   const user = await requireUser();
   const db = getDb();
-  const allStores = canSeeAllStores(user);
+  // 問い合わせは全社員が全店舗を確認・対応できる (内部受注のため。お客様のご要望 2026-12-22「■1」)。初めの一覧は自店舗だけ
+  const canAllStores = Boolean(user.active);
+  const hqAll = canSeeAllStores(user);
+  // 店舗のロールは初めは自店舗だけ。store=all で全店舗、store=<店舗> でその店舗
+  const storeParam = sp.store ?? "";
+  const viewAll = canAllStores && (storeParam === "all" || (hqAll && !storeParam));
+  const filterStore = !canAllStores ? user.storeId : viewAll ? "" : storeParam && storeParam !== "all" ? storeParam : user.storeId;
   const today = toDateKey(new Date());
   // 削除した問い合わせ (誤って登録したもの) は通常の一覧に出さず、検索したときだけ「削除済み」として出す (お客様のご要望 2026-11-25。src/lib/inquiry-delete.ts)
-  const withDeleted = scopeByStore(user, db.inquiries);
+  const visible = db.inquiries;
+  // 検索のときは全店舗から探す (ほかの店舗の問い合わせにも対応できるように)
+  const qRaw = (sp.q ?? "").trim();
+  const withDeleted = qRaw && canAllStores ? visible : filterStore ? visible.filter((i) => i.storeId === filterStore) : visible;
   const scoped = withDeleted.filter(isLiveInquiry);
   const status = sp.status as InquiryStatus | "open" | undefined;
   // 対応状況 (担当者への依頼待ち・日程調整中・期限超過・お客様都合で日程未定・日程確定…。お客様のご要望 2026-11-24「業務フロー ⑥」。src/lib/inquiry-flow.ts)
@@ -53,15 +62,15 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
   if (status === "open") rows = rows.filter((i) => ["new", "in_progress", "quoted"].includes(statusOf(i)));
   else if (status && INQUIRY_STATUS[status as InquiryStatus]) rows = rows.filter((i) => statusOf(i) === status);
   if (sp.channel) rows = rows.filter((i) => i.channel === sp.channel);
-  if (allStores && sp.store) rows = rows.filter((i) => i.storeId === sp.store);
+  if (filterStore && !(qRaw && canAllStores)) rows = rows.filter((i) => i.storeId === filterStore);
   // お客様の電話・住所 (顧客にひも付いていれば顧客の情報、なければ受付で聞いた情報。お客様のご要望 2026-11-24「■5」)
   const customerMap = new Map(db.customers.map((c) => [c.id, c]));
   const contactOf = (i: (typeof rows)[number]) => inquiryContact(i, i.customerId ? customerMap.get(i.customerId) : undefined);
-  const q = (sp.q ?? "").trim().toLowerCase();
+  const q = qRaw.toLowerCase();
   // 全角の数字 (「０９０」) も数字として電話番号を探す
   const qDigits = q.normalize("NFKC").replace(/[^0-9]/g, "");
   // 検索のときは削除済みも探す (状態・入口などの絞り込みは同じ)
-  if (q) rows = [...rows, ...withDeleted.filter((i) => isDeletedInquiry(i) && !undatedOnly && (!flowParam || flowParam === "closed") && (!status || status === "closed") && (!sp.channel || i.channel === sp.channel) && (!allStores || !sp.store || i.storeId === sp.store))];
+  if (q) rows = [...rows, ...withDeleted.filter((i) => isDeletedInquiry(i) && !undatedOnly && (!flowParam || flowParam === "closed") && (!status || status === "closed") && (!sp.channel || i.channel === sp.channel) && (!(filterStore && !(qRaw && canAllStores)) || i.storeId === filterStore))];
   if (q)
     rows = rows.filter((i) => {
       const c = i.customerId ? customerMap.get(i.customerId) : undefined;
@@ -110,7 +119,7 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
   const waitingCount = flowCount("request_waiting");
   // 日程未定の案件: 受注前 (この一覧) と 受注済み (受注一覧) を分けて数える
   const preOrderUndated = scoped.filter((i) => isUndatedState(flowOf.get(i.id)?.state)).length;
-  const orderedUndated = scopeByStore(user, db.orders).filter(isUndatedOrder).length;
+  const orderedUndated = (viewAll ? db.orders : db.orders.filter((o) => o.storeId === (filterStore || user.storeId))).filter(isUndatedOrder).length;
 
   return (
     <div>
@@ -183,15 +192,17 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
           <option value={MEDIA_NONE}>{UNCLASSIFIED}</option>
         </Select>
         <label className="flex items-center gap-1 text-xs text-ink-3">受付日<Input type="date" name="from" defaultValue={fromParam} className="w-auto" aria-label="受付日 (から)" />〜<Input type="date" name="to" defaultValue={toParam} className="w-auto" aria-label="受付日 (まで)" /></label>
-        {allStores && (
-          <Select name="store" defaultValue={sp.store ?? ""} className="w-auto">
-            <option value="">全店舗</option>
-            {db.stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+        {canAllStores && (
+          <Select name="store" defaultValue={viewAll ? "all" : filterStore || user.storeId} className="w-auto" aria-label="店舗">
+            <option value={user.storeId}>自店舗</option>
+            <option value="all">全店舗</option>
+            {db.stores.filter((s) => s.id !== user.storeId).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </Select>
         )}
         <Button type="submit" variant="secondary">絞り込む</Button>
       </form>
-      {q && <p className="mb-2 text-xs text-ink-3">検索の結果には、削除した問い合わせも「削除済み」として出ます (通常の一覧には出ません)。</p>}
+      {q && <p className="mb-2 text-xs text-ink-3">検索の結果には、削除した問い合わせも「削除済み」として出ます (通常の一覧には出ません)。{canAllStores ? " 名前・電話での検索は全店舗から探します。" : ""}</p>}
+      {!q && canAllStores && !viewAll && <p className="mb-2 text-xs text-ink-3">初めは自店舗の問い合わせを表示しています。ほかの店舗の問い合わせを見るときは、店舗で「全店舗」を選んでください。</p>}
       <Table>
         <thead>
           <tr>

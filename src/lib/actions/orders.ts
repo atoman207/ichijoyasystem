@@ -23,6 +23,7 @@ import { usesBatchBilling } from "@/lib/billing";
 import type { OrderPosting } from "@/lib/db/types";
 import { sameWorkStaff, workStaffFromForm } from "@/lib/work-staff";
 import { safeReturn } from "./guards";
+import { laterDeliveryBlock } from "@/lib/later-delivery";
 import { postingFromForm, postingNeeded, roleLabels, salesReadinessOf, undecidedRoles, workStaffNoneFromForm } from "@/lib/sales-ready";
 import { applyPosting, applyStaffAndPosting, applyWorkStaff, staffIdsForOrder } from "@/lib/order-staff-save";
 import { applyTatamiChoices } from "@/lib/mgmt/tatami-save";
@@ -216,6 +217,8 @@ export async function createInvoiceFromOrder(id: string, formData: FormData) {
     // 請求書の発行日は売上日 (売上計上日) とは別に選べる (お客様のご要望 2026-12-02。空なら今日)
     const issueDate = str(formData, "issueDate") || toDateKey(new Date());
     if (!isDateKey(issueDate)) fail(back, "請求書の発行日を正しく入力してください。");
+    const later = laterDeliveryBlock(o, issueDate, str(formData, "confirmLaterDelivery"));
+    if (later) fail(back, later);
     const dueDays = Number(str(formData, "dueDays")) || (customer?.type === "corporate" ? 30 : 14);
     const sentVia = choice(formData, "sentVia", CHANNEL_LABEL, "mail");
     invoiceId = buildOrderInvoice(db, user, o, { issueDate, dueDays, sentVia, notes: str(formData, "notes") || undefined, title: str(formData, "title") || undefined });

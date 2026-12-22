@@ -127,8 +127,18 @@ export function billService(m: Pick<FinanceMailLike, "fromAddress" | "fromName" 
   return BILL_SERVICES.find((s) => s.re.test(head)) ?? BILL_SERVICES.find((s) => s.re.test(body));
 }
 
+/**
+ * イオン銀行・イオンカードを名乗るメール (お客様のご連絡 2026-12-22「■3」)。
+ * 本物の請求ではなく、差出人の名前だけを使う迷惑メール。請求書の受信箱に入れない
+ */
+export function isAeonSpamMail(m: { fromName?: string; fromAddress?: string; subject?: string }): boolean {
+  const blob = nfkc(`${m.fromName ?? ""}\n${m.fromAddress ?? ""}\n${m.subject ?? ""}`);
+  return /イオン銀行|イオンカード|aeon\s*bank|aeonbank/i.test(blob);
+}
+
 /** 請求書のメール (bill) か、Web の請求書の発行のお知らせ (bill_notice) か。どちらでもなければ undefined */
 export function billMailKind(m: FinanceMailLike, suppliers: (Pick<Supplier, "email"> & Partial<Pick<Supplier, "kind" | "active" | "id" | "payProfile">>)[]): "bill" | "bill_notice" | undefined {
+  if (isAeonSpamMail(m)) return undefined;
   const subject = nfkc(m.subject);
   const body = nfkc((m.text ?? "").slice(0, 4000));
   const files = m.fileNames.filter((n) => FILE_RE.test(n));

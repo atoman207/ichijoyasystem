@@ -2,7 +2,7 @@ import "server-only";
 import type { Database, Order, ScheduleEvent, User } from "./types";
 import { addAudit, newId, nowIso } from "./store";
 import { HANDOVER_MARK, handoverMemo } from "@/lib/site-info";
-import { HANDOVER_REF_PREFIX, HANDOVER_ROLE_LABEL, cleanHandovers, handoverGroups, handoverRef, handoverSpan, parseHandoverRef, type HandoverGroup } from "@/lib/handover";
+import { HANDOVER_REF_PREFIX, HANDOVER_ROLE_LABEL, HANDOVER_WORK_KEY, cleanHandovers, handoverGroups, handoverRef, handoverSpan, parseHandoverRef, type HandoverGroup } from "@/lib/handover";
 import { isMatchKind, matchHandoverEvents, type GroupMatch, type MatchEvent } from "@/lib/handover-match";
 import { moveBookingsWithEvent } from "@/lib/scheduling/impact";
 import { replanProductionForPickup } from "@/lib/scheduling/production";
@@ -12,7 +12,7 @@ import { ADOPTED_KIND, VISIT_KINDS, adoptionAudit, isAdoptedVisit, isCaseVisit, 
 import { buildCaseMap, caseIdOfEvent } from "@/lib/case-group";
 import { PAIR_PREFIX } from "@/lib/schedule-pair";
 import { SCHEDULE_KIND } from "@/lib/constants";
-import { itemsInTexts, type WorkKey } from "@/lib/work-summary";
+import { WORK_KEYS, countsFromText, itemsInTexts, type WorkKey } from "@/lib/work-summary";
 
 /**
  * 受注の品目ごとの引取・納品の日程 (Order.handovers) → 予定表の予定 (src/lib/handover.ts)
@@ -233,6 +233,16 @@ export function syncHandoverEvents(db: Database, o: Order, actorId: string, opts
       if (unassigned || (workersMoved && sameSet(cand.assigneeIds, opts.prevWorkers!))) cand.assigneeIds = [...o.workerIds];
       Object.assign(cand, fields);
       if (!cand.memo || cand.memo.startsWith(HANDOVER_MARK)) cand.memo = memo;
+      // 品目を分けた納品の予定に、前のまとめた仕事内容 (別の品目) が残らないようにする (お客様のご連絡 2026-12-22「■5」)
+      if (cand.work?.trim()) {
+        const allowed = new Set(g.rowIds.flatMap((id) => {
+          const row = (o.handovers ?? []).find((r) => r.id === id);
+          const k = row ? HANDOVER_WORK_KEY[row.item] : undefined;
+          return k ? [k] : [];
+        }));
+        const mentioned = countsFromText(cand.work, { shorthand: true });
+        if (WORK_KEYS.some((k) => (mentioned[k] > 0 || mentioned.seen[k]) && !allowed.has(k))) cand.work = undefined;
+      }
       if (JSON.stringify(cand) !== before) {
         cand.updatedBy = actorId;
         cand.updatedAt = now;

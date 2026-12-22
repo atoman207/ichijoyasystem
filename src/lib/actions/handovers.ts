@@ -65,7 +65,7 @@ export async function saveOrderHandovers(id: string, formData: FormData) {
       siteChanged = true;
     }
     const adoptedBefore = new Set(db.schedule.filter((e) => e.orderId === o.id && isAdoptedVisit(e)).map((e) => e.id));
-    result = savePlan(db, user, o, parsed.rows, { back, reason, workerIds: validWorkers, via: "order" });
+    result = savePlan(db, user, o, parsed.rows, { back, reason, workerIds: validWorkers, via: "order", duplicateOk: str(formData, "duplicateDeliveryOk") === "1" });
     switched = db.schedule.filter((e) => e.orderId === o.id && isAdoptedVisit(e) && !adoptedBefore.has(e.id)).map((e) => `${Number(e.date.slice(5, 7))}/${Number(e.date.slice(8, 10))}`);
   });
   const r = result!;

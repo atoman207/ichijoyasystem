@@ -13,6 +13,7 @@ import { isPrepayOrder, orderPaymentMethods, prepayIssueBlock, withPrepayMethod 
 import { isDateKey } from "@/lib/calendar";
 import { daysBetween, fmtDate, toDateKey } from "@/lib/format";
 import { fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
+import { laterDeliveryBlock } from "@/lib/later-delivery";
 
 /**
  * 前払いの請求書を発行する (お客様のご要望 2026-12-14「■10」: 作業・納品の前に請求書を発行してから送るまでを分かりやすく)。
@@ -35,6 +36,8 @@ export async function issuePrepayInvoice(orderId: string, formData: FormData) {
     if (block) fail(back, block);
     const issueDate = str(formData, "issueDate") || toDateKey(new Date());
     if (!isDateKey(issueDate)) fail(back, "請求書の発行日を正しく入れてください。");
+    const later = laterDeliveryBlock(o, issueDate, str(formData, "confirmLaterDelivery"));
+    if (later) fail(back, later);
     const dueDate = str(formData, "dueDate");
     if (!isDateKey(dueDate)) fail(back, "お支払期限を入れてください。");
     if (dueDate < issueDate) fail(back, "お支払期限は、請求書の発行日以降の日付にしてください。");

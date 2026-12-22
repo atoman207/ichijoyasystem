@@ -7,8 +7,8 @@ import { caseValue, createCaseResolver, handoverDatesEditable, orderEditable } f
 import { parseHandoverRef } from "@/lib/handover";
 import { periodLabel } from "@/lib/calendar";
 import { eventLabeler } from "@/lib/schedule-label";
-import { scheduleWork } from "@/lib/schedule-work";
-import { workDescription, workText, workNoteOf } from "@/lib/work-summary";
+import { scheduleWork, workNoteForEvent } from "@/lib/schedule-work";
+import { workDescription, workText } from "@/lib/work-summary";
 import type { EventQuickData, QuickCase, QuickPair, QuickRemove, QuickRequest, QuickStoreChange } from "@/components/schedule/quick-types";
 import { approverRole, skipsApproval } from "@/lib/auth/permissions";
 import { caseChainOf } from "@/lib/case-store";
@@ -30,7 +30,8 @@ import { canLinkToCustomer, isPlaceholderCustomer, wholeCaseOf, wholeCaseRelinkB
 import { liveInvoicesOfOrder, usesBatchBilling } from "@/lib/billing";
 import { taxModeOf } from "@/lib/quote-calc";
 import { WORK_ROLES, WORK_ROLE_LABEL, workStaffOf } from "@/lib/work-staff";
-import { postingEntryOf } from "@/lib/posting-entry";
+import { postingEntryOf, type PostingEntry } from "@/lib/posting-entry";
+import { stagePostingEntry } from "@/lib/posting-stages";
 import type { QuickWork } from "@/components/schedule/quick-types";
 import { ATTACHMENT_ACCEPT, canAddToParent, canViewAttachment, resolveParent, toView } from "@/lib/attachments";
 import { canConfirmSales, canIssueReceipt, canOutputDocument, canVoidReceipt } from "@/lib/auth/permissions";
@@ -107,8 +108,8 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     assigneeIds: e.assigneeIds,
     assignees: e.assigneeIds.map((a) => users.get(a) ?? "-"),
     // 手入力の自由な作業内容 (「養生、廃材撤去」) はそのまま、ほかは「タ6 タ新4 フ2」(src/lib/work-summary.ts)
-    work: workNoteOf(e) ?? (workDescription(workCounts) || undefined),
-    workText: workNoteOf(e) ?? (workText(workCounts) || undefined),
+    work: workNoteForEvent(db, e) ?? (workDescription(workCounts) || undefined),
+    workText: workNoteForEvent(db, e) ?? (workText(workCounts) || undefined),
     workManual: e.work?.trim() || undefined,
     storeChange: quickStoreChange(db, user, e, canEdit, resolver),
     remove: quickRemove(db, user, e, canEdit, order, resolver),
@@ -406,21 +407,49 @@ function quickWork(db: Database, user: User, e: ScheduleEvent): QuickWork | unde
     }
   }
   if (docs.quote || docs.invoice || docs.sales || docs.delivery) out.docs = docs;
-  // ポスティング (お客様のご要望 2026-12-01「■2」: 配った現場の担当者が予定表から入れる。売上確定の画面にそのまま入る)
-  if (o) {
+  // ポスティング (見積時・引取時・納品時。受注の前でも。お客様のご要望 2026-12-22「■4」)
+  {
     const prefer = [...e.assigneeIds].sort((a, b) => Number(b === user.id) - Number(a === user.id));
-    const posting = postingEntryOf(db, user, o, { date: e.date, preferIds: prefer });
-    if (posting) out.posting = posting;
-    // カード・PayPay の決済の確認 (経理の第 2 段階。決済会社の明細・お知らせで確かめた入金か) と、カードの加盟店控えの撮影
-    const cl = caseCashlessIndex(db)(o.id);
-    // 撮影のボタンは、支払予定方法がカードでなくても、入金の済んでいない案件ならいつも出す (お客様のご要望 2026-12-17「■3」:
-    // 現場でカードのお支払いに変わることがあり、支払予定方法がカードの案件にしか出さなかったため「取り込む箇所が見当たらない」とのご連絡)。
-    // 領収書などから先にカードの入金を記録して入金済みになった案件も、控えの写真がなければ出す (2026-12-17 夜「■7」。記録済みの入金に控えを付ける)。
-    // 請求書のまだない受注は、控えを撮影して保存し、請求書を発行したときに入金として記録する (src/lib/cashless/slip-link.ts の cardSlipTarget)
-    const slipTo = cardSlipTarget(db, user, o);
-    const slip = slipTo?.invoiceId;
-    const slipOrder = slipTo?.orderId;
-    if (cl || slip || slipOrder) out.cashless = { ...(cl ? { state: cl.state, label: cl.label, detail: cl.detail } : {}), ...(slip ? { slipInvoiceId: slip } : {}), ...(slipOrder ? { slipOrderId: slipOrder } : {}) };
+    const staged = stagePostingEntry(db, user, { order: o, quote: q, inquiry: chain?.inquiry, kind: e.kind, date: e.date, preferIds: prefer });
+    if (staged) {
+      const posting: PostingEntry = {
+        orderId: staged.orderId ?? staged.recordId,
+        orderNumber: o?.number ?? q?.number ?? chain?.inquiry?.number ?? "",
+        recordType: staged.recordType,
+        recordId: staged.recordId,
+        stage: staged.stage,
+        stageLabel: staged.stageLabel,
+        pickup: staged.pickup,
+        done: staged.done,
+        label: staged.label,
+        by: staged.by,
+        at: staged.at,
+        area: staged.area,
+        date: staged.date,
+        canEdit: staged.canEdit,
+        reason: staged.reason,
+        value: staged.value,
+        groups: staged.groups,
+        defaultDate: staged.defaultDate,
+        defaultUserIds: staged.defaultUserIds,
+      };
+      out.posting = posting;
+    } else if (o) {
+      const posting = postingEntryOf(db, user, o, { date: e.date, preferIds: prefer });
+      if (posting) out.posting = posting;
+    }
+    if (o) {
+      // カード・PayPay の決済の確認 (経理の第 2 段階。決済会社の明細・お知らせで確かめた入金か) と、カードの加盟店控えの撮影
+      const cl = caseCashlessIndex(db)(o.id);
+      // 撮影のボタンは、支払予定方法がカードでなくても、入金の済んでいない案件ならいつも出す (お客様のご要望 2026-12-17「■3」:
+      // 現場でカードのお支払いに変わることがあり、支払予定方法がカードの案件にしか出さなかったため「取り込む箇所が見当たらない」とのご連絡)。
+      // 領収書などから先にカードの入金を記録して入金済みになった案件も、控えの写真がなければ出す (2026-12-17 夜「■7」。記録済みの入金に控えを付ける)。
+      // 請求書のまだない受注は、控えを撮影して保存し、請求書を発行したときに入金として記録する (src/lib/cashless/slip-link.ts の cardSlipTarget)
+      const slipTo = cardSlipTarget(db, user, o);
+      const slip = slipTo?.invoiceId;
+      const slipOrder = slipTo?.orderId;
+      if (cl || slip || slipOrder) out.cashless = { ...(cl ? { state: cl.state, label: cl.label, detail: cl.detail } : {}), ...(slip ? { slipInvoiceId: slip } : {}), ...(slipOrder ? { slipOrderId: slipOrder } : {}) };
+    }
   }
   // クレーム・手直し (お客様のご要望 2026-12-17 夜「■2」: 予定表から開いた案件のいちばん下で登録。KPI の一覧・クレーム率・インセンティブへ)
   const recordId = o?.id ?? q?.id ?? chain?.inquiry?.id;

@@ -2,7 +2,7 @@ import { billCarry, withCarryFields, type BillCarry } from "@/lib/payables/bill-
 import type { CapturedDocument, Database, PurchaseInvoice, StoreId, Supplier, User } from "@/lib/db/types";
 import { canAccessStore, canUseBillInbox } from "@/lib/auth/permissions";
 import { supplierBySender } from "./senders";
-import { noticeSenderTrust } from "./mail-kind";
+import { isAeonSpamMail, noticeSenderTrust } from "./mail-kind";
 
 /**
  * 仕入先の請求書の受信箱 (経理の第 3 段階。お客様のご要望 2026-12-01「■7」「■8」・2026-12-02「■7」)
@@ -97,7 +97,12 @@ export const billMeta = (d: Pick<CapturedDocument, "extracted">): BillInboxMeta 
   return m && typeof m === "object" && typeof m.sourceKey === "string" ? m : undefined;
 };
 
-export const isBillInboxDoc = (d: Pick<CapturedDocument, "kind" | "extracted">): boolean => d.kind === "supplier_invoice" && Boolean(billMeta(d));
+export const isBillInboxDoc = (d: Pick<CapturedDocument, "kind" | "extracted">): boolean => {
+  if (d.kind !== "supplier_invoice") return false;
+  const m = billMeta(d);
+  if (!m) return false;
+  return !isAeonSpamMail({ fromName: m.from, fromAddress: m.fromAddress, subject: m.subject });
+};
 
 export function billState(d: Pick<CapturedDocument, "status" | "linkedId">): BillState {
   if (d.status === "discarded") return "discarded";
@@ -385,7 +390,7 @@ export function billNotices(db: Pick<Database, "settings">): BillNotice[] {
   for (const s of db.settings ?? []) {
     if (!s.id.startsWith(NOTICE_PREFIX)) continue;
     const list = (s.value as { list?: unknown })?.list;
-    if (Array.isArray(list)) for (const n of list as BillNotice[]) if (n && typeof n.id === "string") out.push(n);
+    if (Array.isArray(list)) for (const n of list as BillNotice[]) if (n && typeof n.id === "string" && !isAeonSpamMail(n)) out.push(n);
   }
   return out.sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
 }

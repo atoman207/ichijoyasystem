@@ -178,6 +178,10 @@ export const TABLES: TableDef[] = [
       ["inquiryOnly", "jsonb"],
       // 2026-12-03: 先方の担当者 (法人・施設の担当者の ID)
       ["customerPersonId", "text"],
+      // 2026-12-22: 内部受注の受注店舗 (施工店舗の変更で「内部受注にする」を選んだとき)
+      ["internalReceivedStoreId", "text"],
+      // 2026-12-22: 見積時・引取時・納品時のポスティング (受注前。src/lib/posting-stages.ts)
+      ["postingStages", "jsonb"],
     ],
     orderBy: ["received_at"],
     indexes: [["store_id"], ["status"], ["customer_id"]],
@@ -253,6 +257,10 @@ export const TABLES: TableDef[] = [
       ["customerPersonId", "text"],
       // 2026-11-26: 案件 (ほかの案件に追加した見積。src/lib/case-group.ts)
       ["caseId", "text"],
+      // 2026-12-22: 内部受注の受注店舗 (施工店舗の変更で「内部受注にする」を選んだとき)
+      ["internalReceivedStoreId", "text"],
+      // 2026-12-22: 見積時・引取時・納品時のポスティング (src/lib/posting-stages.ts)
+      ["postingStages", "jsonb"],
     ],
     orderBy: ["created_at"],
     indexes: [["store_id"], ["status"], ["customer_id"]],
@@ -318,6 +326,10 @@ export const TABLES: TableDef[] = [
       ["workStaff", "jsonb"],
       // 2026-11-27: ポスティングの実績 (誰が何枚・配れてない。売上登録の前に登録。src/lib/sales-ready.ts)
       ["posting", "jsonb"],
+      // 2026-12-22: 見積時・引取時・納品時のポスティング (src/lib/posting-stages.ts)
+      ["postingStages", "jsonb"],
+      // 2026-12-22: 内部受注の受注店舗 (施工店舗の変更で「内部受注にする」を選んだとき)
+      ["internalReceivedStoreId", "text"],
       // 2026-12-06: 売上確定のときに決めた畳の材料 (明細ごとの縁の品番・畳床。src/lib/mgmt/tatami-choice.ts)
       ["tatamiMaterials", "jsonb"],
       // 2026-12-11: 販売管理ソフトの伝票の売上媒体名 (案件ごとの媒体。src/lib/media.ts)

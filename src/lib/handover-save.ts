@@ -10,6 +10,7 @@ import { fail } from "@/lib/actions/guards";
 import { approvalSettings } from "@/lib/approval-rules";
 import { addChangeNotice, caseTarget } from "@/lib/change-notices";
 import type { ChangeNoticeLine } from "@/lib/db/types";
+import { duplicateDeliveries, duplicateDeliveryMessage } from "@/lib/delivery-dup";
 
 /** handoverDiff の文 (「畳 (表替え) の引取: 11/26 → 11/28」) → お知らせの行 */
 export function diffLine(text: string, registered: boolean): ChangeNoticeLine {
@@ -49,7 +50,7 @@ export function savePlan(
   user: User,
   o: Order,
   requestedRaw: OrderHandover[],
-  opts: { back: string; reason?: string; workerIds?: string[]; via: "order" | "schedule"; silent?: boolean; noticeTopic?: string },
+  opts: { back: string; reason?: string; workerIds?: string[]; via: "order" | "schedule"; silent?: boolean; noticeTopic?: string; duplicateOk?: boolean },
 ): PlanSaveResult {
   const pending = pendingHandoverChange(db, o.id);
   const before = cleanHandovers(o.handovers ?? []).rows;
@@ -58,6 +59,9 @@ export function savePlan(
   const checked = cleanHandovers(requestedRaw);
   if (checked.error) fail(opts.back, `${checked.error}${opts.via === "schedule" ? " (予定表で動かした日時が、その品目のもう一方の日程と合いません。関連する予定もあわせて変えるか、受注の画面の「引取・納品の日程」で直してください)" : ""}`);
   const requested = checked.rows;
+  const dups = duplicateDeliveries(requested);
+  const dupMsg = duplicateDeliveryMessage(dups);
+  if (dupMsg && !opts.duplicateOk) fail(opts.back, dupMsg);
   const diff = handoverDiff(before, requested);
   if (pending && (diff.needsApproval || diff.registered.length)) {
     fail(opts.back, `承認待ちの引取・納品日の変更があります (${pending.createdAt.slice(5, 10).replace("-", "/")} 申請)。承認・差戻しのあとに保存してください。急ぐときは申請を取り下げてから、まとめて保存し直してください。`);

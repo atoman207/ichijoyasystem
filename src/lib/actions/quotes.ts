@@ -37,6 +37,9 @@ import { adoptPlaceholderCase, resolvePlaceholderCustomer } from "@/lib/placehol
 import { isPlaceholderCustomer } from "@/lib/placeholder-match";
 import { amendBlockedByInvoice } from "@/lib/invoice-sync";
 import { placeTextOrEmpty, sameAddressText } from "@/lib/maps/address";
+import { duplicateDeliveries, duplicateDeliveryMessage } from "@/lib/delivery-dup";
+import { aggregatePosting } from "@/lib/posting-stages";
+import { applyPendingInternalOrder } from "@/lib/internal-order-store";
 import { registeredSiteOf } from "@/lib/maps/case-site";
 import { titleFromItems } from "@/lib/doc-title";
 import { followTitle, quoteHasInquiryTitle } from "@/lib/doc-title-sync";
@@ -320,6 +323,8 @@ export async function createQuote(formData: FormData) {
       documentId: str(formData, "documentId") || undefined,
       ...taxFields(taxMode),
       siteInfo: siteInfoFromForm(formData),
+      ...(fromInquiry?.postingStages ? { postingStages: fromInquiry.postingStages } : {}),
+      ...(fromInquiry?.internalReceivedStoreId ? { internalReceivedStoreId: fromInquiry.internalReceivedStoreId } : {}),
       paperNo: str(formData, "paperNo") || undefined,
       // 「なし」(none) = 見積担当を決めない (経営ダッシュボード・インセンティブの営業担当は作成者)
       estimatorId: estimator === "none" ? undefined : estimator && db.users.some((u) => u.id === estimator) ? estimator : user.id,
@@ -679,6 +684,8 @@ export async function convertQuoteToOrder(id: string, formData: FormData) {
       const c = cleanHandovers(raw);
       if (c.error) fail(back, c.error);
       plan = c.rows;
+      const dupMsg = duplicateDeliveryMessage(duplicateDeliveries(plan));
+      if (dupMsg && str(formData, "duplicateDeliveryOk") !== "1") fail(back, dupMsg);
     }
     const span = plan ? handoverSpan(plan) : {};
     const scheduledStart = span.start ?? (str(formData, "scheduledStart") || undefined);
@@ -708,6 +715,9 @@ export async function convertQuoteToOrder(id: string, formData: FormData) {
       // 見積で入れた畳の仕様 (部屋ごと) を受注へ (なければ受注の画面・畳製造予定は見積の明細から自動で作る)
       ...(q.tatamiRooms?.length ? { tatamiRooms: q.tatamiRooms } : {}),
       plannedPayment: plannedFromSiteInfo(q.siteInfo?.paymentMethod),
+      ...(q.postingStages ? { postingStages: q.postingStages } : {}),
+      ...(q.internalReceivedStoreId ? { internalReceivedStoreId: q.internalReceivedStoreId } : {}),
+      ...(q.postingStages ? { posting: aggregatePosting(q.postingStages) } : {}),
       progressNotes: [{ id: newId("pn"), at: now, userId: user.id, kind: "note", body: str(formData, "note") || (skipsApproval(user, "order") ? "お客様よりご承諾をいただきました。" : "お客様よりご承諾をいただきました。契約承認を申請します。") }],
       createdBy: user.id,
       createdAt: now,
@@ -719,6 +729,8 @@ export async function convertQuoteToOrder(id: string, formData: FormData) {
     clearQuoteNext(db, q.id, user.id, now);
     // 施工予定日を入れて受注登録した場合は、契約承認前でも予定表に施工予定を載せて日程を押さえる
     const created = db.orders[db.orders.length - 1];
+    const internalErr = applyPendingInternalOrder(db, user.id, created);
+    if (internalErr) fail(back, internalErr);
     // 畳・襖・障子・網戸の見積: 入れた日を引取日にして品目ごとの日程を作る (表替え・裏返しは当日納品、ほかの納品日は手書きの日時か後で入れる。src/lib/handover.ts)
     const hvLines = quoteHandoverLines(db, q.items);
     if (plan?.length) created.handovers = plan;

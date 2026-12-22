@@ -151,6 +151,7 @@ function ReceiptButton({ receipt, invoice, confirmed, returnTo }: { receipt: Non
 function PostingStatus({ entry }: { entry: NonNullable<QuickWork["posting"]> }) {
   return entry.done ? (
     <p className="mb-2 text-xs text-ink">
+      {entry.stageLabel ? `${entry.stageLabel}: ` : ""}
       {entry.label}
       {entry.area ? ` · ${entry.area}` : ""}
       {entry.date ? ` · ${entry.date.slice(5).replace("-", "/")}` : ""}
@@ -351,6 +352,11 @@ export function CaseWorkSection({ work, order, eventId, returnTo: listReturn, on
           }
         >
           <PostingStatus entry={work.posting} />
+          {work.posting.pickup && (
+            <p className="mb-2 text-[11px] text-ink-2" data-testid="pickup-posting-status">
+              引取時のポスティング: {work.posting.pickup.done ? work.posting.pickup.label : "未登録"}
+            </p>
+          )}
           {work.posting.canEdit ? (
             <PostingEntryForm entry={work.posting} returnTo={returnTo} via="schedule" />
           ) : (

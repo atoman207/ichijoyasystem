@@ -13,6 +13,7 @@ import { documentSettings } from "@/lib/doc-settings";
 import { BACKEND } from "@/lib/db/store";
 import { missingTables, recheckMissingTables } from "@/lib/db/supabase";
 import { requireActionUser, safeReturn, str, withErr, withMsg } from "./guards";
+import { laterDeliveryBlock } from "@/lib/later-delivery";
 
 /**
  * 予定表の「帳票をまとめて印刷」(お客様のご要望 2026-11-25「⑦」): 選んだ案件の 請求書 (なければ発行)・領収書 (なければ発行)・見積書 を
@@ -65,6 +66,11 @@ async function runDayDocs(formData: FormData): Promise<DayDocsResult> {
         if (!can.ok) notes.push(`${label}: ${can.reason}`);
         else if (!canIssueInvoice(user) || !canAccessStore(user, o.storeId)) notes.push(`${label}: 請求書の発行は店長・本部・管理者 (その店舗) が行えます`);
         else {
+          const later = laterDeliveryBlock(o, date, str(formData, "confirmLaterDelivery"));
+          if (later) {
+            notes.push(`${label}: ${later}`);
+            continue;
+          }
           const customer = db.customers.find((c) => c.id === o.customerId);
           const id = buildOrderInvoice(db, user, o, { issueDate: date, dueDays: customer?.type === "corporate" ? Math.max(settings.paymentDays, 30) : 14, sentVia: "visit", note: "帳票をまとめて印刷" });
           inv = db.invoices.find((i) => i.id === id);

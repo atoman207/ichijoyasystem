@@ -90,24 +90,26 @@ export function caseEvents(db: Pick<Database, "schedule">, c: CaseChain) {
  * 施工店舗を変える (承認の反映・承認の省略から呼ぶ。mutate の中)。案件の記録と案件の予定の店舗をそろえる。
  * 変えた記録・予定の数を返す
  */
-export function applyCaseStoreChange(db: Database, userId: string, c: CaseChain, to: StoreId, reason?: string): { records: number; events: number } {
+export function applyCaseStoreChange(db: Database, userId: string, c: CaseChain, to: StoreId, reason?: string, opts?: { internalOrder?: boolean }): { records: number; events: number } {
   const now = nowIso();
   const storeName = (id: string) => db.stores.find((s) => s.id === id)?.name ?? id;
   const from = c.head.storeId;
   let records = 0;
-  const note = `施工店舗を${storeName(from)}から${storeName(to)}に変更${reason ? ` (理由: ${reason})` : ""}`;
-  const touch = (entity: "order" | "quote" | "inquiry", r: { id: string; number: string; storeId: StoreId; updatedAt?: string } | undefined) => {
+  const internal = Boolean(opts?.internalOrder);
+  const note = `施工店舗を${storeName(from)}から${storeName(to)}に変更${internal ? " (内部受注)" : ""}${reason ? ` (理由: ${reason})` : ""}`;
+  const touch = (entity: "order" | "quote" | "inquiry", r: { id: string; number: string; storeId: StoreId; updatedAt?: string; internalReceivedStoreId?: StoreId } | undefined) => {
     if (!r || r.storeId === to) return;
     const changes: AuditChange[] = [{ field: "storeId", before: r.storeId, after: to }];
     r.storeId = to;
+    r.internalReceivedStoreId = internal ? from : undefined;
     r.updatedAt = now;
     records++;
-    addAudit(db, { userId, action: "update", entity, entityId: r.id, entityLabel: r.number, summary: note + (entity === "order" ? " / 売上は新しい施工店舗に計上" : ""), storeId: to, changes });
+    addAudit(db, { userId, action: "update", entity, entityId: r.id, entityLabel: r.number, summary: note + (entity === "order" ? (internal ? " / 内部受注として売上を配分" : " / 売上は新しい施工店舗に計上") : ""), storeId: to, changes });
   };
   touch("order", c.order);
   touch("quote", c.quote);
   touch("inquiry", c.inquiry);
-  if (c.order) c.order.progressNotes.push({ id: newId("pn"), at: now, userId, kind: "change", body: `${note}。売上は${storeName(to)}に計上します。` });
+  if (c.order) c.order.progressNotes.push({ id: newId("pn"), at: now, userId, kind: "change", body: internal ? `${note}。売上は${storeName(to)}に計上し、内部受注の配分を${storeName(from)}に入れます。` : `${note}。売上は${storeName(to)}に計上します。` });
   let events = 0;
   for (const e of caseEvents(db, c)) {
     if (e.storeId === to) continue;
@@ -118,6 +120,6 @@ export function applyCaseStoreChange(db: Database, userId: string, c: CaseChain,
     events++;
     addAudit(db, { userId, action: "update", entity: "schedule", entityId: e.id, entityLabel: e.title, summary: `案件の施工店舗の変更に合わせて予定の店舗を変更 (${storeName(before)} → ${storeName(to)})`, storeId: to, changes: [{ field: "storeId", before, after: to }] });
   }
-  addChangeNotice(db, userId, caseTarget(db, c.head.id), "施工店舗の変更", [{ label: "施工店舗 (売上の店舗)", before: storeName(from), after: storeName(to) }, ...(reason ? [{ label: "理由", before: "", after: reason }] : [])], { alsoStores: [from] });
+  addChangeNotice(db, userId, caseTarget(db, c.head.id), "施工店舗の変更", [{ label: "施工店舗 (売上の店舗)", before: storeName(from), after: storeName(to) }, { label: "内部受注", before: "", after: internal ? "する" : "しない" }, ...(reason ? [{ label: "理由", before: "", after: reason }] : [])], { alsoStores: [from] });
   return { records, events };
 }

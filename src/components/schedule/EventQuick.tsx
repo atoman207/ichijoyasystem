@@ -15,6 +15,7 @@ import { QUICK_MAX_ASSIGNEES, SCHEDULE_KIND } from "@/lib/constants";
 import type { ConflictQuery, ConflictReport } from "@/lib/calendar";
 import { addPairedDelivery, changeEventStore, checkScheduleConflicts, deleteScheduleEvent, quickUpdateScheduleEvent, updateEventAssignees, updateEventWork } from "@/lib/actions/schedule";
 import { Button, buttonClass } from "@/components/ui";
+import { InternalOrderChoice } from "@/components/features/InternalOrderChoice";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { CasePlaces } from "@/components/maps/CasePlaces";
 import { reopenHref } from "@/lib/maps/links";
@@ -479,6 +480,10 @@ function DeliveryForm({ data, returnTo, onCancel }: { data: EventQuickData; retu
         <input name="memo" maxLength={500} className="field" placeholder="例: 午前中にお届け・2 階和室" />
       </label>
       <ConflictNote report={report} label="重複を承知で登録する" />
+      <label className="flex items-start gap-1.5 text-[11px] text-ink-2">
+        <input type="checkbox" name="duplicateDeliveryOk" value="1" className="mt-0.5 h-4 w-4" />
+        同じ品目の納品予定が別の日にもあるときは、重複を承知で登録する
+      </label>
       <p className="text-[11px] text-ink-3">{pair.addMode === "order" ? "受注の引取・納品の日程にこの品目の納品日を入れ、予定表に納品の予定を作ります。" : "同じ案件の納品の予定として予定表に登録します。"}</p>
       <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" size="sm" disabled={!date}>
@@ -749,6 +754,12 @@ function QuickBody({ data, returnTo, onOpenEvent, onReload }: { data: EventQuick
           {moved && <PairMoveFields data={data} date={date} />}
 
           <ConflictNote report={report} />
+          {data.handover && (
+            <label className="flex items-start gap-1.5 text-[11px] text-ink-2">
+              <input type="checkbox" name="duplicateDeliveryOk" value="1" className="mt-0.5 h-4 w-4" />
+              同じ品目の納品予定が別の日にもあるときは、重複を承知で保存する
+            </label>
+          )}
           {(report?.impacts?.length ?? 0) > 0 && moved && (
             <ul className="rounded-lg bg-warn-soft px-3 py-2 text-xs text-warn-ink">
               {report!.impacts!.slice(0, 4).map((x) => (
@@ -880,8 +891,9 @@ function StoreRow({ data, returnTo }: { data: EventQuickData; returnTo: string }
             <span className="label">理由 (任意)</span>
             <input name="reason" maxLength={200} placeholder="例: 西店の担当エリアのため" className="field" />
           </label>
+          <InternalOrderChoice />
           <p className="text-[11px] leading-relaxed text-ink-3">
-            案件 (問い合わせ・見積・受注) とこの案件の予定の店舗が変わり、売上は新しい施工店舗に計上されます。お客様の店舗は変わりません。
+            案件 (問い合わせ・見積・受注) とこの案件の予定の店舗が変わります。内部受注にするときは今の店舗が受注元になり、売上の配分は内部受注の決まりに従います。内部受注にしないときは売上は新しい施工店舗に計上されます。お客様の店舗は変わりません。
             {sc.needsApproval ? ` ${sc.approver}の承認のあとに変わります (それまでは今の店舗のままです)。` : " 承認なしですぐに変わります。"}
           </p>
           <Button type="submit" size="sm" disabled={!to}>

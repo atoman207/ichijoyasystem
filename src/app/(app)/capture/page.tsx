@@ -118,6 +118,14 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
     for (const c of candidates) targetOptions.push({ value: c.code, label: `顧客 ${c.name}` });
   }
   const productNames = Object.fromEntries(db.products.map((p) => [p.id, p.name]));
+  const postcardStoreId = (d: CapturedDocument) => {
+    if (d.kind !== "survey_postcard") return d.storeId;
+    const extracted = d.extracted ?? {};
+    const chosen = chosenPostcardStore(extracted);
+    const order = surveyOrderOf(db, extracted, undefined, chosen).order;
+    const no = typeof extracted.postcardNo === "string" ? extracted.postcardNo : undefined;
+    return postcardStoreOf(db, { chosen, order, no, uploadStore: d.storeId }).storeId ?? "";
+  };
 
   // アンケートはがき: はがき No. で案件を探し、手書きの名前から担当者を候補にする
   let surveyLink: SurveyLinkProps | undefined;
@@ -125,13 +133,13 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
     const no = ex.postcardNo as string | undefined;
     const answeredOn = ex.answeredOn as string | undefined;
     // 案件: はがきに書いた受注番号 (No. の欄に書いたときも) → はがき No. と売上台帳の「ハガキ」欄
-    // 店舗: 選んだ店舗 → 案件 → はがき No. の決まり (14,000 番台 = 合志店・13,000 番台と N = 西店・H = 中央店・T = 玉名店) → 取り込んだ人の店舗。本部は使わない (まとめて読み取る画面と同じ)
+    // 店舗: 選んだ店舗 → はがき No. の決まり (14,000 番台 = 合志店・13,000 番台と N = 西店・H = 中央店・T = 玉名店) → 案件 → 取り込んだ人の店舗。本部は使わない (まとめて読み取る画面と同じ)
     const chosen = chosenPostcardStore(ex);
     const order = surveyOrderOf(db, ex, undefined, chosen).order;
     const st = postcardStoreOf(db, { chosen, order, no, uploadStore: selected.storeId });
     const storeId = st.storeId ?? "";
     const dup = storeId ? findSurveyByPostcard(db, no, { storeId, date: answeredOn }) : undefined;
-    const staff = postcardStaff(db, ex, order, storeId || selected.storeId);
+    const staff = postcardStaff(db, ex, order, storeId || (isSurveyStore(db, selected.storeId) ? selected.storeId : ""));
     const recent = scopeByStore(user, db.orders)
       .filter((o) => ["completed", "invoiced", "paid"].includes(o.status))
       .sort((a, b) => (b.salesDate ?? b.contractDate).localeCompare(a.salesDate ?? a.contractDate))
@@ -244,7 +252,7 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
               {quoteFromConfirmed && <p className="text-xs text-warn-ink">この書類はまだ見積になっていません ({linked ? `${linked.label}に添付しただけです` : "読取内容を確定しただけです"})。見積にするときは「この書類から見積を作成」を押し、お客様を選んで保存してください。</p>}
               {selected.status === "confirmed" && !linked && !quoteFromConfirmed && <p className="border-t border-line pt-4 text-sm text-good-ink">確認済みのデータとして保存しています。</p>}
               <p className="text-[11px] text-ink-3">
-                取込: {userName(selected.uploadedBy)} · {fmtDateTime(selected.uploadedAt)} · <StoreTag store={db.stores.find((s) => s.id === selected.storeId)} short />
+                取込: {userName(selected.uploadedBy)} · {fmtDateTime(selected.uploadedAt)} · <StoreTag store={db.stores.find((s) => s.id === postcardStoreId(selected))} short />
                 {edited?.at && <> · 修正: {userName(edited.by ?? "")} {fmtDateTime(edited.at)}</>}
                 {typeof ex._ms === "number" && <> · 読取 {Math.round((ex._ms as number) / 100) / 10} 秒</>}
               </p>
@@ -287,7 +295,7 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
                     <td className="px-5 py-2 text-xs tnum">{fmtDateTime(d.uploadedAt)}</td>
                     <td className="px-3 py-2"><Link href={d.extracted?._mode === "calc" && d.status === "extracted" ? `/capture/calc?doc=${d.id}` : `/capture?doc=${d.id}`} className="font-medium text-ink hover:text-accent">{d.fileName}</Link></td>
                     <td className="px-3 py-2 text-xs text-ink-2">{DOCUMENT_KIND_LABEL[d.kind]}{d.extracted?._mode === "calc" ? " (金額の計算)" : d.extracted?._calc ? " (計算 → 書き写し済み)" : ""}</td>
-                    <td className="px-3 py-2"><StoreTag store={db.stores.find((s) => s.id === d.storeId)} short /></td>
+                    <td className="px-3 py-2">{postcardStoreId(d) ? <StoreTag store={db.stores.find((s) => s.id === postcardStoreId(d))} short /> : <span className="text-xs text-ink-3">未定</span>}</td>
                     <td className="px-3 py-2 text-xs text-ink-2">{userName(d.uploadedBy)}</td>
                     <td className="px-3 py-2 text-right text-xs tnum">{d.status !== "failed" && d.confidence ? `${Math.round(d.confidence * 100)}%` : "-"}</td>
                     <td className="px-3 py-2"><StatusBadge value={d.status} map={DOCUMENT_STATUS} /></td>

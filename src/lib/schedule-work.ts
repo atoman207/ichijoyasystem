@@ -2,7 +2,7 @@ import type { Database, JobSpec, Order, OrderHandover, Quote, ScheduleEvent } fr
 import { HANDOVER_WORK_KEY, classifyLines, handoverLabel, parseHandoverRef, splitLabelBase } from "@/lib/handover";
 import { loadMasters, type Masters } from "@/lib/scheduling/masters";
 import { specId } from "@/lib/scheduling/spec";
-import { NEW_WORK, countsFromLines, countsFromText, emptyCounts, hasWork, isCountsOnlyText, maxCounts, mergeCounts, type WorkCounts, type WorkKey, type WorkLine } from "@/lib/work-summary";
+import { NEW_WORK, WORK_KEYS, countsFromLines, countsFromText, emptyCounts, hasWork, isCountsOnlyText, maxCounts, mergeCounts, workNoteOf, type WorkCounts, type WorkKey, type WorkLine } from "@/lib/work-summary";
 
 /**
  * 予定表の予定ごとの仕事内容と数量 (お客様のご要望 2026-11-23「■2」。表示は src/lib/work-summary.ts の workTokens)
@@ -205,17 +205,39 @@ function inquiryCounts(inq: Database["inquiries"][number]): WorkCounts {
 
 const specOf = (lk: Lookup, type: JobSpec["recordType"], id: string | undefined) => (id ? lk.specs.get(specId(type, id)) : undefined);
 
+/** 受注の引取・納品の予定に載っている品目 (畳・襖など) */
+function handoverKeysOf(order: Order | undefined, e: ScheduleEvent): Set<WorkKey> | undefined {
+  const ref = parseHandoverRef(e.sourceRef);
+  if (!order || !ref) return undefined;
+  const keys = new Set<WorkKey>();
+  for (const r of order.handovers ?? []) {
+    if (!ref.rowIds.includes(r.id)) continue;
+    const k = HANDOVER_WORK_KEY[r.item];
+    if (k) keys.add(k);
+  }
+  return keys.size ? keys : undefined;
+}
+
+/** 手入力の仕事内容が、この予定にない品目を含んでいないか (納品を分けたあとに前の品目が残っていたとき) */
+function workFitsHandover(order: Order | undefined, e: ScheduleEvent): boolean {
+  const allowed = handoverKeysOf(order, e);
+  if (!allowed || !e.work?.trim()) return true;
+  const mentioned = countsFromText(e.work, { shorthand: true });
+  return WORK_KEYS.every((k) => !(mentioned[k] > 0 || mentioned.seen[k]) || allowed.has(k));
+}
+
 function eventCounts(lk: Lookup, e: ScheduleEvent): WorkCounts | undefined {
+  const order = e.orderId ? lk.orders.get(e.orderId) : undefined;
   // 0. 予定表で手で決めた仕事内容 (ScheduleEvent.work。「タ12 フ6」「畳 表替え12」の形)。
   //    自由な作業内容の文 (「養生、廃材撤去」「タ3間、フ1部屋」) は表示だけ (workNoteOf)。作業量の枚数は下の自動の数え方のまま
-  if (e.work?.trim() && isCountsOnlyText(e.work)) {
+  //    引取・納品の予定は、その予定の品目以外が書いてある手入力は使わない (お客様のご連絡 2026-12-22「■5」)
+  if (e.work?.trim() && isCountsOnlyText(e.work) && workFitsHandover(order, e)) {
     const c = countsFromText(e.work, { shorthand: true });
     if (hasWork(c)) return c;
   }
   const fromEventSpec = specCounts(lk, specOf(lk, "event", e.id));
   if (fromEventSpec) return fromEventSpec;
 
-  const order = e.orderId ? lk.orders.get(e.orderId) : undefined;
   // 受注の引取・納品の予定: その予定に載せた品目の明細だけ (畳の引き取りと襖の引き取りが別の日でも、それぞれの数量)
   const ref = parseHandoverRef(e.sourceRef);
   if (order && ref) {
@@ -269,6 +291,17 @@ function eventCounts(lk: Lookup, e: ScheduleEvent): WorkCounts | undefined {
 
 /** 予定表で手入力した自由な作業内容 (src/lib/work-summary.ts の workNoteOf) */
 export { workNoteOf } from "@/lib/work-summary";
+
+/**
+ * 予定表のチップに出す手入力の作業内容。引取・納品の予定で、その予定にない品目が書いてあるときは使わない
+ * (分けて納品したあとに前の「タ6 フ4」が残ると、同じ品目が別の日にもあるように見える)
+ */
+export function workNoteForEvent(db: WorkDb, e: ScheduleEvent): string | undefined {
+  const note = workNoteOf(e);
+  if (!note) return undefined;
+  const order = e.orderId ? db.orders.find((o) => o.id === e.orderId) : undefined;
+  return workFitsHandover(order, e) ? note : undefined;
+}
 
 /** 予定ごとの仕事内容と数量 (案件の予定だけ。仕事内容の分からない予定は入れない) */
 export function scheduleWork(db: WorkDb, events: ScheduleEvent[]): Map<string, WorkCounts> {

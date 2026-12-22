@@ -2,11 +2,14 @@
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { mutate, nowIso } from "@/lib/db/store";
+import { addAudit, mutate, nowIso } from "@/lib/db/store";
 import { completedCaseLock, completedLockMessage } from "@/lib/case-access";
 import { postingFromForm, postingLabel, postingNeeded } from "@/lib/sales-ready";
 import { applyPosting, staffIdsForOrder } from "@/lib/order-staff-save";
 import { assertCaseStore, fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
+import { caseChainOf } from "@/lib/case-store";
+import { aggregatePosting, postingStageTarget, type PostingStageKey } from "@/lib/posting-stages";
+import type { CasePostingStages, Inquiry, Order, Quote } from "@/lib/db/types";
 
 /**
  * ポスティングの枚数だけを保存する (お客様のご要望 2026-12-01「■2 ポスティング枚数の入力動線」)。
@@ -33,8 +36,13 @@ export async function saveOrderPosting(orderId: string, formData: FormData) {
     if (pr.error) fail(ret, pr.error);
     if (!pr.posting) fail(ret, "ポスティングの枚数を入力するか「配れてない」を選んでください。");
     const strip = (p?: typeof o.posting) => (p ? JSON.stringify({ ...p, updatedAt: "", updatedBy: "" }) : "");
-    if (strip(o.posting) === strip(pr.posting)) fail(ret, "変更はありませんでした。");
-    applyPosting(db, user, o, pr.posting, `(${str(formData, "via") === "schedule" ? "予定表" : "案件の画面"}から)`);
+    const stage = (str(formData, "stage") || "delivery") as PostingStageKey;
+    const prevStage = o.postingStages?.[stage] ?? (stage === "delivery" ? o.posting : undefined);
+    if (strip(prevStage) === strip(pr.posting)) fail(ret, "変更はありませんでした。");
+    const stages = { ...(o.postingStages ?? (!o.postingStages && o.posting && stage !== "delivery" ? { delivery: o.posting } : {})), ...(stage === "quote" || stage === "pickup" || stage === "delivery" ? { [stage]: pr.posting } : {}) };
+    o.postingStages = stages;
+    const agg = aggregatePosting(stages, pr.posting) ?? pr.posting;
+    applyPosting(db, user, o, agg, `(${str(formData, "via") === "schedule" ? "予定表" : "案件の画面"}から)`);
     label = postingLabel(o.posting, (id) => db.users.find((u) => u.id === id)?.name ?? "-");
   });
   revalidatePath(`/orders/${orderId}`);
@@ -42,4 +50,54 @@ export async function saveOrderPosting(orderId: string, formData: FormData) {
   revalidatePath("/schedule");
   revalidatePath("/work-reports");
   redirect(withMsg(ret, `ポスティングを保存しました: ${label}。売上確定・請求書発行の画面にこの内容が入ります。`));
+}
+
+const STAGES: PostingStageKey[] = ["quote", "pickup", "delivery"];
+
+/** 見積時・引取時・納品時のポスティング (受注の前でも。お客様のご要望 2026-12-22「■4」) */
+export async function saveCasePosting(formData: FormData) {
+  const user = await requireActionUser();
+  const recordId = str(formData, "recordId");
+  const ret = safeReturn(str(formData, "returnTo"), recordId ? `/cases/${recordId}` : "/schedule");
+  const stageRaw = str(formData, "stage");
+  const stage = STAGES.includes(stageRaw as PostingStageKey) ? (stageRaw as PostingStageKey) : undefined;
+  if (!recordId || !stage) fail(ret, "ポスティングの登録先が分かりません。画面を開き直してください。");
+  let label = "";
+  await mutate((db) => {
+    const chain = caseChainOf(db, recordId);
+    const target = chain ? postingStageTarget(chain) : undefined;
+    if (!target) fail(ret, "案件が見つかりません。");
+    const rec = target.record as Order | Quote | Inquiry;
+    assertCaseStore(user, rec.storeId, ret);
+    if ("deleted" in rec && rec.deleted) fail(ret, "削除した案件のポスティングは入力できません。");
+    if (target.type === "order") {
+      const o = rec as Order;
+      if (o.status === "cancelled") fail(ret, "キャンセルした受注のポスティングは入力できません。");
+      if (!postingNeeded(db, o)) fail(ret, "法人のお客様の案件はポスティングを入力しません。");
+      const lock = completedCaseLock(db, user, o);
+      if (lock.locked) fail(ret, completedLockMessage(lock.reason));
+    } else {
+      const customerId = (rec as Quote | Inquiry).customerId;
+      if (customerId && db.customers.find((c) => c.id === customerId)?.type === "corporate") fail(ret, "法人のお客様の案件はポスティングを入力しません。");
+    }
+    const active = new Set(db.users.filter((u) => u.active).map((u) => u.id));
+    const pr = postingFromForm(formData, active, user.id, nowIso());
+    if (pr.error) fail(ret, pr.error);
+    if (!pr.posting) fail(ret, "ポスティングの枚数を入力するか「配れてない」を選んでください。");
+    const stages: CasePostingStages = { ...(rec.postingStages ?? (target.type === "order" && (rec as Order).posting && stage !== "delivery" ? { delivery: (rec as Order).posting } : {})), [stage]: pr.posting };
+    rec.postingStages = stages;
+    rec.updatedAt = nowIso();
+    if (target.type === "order") {
+      const o = rec as Order;
+      const agg = aggregatePosting(stages, o.posting);
+      if (agg) applyPosting(db, user, o, agg, `(${str(formData, "via") === "schedule" ? "予定表" : "案件の画面"}・${stage === "quote" ? "見積時" : stage === "pickup" ? "引取時" : "納品時"})`);
+    } else {
+      addAudit(db, { userId: user.id, action: "update", entity: target.type, entityId: rec.id, entityLabel: rec.number, summary: `ポスティングを登録 (${stage === "quote" ? "見積時" : stage === "pickup" ? "引取時" : "納品時"}): ${postingLabel(pr.posting, (id) => db.users.find((u) => u.id === id)?.name ?? "-")}`, storeId: rec.storeId });
+    }
+    label = postingLabel(pr.posting, (id) => db.users.find((u) => u.id === id)?.name ?? "-");
+  });
+  revalidatePath("/cases");
+  revalidatePath("/schedule");
+  revalidatePath("/work-reports");
+  redirect(withMsg(ret, `ポスティングを保存しました (${stage === "quote" ? "見積時" : stage === "pickup" ? "引取時" : "納品時"}): ${label}。`));
 }

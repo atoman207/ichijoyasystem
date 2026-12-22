@@ -12,6 +12,8 @@ import { Badge, Button, Card, CardHeader, Field, Input, LinkButton, Note, button
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { PdfLink } from "@/components/features/PdfLink";
 import { DocTitleInput } from "@/components/features/DocTitleInput";
+import { LaterDeliveryConfirm } from "@/components/features/LaterDeliveryConfirm";
+import { laterDeliveries } from "@/lib/later-delivery";
 
 /**
  * 前払いの流れ (お客様のご要望 2026-12-14「■10」): ① 請求書の発行 → ② 送る → ③ 入金の確認 → ④ 納品・施工・売上確定 を 1 つの枠で。
@@ -50,6 +52,9 @@ export function PrepayCard({ db, user, order: o, returnTo, id = "prepay", classN
       <Field label="請求書の発行日"><Input type="date" name="issueDate" defaultValue={today} required /></Field>
       <Field label="お支払期限" hint={o.scheduledStart ? `納品・施工の予定 ${fmtDate(o.scheduledStart)} に合わせて入れています` : "納品・施工の日より前の日付にしてください"}><Input type="date" name="dueDate" defaultValue={prepayDueDate(o, today)} required /></Field>
       <Field label="備考 (請求書に印字)" className="@xl:col-span-2"><Input name="notes" defaultValue={PREPAY_NOTE} maxLength={200} /></Field>
+      <div className="@xl:col-span-2">
+        <LaterDeliveryConfirm items={laterDeliveries(o, today)} />
+      </div>
       <div className="flex flex-wrap items-center gap-2 @xl:col-span-2">
         <Button type="submit" name="then" value="send">請求書を発行して、送る画面へ進む ({yen(o.total)})</Button>
         <Button type="submit" name="then" value="stay" variant="secondary">発行だけする</Button>

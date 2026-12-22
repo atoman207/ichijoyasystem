@@ -8,6 +8,7 @@ import { activeReceipts, receiptChecks, receiptDraft, receiptWanted, type Receip
 import { outputsOf } from "@/lib/doc-outputs";
 import { periodLabel } from "@/lib/calendar";
 import { SCHEDULE_KIND } from "@/lib/constants";
+import { laterDeliveries, type LaterDelivery } from "@/lib/later-delivery";
 
 /**
  * その日の納品・施工の案件の帳票 (予定表の「帳票をまとめて印刷」。お客様のご要望 2026-11-25「⑦ 請求書・領収書の一括印刷」)
@@ -47,6 +48,7 @@ export interface DayDocRow {
     reason?: string;
   };
   checks: ReceiptCheck[];
+  laterDeliveries?: LaterDelivery[];
 }
 
 const time = (e: ScheduleEvent) => e.startTime ?? (e.slot === "am" ? "09:00" : e.slot === "pm" ? "13:00" : "99:99");
@@ -87,6 +89,7 @@ export function dayDocRows(db: Database, user: User, date: string, store: StoreI
     const o = chain.order;
     if (o && o.status !== "cancelled") {
       row.order = { id: o.id, number: o.number, status: o.status, total: o.total, deliveryOutputs: outputsOf(db, "invoice", o.id, undefined, "delivery").length, canPrintDelivery: canOutputDocument(user, orderAccessInfo(db, user, o).access) };
+      row.laterDeliveries = laterDeliveries(o, date);
       const inv = liveInvoicesOfOrder(db.invoices, o)[0];
       const wanted = receiptWanted(o);
       if (inv) {

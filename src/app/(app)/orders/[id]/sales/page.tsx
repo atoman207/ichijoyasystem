@@ -35,6 +35,8 @@ import { isDateKey } from "@/lib/calendar";
 import { caseBrandOf, NO_BRAND } from "@/lib/customer-brands";
 import { tatamiConfirmRows, tatamiFieldOptions, tatamiMissing } from "@/lib/mgmt/tatami-confirm";
 import { TatamiMaterialsFields } from "@/components/orders/TatamiMaterialsFields";
+import { LaterDeliveryConfirm } from "@/components/features/LaterDeliveryConfirm";
+import { laterDeliveries } from "@/lib/later-delivery";
 import { advanceHoldsOf, isOpenHold } from "@/lib/advance-holds";
 import { buildCaseMap } from "@/lib/case-group";
 
@@ -111,6 +113,7 @@ export default async function SalesClosePage({ params, searchParams }: { params:
   const caseHolds = advanceHoldsOf(db.settings, caseMembers ? [...caseMembers.inquiries, ...caseMembers.quotes, ...caseMembers.orders].map((x) => x.id) : [o.id]).filter(isOpenHold);
   // これから請求書を発行する案件 (発行日を選ぶ)
   const willIssue = !batch && !invoice;
+  const laterItems = willIssue ? laterDeliveries(o, issueDateDefault) : [];
 
   return (
     <div className="mx-auto max-w-4xl">
@@ -356,6 +359,7 @@ export default async function SalesClosePage({ params, searchParams }: { params:
             </Card>
           )}
 
+          {canUse && willIssue && laterItems.length > 0 && <LaterDeliveryConfirm items={laterItems} />}
           {canUse && (
             <div className="flex flex-wrap items-center gap-2">
               {!confirmed ? (

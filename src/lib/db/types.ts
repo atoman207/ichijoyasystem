@@ -262,6 +262,13 @@ export interface OrderPosting {
   updatedBy: string;
 }
 
+/** 見積時・引取時・納品時のポスティング (お客様のご要望 2026-12-22「■4」。src/lib/posting-stages.ts) */
+export interface CasePostingStages {
+  quote?: OrderPosting;
+  pickup?: OrderPosting;
+  delivery?: OrderPosting;
+}
+
 export interface InquiryDeleted {
   at: string;
   /** 削除した人 (店舗スタッフの申請は申請した人) */
@@ -303,6 +310,10 @@ export interface Inquiry {
   addKind?: "note" | "change" | "schedule" | "extra";
   /** 現場情報 (見積の前の案件。予定表の小さな画面で入れた荷物・支払い方法など。見積・受注があればそちらを先に使う。src/lib/case-panel.ts) */
   siteInfo?: SiteInfo;
+  /** 内部受注の受注店舗 (施工店舗を変えるときに「内部受注にする」を選んだとき。受注前の案件。src/lib/internal-order-store.ts) */
+  internalReceivedStoreId?: StoreId;
+  /** 見積時・引取時・納品時のポスティング (受注前。お客様のご要望 2026-12-22「■4」) */
+  postingStages?: CasePostingStages;
   createdBy: string;
   updatedAt: string;
   area?: string;
@@ -584,6 +595,10 @@ export interface Quote {
   siteAddress?: string;
   /** 領収書の宛名 (お客様名と違うとき。例: 会社名義)。受注に引き継ぐ */
   receiptName?: string;
+  /** 内部受注の受注店舗 (施工店舗を変えるときに「内部受注にする」を選んだとき。受注前。src/lib/internal-order-store.ts) */
+  internalReceivedStoreId?: StoreId;
+  /** 見積時・引取時・納品時のポスティング (お客様のご要望 2026-12-22「■4」) */
+  postingStages?: CasePostingStages;
 }
 
 export type OrderStatus =
@@ -687,6 +702,10 @@ export interface Order {
   workStaff?: OrderWorkStaff;
   /** ポスティング (チラシの配布) の実績 (お客様のご要望 2026-11-27「■3」。売上登録・請求書の発行の前に登録。作業日報に出す。src/lib/sales-ready.ts) */
   posting?: OrderPosting;
+  /** 見積時・引取時・納品時のポスティング (お客様のご要望 2026-12-22「■4」。まとめた結果が posting) */
+  postingStages?: CasePostingStages;
+  /** 内部受注の受注店舗 (施工店舗と違うとき。src/lib/internal-order-store.ts) */
+  internalReceivedStoreId?: StoreId;
   /** 仕様: pending = 一部の仕様が未確定 */
   specStatus?: "pending" | "fixed";
   specNote?: string;

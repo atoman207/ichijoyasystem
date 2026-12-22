@@ -3,6 +3,7 @@ import { caseChainOf } from "@/lib/case-store";
 import { caseStoreChangeInfo } from "@/lib/case-store-view";
 import { changeCaseStore } from "@/lib/actions/schedule";
 import { Button, Card, CardHeader, Field, Input, Select } from "@/components/ui";
+import { InternalOrderChoice } from "@/components/features/InternalOrderChoice";
 
 /**
  * 見積・受注の画面の「施工店舗 (売上を計上する店舗)」: 登録した店舗を間違えたときに、ここから変える
@@ -43,10 +44,13 @@ export function CaseStoreCard({ db, user, recordId, canEdit, returnTo }: { db: D
           <Field label="理由 (任意)">
             <Input name="reason" maxLength={200} placeholder="例: 登録する店舗を間違えたため" />
           </Field>
+          <div className="@xl:col-span-3">
+            <InternalOrderChoice />
+          </div>
           <Button type="submit" variant="secondary">
             施工店舗を変更する
           </Button>
-          <p className="text-[11px] text-ink-3 @xl:col-span-3">{info.needsApproval ? `${info.approver}の承認のあとに反映します (それまでは今の店舗のまま)。` : "承認なしで、すぐに反映します。"}</p>
+          <p className="text-[11px] text-ink-3 @xl:col-span-3">{info.needsApproval ? `${info.approver}の承認のあとに反映します (それまでは今の店舗のまま)。` : "承認なしで、すぐに反映します。"} 内部受注にするかどうかも選んでください。</p>
         </form>
       )}
     </Card>

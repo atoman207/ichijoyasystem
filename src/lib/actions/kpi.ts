@@ -476,7 +476,7 @@ export async function createSurvey(formData: FormData) {
   let id = "";
   await mutate((db) => {
     const ref = str(formData, "orderRef").normalize("NFKC").trim().split(/\s+/)[0]?.toUpperCase() ?? "";
-    // 店舗: 選んだ店舗 → 案件 → はがき No. の決まり → 登録する人の店舗。本部は使わない (お客様のご連絡 2026-12-15「■3」。まとめて読み取る画面と同じ)
+    // 店舗: 選んだ店舗 → はがき No. の決まり → 案件 → 登録する人の店舗。本部は使わない (お客様のご連絡 2026-12-15「■3」。まとめて読み取る画面と同じ)
     const chosen = str(formData, "storeId") || undefined;
     if (chosen && !isSurveyStore(db, chosen)) fail(back, "その店舗は選べません (アンケートは合志店・中央店・西店・玉名店のどれかです)。");
     const found = ref ? { order: findOrderByNumber(db, ref) } : surveyOrderOf(db, { postcardNo: f.postcardNo, answeredOn: f.answeredOn || undefined }, undefined, chosen);

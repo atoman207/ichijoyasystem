@@ -13,7 +13,7 @@ import type { PostcardRow, PostcardStatus } from "@/lib/survey-bulk";
 /**
  * アンケートはがきをまとめて読み取る (お客様のご要望 2026-12-10「■9」)。
  * 写真 (何枚でも)・複合機でスキャンした PDF を選ぶ → 写真・ページごとに はがき 1 枚ずつに分ける (何枚か並べて撮影・スキャンしたもの。
- * お客様のご要望 2026-12-13。splitPostcardPage) → 1 枚ずつ AI で読み取る (同時に 3 枚) →
+ * お客様のご要望 2026-12-13。splitPostcardPage) → 1 枚ずつ AI で読み取る (同時に 5 枚) →
  * 一覧で 案件・店舗・担当・二重登録 を確かめ → 「登録できる」はがきをまとめて登録。要確認のはがきは「確認・修正」(書類取込の画面) か、選んで登録
  */
 
@@ -22,8 +22,8 @@ const OK_TYPE = /^(application\/pdf|image\/(jpeg|png|webp))$/;
 const MAX = Math.floor(9.5 * 1024 * 1024);
 /** 区切り (写真・ページ) を同時にいくつ */
 const SPLIT_PARALLEL = 2;
-/** はがきの読み取りを同時に何枚 */
-const READ_PARALLEL = 3;
+/** はがきの読み取りを同時に何枚 (1 枚ずつ AI。同時を増やすとまとめての待ち時間が短くなる) */
+const READ_PARALLEL = 5;
 /**
  * 写真の縮小の上限: 何枚か並べて撮った写真でも はがき 1 枚ずつを細かく読めるよう、ふつうの書類取込 (375 万画素) より大きいまま送る
  * (1,600 万画素まで = iPhone の Safari で縮小できる上限より小さく。1 ファイル 9 MB まで)
@@ -189,7 +189,6 @@ export function PostcardBulk({ rows, names, storeNames, stores, rowStores = [], 
           }
           done += 1;
           setBusy({ done, total, file: f.name, step: "read" });
-          if (done % 4 === 0) router.refresh();
         });
       } finally {
         // 一時保存 (預けたファイル・分けた はがきの画像) を消す
@@ -286,7 +285,7 @@ export function PostcardBulk({ rows, names, storeNames, stores, rowStores = [], 
             <div className="mt-1 h-2 rounded-full bg-subtle">
               <div className="h-2 rounded-full bg-accent transition-[width]" style={{ width: `${busy.total ? Math.round((busy.done / busy.total) * 100) : 0}%` }} />
             </div>
-            <p className="mt-1 text-xs text-ink-3">はがき 1 枚 5〜10 秒ほど (3 枚ずつ同時に読みます)。読み取ったはがきから下の一覧に並びます (画面を閉じると、それより後のはがきは読み取りません)。</p>
+            <p className="mt-1 text-xs text-ink-3">はがき 1 枚 5〜10 秒ほど (5 枚ずつ同時に読みます)。読み終わると下の一覧にはがき No. の順に並びます (画面を閉じると、それより後のはがきは読み取りません)。</p>
           </div>
         ) : (
           <div className="mt-2 space-y-1 text-xs text-ink-3" data-testid="postcard-bulk-help">
@@ -294,9 +293,9 @@ export function PostcardBulk({ rows, names, storeNames, stores, rowStores = [], 
               はがきを何枚か並べて 1 枚の写真に撮っても、複合機で 1 ページに何枚か並べてスキャンしても、はがき 1 枚ずつに分けて読み取ります (1 枚ずつ撮った写真・1 ページに 1 枚の PDF もそのまま読めます。1 つの PDF は 60 ページまで)。ここにファイルを落としても読み取れます。
             </p>
             <p>
-              きれいに読み取るこつ: 真上から、影が入らないように明るい場所で撮る・はがきどうしを少し離して重ねない・はがきの四隅がすべて写るようにする・1 枚の写真は 12 枚くらいまで (字が小さくなりすぎないように)。
+              きれいに読み取るこつ: 真上から、影が入らないように明るい場所で撮る・はがきどうしを少し離して重ねない・はがきの四隅がすべて写るようにする・1 枚の写真は 6 枚くらいまで (多いと 1 枚あたりの字が小さくなり、区切りにも時間がかかります)。何枚撮っても、あとからまとめて登録できます。
             </p>
-            <p>案件ははがきに書いた受注番号 → はがき No. で、担当は確定した作業の担当 → はがきの手書きの名前 (略字・名字だけも) → 予定の担当者 の順に決めます。</p>
+            <p>案件ははがきに書いた受注番号 → はがき No. で、担当ははがきの手書きの名前 (略字・名字だけ・3 人以上も) → 確定した作業の担当 → 予定の担当者 の順に決めます。一覧は左上のナンバー順です。</p>
           </div>
         )}
       </div>

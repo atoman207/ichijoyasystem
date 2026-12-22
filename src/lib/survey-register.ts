@@ -19,7 +19,7 @@ export interface SurveyRegisterInput {
   clerkUserId?: string;
   salesUserId?: string;
   deliveryUserIds?: string[];
-  /** 画面で選んだはがきの店舗 (空なら 一覧で選んだ店舗 → 案件 → はがき No. の決まり → 取り込んだときの店舗) */
+  /** 画面で選んだはがきの店舗 (空なら 一覧で選んだ店舗 → はがき No. の決まり → 案件 → 取り込んだときの店舗) */
   storeId?: string;
   /** 案件の店舗を操作できるか (assertStore と同じ判定) */
   canAccess: (storeId: StoreId) => boolean;

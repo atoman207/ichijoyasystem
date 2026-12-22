@@ -115,12 +115,12 @@ section("2b. 写真から登録済みのはがきを、はがきの「工事担�
 }
 
 const admin = { id: "u_admin", name: "管理 者", role: "admin", storeId: "hq", active: true };
-const ex = (extra = {}) => ({ postcardNo: "13338", orderNumber: "O-2031-0123", answeredOn: "2031-05-20", phoneScore: 5, salesScore: 4, craftsmanScore: 5, finishScore: 5, priorityList: ["対応"], mediaList: ["店舗"], comment: "", salesName: "", craftsmanName: "", ...extra });
+const ex = (extra = {}) => ({ postcardNo: "14638", orderNumber: "O-2031-0123", answeredOn: "2031-05-20", phoneScore: 5, salesScore: 4, craftsmanScore: 5, finishScore: 5, priorityList: ["対応"], mediaList: ["店舗"], comment: "", salesName: "", craftsmanName: "", ...extra });
 const doc = (id, extracted, extra = {}) => ({ id, kind: "survey_postcard", fileName: `${id}.jpg`, uploadedBy: "u_admin", storeId: "koshi", uploadedAt: "2031-05-21T01:00:00.000Z", status: "extracted", extracted, confidence: 0.9, ...extra });
 function makeDb() {
   return {
     users: [...users, admin],
-    stores: [{ id: "koshi", name: "合志店" }, { id: "tamana", name: "玉名店" }, { id: "hq", name: "本部" }],
+    stores: [{ id: "koshi", name: "合志店", kind: "store" }, { id: "nishi", name: "西店", kind: "store" }, { id: "tamana", name: "玉名店", kind: "store" }, { id: "hq", name: "本部", kind: "hq" }],
     customers: [{ id: "c1", name: "架空 一郎", storeId: "koshi" }],
     orders: [confirmed, plain].map((o) => ({ ...o, progressNotes: [] })),
     schedule: [],
@@ -132,12 +132,12 @@ function makeDb() {
     auditLogs: [],
     documents: [
       doc("d_ready", ex()),
-      doc("d_noscore", ex({ postcardNo: "13339", orderNumber: "O-2031-0124", phoneScore: undefined, salesName: "鈴木" })),
+      doc("d_noscore", ex({ postcardNo: "T339", orderNumber: "O-2031-0124", phoneScore: undefined, salesName: "鈴木" })),
       doc("d_noorder", ex({ postcardNo: "", orderNumber: "" })),
       doc("d_failed", { _error: "時間切れ" }, { status: "failed" }),
       doc("d_done", ex({ postcardNo: "13400" }), { status: "confirmed", linkedType: "survey", linkedId: "sv_x" }),
       doc("d_old", ex({ postcardNo: "13401" }), { uploadedAt: "2030-01-01T00:00:00.000Z" }),
-      doc("d_tamana", ex({ postcardNo: "13402", orderNumber: "O-2031-0124" }), { storeId: "tamana" }),
+      doc("d_tamana", ex({ postcardNo: "T402", orderNumber: "O-2031-0124" }), { storeId: "tamana" }),
     ],
   };
 }
@@ -147,7 +147,7 @@ section("3. 一覧の 1 行");
   const db = makeDb();
   const now = new Date("2031-05-22T00:00:00Z");
   const pending = SB.pendingPostcards(db, admin, { now }).map((d) => d.id);
-  eq(pending.sort(), ["d_failed", "d_noorder", "d_noscore", "d_ready", "d_tamana"], "読み取り済み・未登録・90 日以内のはがき (登録済み・古いものは出さない)");
+  eq(pending, ["d_ready", "d_noscore", "d_tamana", "d_noorder", "d_failed"], "読み取り済み・未登録・90 日以内のはがきを左上のナンバー順 (登録済み・古いものは出さない。番号のないものは後ろ)");
   const koshiStaff = { id: "u_k", name: "合志 社員", role: "store_staff", storeId: "koshi", active: true };
   eq(SB.pendingPostcards(db, koshiStaff, { now }).map((d) => d.id).includes("d_tamana"), false, "店舗の社員はほかの店舗のはがきを見ない");
   const row = (id) => SB.postcardRow(db, admin, db.documents.find((d) => d.id === id));
@@ -158,12 +158,16 @@ section("3. 一覧の 1 行");
   eq(c.scores, [3, 4, 5, 5], "① に○がない → 3 (普通)");
   eq(c.status, "check", "社員に当たらない名前 → 要確認");
   ok(!c.reasons.some((x) => x.includes("①")) && c.reasons.some((x) => x.includes("鈴木")), "理由: 手書きの担当「鈴木」(○なしは要確認にしない)");
-  eq(c.storeId, "tamana", "店舗は案件の店舗 (玉名店)");
+  eq(c.storeId, "tamana", "店舗ははがき No. の決まり (玉名店)");
   const n = row("d_noorder");
-  eq(n.status, "check", "案件の分からないはがき → 要確認");
+  eq(n.status, "check", "番号の読めていないはがき → 要確認");
   ok(n.reasons.some((x) => x.includes("読めていません")), "理由: はがき No.・受注番号が読めていない");
+  db.documents.push(doc("d_overlap", ex({ postcardNo: "14650", craftsmanName: "山田", salesName: "", _aiWarnings: ["3段目の左から2枚目と3枚目は、下部の端がわずかに重なっています。", "① は○が付いていないため 3 (普通) として扱いました"] })));
+  eq(row("d_overlap").status, "ready", "重なりや○なしの注意だけでは要確認にしない");
+  db.documents.push(doc("d_nocase", ex({ postcardNo: "13351", orderNumber: "", craftsmanName: "山田", salesName: "山田" })));
+  eq([row("d_nocase").status, row("d_nocase").storeId], ["ready", "nishi"], "案件がなくても店舗と担当が決まれば登録できる");
   eq(row("d_failed").status, "failed", "読み取れなかったはがき");
-  db.surveys.push({ id: "sv_prev", postcardNo: "13338", storeId: "koshi", answeredOn: "2031-05-01", receivedAt: "2031-05-02T00:00:00Z" });
+  db.surveys.push({ id: "sv_prev", postcardNo: "14638", storeId: "koshi", answeredOn: "2031-05-01", receivedAt: "2031-05-02T00:00:00Z" });
   eq(row("d_ready").status, "duplicate", "同じはがき No. (同じ店舗・1 年以内) が登録済み → 登録しない");
   const blocked = SB.postcardRow(db, { ...koshiStaff, storeId: "koshi" }, db.documents.find((d) => d.id === "d_tamana"));
   eq(blocked.status, "blocked", "案件がほかの店舗で操作できない社員 → 権限なし");
@@ -175,10 +179,10 @@ section("4. まとめての登録 (書類取込と同じ決まり)");
   const d = db.documents.find((x) => x.id === "d_ready");
   const row = SB.postcardRow(db, admin, d);
   const sv = SR.registerSurveyFromDoc(db, admin, d, d.extracted, { salesUserId: row.salesUserId, deliveryUserIds: row.deliveryUserIds, canAccess: () => true, via: "はがきをまとめて読み取り" });
-  eq([sv.orderId, sv.customerId, sv.storeId, sv.salesUserId, sv.deliveryUserIds, sv.phoneScore, sv.postcardNo], ["o1", "c1", "koshi", "u_ueno", ["u_yamada"], 5, "13338"], "アンケートに案件・お客様・店舗・担当・評価");
+  eq([sv.orderId, sv.customerId, sv.storeId, sv.salesUserId, sv.deliveryUserIds, sv.phoneScore, sv.postcardNo], ["o1", "c1", "koshi", "u_ueno", ["u_yamada"], 5, "14638"], "アンケートに案件・お客様・店舗・担当・評価");
   eq([d.status, d.linkedType, d.linkedId], ["confirmed", "survey", sv.id], "取込書類は登録済み (アンケートへのつながり)");
   const o = db.orders.find((x) => x.id === "o1");
-  ok(o.progressNotes.some((p) => p.body.includes("お客様アンケートを登録")) && o.postcardNo === "13338", "受注の経過メモ・はがき No.");
+  ok(o.progressNotes.some((p) => p.body.includes("お客様アンケートを登録")) && o.postcardNo === "14638", "受注の経過メモ・はがき No.");
   ok(db.auditLogs.some((a) => a.entity === "survey" && a.summary.includes("はがきをまとめて読み取り")), "変更履歴");
   let msg = "";
   try {

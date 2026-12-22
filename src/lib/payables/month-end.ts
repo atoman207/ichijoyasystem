@@ -3,6 +3,7 @@ import { billCloseDate, billDueDate, payDateOf, supplierTermsOrDefault, termsLab
 import { bankDayOnOrBefore, liveTransferOf, transferBatches } from "@/lib/payables/transfer";
 import { payMonthSettings } from "@/lib/payables/schedule";
 import { bankProblems } from "@/lib/payables/zengin";
+import { bankLines } from "@/lib/bank/lines";
 import { billFields, billMeta, billNotices } from "@/lib/bills/inbox";
 import { billMonth } from "@/lib/payables/arrival";
 import { storeOfAddressee } from "@/lib/bills/learn";
@@ -20,8 +21,10 @@ import { fixedRows } from "@/lib/payables/fixed-lines";
  *   - 請求書の受信箱の、まだ登録していない請求書 … 仕入先の支払サイト (締め日・翌月末・翌々月末) で支払日を決める。
  *     前回の繰越を含む請求書は 当月分 + 繰越のうち未払いの残り (src/lib/payables/carryover.ts の照合: 繰越 − システムの未払い − 締め日のあとの支払 (12/1 の総合振込など))
  * 除くもの (理由つきで下に出す): 口座振替・カード・現金の仕入先 / 支払日が来月以降 / 支払済み (12/1 の総合振込で払った繰越・請求書) / 同じ請求書の二重の取り込み
+ * 一覧と合計は総合振込 (と支払方法がまだ決まっていない仕入先)。都度振込は合計に入れず、別の一覧に出す (お客様のご連絡 2026-12-23)
  * 確かめること (problems): 仕入先・金額・請求日の分からない請求書、照会中、繰越が合わない、口座がない、手数料の負担が銀行の登録と違う など。block = 支払額が決まらない
  * 振込手数料: 先方負担は「支払金額 − 手数料」を振り込む (12/1 の総合振込の明細と同じ。インターネットバンキングで受取人マスタから入れるときは支払金額を入れれば銀行が差し引く)
+ * 栄工業団地など: 届いた請求書と、請求書のない毎月定額 (一般賦課金・固定資産税) を同じ仕入先の支払金額に合算する
  */
 
 export type MonthEndItemKind = "purchase" | "bill" | "carry" | "fixed";
@@ -106,9 +109,14 @@ export interface MonthEndPlan {
   /** 月末の日 (銀行の休業日なら前の営業日。12/31 は銀行が休み) */
   payDate: string;
   monthEndDate: string;
+  /** 総合振込の対象 (支払方法がまだ決まっていない仕入先も含む) */
   suppliers: MonthEndSupplier[];
+  /** 都度振込 (総合振込の合計には入れない) */
+  spot: MonthEndSupplier[];
   excluded: MonthEndExcluded[];
   problems: MonthEndProblem[];
+  /** 取り込んだ銀行の明細の最後の日 */
+  bankUntil?: string;
   totals: { suppliers: number; invoiced: number; payAmount: number; transfer: number; fee: number; outflow: number; unready: number; blockedAmount: number };
 }
 
@@ -386,8 +394,10 @@ export function monthEndPlan(db: Database, month: string, today: string): MonthE
     r.outflow = r.payAmount > 0 ? r.transfer + (r.feeBearer === "ours" ? r.fee : 0) : 0;
     r.ready = r.method === "bulk_transfer" && r.items.every((i) => i.kind === "purchase" && i.status === "approved" && !i.dueFix);
     if (r.offset || r.add) r.notes.push(`支払予定表の相殺 ${yen(r.offset)}・調整 ${yen(r.add)} を入れています`);
-    if (!r.hasBank) problems.push({ level: "check", supplierId: r.supplierId, name: r.name, text: "振込先の口座が登録されていません。総合振込のファイルに入らないため、インターネットバンキングで手入力してください (仕入先の画面で口座を登録するとファイルに入ります)", amount: r.payAmount, href: `/suppliers/${r.supplierId}` });
-    if (r.method === "transfer") r.notes.push("都度振込の仕入先です。総合振込のファイルには入りません (インターネットバンキングで手入力)");
+    if (!r.hasBank) problems.push({ level: "check", supplierId: r.supplierId, name: r.name, text: r.method === "transfer" ? "振込先の口座が登録されていません。インターネットバンキングで手入力してください" : "振込先の口座が登録されていません。総合振込のファイルに入らないため、インターネットバンキングで手入力してください (仕入先の画面で口座を登録するとファイルに入ります)", amount: r.payAmount, href: `/suppliers/${r.supplierId}` });
+    if (r.method === "transfer") r.notes.push("都度振込の仕入先です。総合振込の一覧と合計には入れていません (インターネットバンキングで手入力)");
+    if (r.items.some((i) => i.kind === "fixed") && r.items.some((i) => i.kind !== "fixed")) r.notes.push("届いた請求書と、請求書のない毎月定額を合算した金額が支払依頼額です");
+    else if (r.items.some((i) => i.kind === "fixed")) r.notes.push("請求書のない毎月定額の支払です");
     if (r.method === "unset") problems.push({ level: "check", supplierId: r.supplierId, name: r.name, text: "支払方法が登録されていません (総合振込・都度振込・口座振替のどれか)。仕入先の画面で選んでください", amount: r.payAmount, href: `/suppliers/${r.supplierId}` });
     if (r.bankFeeBearer && r.bankFeeBearer !== r.feeBearer) {
       const last = batch1201.flatMap((b) => b.rows.filter((x) => x.supplierId === r.supplierId).map((x) => ({ date: b.date, theirs: (x.pay ?? x.invoiced) > x.amount })))[0];
@@ -396,17 +406,22 @@ export function monthEndPlan(db: Database, month: string, today: string): MonthE
   }
   const order: Record<MonthEndMethod, number> = { bulk_transfer: 0, transfer: 1, unset: 2 };
   list.sort((a, b) => order[a.method] - order[b.method] || a.name.localeCompare(b.name, "ja"));
+  const suppliersList = list.filter((r) => r.method !== "transfer");
+  const spot = list.filter((r) => r.method === "transfer");
   excluded.sort((a, b) => a.reason.localeCompare(b.reason) || a.name.localeCompare(b.name, "ja") || (a.date ?? "").localeCompare(b.date ?? ""));
   problems.sort((a, b) => Number(a.level === "check") - Number(b.level === "check") || a.name.localeCompare(b.name, "ja"));
-  const sum = (f: (r: MonthEndSupplier) => number) => list.reduce((a, r) => a + f(r), 0);
+  const sum = (f: (r: MonthEndSupplier) => number) => suppliersList.reduce((a, r) => a + f(r), 0);
+  const bankUntil = bankLines(db.settings).filter((l) => l.date <= today).reduce((m, l) => (l.date > m ? l.date : m), "") || undefined;
   return {
     month,
     payDate,
     monthEndDate,
-    suppliers: list,
+    suppliers: suppliersList,
+    spot,
     excluded,
     problems,
-    totals: { suppliers: list.length, invoiced: sum((r) => r.invoiced), payAmount: sum((r) => r.payAmount), transfer: sum((r) => r.transfer), fee: sum((r) => (r.feeBearer === "ours" ? r.fee : 0)), outflow: sum((r) => r.outflow), unready: list.filter((r) => !r.ready).length, blockedAmount: problems.filter((p) => p.level === "block").reduce((a, p) => a + (p.amount ?? 0), 0) },
+    ...(bankUntil ? { bankUntil } : {}),
+    totals: { suppliers: suppliersList.length, invoiced: sum((r) => r.invoiced), payAmount: sum((r) => r.payAmount), transfer: sum((r) => r.transfer), fee: sum((r) => (r.feeBearer === "ours" ? r.fee : 0)), outflow: sum((r) => r.outflow), unready: suppliersList.filter((r) => !r.ready).length, blockedAmount: problems.filter((p) => p.level === "block").reduce((a, p) => a + (p.amount ?? 0), 0) },
   };
 }
 

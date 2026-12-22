@@ -149,7 +149,8 @@ function parseEventForm(
       caseRef = resolver.fromValue(raw);
       if (!caseRef) fail(back, "紐づける案件が見つかりません。");
       const unchanged = currentCase && currentCase.type === caseRef.type && currentCase.id === caseRef.id;
-      if (!unchanged && !canAccessStore(user, caseRef.storeId)) fail(back, "この案件の店舗の予定を登録する権限がありません。");
+      // 案件の予定は全社員が全店舗 (問い合わせの全店舗対応。お客様のご要望 2026-12-22「■1」。permissions.ts の canEditCaseStore)
+      if (!unchanged && !canEditCaseStore(user, caseRef.storeId)) fail(back, "この案件の予定を登録する権限がありません。");
     }
   }
 
@@ -573,7 +574,7 @@ export async function updateScheduleEvent(id: string, formData: FormData) {
           // 関連する予定が同じ受注の引取・納品の日程なら、1 回の保存でまとめて動かす
           const same = Boolean(pair?.hv && pair.ev.orderId === o.id);
           if (same) rows = applyEventMove(rows, pair!.hv!, pair!.when);
-          const r = savePlan(db, user, o, rows, { back, reason: `予定表で「${ev.title}」${same ? "と関連する予定" : ""}の日時を変更`, via: "schedule", noticeTopic: "予定の変更" });
+          const r = savePlan(db, user, o, rows, { back, reason: `予定表で「${ev.title}」${same ? "と関連する予定" : ""}の日時を変更`, via: "schedule", noticeTopic: "予定の変更", duplicateOk: str(formData, "duplicateDeliveryOk") === "1" });
           hvRequest = { approvalId: r.approval?.id, auto: r.auto, role: r.approval?.requiredRole, applied: r.applied };
           followUps.push(...r.followUps);
           if (same) {
@@ -632,7 +633,7 @@ export async function updateScheduleEvent(id: string, formData: FormData) {
       if (pe && pair.hv) {
         const o = db.orders.find((x) => x.id === pe.orderId);
         if (o) {
-          const r = savePlan(db, user, o, applyEventMove(o.handovers, pair.hv, pair.when), { back, reason: `予定表で「${ev.title}」とあわせて「${pe.title}」の日時を変更`, via: "schedule", noticeTopic: "予定の変更" });
+          const r = savePlan(db, user, o, applyEventMove(o.handovers, pair.hv, pair.when), { back, reason: `予定表で「${ev.title}」とあわせて「${pe.title}」の日時を変更`, via: "schedule", noticeTopic: "予定の変更", duplicateOk: str(formData, "duplicateDeliveryOk") === "1" });
           followUps.push(...r.followUps);
           pairApplied = r.applied || r.auto;
           if (r.approval && !r.auto) pairApproval = r.approval.id;
@@ -854,7 +855,7 @@ export async function addPairedDelivery(id: string, formData: FormData) {
       const o = db.orders.find((x) => x.id === o0.id);
       if (!o) fail(returnTo, "受注が見つかりません。");
       const rowIds = info.undatedRows;
-      const r = savePlan(db, user, o, applyEventMove(o.handovers, { role: "delivery", rowIds }, { date, start: startTime, end: endTime, slot }), { back: returnTo, reason: "予定表から納品予定を追加", via: "schedule" });
+      const r = savePlan(db, user, o, applyEventMove(o.handovers, { role: "delivery", rowIds }, { date, start: startTime, end: endTime, slot }), { back: returnTo, reason: "予定表から納品予定を追加", via: "schedule", duplicateOk: str(formData, "duplicateDeliveryOk") === "1" });
       followUps = r.followUps;
       // 受注の日程から作った納品の予定の担当を、選んだ人にする
       for (const ev of db.schedule) {
@@ -1116,7 +1117,7 @@ export async function changeEventStore(id: string, formData: FormData) {
     revalidateSchedule(e);
     redirect(withMsg(returnTo, `予定の店舗を${storeName(to)}にしました。`));
   }
-  await requestCaseStoreChange(user, chain0, to, reason, returnTo);
+  await requestCaseStoreChange(user, chain0, to, reason, returnTo, str(formData, "internalOrder"));
 }
 
 /**
@@ -1133,11 +1134,11 @@ export async function changeCaseStore(recordId: string, formData: FormData) {
   if (!chain0) fail(returnTo, "案件が見つかりません (削除された可能性があります)。");
   if (!db0.stores.some((s) => s.id === to)) fail(returnTo, "店舗を選んでください。");
   if (to === chain0.head.storeId) fail(returnTo, "今と同じ店舗です。");
-  await requestCaseStoreChange(user, chain0, to, reason, returnTo);
+  await requestCaseStoreChange(user, chain0, to, reason, returnTo, str(formData, "internalOrder"));
 }
 
 /** 案件の施工店舗の変更の申請 (店長・管理者は承認を省略してすぐ反映)。予定から・見積・受注の画面からの共通の処理 */
-async function requestCaseStoreChange(user: User, chain0: CaseChain, to: string, reason: string, returnTo: string) {
+async function requestCaseStoreChange(user: User, chain0: CaseChain, to: string, reason: string, returnTo: string, internalRaw = "") {
   const db0 = getDb();
   const storeName = (sid: string) => db0.stores.find((s) => s.id === sid)?.name ?? sid;
   if (!canEditCaseStore(user, chain0.head.storeId)) fail(returnTo, `${storeName(chain0.head.storeId)}の案件の施工店舗を変える権限がありません (その店舗のメンバー・店長・本部・管理者が申請できます)。`);
@@ -1166,7 +1167,10 @@ async function requestCaseStoreChange(user: User, chain0: CaseChain, to: string,
       requiredRole: role,
       status: "pending",
       requestComment: reason || undefined,
-      changes: [{ field: "storeId", before: c.head.storeId, after: to }],
+      changes: [
+        { field: "storeId", before: c.head.storeId, after: to },
+        { field: "internalOrder", before: "", after: internalRaw === "1" || internalRaw === "yes" ? "yes" : "no" },
+      ],
       createdAt: nowIso(),
     };
     db.approvals.push(a);
@@ -1180,8 +1184,8 @@ async function requestCaseStoreChange(user: User, chain0: CaseChain, to: string,
     withMsg(
       returnTo,
       auto
-        ? `${AUTO_APPROVAL_NOTE}し、施工店舗を${storeName(from)}から${storeName(to)}に変更しました (案件の記録と予定)。売上は${storeName(to)}に計上します。`
-        : `施工店舗の変更 (${storeName(from)} → ${storeName(to)}) を${role === "admin" ? "管理者" : `${storeName(from)}の店長`}へ申請しました。承認されると案件と予定表に反映され、売上は${storeName(to)}に計上します (それまでは今の店舗のままです)。`,
+        ? `${AUTO_APPROVAL_NOTE}し、施工店舗を${storeName(from)}から${storeName(to)}に変更しました (案件の記録と予定)。${internalRaw === "1" || internalRaw === "yes" ? `内部受注として、売上の配分を${storeName(from)}に入れます。` : `売上は${storeName(to)}に計上します。`}`
+        : `施工店舗の変更 (${storeName(from)} → ${storeName(to)}${internalRaw === "1" || internalRaw === "yes" ? "・内部受注" : ""}) を${role === "admin" ? "管理者" : `${storeName(from)}の店長`}へ申請しました。承認されると案件と予定表に反映されます (それまでは今の店舗のままです)。`,
     ),
   );
 }

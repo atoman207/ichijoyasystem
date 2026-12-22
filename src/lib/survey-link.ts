@@ -37,7 +37,7 @@ export function isSurveyStore(db: Pick<Database, "stores">, id: string | undefin
 export type PostcardStoreFrom = "chosen" | "order" | "number" | "upload" | "none";
 
 /**
- * はがきの店舗 (お客様のご連絡 2026-12-15「■3」): 人が選んだ店舗 → 案件の店舗 → はがき No. の決まり (storeFromPostcard) → 取り込んだときに選んだ店舗。
+ * はがきの店舗 (お客様のご連絡 2026-12-15「■3」・2026-12-23「■3」): 人が選んだ店舗 → はがき No. の決まり (storeFromPostcard) → 案件の店舗 → 取り込んだときに選んだ店舗。
  * どれも本部は使わない。決まらなければ storeId なし (一覧で店舗を選ぶまで登録しない)。
  * numberStore = はがき No. の決まりの店舗 (案件の店舗と違えば確かめてもらう)
  */
@@ -45,8 +45,8 @@ export function postcardStoreOf(db: Pick<Database, "stores">, opts: { chosen?: s
   const numberStore = storeFromPostcard(opts.no);
   const num = isSurveyStore(db, numberStore) ? numberStore : undefined;
   if (isSurveyStore(db, opts.chosen)) return { storeId: opts.chosen, from: "chosen", numberStore: num };
-  if (opts.order && isSurveyStore(db, opts.order.storeId)) return { storeId: opts.order.storeId, from: "order", numberStore: num };
   if (num) return { storeId: num, from: "number", numberStore: num };
+  if (opts.order && isSurveyStore(db, opts.order.storeId)) return { storeId: opts.order.storeId, from: "order", numberStore: num };
   if (isSurveyStore(db, opts.uploadStore)) return { storeId: opts.uploadStore, from: "upload" };
   return { from: "none" };
 }
@@ -222,23 +222,36 @@ export function matchStaff(users: User[], names: string | undefined, storeId?: S
     }
     // 1 文字の略字 (「緒」「マ」「ハ」「社」など)。名前で当たらなかったときだけ
     // (お客様のご要望 2026-12-15「■3」: 「ハ」= 橋本・「マ」= 松沢 のようなカタカナ 1 文字。ひらがな「ま」・漢字に見える「八」もカタカナとして読む)
+    const initialKey = (ch: string) => (/^[ぁ-ゖ]$/.test(ch) ? toKatakana(ch) : ch);
     const initialOf = (ch: string): string | undefined => {
       initials ??= staffInitials(active);
-      const k = /^[ぁ-ゖ]$/.test(ch) ? toKatakana(ch) : ch;
-      return initials(k, storeId).userId ?? (LOOKALIKE_KANA[k] ? initials(LOOKALIKE_KANA[k], storeId).userId : undefined);
+      const k = initialKey(ch);
+      // 店舗で 1 人に決まらなければ、全社で 1 人のときその人 (ほかの店舗の応援も工事担当に書く)
+      return initials(k, storeId).userId ?? initials(k).userId ?? (LOOKALIKE_KANA[k] ? (initials(LOOKALIKE_KANA[k], storeId).userId ?? initials(LOOKALIKE_KANA[k]).userId) : undefined);
     };
     const chars = [...name];
     if (!pick && !tiers.some((t) => t.length) && chars.length === 1) {
       const id = initialOf(name);
       pick = id ? active.find((u) => u.id === id) : undefined;
     }
-    // 区切らずに続けて書いた略字 (「上マ」= 上原・松沢、「髙ま」)。どの文字も 1 人に決まるときだけ
-    if (!pick && !tiers.some((t) => t.length) && chars.length >= 2 && chars.length <= 3) {
+    // 区切らずに続けて書いた略字 (「上マ」= 上原・松沢、「上マ高」= 3 人)。どの文字も 1 人に決まるときだけ
+    if (!pick && !tiers.some((t) => t.length) && chars.length >= 2 && chars.length <= 5) {
       const ids = chars.map(initialOf);
       if (ids.every(Boolean) && new Set(ids).size === ids.length) {
         for (const id of ids as string[]) if (!out.includes(id)) out.push(id);
         continue;
       }
+    }
+    // 2 文字 = 1 人の「名字の頭 + 名前の頭」(「高ま」)。続けて書いた略字で決まらないとき
+    if (!pick && !tiers.some((t) => t.length) && chars.length === 2) {
+      const a = foldName(chars[0]) || chars[0];
+      const bKey = initialKey(chars[1]);
+      const hits = parts.filter((p) => {
+        const surOk = p.sur.startsWith(a) || p.kSur.startsWith(initialKey(chars[0]));
+        const givOk = (p.giv && (p.giv.startsWith(foldName(chars[1]) || chars[1]) || toKatakana(p.giv).startsWith(bKey))) || (p.kGiv && p.kGiv.startsWith(bKey));
+        return Boolean(surOk && givOk);
+      });
+      pick = pickOne(hits);
     }
     if (pick && !out.includes(pick.id)) out.push(pick.id);
   }

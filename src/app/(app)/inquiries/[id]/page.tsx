@@ -61,7 +61,7 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
   const db = getDb();
   const inq = db.inquiries.find((x) => x.id === id);
   if (!inq) notFound();
-  // ほかの店舗の記録は閲覧のみ (見られる範囲は閲覧の範囲の設定と案件の進み具合。承認制で申請できるときはお客様の画面の「閲覧の申請」へ。src/lib/case-access.ts)
+  // 問い合わせは全社員が全店舗で確認・対応できる (内部受注のため。お客様のご要望 2026-12-22「■1」。src/lib/case-access.ts)
   const info = inquiryAccessInfo(db, user, inq);
   if (info.access === "none") redirect(deniedHref(info, "/inquiries", "問い合わせ"));
   // 削除した問い合わせ (お客様のご要望 2026-11-25。src/lib/inquiry-delete.ts) は閲覧だけ (管理者は元に戻せる)
@@ -146,7 +146,7 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
   const fix = flowIndex(db);
   const requests = db.threads.filter((t) => isInquiryRequest(t) && t.relatedId === inq.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const canAct = !viewOnly && canEditCaseStore(user, inq.storeId);
-  const canSchedule = !viewOnly && canAccessStore(user, inq.storeId);
+  const canSchedule = !viewOnly && canEditCaseStore(user, inq.storeId);
   const tabParam = tab === "request" || tab === "schedule" || tab === "hold" || tab === "only" ? (tab as ActionTab) : undefined;
   // 問い合わせのみ (履歴として残し、未対応に含めない。お客様のご要望 2026-12-02 夜「■4」)
   const only = !deleted && isInquiryOnly(inq);
@@ -437,7 +437,7 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
             newParams={caseParam}
             returnTo={`/inquiries/${inq.id}`}
             quickKinds={order ? ["pickup", "delivery", "install", "reform", "site", "visit"] : ["survey", "onsite_quote", "site_survey", "measure", "visit"]}
-            canAdd={(Boolean(quote) || Boolean(order)) && canAccessStore(user, inq.storeId)}
+            canAdd={(Boolean(quote) || Boolean(order)) && canEditCaseStore(user, inq.storeId)}
             emptyText={open && !quote ? "まだ予定はありません。日程が決まったら上の「日程を登録」で入れてください (予定表に自動で載ります)" : "予定はありません"}
             description="現地調査・採寸・顧客訪問を担当者つきで登録すると、店舗の共通カレンダーに自動で反映されます。見積・受注に進んでも同じ案件の予定として引き継がれます"
           />

@@ -21,6 +21,7 @@ import { changeSalesDate, salesDateMessage } from "@/lib/sales-date";
 import { notifyNewApprovals } from "@/lib/notify/approvals";
 import { choice, fail, requireActionUser, safeReturn, str, withMsg } from "./guards";
 import { caseBrandOf, NO_BRAND, setCaseBrand } from "@/lib/customer-brands";
+import { laterDeliveryBlock } from "@/lib/later-delivery";
 
 /** 知らせの文の日付: 今年は 12/03、ほかの年は 2027/01/05 (年の選び間違いに気づけるように) */
 const md = (d: string) => (d.slice(0, 4) === toDateKey(new Date()).slice(0, 4) ? d.slice(5).replace("-", "/") : d.replaceAll("-", "/"));
@@ -158,6 +159,8 @@ export async function saveSales(orderId: string, formData: FormData) {
     if (intent !== "save" && !isDateKey(issueDate)) fail(back, "請求書の発行日を正しく入れてください。");
 
     if (intent === "invoice") {
+      const later = laterDeliveryBlock(o, issueDate, str(formData, "confirmLaterDelivery"));
+      if (later) fail(back, later);
       if (o.status !== "completed") fail(back, "売上確定済みで請求書のない案件の請求書を発行します。");
       if (liveInvoicesOfOrder(db.invoices, o).length) fail(back, "すでに請求書が発行されています。");
       if (pending) fail(back, "明細・金額の修正が承認待ちです。承認のあとに請求書を発行してください。");
@@ -181,6 +184,11 @@ export async function saveSales(orderId: string, formData: FormData) {
       const closed = closedReason(db, date, "売上確定 (施工完了)");
       if (closed) fail(back, closed);
       const live = liveInvoicesOfOrder(db.invoices, o);
+      const customerForIssue = db.customers.find((c) => c.id === o.customerId);
+      if (!live.length && !usesBatchBilling(customerForIssue)) {
+        const later = laterDeliveryBlock(o, issueDate, str(formData, "confirmLaterDelivery"));
+        if (later) fail(back, later);
+      }
       o.status = live.length ? "invoiced" : "completed";
       // 前払いの案件 (売上確定の前に入金が済んだ請求書): ここで「入金済」にする (お客様のご要望 2026-12-14「■10」)
       for (const inv of live) settleInvoiceOrders(db, inv, now);

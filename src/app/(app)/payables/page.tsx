@@ -61,7 +61,7 @@ export default async function PayablesPage({ searchParams }: { searchParams: Pro
           { href: `/payables?tab=recurring${q}`, label: "定期の支払" },
           { href: `/payables?tab=ap${q}`, label: "買掛一覧 (月)" },
           { href: `/payables?tab=schedule${q}`, label: "支払予定表" },
-          ...(canPay(user) ? [{ href: `/payables?tab=monthend${q}`, label: "今月末の支払" }, { href: `/payables?tab=transfer${q}`, label: "総合振込" }] : []),
+          ...(canPay(user) ? [{ href: `/payables?tab=monthend${q}`, label: "今月末の支払 (総合振込)" }, { href: `/payables?tab=transfer${q}`, label: "総合振込" }] : []),
         ]}
       />
       {tab === "ledger" && <LedgerTab db={db} user={user} sp={sp} today={today} store={store} />}

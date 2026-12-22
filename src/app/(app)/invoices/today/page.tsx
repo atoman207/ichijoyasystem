@@ -17,6 +17,8 @@ import type { StoreId } from "@/lib/db/types";
 import { AutoApplyForm } from "@/components/schedule/AutoApplyForm";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
 import { SendBulk, type SendRow } from "@/components/invoices/SendBulk";
+import { LaterDeliveryConfirm } from "@/components/features/LaterDeliveryConfirm";
+import { laterDeliveries } from "@/lib/later-delivery";
 import { Badge, Button, Card, CardHeader, EmptyRow, Field, Flash, Input, LinkButton, Note, PageHeader, Select, Stat, StoreTag, Table, Td, Textarea, Th, Tr } from "@/components/ui";
 
 /** PDF を作ってまとめて送るため */
@@ -152,6 +154,7 @@ export default async function TodayBillingPage({ searchParams }: { searchParams:
                 );
               })}
             </ul>
+            {can && <LaterDeliveryConfirm items={t.uninvoiced.flatMap(({ order: o }) => laterDeliveries(o, toDateKey(new Date())))} />}
             {can && <Button type="submit" className="mt-3" variant="secondary">選んだ案件の請求書を発行</Button>}
           </form>
         )}

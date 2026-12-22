@@ -162,7 +162,7 @@ export default async function EventDetailPage({ params, searchParams }: { params
                 [
                   "案件",
                   ref ? (
-                    canAccessStore(user, ref.storeId) ? (
+                    canEditCaseStore(user, ref.storeId) ? (
                       <Link key="c" href={ref.href} className="inline-flex items-center gap-1 text-accent hover:underline">
                         <Link2 className="h-3.5 w-3.5" aria-hidden />
                         {ref.stage} {ref.number} {ref.title}
@@ -318,7 +318,7 @@ export default async function EventDetailPage({ params, searchParams }: { params
                   </li>
                 ))}
               </ul>
-              {canAccessStore(user, ref.storeId) && (
+              {canEditCaseStore(user, ref.storeId) && (
                 <LinkButton href={`/schedule/new?${ref.type}Id=${ref.id}&returnTo=${encodeURIComponent(`/schedule/${e.id}`)}`} variant="secondary" size="sm" className="mt-3">
                   この案件の予定を追加
                 </LinkButton>
@@ -377,7 +377,7 @@ export default async function EventDetailPage({ params, searchParams }: { params
                   ? "この予定は受注の引取・納品の日程と連動しているため、ここでは削除できません。品目の日程の変更・削除は受注の画面の「引取・納品の日程」で行います (登録済みの日程の変更は承認のあとに反映されます)。"
                   : "この予定は受注の施工予定と連動しているため、ここでは削除できません。施工を取りやめる場合は受注・施工の画面で施工開始日を空欄にするか、受注をキャンセルしてください。"}
               </p>
-              {order && canAccessStore(user, order.storeId) && (
+              {order && canEditCaseStore(user, order.storeId) && (
                 <LinkButton href={`/orders/${order.id}`} variant="secondary" size="sm" className="mt-3">
                   受注 {order.number} を開く
                 </LinkButton>

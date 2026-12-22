@@ -60,7 +60,7 @@ const BY_ENTITY: Record<string, Record<string, string>> = {
   accounting: { materialTatami: "畳原価", materialItems: "品目と単価" },
   cash: { direction: "入出金", account: "科目", counterparty: "相手", description: "摘要", burdenStoreId: "店番 (負担する店舗)", reducedTax: "税率 8% (軽減)", nonInvoice: "非インボイス" },
   /** 施工店舗の変更の申請 (承認の画面の変更内容) */
-  store_change: { storeId: "施工店舗" },
+  store_change: { storeId: "施工店舗", internalOrder: "内部受注" },
   schedule: { kind: "種別", startTime: "開始時刻", endTime: "終了時刻", endDate: "終了日", assigneeIds: "担当者", location: "場所", memo: "メモ", work: "仕事内容", storeId: "店舗" },
   user: { role: "ロール", title: "役職", active: "有効", notifyEmail: "通知用メール", notifyByEmail: "メール通知", chatworkAccountId: "Chatwork アカウント ID", email: "ログイン ID", kana: "フリガナ", phone: "個人の携帯電話", companyPhone: "会社支給の携帯電話", avatarKey: "顔写真", avatarHidden: "顔写真を表示しない", signupStatus: "新規登録の申請" },
   thread: { assigneeIds: "依頼先", dueDate: "期限", taskStatus: "依頼の状態" },
@@ -161,6 +161,7 @@ export function fieldValue(field: string, v: unknown, names?: Map<string, string
   // 問い合わせのみ (src/lib/inquiry-flow.ts)。誰・いつ は変更履歴の行に出るので、ここはメモだけ
   if (field === "inquiryOnly" && typeof v === "object" && (v as { done?: boolean }).done) return "対応済み";
   if (field === "inquiryOnly" && typeof v === "object") return `問い合わせのみ${(v as { note?: string }).note ? ` (${(v as { note?: string }).note})` : ""}`;
+  if (field === "internalOrder") return v === "yes" || v === "1" ? "する" : "しない";
   if (typeof v === "boolean") return v ? "はい" : "いいえ";
   if (Array.isArray(v)) {
     if (v.length === 0) return "(空)";

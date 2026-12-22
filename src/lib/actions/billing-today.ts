@@ -18,6 +18,7 @@ import { invoicePdfData } from "@/lib/pdf/data";
 import { renderInvoicePdf } from "@/lib/pdf/render";
 import { sendAndRecord } from "@/lib/notify/send";
 import { assertStore, fail, requireActionUser, safeReturn, str, withErr, withMsg } from "./guards";
+import { laterDeliveryBlock } from "@/lib/later-delivery";
 
 /**
  * 今日の請求・送付 (経理の第 1 段階 2026-12-03): まとめての発行・まとめてのメール送信。
@@ -76,6 +77,11 @@ export async function issueUninvoiced(formData: FormData) {
       const can = canIssueFor(db, o);
       if (o.status !== "completed" || !can.ok) {
         errors.push(`${o.number}: ${can.ok ? "施工完了の案件ではありません" : can.reason}`);
+        continue;
+      }
+      const later = laterDeliveryBlock(o, toDateKey(new Date()), str(formData, "confirmLaterDelivery"));
+      if (later) {
+        errors.push(`${o.number}: ${later}`);
         continue;
       }
       const customer = db.customers.find((c) => c.id === o.customerId);

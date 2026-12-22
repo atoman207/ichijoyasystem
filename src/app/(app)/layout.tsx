@@ -3,13 +3,14 @@ import { requireUser } from "@/lib/auth/session";
 import { notificationsFor, storeById, storeName, userName } from "@/lib/db/queries";
 import { lineText, noticeTime, unreadNotices } from "@/lib/change-notices";
 import { canManageAttendance, canApproveSignup, canExportAccounting, canExportData, canManageMaps, canManageSettings, canManageUsers, canRegisterPurchase, canSeeAllStores, canViewRegistry, canViewReports, canViewSuppliers } from "@/lib/auth/permissions";
-import { getDb } from "@/lib/db/store";
+import { dbRevision, getDb } from "@/lib/db/store";
+import type { StoreId } from "@/lib/db/types";
 import { approvalSettings } from "@/lib/approval-rules";
 import { avatarUrl } from "@/lib/account-rules";
 import { ROLE_LABEL, APPROVAL_TYPE_LABEL } from "@/lib/constants";
 import { AppShell, type NavItem, type NotificationItem } from "@/components/layout/AppShell";
 import { logout } from "@/lib/actions/auth";
-import { canManageFinance, canViewPurchase, canViewReceivables } from "@/lib/auth/permissions";
+import { canManageFinance, canPay, canViewPurchase, canViewReceivables } from "@/lib/auth/permissions";
 import { missingBills } from "@/lib/payables/arrival";
 import { overduePurchases } from "@/lib/payables/match";
 import { payDateOf } from "@/lib/suppliers";
@@ -50,6 +51,17 @@ import { dueReminders, jstToday as sharedTablesToday, reminderHref, reminderText
 
 export const dynamic = "force-dynamic";
 
+/** 材料発注の未発注の数 (ヘッダー)。画面を移るたびに全受注を数え直さないよう、データのリビジョンが同じ間は使い回す */
+let materialKeyCache: { rev: number; today: string; storeId: string; keys: string[] } | undefined;
+function unorderedMaterialKeys(storeId: string): string[] {
+  const today = toDateKey(new Date());
+  const rev = dbRevision();
+  if (materialKeyCache && materialKeyCache.rev === rev && materialKeyCache.today === today && materialKeyCache.storeId === storeId) return materialKeyCache.keys;
+  const keys = materialRows(getDb(), today, { storeId: storeId as StoreId | "all" }).filter((r) => r.status === "unordered").map((r) => seenKey("mo", r.key));
+  materialKeyCache = { rev, today, storeId, keys };
+  return keys;
+}
+
 export default async function AppLayout({ children }: { children: ReactNode }) {
   const user = await requireUser();
   const n = notificationsFor(user);
@@ -68,7 +80,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   // ヘッダーの数字は確認していない記録の数だけを出す (記録ごとのキー。src/lib/notify-seen.ts・AppShell)
   const approvalKeys = n.pendingApprovals.map((a) => seenKey("apv", a.id));
   const inquiryKeys = n.newInquiryIds.map((id) => seenKey("inq", id));
-  const materialKeys = canViewMaterialOrders(user) ? materialRows(getDb(), toDateKey(new Date()), { storeId: canSeeAllStores(user) ? "all" : user.storeId }).filter((r) => r.status === "unordered").map((r) => seenKey("mo", r.key)) : [];
+  const materialKeys = canViewMaterialOrders(user) ? unorderedMaterialKeys(canSeeAllStores(user) ? "all" : user.storeId) : [];
   const receptionKeys = pendingReceptionIds(getDb(), user).map((id) => seenKey("rcp", id));
   const invoiceKeys = n.overdueInvoiceIds.map((id) => seenKey("inv", id));
   const conflictKeys = [...new Set(n.conflictPairs)].map((pair) => seenKey("cf", pair));
@@ -129,7 +141,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   if (canRegisterPurchase(user)) {
     nav.push({ href: "/purchases", label: "仕入・買掛 (支払依頼)", short: "仕入・買掛", icon: "purchases", group: "経理" });
     // 支払の管理 (経理の第 1 段階): 数字 = 支払予定日を過ぎた未払い + 毎月届く請求書の未着 (本部・管理者)
-    nav.push({ href: "/payables", label: "支払の管理 (支払の台帳・請求書の到着・定期の支払・買掛一覧・支払予定表)", short: "支払管理", icon: "payables", group: "経理", badge: payKeys.length || undefined, seenKeys: payKeys });
+    nav.push({ href: "/payables", label: canPay(user) ? "支払の管理 (支払の台帳・請求書の到着・定期の支払・買掛一覧・支払予定表・今月末の支払)" : "支払の管理 (支払の台帳・請求書の到着・定期の支払・買掛一覧・支払予定表)", short: "支払管理", icon: "payables", group: "経理", badge: payKeys.length || undefined, seenKeys: payKeys });
   }
   nav.push({ href: "/purchase-orders", label: "発注書 (仕入先への発注・FAX 送信)", short: "発注書", icon: "purchaseOrders", group: "経理" });
   if (canViewSuppliers(user)) {

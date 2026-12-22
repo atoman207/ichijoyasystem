@@ -180,6 +180,8 @@ section("メールの見分け方 (billMailKind・hasBillWords・isFaxBill)");
   eq(KIND.billMailKind(m({ fromAddress: "noreply@invoice.moneyforward.com", fromName: "マネーフォワード クラウド請求書", subject: "【マネーフォワード クラウド請求書】みなと建材株式会社から請求書が届きました", text: "請求書が届きました。\nhttps://invoice.moneyforward.com/x" }), S), "bill_notice", "同じサービスの請求書のお知らせはお知らせのまま");
   eq(KIND.billMailKind(m({ fromName: "楽楽明細", subject: "【楽楽明細】みなと建材株式会社より書類が発行されました", text: "請求書を発行しました。https://x.eco-serv.jp/a" }), S), "bill_notice", "件名が「書類が発行されました」でもお知らせ");
   eq(KIND.billMailKind(m({ subject: "打ち合わせの件", text: "来週の打ち合わせについて" }), S), undefined, "ふつうのメールは何もしない");
+  eq(KIND.billMailKind(m({ fromName: "株式会社イオン銀行", fromAddress: "notice@example.cn", subject: "ご請求額のお知らせ", text: "ご請求額をご確認ください。https://example.cn/" }), S), undefined, "イオン銀行を名乗るメールは請求書の受信箱に入れない");
+  eq(KIND.billMailKind(m({ fromName: "イオンカード", fromAddress: "card@example.asia", subject: "12月ご請求額のお知らせ", text: "ご請求額のお知らせです。https://example.asia/" }), S), undefined, "イオンカードを名乗るメールは請求書の受信箱に入れない");
   // mail.ts (受け取りの入口) も同じ判定
   eq(MAIL.billMailKind(m({ fileNames: ["請求書.pdf"] }), S), "bill", "mail.ts の billMailKind も同じ");
   ok(MAIL.hasBillWords("今回請求額 11,000円") && KIND.hasBillWords("御請求書"), "PDF の文字に請求の言葉 = hasBillWords");

@@ -36,7 +36,7 @@ import { MaterialOrdersCard } from "@/components/material-orders/MaterialOrdersC
 import { CasePaymentCard } from "@/components/finance/CasePaymentCard";
 import { PrepayCard } from "@/components/finance/PrepayCard";
 import { advanceHoldsOf } from "@/lib/advance-holds";
-import { OrderPostingCard } from "@/components/orders/OrderPostingCard";
+import { CasePostingCard, OrderPostingCard } from "@/components/orders/OrderPostingCard";
 import { formStores, formUsers } from "@/components/schedule/form-data";
 import { CaseCustomerSearch } from "@/components/features/LinkSearch";
 import { relinkCase } from "@/lib/actions/case-quick";
@@ -323,6 +323,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
           {liveOrders.map((o) => <CasePaymentCard key={`pay-${o.id}`} db={db} order={o} editHref={`/orders/${o.id}#site-info`} />)}
           {/* ポスティング (お客様のご要望 2026-12-01「■2」: 配った現場の担当者が案件の画面から入れる。売上確定の画面にそのまま入る) */}
           {liveOrders.map((o) => <OrderPostingCard key={`post-${o.id}`} db={db} user={user} order={o} returnTo={returnTo} multi={liveOrders.length > 1} />)}
+          {!liveOrders.length && (quotes[0] || inquiries[0]) && <CasePostingCard db={db} user={user} quote={[...quotes].sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]} inquiry={inquiries[0]} returnTo={returnTo} />}
 
           {/* 材料の発注 (お客様のご要望 2026-11-27「■5」「■6」。材料発注の一覧と同じデータ・同じ操作) */}
           <MaterialOrdersCard db={db} user={user} orderIds={liveOrders.map((o) => o.id)} returnTo={returnTo} />

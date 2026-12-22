@@ -42,6 +42,25 @@ export function normPostcardNo(v: string | undefined | null): string {
   return (v ?? "").normalize("NFKC").replace(/^No\.?/i, "").replace(/[\s\-ー－]/g, "").toUpperCase();
 }
 
+/** 左上のナンバー順 (頭の英字 → 数字。番号のないものは後ろ) */
+export function comparePostcardNo(a: string | undefined | null, b: string | undefined | null): number {
+  const na = normPostcardNo(a);
+  const nb = normPostcardNo(b);
+  if (!na && !nb) return 0;
+  if (!na) return 1;
+  if (!nb) return -1;
+  const pa = na.match(/^([A-Z]*)(\d+)(.*)$/);
+  const pb = nb.match(/^([A-Z]*)(\d+)(.*)$/);
+  if (pa && pb) {
+    const letter = pa[1].localeCompare(pb[1]);
+    if (letter) return letter;
+    const digits = Number(pa[2]) - Number(pb[2]);
+    if (digits) return digits;
+    return pa[3].localeCompare(pb[3]);
+  }
+  return na.localeCompare(nb, "en");
+}
+
 /**
  * 移行データ (スプレッドシートの回答)・古い集計表の書き方 → ⑥ の選択肢。
  * フォームでは「R」= リピーター (以前頼んだことがある)、「DM」「Googleマップ」「HP」と書いていた

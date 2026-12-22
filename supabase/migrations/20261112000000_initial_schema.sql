@@ -136,7 +136,9 @@ create table if not exists inquiries (
   add_kind text,
   site_info jsonb,
   inquiry_only jsonb,
-  customer_person_id text
+  customer_person_id text,
+  internal_received_store_id text,
+  posting_stages jsonb
 );
 comment on table inquiries is '問い合わせ';
 
@@ -198,7 +200,9 @@ create table if not exists quotes (
   receipt_name text,
   tatami_rooms jsonb,
   customer_person_id text,
-  case_id text
+  case_id text,
+  internal_received_store_id text,
+  posting_stages jsonb
 );
 comment on table quotes is '見積';
 
@@ -250,6 +254,8 @@ create table if not exists orders (
   customer_person_id text,
   work_staff jsonb,
   posting jsonb,
+  posting_stages jsonb,
+  internal_received_store_id text,
   tatami_materials jsonb,
   slip_media text
 );
@@ -2095,6 +2101,8 @@ alter table inquiries add column if not exists add_kind text;
 alter table inquiries add column if not exists site_info jsonb;
 alter table inquiries add column if not exists inquiry_only jsonb;
 alter table inquiries add column if not exists customer_person_id text;
+alter table inquiries add column if not exists internal_received_store_id text;
+alter table inquiries add column if not exists posting_stages jsonb;
 alter table products add column if not exists category text not null;
 alter table products add column if not exists name text not null;
 alter table products add column if not exists grade text;
@@ -2145,6 +2153,8 @@ alter table quotes add column if not exists receipt_name text;
 alter table quotes add column if not exists tatami_rooms jsonb;
 alter table quotes add column if not exists customer_person_id text;
 alter table quotes add column if not exists case_id text;
+alter table quotes add column if not exists internal_received_store_id text;
+alter table quotes add column if not exists posting_stages jsonb;
 alter table orders add column if not exists number text not null unique;
 alter table orders add column if not exists quote_id text references quotes(id) on delete set null;
 alter table orders add column if not exists case_id text;
@@ -2190,6 +2200,8 @@ alter table orders add column if not exists tatami_rooms jsonb;
 alter table orders add column if not exists customer_person_id text;
 alter table orders add column if not exists work_staff jsonb;
 alter table orders add column if not exists posting jsonb;
+alter table orders add column if not exists posting_stages jsonb;
+alter table orders add column if not exists internal_received_store_id text;
 alter table orders add column if not exists tatami_materials jsonb;
 alter table orders add column if not exists slip_media text;
 alter table invoices add column if not exists number text not null unique;

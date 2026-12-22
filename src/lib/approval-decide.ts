@@ -11,6 +11,7 @@ import { fail } from "@/lib/actions/guards";
 import { propagateCustomerAddress } from "@/lib/maps/store";
 import { closedReason } from "@/lib/mgmt/close";
 import { applyCaseStoreChange, caseChainOf, storeChangeBlocker } from "@/lib/case-store";
+import { applyInternalOrderAfterStoreChange, clearInternalOrderAfterStoreChange } from "@/lib/internal-order-store";
 import { applyInquiryDelete, inquiryDeleteBlocker } from "@/lib/inquiry-delete";
 import { applyCaseDelete, caseDeletePlan } from "@/lib/case-delete";
 import { detachFromOtherCustomerCase, moveInquiryToCustomer, moveWholeCaseToCustomer, wholeCaseOf, wholeCaseRelinkBlocker } from "@/lib/customer-link";
@@ -300,8 +301,16 @@ export function applyDecision(db: Database, a: Approval, decision: Decision, use
         if (chain.head.storeId !== change.before) fail(back, "申請のあとに案件の店舗が変わっています。古い内容で上書きしないよう、この申請は差し戻して出し直してください。");
         const blocker = storeChangeBlocker(db, chain, String(change.after));
         if (blocker) fail(back, `${blocker} この申請は却下してください。`);
-        const r = applyCaseStoreChange(db, userId, chain, String(change.after), a.requestComment);
-        addAudit(db, { userId, action: "approve", entity: chain.head.type, entityId: chain.head.id, entityLabel: chain.head.number, summary: `施工店舗の変更を承認 (${what} / 記録 ${r.records} 件・予定 ${r.events} 件)`, storeId: String(change.after), changes: a.changes });
+        const internal = a.changes?.find((c) => c.field === "internalOrder")?.after === "yes";
+        const fromStore = String(change.before);
+        const r = applyCaseStoreChange(db, userId, chain, String(change.after), a.requestComment, { internalOrder: internal });
+        if (chain.order) {
+          const err = internal
+            ? applyInternalOrderAfterStoreChange(db, userId, chain.order, fromStore, String(change.after), a.requestComment)
+            : clearInternalOrderAfterStoreChange(db, userId, chain.order, a.requestComment);
+          if (err) fail(back, err);
+        }
+        addAudit(db, { userId, action: "approve", entity: chain.head.type, entityId: chain.head.id, entityLabel: chain.head.number, summary: `施工店舗の変更を承認 (${what}${internal ? "・内部受注" : ""} / 記録 ${r.records} 件・予定 ${r.events} 件)`, storeId: String(change.after), changes: a.changes });
       } else {
         if (chain.order) chain.order.progressNotes.push({ id: `pn_${Date.now()}`, at: now, userId, kind: "change", body: `施工店舗の変更 (${what}) が${word}されました${note}` });
         addAudit(db, { userId, action: "reject", entity: chain.head.type, entityId: chain.head.id, entityLabel: chain.head.number, summary: `施工店舗の変更 (${what}) を${word}${note}`, storeId: chain.head.storeId });

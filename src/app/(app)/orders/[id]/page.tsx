@@ -51,6 +51,8 @@ import { CaseStatusCard } from "@/components/features/CaseStatusCard";
 import { SiteInfoCard } from "@/components/features/SiteInfo";
 import { CasePaymentCard } from "@/components/finance/CasePaymentCard";
 import { PrepayCard } from "@/components/finance/PrepayCard";
+import { LaterDeliveryConfirm } from "@/components/features/LaterDeliveryConfirm";
+import { laterDeliveries } from "@/lib/later-delivery";
 import { isPrepayOrder } from "@/lib/prepay";
 import { QUALITY_CATEGORIES, QUALITY_KIND_HELP, QUALITY_KIND_LABEL, kpiSettings } from "@/lib/kpi-settings";
 import { QualityGuide } from "@/components/kpi/QualityGuide";
@@ -204,6 +206,7 @@ export default async function OrderDetailPage({ params, searchParams }: { params
         </Select>
       </Field>
       <Field label="備考 (請求書に印字・任意)" className="w-full"><Input name="notes" placeholder="例: 11月分の施工代金です" /></Field>
+      <LaterDeliveryConfirm items={laterDeliveries(o, toDateKey(new Date()))} />
       <Button type="submit">請求書を発行 ({yen(o.total)})</Button>
     </form>
   ) : (
