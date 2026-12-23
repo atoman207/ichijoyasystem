@@ -80,7 +80,8 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
   const areaStore = areaStoreOf(db, inquiryContact(inq, customer).address);
   const isAiChannel = (ch: string) => ch === "ai_phone" || ch === "ai_chat" || ch === "ai_voice";
   // 受付 (メモの写真・話して入力・通話の文字起こし。src/lib/reception.ts) から登録した問い合わせ
-  const receptionId = inq.sourceRef?.startsWith("reception:") ? inq.sourceRef.slice("reception:".length) : undefined;
+  const receptionId = inq.sourceRef?.startsWith("reception:") ? inq.sourceRef.slice("reception:".length) : db.documents.find((d) => d.kind === "reception" && d.linkedId === inq.id)?.id;
+  const lineTalkHref = inq.sourceRef?.startsWith("line:") ? `/notices/inbound/line/${encodeURIComponent(inq.sourceRef.slice("line:".length).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64))}` : undefined;
   const isIntakeLog = (c: { channel: string; subject: string; relatedId?: string }) => c.relatedId === inq.id && (isAiChannel(c.channel) || (Boolean(receptionId) && c.subject.startsWith("受付:")));
   // AI 受付の会話の記録は下の「…の記録」に出すので、やりとりの一覧には重ねない
   const comms = customer ? db.commLogs.filter((c) => c.customerId === customer.id && (c.relatedId === inq.id || !c.relatedId) && !isIntakeLog(c)).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 10) : [];
@@ -195,6 +196,28 @@ export default async function InquiryDetailPage({ params, searchParams }: { para
         </div>
       )}
       {!deleted && delPending && <Note tone="warn">この問い合わせは削除の申請中です (店長の承認待ち。理由: {delPending.requestComment ?? "-"})。承認されると一覧から消えます。</Note>}
+      {!deleted && inq.channel === "line" && inq.storeId === "hq" && !viewOnly && (
+        <Card className="mb-4 border-warn/40" id="line-store">
+          <CardHeader title="担当店舗を選ぶ" description="LINE から届いた問い合わせです。施工・売上を計上する店舗を選んで保存してください。" />
+          <form action={updateInquiry.bind(null, inq.id)} className="flex flex-wrap items-end gap-2">
+            <input type="hidden" name="status" value={inq.status} />
+            <Field label="担当店舗">
+              <Select name="storeId" defaultValue="">
+                <option value="">選んでください</option>
+                {db.stores.filter((s) => s.kind !== "hq").map((s) => (
+                  <option key={s.id} value={s.id}>{s.name}</option>
+                ))}
+              </Select>
+            </Field>
+            <Button type="submit" size="sm">担当店舗を保存</Button>
+          </form>
+        </Card>
+      )}
+      {!deleted && lineTalkHref && (
+        <p className="mb-3 text-sm">
+          <Link href={lineTalkHref} className="font-medium text-accent hover:underline">LINE のやり取りをまとめて見る</Link>
+        </p>
+      )}
       {viewOnly && <CaseViewBanner storeName={store?.name ?? "ほかの店舗"} what="問い合わせ" basis={info.basis} grantUntil={info.grantUntil} />}
       <ReadOnlyArea readOnly={viewOnly}>
 

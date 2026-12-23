@@ -96,7 +96,7 @@ const stores = [
 ];
 const mk = (id, name, storeId, role = "store_staff", extra = {}) => ({ id, name, kana: "", email: `${id}@x.jp`, role, storeId, title: "", active: true, ...extra });
 
-section("1. ②③ の MVP は累計点数・口コミの MVP は累計件数で順位・賞金 (ランキングと同じ基準。お客様のご指示 2026-12-19)");
+section("1. ②③ の MVP は平均点・口コミの MVP は累計件数で順位・賞金 (ランキングと同じ基準。お客様のご訂正 2026-12-23「■8」)");
 {
   const users = [mk("u_many", "架空 多数", "koshi"), mk("u_few", "架空 少数", "koshi"), mk("u_c", "架空 写真", "chuo"), mk("u_d", "架空 件数", "chuo")];
   let seq = 0;
@@ -110,10 +110,10 @@ section("1. ②③ の MVP は累計点数・口コミの MVP は累計件数で
   const r = I.computeIncentives(db, FY, s);
   const p = (id) => r.people.find((x) => x.userId === id);
   const line = (id, key) => p(id)?.lines.find((l) => l.key === key);
-  eq(line("u_many", "salesMvp")?.yen, s.incentive.mvp.sales[0], "② MVP 1 位は累計 40 点の社員 (平均 4.0 でも)");
-  eq(line("u_few", "salesMvp")?.yen, s.incentive.mvp.sales[1] ?? 0, "平均 5.0 でも累計 10 点の社員は 2 位");
-  eq(line("u_many", "craftMvp")?.yen, s.incentive.mvp.craftsman[0], "③ MVP も累計点数");
-  ok(/累計 40 点 · 1 位/.test(line("u_many", "salesMvp")?.note ?? ""), `MVP の説明に累計点数と順位 (${line("u_many", "salesMvp")?.note})`);
+  eq(line("u_few", "salesMvp")?.yen, s.incentive.mvp.sales[0], "② MVP 1 位は平均 5.0 の社員 (累計が少なくても)");
+  eq(line("u_many", "salesMvp")?.yen, s.incentive.mvp.sales[1] ?? 0, "累計 40 点でも平均 4.0 の社員は 2 位");
+  eq(line("u_few", "craftMvp")?.yen, s.incentive.mvp.craftsman[0], "③ MVP も平均点");
+  ok(/平均 5\.00 · 1 位/.test(line("u_few", "salesMvp")?.note ?? ""), `MVP の説明に平均点と順位 (${line("u_few", "salesMvp")?.note})`);
   // 口コミ MVP は年間の累計口コミ件数 (ポイントの合計ではない。お客様のご指示 2026-12-19 の訂正)
   eq(line("u_d", "reviewMvp")?.yen, s.incentive.mvp.reviews[0], "口コミ MVP 1 位は累計 4 件 (4 点) の社員 (ポイントの多い 3 件・9 点の社員ではない)");
   eq(line("u_c", "reviewMvp")?.yen, s.incentive.mvp.reviews[1] ?? 0, "口コミ 3 件・9 点の社員は 2 位");
@@ -124,7 +124,7 @@ section("1. ②③ の MVP は累計点数・口コミの MVP は累計件数で
     const key = { sales: "salesMvp", craft: "craftMvp", reviews: "reviewMvp" }[k.key];
     for (const row of k.rows) ok(new RegExp(`· ${row.rank} 位`).test(line(row.userId, key)?.note ?? ""), `${k.label}: ランキング ${row.rank} 位 = MVP ${row.rank} 位 (${row.userId})`);
   }
-  eq(r.rankings.find((k) => k.key === "sales").rows.map((x) => x.userId), ["u_many", "u_few"], "② のランキングも累計点数の順");
+  eq(r.rankings.find((k) => k.key === "sales").rows.map((x) => x.userId), ["u_few", "u_many"], "② のランキングも平均点の順");
 }
 
 section("2. キャスタイムの CSV の入社日 → 雇い入れ日 → インセンティブの月割り");

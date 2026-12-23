@@ -101,10 +101,12 @@ section("1. はがきの範囲の整え方");
 section("2. 一覧の中の同じはがき");
 {
   const SB = await imp("lib/survey-bulk.ts");
-  const row = (docId, postcardNo, status = "ready", storeId = "koshi") => ({ docId, postcardNo, status, storeId, reasons: [] });
+  const row = (docId, postcardNo, status = "ready", storeId = "koshi", scores) => ({ docId, postcardNo, status, storeId, scores, reasons: [] });
   const out = SB.markListDuplicates([row("d1", "14001"), row("d2", "１４００１"), row("d3", "14002"), row("d4", "14001", "duplicate"), row("d5", "14001", "ready", "tamana"), row("d6", undefined)]);
-  eq(out.map((r) => r.status), ["check", "check", "ready", "duplicate", "ready", "ready"], "同じ店舗・同じ No. の 2 枚は要確認 (登録済み・ほかの店舗・No. なしは比べない)");
-  ok(out[0].reasons[0].includes("同じはがき No.14001 が 2 枚"), "理由を先頭に出す");
+  eq(out.map((r) => r.status), ["duplicate", "duplicate", "ready", "duplicate", "ready", "ready"], "同じ店舗・同じ No. で記入内容も同じ 2 枚は二重 (登録済み・ほかの店舗・No. なしは比べない)");
+  ok(out[0].reasons[0].includes("記入内容も同じ"), "理由を先頭に出す");
+  const diff = SB.markListDuplicates([row("a", "14001", "ready", "koshi", [5, 5, 5, 5]), row("b", "14001", "ready", "koshi", [3, 3, 3, 3])]);
+  eq(diff.map((r) => r.status), ["check", "check"], "同じ番号でも記入内容が違えば見比べて登録できる");
 }
 
 /* ---------------- モックの OpenAI ---------------- */

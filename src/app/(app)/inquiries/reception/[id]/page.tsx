@@ -44,7 +44,7 @@ import { companyHit } from "@/lib/company-name";
 
 const KIND_LABEL: Record<CaseCandidate["type"], string> = { inquiry: "問い合わせ", quote: "見積", order: "受注" };
 
-export default async function ReceptionDetailPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ msg?: string; err?: string; caseId?: string }> }) {
+export default async function ReceptionDetailPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ msg?: string; err?: string; caseId?: string; need?: string }> }) {
   const { id } = await params;
   const sp = await searchParams;
   const user = await requireUser();
@@ -198,6 +198,21 @@ export default async function ReceptionDetailPage({ params, searchParams }: { pa
   return (
     <div className="max-w-6xl">
       <Flash msg={sp.msg} err={sp.err} />
+      {pending && (
+        <div className="mb-4">
+          <Note tone="warn">確認が必要な受付です。内容を確かめて、問い合わせとして登録するか、記録せずに閉じてください。登録漏れを防ぐため、終わるまで次の確認へ進みます。</Note>
+        </div>
+      )}
+      {pending && meta.source === "line" && (
+        <div className="mb-4">
+          <Note tone="warn">LINE から届いた内容です。担当店舗を選んでから登録してください。同じお客様からの続きのメッセージは、この受付にまとめています。</Note>
+        </div>
+      )}
+      {pending && matchWarnings.some((w) => /完了|施工/.test(w)) === false && (chosen?.id || meta.customerId) && db.orders.some((o) => o.customerId === (chosen?.id || meta.customerId) && ["completed", "invoiced", "paid"].includes(o.status)) && (
+        <div className="mb-4">
+          <Note tone="warn">このお客様には完了した工事があります。同じ件の連絡なら既存の案件に追加し、新しいご依頼でなければ二重に登録しないでください。残っている完了済みの問い合わせはそのままにします。</Note>
+        </div>
+      )}
       <PageHeader
         title={receptionTitle(f) || "受付"}
         back={{ href: "/inquiries/reception", label: "受付の一覧" }}

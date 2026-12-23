@@ -617,6 +617,7 @@ create table if not exists survey_responses (
   phone_score numeric,
   sales_name text,
   sales_user_id text,
+  sales_user_ids jsonb,
   sales_score numeric,
   craftsman_name text,
   craftsman_user_id text,
@@ -2467,6 +2468,7 @@ alter table survey_responses add column if not exists customer_id text reference
 alter table survey_responses add column if not exists phone_score numeric;
 alter table survey_responses add column if not exists sales_name text;
 alter table survey_responses add column if not exists sales_user_id text;
+alter table survey_responses add column if not exists sales_user_ids jsonb;
 alter table survey_responses add column if not exists sales_score numeric;
 alter table survey_responses add column if not exists craftsman_name text;
 alter table survey_responses add column if not exists craftsman_user_id text;

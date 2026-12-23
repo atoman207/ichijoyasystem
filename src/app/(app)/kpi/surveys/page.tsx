@@ -4,7 +4,7 @@ import { getDb } from "@/lib/db/store";
 import { canReadStoreRecords, canSeeAllStoreFigures } from "@/lib/auth/permissions";
 import { policyReader } from "@/lib/access-policy";
 
-import { answerCounts, deliveryOf, fmtRate, storeKpi, surveyDate, surveyKpiDate } from "@/lib/kpi";
+import { answerCounts, deliveryOf, fmtRate, salesOf, storeKpi, surveyDate, surveyKpiDate } from "@/lib/kpi";
 import { unnamedCard } from "@/lib/kpi-basis";
 import { surveyTallyView, surveyView } from "@/lib/survey-tally-view";
 import { kpiSettings } from "@/lib/kpi-settings";
@@ -162,14 +162,14 @@ export default async function SurveysPage({ searchParams }: { searchParams: Prom
               {paged.items.map((s) => {
                 const o = s.orderId ? orders.get(s.orderId) : undefined;
                 return (
-                  <tr key={s.id} className="border-t border-line hover:bg-subtle/60">
+                  <tr key={s.id} className="border-t border-line hover:bg-accent/40">
                     <td className="px-4 py-2 text-xs tnum"><Link href={`/kpi/surveys/${s.id}`} className="text-accent hover:underline">{fmtDate(surveyDate(s))}</Link></td>
                     <td className="px-2 py-2 text-xs tnum">{surveyKpiDate(s).slice(0, 7)}{unnamedCard(s, basis) && <span className="ml-1 text-[10px] text-warn-ink">数えない</span>}</td>
                     <td className="px-2 py-2 text-xs">{s.postcardNo ?? "-"}</td>
                     <td className="px-2 py-2"><StoreTag store={db.stores.find((x) => x.id === s.storeId)} short /></td>
                     <td className="px-2 py-2 text-xs">{o ? <Link href={`/orders/${o.id}`} className="text-accent hover:underline">{o.number} {customers.get(o.customerId)?.name}</Link> : <span className="text-warn-ink">未設定</span>}</td>
                     {SCORE_QUESTIONS.map((x) => <td key={x.key} className="px-1 py-2 text-right tnum">{s[x.key] ?? "-"}</td>)}
-                    <td className="px-2 py-2 text-xs">{users.get(s.salesUserId ?? "") ?? s.salesName ?? "-"} / {deliveryOf(s).map((id) => users.get(id)).filter(Boolean).join("・") || s.craftsmanName || "-"}</td>
+                    <td className="px-2 py-2 text-xs">{salesOf(s).map((id) => users.get(id)).filter(Boolean).join("・") || s.salesName || "-"} / {deliveryOf(s).map((id) => users.get(id)).filter(Boolean).join("・") || s.craftsmanName || "-"}</td>
                     <td className="px-2 py-2 text-xs">{s.wouldUseAgain ?? "-"}</td>
                     <td className="max-w-[16rem] truncate px-2 py-2 text-xs text-ink-2" title={s.comment}>{s.comment ?? ""}</td>
                     <td className="px-4 py-2 text-xs text-ink-3">{SOURCE[s.source ?? "import"]}</td>

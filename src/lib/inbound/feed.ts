@@ -66,6 +66,8 @@ export interface InboundItem {
    * 「仕入先からの返信については、発注した社員のみに通知」。src/lib/supplier-talk.ts の talkOrderers)
    */
   toUserIds?: string[];
+  /** LINE の 1 対 1 のユーザー ID (同じお客様のやり取りを一つの会話としてまとめる) */
+  lineUserId?: string;
 }
 
 export type InboundParty = "customer" | "supplier" | "other";

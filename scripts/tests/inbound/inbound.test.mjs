@@ -130,11 +130,13 @@ const IN = await imp("lib/notify/inbound.ts");
   ok(r.recorded === 3, `LINE 3 件を受信 (${r.recorded})`);
   const it = (id) => F.inboundItems(db()).find((i) => i.id === id);
   const a = it("line_70001");
-  eq([a?.channel, a?.from, a?.storeId, a?.href, a?.ref], ["line", `${customer.name} 様`, customer.storeId, `/customers/${customer.id}`, "お客様"], "登録済みのお客様の LINE → そのお客様の店舗に知らせる・お客様の画面");
+  eq([a?.channel, a?.from, a?.storeId, a?.href, a?.ref], ["line", `${customer.name} 様`, customer.storeId, `/notices/inbound/line/${encodeURIComponent(customer.lineId ?? "U0000000000000000000000000000c001")}`, "お客様"], "登録済みのお客様の LINE → そのお客様の店舗に知らせる・やり取りの画面");
   const b = it("line_70002");
-  ok(b && b.from === "LINE のお客様 (未登録)" && b.href?.startsWith("/inquiries/inq_line_70002") && /新しい問い合わせ/.test(b.ref ?? ""), "未登録の相手 → 新しい問い合わせを開く");
+  ok(b && b.from === "LINE のお客様 (未登録)" && b.href === "/notices/inbound/line/U0000000000000000000000000000ffff" && /確認待ち/.test(b.ref ?? ""), "未登録の相手 → 問合せ登録の確認待ち・やり取りの画面");
+  ok(!db().inquiries.some((i) => i.id === "inq_line_70002"), "未登録の LINE は問い合わせを自動で作らない");
+  ok(db().documents.some((d) => d.id === "doc_line_U0000000000000000000000000000ffff" && d.kind === "reception" && d.status === "extracted"), "未登録の LINE は確認待ちの受付に入る");
   const c = it("line_70003");
-  ok(c && c.text === "[画像]" && c.href === b.href && /問い合わせ/.test(c.ref ?? ""), "続きのメッセージ (画像) → 同じ問い合わせ・本文は [画像]");
+  ok(c && c.text === "[画像]" && c.href === b.href && /確認待ち/.test(c.ref ?? ""), "続きのメッセージ (画像) → 同じやり取り・本文は [画像]");
 
   // グループ (店舗別・ひも付け前)
   const gid = "C" + "a".repeat(32);

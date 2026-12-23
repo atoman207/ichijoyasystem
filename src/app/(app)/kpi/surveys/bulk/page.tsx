@@ -44,7 +44,7 @@ export default async function PostcardBulkPage({ searchParams }: { searchParams:
     <div>
       <PageHeader
         title="KPI · はがきをまとめて読み取る"
-        description="お客様アンケートのはがきの写真・スキャンした PDF をまとめて読み取り、案件・担当者を確かめてから一度に登録します (何枚か並べて撮った写真・スキャンも 1 枚ずつに分けて読みます)"
+        description="お客様アンケートのはがきの写真・スキャンした PDF をまとめて読み取り、1 枚ずつ内容を確かめて登録します (何枚か並べて撮った写真・スキャンも 1 枚ずつに分けて読みます)"
         badge={<Badge tone={ai.enabled ? "good" : "neutral"}>{ai.enabled ? `AI 読取: ${ai.label}` : "AI 読取: 未接続"}</Badge>}
         actions={
           <>
@@ -57,8 +57,8 @@ export default async function PostcardBulkPage({ searchParams }: { searchParams:
       {!ai.enabled && <Note tone="warn">AI の読み取りが使えないため、はがきを読み取れません。1 枚ずつ「手入力で登録」してください。</Note>}
       <Card>
         <CardHeader
-          title="1. はがきを読み取る → 2. 確かめる → 3. まとめて登録"
-          description="「登録できます」のはがきは、はじめから選んだ状態です。「要確認」は担当や店舗が決まらないときなど、本当に確かめが要るときだけ出します。一覧は左上のナンバー順です。登録すると返信率・評価・KPI・インセンティブの集計に入ります。"
+          title="1. はがきを読み取る → 2. 1 枚ずつ確認して登録"
+          description="読み終わると、内容を確認する画面に進みます。記入内容も同じはがきは二重に登録しません。番号が同じでも記入内容が違うときは、2 枚の画像を見比べて別のはがきなら登録できます。"
         />
         <PostcardBulk rows={rows} names={names} storeNames={storeNames} stores={stores} rowStores={rowStores} defaultStoreId={defaultStoreId} fiscalStartMonth={fiscalStartMonth} fiscalYears={fiscalYears} defaultCountMonth={countMonth} />
       </Card>

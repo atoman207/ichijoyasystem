@@ -24,7 +24,7 @@ export interface IncentiveRules {
   storeQuality: Tier[];
   /** 事務のクレーム・手直しポイント率 (%) 以下 → 事務 1 人あたり */
   officeQuality: Tier[];
-  /** MVP (年間の累計で順位) */
+  /** MVP (②③ は平均点、口コミは年間の件数で順位) */
   mvp: {
     /** ② 営業対応の順位 1〜3 位 */
     sales: number[];

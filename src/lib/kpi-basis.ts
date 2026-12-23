@@ -1,5 +1,5 @@
 import type { Customer, Database, Order, ScheduleEvent, StoreId, SurveyResponse } from "@/lib/db/types";
-import { countedOrder, deliveryOf, inPeriod, isCard, orderDate, surveyKpiDate, type Period } from "./kpi-core";
+import { countedOrder, deliveryOf, inPeriod, isCard, orderDate, salesOf, surveyKpiDate, type Period } from "./kpi-core";
 
 /**
  * KPI の分母と数え方 (スプレッドシート「お客様アンケート集計表」の KPI シートの集計基準に合わせる)
@@ -504,8 +504,8 @@ export function kpiDenominators(db: DenomDb, p: Period | null, storeId?: StoreId
 /* ------------------------------------------------------------------ */
 
 /** 担当 (営業担当・工事担当) の名前が書かれているか (アカウントの選択か、はがきの名前の文字) */
-export function staffNamed(s: Pick<SurveyResponse, "salesUserId" | "salesName" | "deliveryUserIds" | "craftsmanUserId" | "craftsmanName">): boolean {
-  const sales = Boolean(s.salesUserId || s.salesName?.trim());
+export function staffNamed(s: Pick<SurveyResponse, "salesUserId" | "salesUserIds" | "salesName" | "deliveryUserIds" | "craftsmanUserId" | "craftsmanName">): boolean {
+  const sales = Boolean(salesOf(s).length || s.salesName?.trim());
   const craft = deliveryOf(s).length > 0 || Boolean(s.craftsmanName?.trim());
   return sales && craft;
 }
@@ -557,7 +557,7 @@ export function personScores(surveys: SurveyResponse[], p: Period | null, rules:
   const sales = new Map<string, (number | undefined)[]>();
   const craft = new Map<string, (number | undefined)[]>();
   for (const s of evaluationRows(surveys, p, rules)) {
-    if (s.salesUserId) sales.set(s.salesUserId, [...(sales.get(s.salesUserId) ?? []), s.salesScore]);
+    for (const id of new Set(salesOf(s))) sales.set(id, [...(sales.get(id) ?? []), s.salesScore]);
     for (const id of new Set(deliveryOf(s))) craft.set(id, [...(craft.get(id) ?? []), s.craftsmanScore]);
   }
   const out = new Map<string, PersonScores>();

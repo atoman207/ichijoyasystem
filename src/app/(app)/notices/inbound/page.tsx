@@ -32,7 +32,7 @@ export default async function InboundPage({ searchParams }: { searchParams: Prom
   const party = INBOUND_PARTIES.includes(sp.party as InboundParty) ? (sp.party as InboundParty) : undefined;
   const q = (sp.q ?? "").trim();
   const all = inboundForUser(db, user, { includeBulk: true });
-  const partyOf = (i: InboundItem): InboundParty | undefined => i.party ?? (i.ref === "お客様" || i.href?.startsWith("/customers/") || i.href?.startsWith("/inquiries/") ? "customer" : i.ref === "協力業者・仕入先" ? "supplier" : undefined);
+  const partyOf = (i: InboundItem): InboundParty | undefined => i.party ?? (i.ref === "お客様" || i.href?.startsWith("/customers/") || i.href?.startsWith("/inquiries/") || i.href?.startsWith("/notices/inbound/line/") ? "customer" : i.ref === "協力業者・仕入先" ? "supplier" : undefined);
   let list = all.filter((i) => (!channel || i.channel === channel) && (!party || partyOf(i) === party));
   if (sp.store) list = list.filter((i) => i.storeId === sp.store);
   if (q) list = list.filter((i) => [i.from, i.fromDetail, i.subject, i.text, i.ref].join(" ").includes(q));
@@ -160,7 +160,7 @@ export default async function InboundPage({ searchParams }: { searchParams: Prom
                           )}
                           {i.href && (
                             <Link href={i.href} className="text-xs font-medium text-accent hover:underline">
-                              開く →
+                              {i.channel === "line" && i.party !== "supplier" ? "やり取りを開く →" : "開く →"}
                             </Link>
                           )}
                         </div>

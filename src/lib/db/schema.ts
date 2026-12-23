@@ -772,6 +772,7 @@ export const TABLES: TableDef[] = [
       ["phoneScore", "numeric"],
       ["salesName", "text"],
       ["salesUserId", "text"],
+      ["salesUserIds", "jsonb"],
       ["salesScore", "numeric"],
       ["craftsmanName", "text"],
       ["craftsmanUserId", "text"],

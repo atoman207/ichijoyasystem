@@ -8,7 +8,7 @@ import { countMonthOf, defaultCountMonth, parseCountMonth } from "@/lib/survey-c
 /**
  * 読み取ったはがき (取込書類) をアンケートとして登録する (書類取込の確認の画面「アンケートとして登録」と、はがきをまとめて読み取る画面で共通)。
  * 案件: 入力された受注番号 → はがきに書いた受注番号 → はがき No. と売上台帳の「ハガキ」欄 (お客様のご確認 2026-11-30)。
- * 担当: 選んだ担当 (はがきに書かれた名前) > 確定した作業の担当 > 予定の担当者。同じはがき (No.・店舗・同じ年度) があれば登録しない。西店の 13336〜13351 は同じ番号でも別のお客様のはがきとして登録する。
+ * 担当: 選んだ担当 (はがきに書かれた名前) > 確定した作業の担当 > 予定の担当者。記入内容も同じはがきは登録しない。番号が同じでも記入内容が違うときは、確かめてからそれぞれ登録できる。
  * 断るときは SurveyRegisterError (mutate の中で投げると書き込みを取り消す)
  */
 
@@ -19,7 +19,10 @@ export interface SurveyRegisterInput {
   orderRef?: string;
   clerkUserId?: string;
   salesUserId?: string;
+  salesUserIds?: string[];
   deliveryUserIds?: string[];
+  /** 同じ番号で記入内容の違うはがきを、別のはがきとして登録する */
+  allowSharedNo?: boolean;
   /** 画面で選んだはがきの店舗 (空なら 一覧で選んだ店舗 → はがき No. の決まり → 案件 → 取り込んだときの店舗) */
   storeId?: string;
   /** 案件の店舗を操作できるか (assertStore と同じ判定) */
@@ -51,10 +54,11 @@ export function registerSurveyFromDoc(d: Database, user: User, doc: CapturedDocu
     storeId: st.storeId,
     clerkUserId: pickUser(input.clerkUserId),
     // 担当を選んでいない欄は受注の作業の担当から (はがきに担当者の名前がなくても ②③ の担当と KPI に入る)
-    ...fillSurveyStaff(d, order, { salesUserId: pickUser(input.salesUserId), deliveryUserIds: (input.deliveryUserIds ?? []).filter((v) => users.has(v)) }),
+    ...fillSurveyStaff(d, order, { salesUserId: pickUser(input.salesUserId), salesUserIds: (input.salesUserIds ?? []).filter((v) => users.has(v)), deliveryUserIds: (input.deliveryUserIds ?? []).filter((v) => users.has(v)) }),
     documentId: doc.id,
     userId: user.id,
     countMonth,
+    allowSharedNo: input.allowSharedNo || extracted._sameNoOk === true,
   });
   if ("error" in sv) throw new SurveyRegisterError(sv.error);
   d.surveys.push(sv.survey);

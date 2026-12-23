@@ -6,7 +6,8 @@ import { CATEGORY_LABEL } from "@/lib/constants";
 import { detectType } from "@/lib/attachments";
 import { customerHasPhone } from "@/lib/customer-contacts";
 import { LINE_GROUP_ID_RE, LINE_GROUP_PURPOSE_LABEL, ensureLineGroup, findLineGroup, lineGroupName, touchLineGroups, trimPending, type LineGroup, type PendingLineMessage } from "@/lib/line-groups";
-import { addInbound } from "@/lib/inbound/feed";
+import { addInbound, inboundItems } from "@/lib/inbound/feed";
+import { lineConversationHref, recordUnregisteredLine } from "@/lib/line-reception";
 import { isQuoteLineFile } from "@/lib/costing/inbox";
 import { matchLinkCode, talkOrderers, redeemLinkCode, type TalkOrderers } from "@/lib/supplier-talk";
 import type { PushPayload } from "@/lib/notify/push";
@@ -56,7 +57,7 @@ const LINE_TYPE_LABEL: Record<string, string> = { image: "[画像]", video: "[�
 export interface LineMediaJob {
   messageId: string;
   fileName: string;
-  parentType: Extract<AttachmentParent, "order" | "customer" | "inquiry">;
+  parentType: Extract<AttachmentParent, "order" | "customer" | "inquiry" | "document">;
   parentId: string;
   /** 保存したら本文を書き換えるやりとり履歴 */
   logId?: string;
@@ -178,7 +179,7 @@ export function recordLineEvents(db: Database, events: LineEvent[]): LineInbound
     const msgId = safeId(ev.message.id);
     if (!msgId) continue;
     const logId = `cl_line_${msgId}`;
-    if (db.commLogs.some((c) => c.id === logId) || db.inquiries.some((i) => i.id === `inq_line_${msgId}`)) continue;
+    if (db.commLogs.some((c) => c.id === logId) || db.inquiries.some((i) => i.id === `inq_line_${msgId}`) || inboundItems(db).some((i) => i.id === `line_${msgId}`)) continue;
     const fileName = lineMediaFileName({ ...ev.message, id: msgId }, at);
 
     // ---- グループ・複数人トーク ----
@@ -246,7 +247,7 @@ export function recordLineEvents(db: Database, events: LineEvent[]): LineInbound
       if (supplier && fileName && isQuoteLineFile(ev.message.fileName ?? fileName, { fromSupplier: true })) res.quotes.push({ messageId: msgId, fileName: ev.message.fileName ?? fileName, at, from: supplier.name, fromDetail: "LINE (1 対 1)", supplierId: supplier.id, senderKey: `l:${userId}` });
       if (supplier && fileName) res.talkFiles!.push({ messageId: msgId, fileName: ev.message.fileName ?? fileName, supplierId: supplier.id, logId });
       const plain = lineText(ev.message, false).replace(` ${LINE_MEDIA_APP}`, "");
-      if (customer) addInbound(db, { id: `line_${msgId}`, channel: "line", at, from: `${customer.name} 様`, fromDetail: "LINE (1 対 1)", text: plain, storeId: customer.storeId ?? "hq", href: `/customers/${customer.id}`, ref: "お客様", party: "customer" });
+      if (customer) addInbound(db, { id: `line_${msgId}`, channel: "line", at, from: `${customer.name} 様`, fromDetail: "LINE (1 対 1)", text: plain, storeId: customer.storeId ?? "hq", href: lineConversationHref(userId), ref: "お客様", party: "customer", lineUserId: userId });
       else {
         const n = supplierNotice(db, supplier!.id, supplier!.name, plain, at, "LINE");
         addInbound(db, { id: `line_${msgId}`, channel: "line", at, from: supplier!.name, fromDetail: "LINE (1 対 1)", text: plain, storeId: "hq", href: `/purchase-orders/talk/${supplier!.id}`, ref: n.ref, party: "supplier", ...(n.t.userIds.length ? { toUserIds: n.t.userIds } : {}) });
@@ -265,15 +266,14 @@ export function recordLineEvents(db: Database, events: LineEvent[]): LineInbound
       open.updatedAt = nowIso();
       addAudit(db, { userId: SYSTEM_USER, action: "update", entity: "inquiry", entityId: open.id, entityLabel: open.number, summary: "LINE の続きのメッセージを追記", storeId: open.storeId });
       if (fileName) res.media.push({ messageId: msgId, fileName, parentType: "inquiry", parentId: open.id, caption: "LINE で受信" });
-      addInbound(db, { id: `line_${msgId}`, channel: "line", at, from: open.contactName || "LINE のお客様", fromDetail: "LINE (1 対 1)", text: lineText(ev.message, false).replace(` ${LINE_MEDIA_APP}`, ""), storeId: open.storeId, href: `/inquiries/${open.id}`, ref: `問い合わせ ${open.number}`, party: "customer" });
+      addInbound(db, { id: `line_${msgId}`, channel: "line", at, from: open.contactName || "LINE のお客様", fromDetail: "LINE (1 対 1)", text: lineText(ev.message, false).replace(` ${LINE_MEDIA_APP}`, ""), storeId: open.storeId, href: lineConversationHref(userId), ref: `問い合わせ ${open.number}`, party: "customer", lineUserId: userId });
       res.recorded++;
       continue;
     }
-    const inqId = `inq_line_${msgId}`;
-    res.recorded += createInquiry(db, { id: inqId, channel: "line", storeId: "hq", contactName: "LINE のお客様 (未登録)", summary: text.split(/\r?\n/)[0].slice(0, 60) || "LINE のメッセージ", detail: `${text}\n\nLINE ユーザー ID: ${userId} (お客様を登録するときは顧客情報の LINE ID に入れると、次から自動でひも付きます)`, receivedAt: at, sourceRef: `${ref}:${msgId}` });
-    if (fileName) res.media.push({ messageId: msgId, fileName, parentType: "inquiry", parentId: inqId, caption: "LINE で受信" });
-    const created = db.inquiries.find((i) => i.id === inqId);
-    addInbound(db, { id: `line_${msgId}`, channel: "line", at, from: "LINE のお客様 (未登録)", fromDetail: "LINE (1 対 1)", text: lineText(ev.message, false).replace(` ${LINE_MEDIA_APP}`, ""), storeId: created?.storeId ?? "hq", href: `/inquiries/${inqId}`, ref: created ? `新しい問い合わせ ${created.number}` : "新しい問い合わせ", party: "customer" });
+    const rec = recordUnregisteredLine(db, { userId, msgId, at, text, plain: lineText(ev.message, false).replace(` ${LINE_MEDIA_APP}`, ""), fileName });
+    if (fileName) res.media.push({ messageId: msgId, fileName, parentType: rec.mediaParentType, parentId: rec.mediaParentId, caption: "LINE で受信" });
+    addInbound(db, { id: `line_${msgId}`, channel: "line", at, from: rec.from, fromDetail: "LINE (1 対 1)", text: lineText(ev.message, false).replace(` ${LINE_MEDIA_APP}`, ""), storeId: rec.storeId, href: lineConversationHref(userId), ref: rec.ref, party: "customer", lineUserId: userId });
+    res.recorded++;
   }
   return res;
 }
@@ -443,11 +443,4 @@ export function buildInquiry(db: Database, p: { id: string; channel: Channel; st
     source: "app",
     sourceRef: p.sourceRef,
   };
-}
-
-function createInquiry(db: Database, p: Parameters<typeof buildInquiry>[1]): number {
-  const inq = buildInquiry(db, p);
-  db.inquiries.push(inq);
-  addAudit(db, { userId: SYSTEM_USER, action: "create", entity: "inquiry", entityId: inq.id, entityLabel: inq.number, summary: `${p.channel === "line" ? "LINE" : "外部"}から問い合わせを受信 (${p.summary})`, storeId: inq.storeId });
-  return 1;
 }

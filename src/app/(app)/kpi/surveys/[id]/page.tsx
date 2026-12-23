@@ -6,7 +6,7 @@ import { canAccessStore, canManageKpi, canReadStoreRecords } from "@/lib/auth/pe
 import { policyReader } from "@/lib/access-policy";
 
 import { deleteSurvey, updateSurvey } from "@/lib/actions/kpi";
-import { deliveryOf, surveyKpiDate } from "@/lib/kpi";
+import { deliveryOf, salesOf, surveyKpiDate } from "@/lib/kpi";
 import { recentOrderOptions, staffOptions, surveyPhoto } from "@/lib/kpi-options";
 import { fmtDate, fmtDateTime } from "@/lib/format";
 import { COMMENT_TONE_LABEL, SCORE_LABEL, SCORE_QUESTIONS } from "@/lib/survey";
@@ -58,7 +58,7 @@ export default async function SurveyDetailPage({ params, searchParams }: { param
                   ["⑤ 重視されたこと", s.priorities ?? "-"],
                   ["⑥ 依頼のきっかけ", s.media ?? "-"],
                   ["⑦ 次回も依頼したい", s.wouldUseAgain ?? "-"],
-                  ["営業担当", s.salesUserId ? userName(s.salesUserId) : s.salesName ?? "-"],
+                  ["営業担当", salesOf(s).map((u) => userName(u)).join("・") || s.salesName || "-"],
                   ["工事担当", deliveryOf(s).map((u) => userName(u)).join("・") || s.craftsmanName || "-"],
                   ["事務担当", s.clerkUserId ? userName(s.clerkUserId) : "-"],
                 ]}

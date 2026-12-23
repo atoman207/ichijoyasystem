@@ -48,6 +48,7 @@ import {
   categoryKey,
   normalizeReception,
   receptionFieldsOf,
+  nextPendingReception,
   receptionHref,
   receptionMetaOf,
   receptionRegOf,
@@ -674,7 +675,8 @@ export async function registerReception(formData: FormData) {
     });
     revalidatePath(LIST);
     revalidatePath("/inquiries");
-    redirect(withMsg(LIST, "受付を閉じました (問い合わせ・やりとりには記録していません)。"));
+    const next = nextPendingReception(getDb(), user, id);
+    redirect(withMsg(next ? `${receptionHref(next.id)}?need=1` : LIST, next ? "受付を閉じました。次の確認が必要な受付です。" : "受付を閉じました (問い合わせ・やりとりには記録していません)。"));
   }
 
   // 登録する前に、AI が自信がないとした項目を確かめてもらう
@@ -778,6 +780,7 @@ export async function registerReception(formData: FormData) {
           ? requested
           : add.storeId
         : newCaseStore(d, user, { requested: requested || customer.storeId || doc.storeId, auto, address: f.siteAddress || f.address, customer }).storeId;
+      if (meta0.source === "line" && storeId === "hq" && auto) fail(back, "LINE からの問い合わせは、担当店舗を選んでから登録してください。");
       const contactName = customer.name;
       const storeLabel = d.stores.find((s) => s.id === storeId)?.name ?? storeId;
       const selectable = (u: User) => canSeeAllStores(user) || u.storeId === storeId || u.role === "admin" || u.role === "hq_staff" || isCommonStaff(d, u);
@@ -832,7 +835,7 @@ export async function registerReception(formData: FormData) {
         updatedAt: now,
         media,
         source: "app",
-        sourceRef: `reception:${doc.id}`,
+        sourceRef: typeof (doc.extracted as Record<string, unknown> | undefined)?._lineUserId === "string" ? `line:${(doc.extracted as Record<string, unknown>)._lineUserId}` : `reception:${doc.id}`,
         // 施工現場の住所 (依頼主の住所と違うとき。お客様のご要望 2026-11-25「⑨」)
         siteAddress,
         // 既存の案件に追加した問い合わせ (src/lib/case-group.ts)。問い合わせ一覧・案件の画面のどちらにも出る。
@@ -867,6 +870,11 @@ export async function registerReception(formData: FormData) {
         if (added) addedPhones.push(added);
       }
       relinkDocumentAttachments(d, doc.id, { type: "inquiry", id: inqId, customerId: customer.id, storeId });
+      const lineUserId = typeof (doc.extracted as Record<string, unknown> | undefined)?._lineUserId === "string" ? String((doc.extracted as Record<string, unknown>)._lineUserId) : "";
+      if (lineUserId && !customer.lineId) {
+        customer.lineId = lineUserId;
+        addAudit(d, { userId: user.id, action: "update", entity: "customer", entityId: customer.id, entityLabel: `${customer.code} ${customer.name}`, summary: `LINE の受付からお客様の LINE を登録`, storeId: customer.storeId, changes: [{ field: "lineId", before: "", after: "登録あり" }] });
+      }
       // メモで決まっている日程を予定表に登録する (お客様のご要望 2026-11-25「⑦」: 読み取った日程を初期値に、確認の画面で直してから)
       const planned = registerAppointments(d, user, inq, f.appointments, { assigneeId: assignee.id, customerId: customer.id, noticeId: add?.target?.id });
       appointmentNote = planned.lines.length ? ` 予定表に ${planned.lines.join("・")} を登録しました。` : "";
@@ -964,6 +972,8 @@ export async function registerReception(formData: FormData) {
   revalidatePath(LIST);
   revalidatePath("/inquiries");
   if (href) revalidatePath(href);
+  const next = nextPendingReception(getDb(), user, id);
+  if (next) redirect(withMsg(`${receptionHref(next.id)}?need=1`, `${message || RECEPTION_ACTION_LABEL[intent as ReceptionAction]} 次の確認が必要な受付です。`, scheduleLink));
   redirect(withMsg(href || LIST, message || RECEPTION_ACTION_LABEL[intent as ReceptionAction], scheduleLink));
 }
 

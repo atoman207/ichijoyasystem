@@ -87,7 +87,7 @@ section("1b. 中央店の売上台帳の「H」を省いた番号");
     { docId: "c", status: "ready", storeId: "chuo", postcardNo: "S190", reasons: [] },
     { docId: "d", status: "ready", storeId: "chuo", postcardNo: "H190", reasons: [] },
   ]);
-  eq(rows.map((r) => r.status), ["check", "check", "ready", "ready"], "一覧の中の「H187」と「187」は同じはがきとして確かめる (「S190」と「H190」は別)");
+  eq(rows.map((r) => r.status), ["duplicate", "duplicate", "ready", "ready"], "一覧の中の「H187」と「187」は同じはがきとして二重にする (「S190」と「H190」は別)");
 }
 
 section("2. はがきの店舗 (本部は使わない)");

@@ -17,7 +17,8 @@ import { DOCUMENT_KIND_LABEL, DOCUMENT_STATUS } from "@/lib/constants";
 import type { CapturedDocument, Customer, DocumentKind } from "@/lib/db/types";
 import { CaptureUploader } from "@/components/features/CaptureUploader";
 import { DocumentReview, type SurveyLinkProps } from "@/components/features/DocumentReview";
-import { chosenPostcardStore, findSurveyByPostcard, isSurveyStore, nishiSharedPostcardNote, postcardStoreOf, surveyOrderOf, surveyPostcardOpen } from "@/lib/survey-link";
+import { chosenPostcardStore, findSharedNoSurveys, findSurveyByPostcard, isSurveyStore, nishiSharedPostcardNote, postcardStoreOf, surveyOrderOf, surveyPostcardOpen } from "@/lib/survey-link";
+import { surveyPhoto } from "@/lib/kpi-options";
 import { applySurveyScoreRules, surveyScoresReviewed, withSurveyScoreRules } from "@/lib/survey-score";
 import { postcardStaff } from "@/lib/survey-bulk";
 import { kpiSettings } from "@/lib/kpi-settings";
@@ -139,7 +140,10 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
     const order = surveyOrderOf(db, { ...ex, _countMonth: countMonth }, undefined, chosen).order;
     const st = postcardStoreOf(db, { chosen, order, no, uploadStore: selected.storeId });
     const storeId = st.storeId ?? "";
-    const dup = storeId ? findSurveyByPostcard(db, no, { storeId, countMonth, fiscalStartMonth: kpiSettings(db).fiscalStartMonth }) : undefined;
+    const scored = { ...ex, ...applySurveyScoreRules(ex, { flip: !surveyScoresReviewed(ex) }).scores };
+    const look = storeId ? { storeId, countMonth, fiscalStartMonth: kpiSettings(db).fiscalStartMonth } : undefined;
+    const dup = look ? findSurveyByPostcard(db, no, { ...look, content: scored }) : undefined;
+    const shared = look ? findSharedNoSurveys(db, no, scored, look) : [];
     const staff = postcardStaff(db, ex, order, storeId || (isSurveyStore(db, selected.storeId) ? selected.storeId : ""));
     const recent = scopeByStore(user, db.orders)
       .filter((o) => ["completed", "invoiced", "paid"].includes(o.status))
@@ -156,6 +160,7 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
         .map((u) => ({ id: u.id, label: `${u.name} (${storeShort(u.storeId)})` })),
       // はがきの下の欄に書かれた名前 → 受注の作業の担当 (確定した実績。まだなら予定の担当者)。まとめての読み取りと同じ (src/lib/survey-bulk.ts の postcardStaff)
       salesUserId: staff.salesUserId ?? "",
+      salesUserIds: staff.salesUserIds,
       deliveryUserIds: staff.deliveryUserIds,
       staffNotes: [...staff.differs.map((d) => `${d}。はがきの記入を初期値にしています。`), ...staff.unmatched.map((n) => `はがきの担当「${n}」を社員に当てられません。`)],
       clerkUserId: kpiSettings(db).clerkByStore[storeId] ?? "",
@@ -166,7 +171,18 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
       fiscalStartMonth: kpiSettings(db).fiscalStartMonth,
       fiscalYears: recentFiscalYears(kpiSettings(db).fiscalStartMonth),
       returnTo: sp.returnTo && isSitePath(sp.returnTo) ? sp.returnTo : undefined,
-      duplicate: dup ? `はがき No.${dup.postcardNo} (同じ店舗・同じ年度) のアンケートはすでに登録されています (二重に集計しないよう、登録できません)。` : nishiSharedPostcardNote(no, storeId),
+      duplicate: dup ? `はがき No.${dup.postcardNo} (同じ店舗・同じ年度) のアンケートは、記入内容も同じためすでに登録されています (二重に集計しないよう、登録できません)。` : undefined,
+      sharedNo: shared.length
+        ? {
+            note: `はがき No.${no} は同じ番号で、記入内容の違うアンケートがすでに登録されています。2 枚の画像を見比べ、別のはがきなら「別のはがきとして登録する」にチェックしてください。`,
+            currentPhotoId: original?.id,
+            others: shared.map((s) => {
+              const photo = surveyPhoto(db, s.documentId, s.orderId);
+              return { id: s.id, postcardNo: s.postcardNo, photoId: photo?.id, scores: [s.phoneScore, s.salesScore, s.craftsmanScore, s.finishScore] };
+            }),
+          }
+        : undefined,
+      nishiNote: nishiSharedPostcardNote(no, storeId),
     };
   }
 

@@ -1,7 +1,7 @@
 import type { CapturedDocument, Database, Order, StoreId, User } from "@/lib/db/types";
 import { canAccessStore } from "@/lib/auth/permissions";
 import { comparePostcardNo } from "@/lib/survey";
-import { chosenPostcardStore, findSurveyByPostcard, isSurveyStore, matchStaff, nishiSharedPostcard, nishiSharedPostcardNote, orderSurveyStaff, postcardStoreOf, samePostcardNo, surveyOrderOf, surveyPostcardOpen, type PostcardStoreFrom } from "@/lib/survey-link";
+import { chosenPostcardStore, findSharedNoSurveys, findSurveyByPostcard, isSurveyStore, matchStaff, nishiSharedPostcardNote, orderSurveyStaff, postcardStoreOf, samePostcardNo, surveyOrderOf, surveyPostcardOpen, type PostcardStoreFrom } from "@/lib/survey-link";
 
 const storeLabel = (db: Pick<Database, "stores">, id: string) => db.stores.find((s) => s.id === id)?.name ?? id;
 import { kpiSettings } from "@/lib/kpi-settings";
@@ -41,6 +41,7 @@ export interface PostcardRow {
   salesName?: string;
   craftsmanName?: string;
   salesUserId?: string;
+  salesUserIds: string[];
   deliveryUserIds: string[];
   /** 担当をどこから決めたか (saved = 確定した作業の担当 / written = はがきの手書き / auto = 予定の担当者) */
   staffFrom: "saved" | "written" | "auto" | "none";
@@ -62,11 +63,12 @@ const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : und
  * (お客様のご確認 2026-12-14「■13」。以前は確定した作業の担当が手書きより先で、手書きのときは営業担当も ③ に入れていた)。
  * 書かれた名前と作業の担当が違うときは differs で知らせ、登録の前に確かめてもらう
  */
-export function postcardStaff(db: Pick<Database, "users" | "schedule" | "quotes" | "inquiries">, ex: Record<string, unknown>, order: Order | undefined, storeId: StoreId): { salesUserId?: string; deliveryUserIds: string[]; from: PostcardRow["staffFrom"]; unmatched: string[]; differs: string[] } {
+export function postcardStaff(db: Pick<Database, "users" | "schedule" | "quotes" | "inquiries">, ex: Record<string, unknown>, order: Order | undefined, storeId: StoreId): { salesUserId?: string; salesUserIds: string[]; deliveryUserIds: string[]; from: PostcardRow["staffFrom"]; unmatched: string[]; differs: string[] } {
   const sales = matchStaff(db.users, text(ex.salesName), storeId);
   const craft = matchStaff(db.users, text(ex.craftsmanName), storeId);
   const o = order ? orderSurveyStaff(db, order) : undefined;
-  const salesUserId = sales[0] ?? o?.salesUserId;
+  const salesUserIds = sales.length ? sales : (o?.salesUserIds ?? (o?.salesUserId ? [o.salesUserId] : []));
+  const salesUserId = salesUserIds[0];
   const deliveryUserIds = craft.length ? craft : (o?.deliveryUserIds ?? []);
   const from: PostcardRow["staffFrom"] = sales.length || craft.length ? "written" : salesUserId || deliveryUserIds.length ? (o?.source === "saved" ? "saved" : "auto") : "none";
   // 社員に当てられなかった手書きの名前 (間違えて担当にしないよう、確かめてもらう)
@@ -78,11 +80,11 @@ export function postcardStaff(db: Pick<Database, "users" | "schedule" | "quotes"
   const differs: string[] = [];
   if (o?.source === "saved") {
     const name = (ids: string[]) => ids.map((id) => db.users.find((u) => u.id === id)?.name ?? "-").join("・");
-    if (sales.length && o.salesUserId && !sales.includes(o.salesUserId)) differs.push(`② 営業担当: はがきは「${name(sales)}」、受注の作業の担当は「${name([o.salesUserId])}」です`);
+    if (sales.length && o.salesUserIds.length && sales.some((id) => !o.salesUserIds.includes(id))) differs.push(`② 営業担当: はがきは「${name(sales)}」、受注の作業の担当は「${name(o.salesUserIds)}」です`);
     // 書かれた人が作業の担当にいないとき (作業に行った人が多いだけのときは知らせない)
     if (craft.length && o.deliveryUserIds.length && craft.some((id) => !o.deliveryUserIds.includes(id))) differs.push(`③ 工事担当: はがきは「${name(craft)}」、受注の作業の担当は「${name(o.deliveryUserIds)}」です`);
   }
-  return { salesUserId, deliveryUserIds, from, unmatched, differs };
+  return { salesUserId, salesUserIds, deliveryUserIds, from, unmatched, differs };
 }
 
 export function postcardRow(db: Database, user: User, doc: CapturedDocument): PostcardRow {
@@ -110,11 +112,15 @@ export function postcardRow(db: Database, user: User, doc: CapturedDocument): Po
     status = "blocked";
     reasons.push("この案件の店舗のアンケートを登録する権限がありません");
   } else {
-    const dup = st.storeId ? findSurveyByPostcard(db, no, { storeId: st.storeId, countMonth, fiscalStartMonth: kpiSettings(db).fiscalStartMonth }) : undefined;
+    const scored = { ...ex, ...applySurveyScoreRules(ex, { flip: !surveyScoresReviewed(ex) }).scores };
+    const look = st.storeId ? { storeId: st.storeId, countMonth, fiscalStartMonth: kpiSettings(db).fiscalStartMonth } : undefined;
+    const dup = look ? findSurveyByPostcard(db, no, { ...look, content: scored }) : undefined;
+    const sharedNo = look ? findSharedNoSurveys(db, no, scored, look) : [];
     if (dup) {
       status = "duplicate";
-      reasons.push(`はがき No.${dup.postcardNo} (同じ店舗・同じ年度) はすでに登録されています`);
+      reasons.push(`はがき No.${dup.postcardNo} (同じ店舗・同じ年度) は記入内容も同じため、すでに登録されています`);
     } else {
+      if (sharedNo.length) reasons.push(`はがき No.${no} は同じ番号で記入内容の違うアンケートが登録されています。「確認・修正」で 2 枚の画像を見比べ、別のはがきなら登録できます`);
       if (!st.storeId) reasons.push("はがきの店舗が決まりません。右の「店舗」で選んでください (本部はインセンティブの対象でないため、はがきの店舗にしません)");
       else if (order && isSurveyStore(db, order.storeId) && st.numberStore && order.storeId !== st.numberStore) reasons.push(`はがき No. の決まりでは${storeLabel(db, st.numberStore)}ですが、案件は${storeLabel(db, order.storeId)}です。違うときは「店舗」で選び直してください`);
       if (!order && !(no || text(ex.orderNumber))) reasons.push("はがき No.・受注番号が読めていません");
@@ -148,6 +154,7 @@ export function postcardRow(db: Database, user: User, doc: CapturedDocument): Po
     salesName: text(ex.salesName),
     craftsmanName: text(ex.craftsmanName),
     salesUserId: staff.salesUserId,
+    salesUserIds: staff.salesUserIds,
     deliveryUserIds: staff.deliveryUserIds,
     staffFrom: staff.from,
     clerkUserId: (st.storeId && kpiSettings(db).clerkByStore[st.storeId]) || undefined,
@@ -166,12 +173,11 @@ export function markListDuplicates(rows: PostcardRow[]): PostcardRow[] {
   const live = (r: PostcardRow) => Boolean(r.postcardNo) && (r.status === "ready" || r.status === "check");
   return rows.map((r) => {
     if (!live(r)) return r;
-    const n = rows.filter((o) => live(o) && o.storeId === r.storeId && samePostcardNo(o.postcardNo, r.postcardNo)).length;
-    if (n < 2) return r;
-    if (nishiSharedPostcard(r.postcardNo, r.storeId)) {
-      return { ...r, status: "check", reasons: [`西店のはがき No.${r.postcardNo} が、この一覧に ${n} 枚あります。別のお客様のはがきなら、それぞれ選んで登録できます。同じはがきを 2 回読み取ったときは、重なっている分を外してください`, ...r.reasons] };
-    }
-    return { ...r, status: "check", reasons: [`この一覧に同じはがき No.${r.postcardNo} が ${n} 枚あります (同じはがきを 2 回読み取った可能性があります)。写真を見比べて、重なっている分を「選んだはがきを外す」で外してください`, ...r.reasons] };
+    const sameNo = rows.filter((o) => live(o) && o.storeId === r.storeId && samePostcardNo(o.postcardNo, r.postcardNo));
+    if (sameNo.length < 2) return r;
+    const sameContent = sameNo.filter((o) => (o.scores ?? []).join(",") === (r.scores ?? []).join(","));
+    if (sameContent.length >= 2) return { ...r, status: "duplicate", reasons: [`この一覧に同じはがき No.${r.postcardNo} で記入内容も同じものが ${sameContent.length} 枚あります (同じはがきを 2 回読み取った可能性があります)`, ...r.reasons] };
+    return { ...r, status: "check", reasons: [`この一覧に同じはがき No.${r.postcardNo} で記入内容の違うものが ${sameNo.length} 枚あります。画像を見比べ、別のはがきならそれぞれ確認して登録できます`, ...r.reasons] };
   });
 }
 

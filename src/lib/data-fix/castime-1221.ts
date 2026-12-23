@@ -61,6 +61,7 @@ export async function castimeRecordFix(url: URL, req: Request) {
     },
     leave: plan && {
       rows: plan.balances.map((b) => ({ key: b.key, name: b.user?.name ?? null, plan: balancePlanText(b) || null, skipped: b.skipped ?? null, errors: b.errors, warnings: b.warnings, edit: b.edit?.reason ?? null })),
+      scheduleLeaves: plan.scheduleLeaves.map((l) => ({ name: l.user?.name ?? null, date: l.date ?? null, type: l.leaveType ?? null, slot: l.slot, status: l.status, note: l.note ?? null, raw: l.raw })),
       problems: plan.problems,
     },
     blockers,

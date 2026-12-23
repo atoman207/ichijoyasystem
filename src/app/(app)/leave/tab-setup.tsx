@@ -107,6 +107,8 @@ async function ImportCard({ ctx }: { ctx: Ctx }) {
   const plan = batch ? planLeaveImport(db, batch.tables, today, batch.edits) : undefined;
   const okBalances = plan?.balances.filter((b) => b.user && !b.errors.length && !b.skipped).length ?? 0;
   const okLeaves = plan?.leaves.filter((l) => l.status === "new").length ?? 0;
+  const okSchedule = plan?.scheduleLeaves.filter((l) => l.status === "new").length ?? 0;
+  const waitSchedule = plan?.scheduleLeaves.filter((l) => l.status === "skip" && (l.note ?? "").includes("区別")).length ?? 0;
   const outside = plan?.balances.filter((b) => b.skipped).length ?? 0;
   const badCount = (plan?.balances.filter((b) => b.errors.length && !b.skipped).length ?? 0) + (plan?.leaves.filter((l) => l.status === "error").length ?? 0);
   const periods = [...new Map((plan?.balances ?? []).filter((b) => b.period).map((b) => [`${b.file}`, b])).values()];
@@ -130,7 +132,7 @@ async function ImportCard({ ctx }: { ctx: Ctx }) {
       ) : (
         <div className="space-y-3" data-testid="leave-import-plan">
           <Note tone={badCount ? "warn" : "accent"}>
-            まだ登録していません。登録できる行: 残日数など {okBalances} 人・休暇 {okLeaves} 件{outside ? `、対象外 ${outside} 行` : ""}{badCount ? `、登録できない行 ${badCount} 件 (そのまま取り込むと、登録できる行だけ登録します。「直す」で入社日や内訳を入れると登録できます)` : ""}。
+            まだ登録していません。登録できる行: 残日数など {okBalances} 人・休暇 {okLeaves} 件{okSchedule ? `・予定表の休暇 ${okSchedule} 件` : ""}{outside ? `、対象外 ${outside} 行` : ""}{badCount ? `、登録できない行 ${badCount} 件 (そのまま取り込むと、登録できる行だけ登録します。「直す」で入社日や内訳を入れると登録できます)` : ""}。
           </Note>
           {periods.map((b) => (
             <Note key={b.file}>
@@ -176,9 +178,23 @@ async function ImportCard({ ctx }: { ctx: Ctx }) {
               </ul>
             </div>
           )}
+          {plan.scheduleLeaves.length > 0 && (
+            <div>
+              <div className="mb-1 text-sm font-medium text-ink">予定表の休暇 (残日数の時点より後) ({plan.scheduleLeaves.length} 件)</div>
+              <p className="mb-1 text-xs text-ink-3">時点より後の有給・振休は、残日数を取り込んだあとに休暇として登録し、残りから差し引きます。予定表の今の休みは使い回し、同じ日を二重には載せません。{waitSchedule ? ` 種類の分からない休み ${waitSchedule} 件は登録しません。` : ""}</p>
+              <ul className="divide-y divide-line text-sm">
+                {plan.scheduleLeaves.map((l) => (
+                  <li key={`${l.file}:${l.line}:${l.raw}`} className="py-1.5">
+                    <Badge tone={l.status === "new" ? "good" : l.status === "error" ? "critical" : "neutral"} dot={false}>{l.status === "new" ? "登録する" : l.status === "same" ? "登録済み" : l.status === "skip" ? "登録しない" : "登録できない"}</Badge> {leavePlanText(l) || l.raw}
+                    {l.note && <span className="ml-1 text-xs text-ink-3">{l.note}</span>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           <form action={applyLeaveImportBatch} className="flex flex-wrap gap-2">
             <input type="hidden" name="batch" value={batch!.id} />
-            {(okBalances > 0 || okLeaves > 0) && <PendingButton type="submit" name="op" value="apply" className="inline-flex h-9 items-center rounded-lg bg-accent px-4 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50">この内容で取り込む</PendingButton>}
+            {(okBalances > 0 || okLeaves > 0 || okSchedule > 0) && <PendingButton type="submit" name="op" value="apply" className="inline-flex h-9 items-center rounded-lg bg-accent px-4 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50">この内容で取り込む</PendingButton>}
             <PendingButton type="submit" name="op" value="discard" className="inline-flex h-9 items-center rounded-lg border border-line bg-panel px-4 text-sm text-ink-2 hover:bg-subtle disabled:opacity-50">取りやめる</PendingButton>
           </form>
         </div>

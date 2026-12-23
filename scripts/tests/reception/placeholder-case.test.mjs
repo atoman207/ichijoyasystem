@@ -210,7 +210,7 @@ await store.mutate((d) => {
   ok(!r.err, "本当のお客様に紐付ける");
   r = await act(koshiStaff, () => RA.registerReception(form({ id, intent: "inquiry", caseId: "inq_ph2", customerName: "仮野 太郎", phone: "096-111-3333", summary: "納品の時間の確認", media: "unknown", storeId: "koshi", storeAuto: "1", confirmedUncertain: "on" })));
   const inq = db().inquiries.find((i) => i.sourceRef === `reception:${id}`);
-  eq([r.err, r.path, inq?.caseId, inq?.customerId], [null, "/cases/inq_ph2", "inq_ph2", "cust_real"], `予定表の案件に追加できる (${r.msg ?? r.err})`);
+  ok(!r.err && (r.path === "/cases/inq_ph2" || r.path?.startsWith("/inquiries/reception/")) && inq?.caseId === "inq_ph2" && inq?.customerId === "cust_real", `予定表の案件に追加できる (${r.msg ?? r.err})`);
   ok(/予定表から移行した案件/.test(r.msg ?? ""), "知らせ: 予定表から移行した案件をこのお客様の案件にした");
   eq(db().inquiries.find((i) => i.id === "inq_ph2").customerId, "cust_real", "予定表の案件 (問い合わせ) をこのお客様に付け替える");
   eq(["ev_ph2a", "ev_ph2b"].map((e) => db().schedule.find((x) => x.id === e)?.customerId), ["cust_real", "cust_real"], "案件の予定と、案件につながっていない予定もこのお客様に");

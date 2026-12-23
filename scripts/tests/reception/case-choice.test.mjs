@@ -161,7 +161,7 @@ const newReception = async (user, text, extra = {}) => {
   // 媒体を選ばなければ案件の媒体、担当者を選ばなければ案件の担当、担当店舗は案件の店舗
   const r = await act(koshiStaff, () => RA.registerReception(form({ id, intent: "inquiry", caseId: "inq_cc_a", summary: "引取の時間を午後に変更", storeId: "koshi", storeAuto: "1", confirmedUncertain: "on" })));
   const inq = db().inquiries.find((i) => i.sourceRef === `reception:${id}`);
-  eq([r.err, r.path], [null, "/cases/inq_cc_a"], `案件に追加 → 案件の画面へ (${r.msg ?? r.err})`);
+  ok(!r.err && (r.path === "/cases/inq_cc_a" || r.path?.startsWith("/inquiries/reception/")), `案件に追加 (${r.msg ?? r.err})`);
   ok(db().inquiries.length === before + 1 && inq?.caseId === "inq_cc_a" && inq.customerId === "cust_cc1", "問い合わせを 1 件作る (caseId = 案件)");
   eq([inq.media, inq.storeId, inq.assignedUserId, inq.status], ["flyer", "koshi", estimator.id, "new"], "媒体 = 案件の媒体・担当店舗 = 案件の店舗・担当者 = 案件の担当・状態は新規");
   ok(db().orders.find((o) => o.id === "o_cc_a").progressNotes.length === notes + 1, "受注の経過メモにも残す");
@@ -177,7 +177,7 @@ const newReception = async (user, text, extra = {}) => {
   ok(!r.err && R.receptionMetaOf(db().documents.find((d) => d.id === id)).customerId === "cust_cc1", "お客様に紐付ける");
   r = await act(koshiStaff, () => RA.registerReception(form({ id, intent: "inquiry", caseId: "o_cc_b", summary: "襖の引手が外れた (手直し)", media: "repeat", storeId: "koshi", storeAuto: "1", confirmedUncertain: "on" })));
   const inq = db().inquiries.find((i) => i.sourceRef === `reception:${id}`);
-  eq([r.err, r.path, inq?.caseId], [null, "/cases/o_cc_b", "o_cc_b"], "完了した案件を選んで問い合わせを追加 (クレーム・手直し)");
+  ok(!r.err && (r.path === "/cases/o_cc_b" || r.path?.startsWith("/inquiries/reception/")) && inq?.caseId === "o_cc_b", "完了した案件を選んで問い合わせを追加 (クレーム・手直し)");
   ok(r.msg?.includes("完了した案件"), "知らせに「完了した案件」");
   ok(CG.customerCaseSummaries(db(), "cust_cc1", today).open.some((c) => c.id === "o_cc_b"), "対応中の問い合わせが入った完了の案件は、進行中に戻る");
 }
@@ -193,7 +193,7 @@ const newReception = async (user, text, extra = {}) => {
   eq(R.receptionMetaOf(db().documents.find((d) => d.id === id)).reg.caseId, "o_cc_x", "断っても選んだ値は残す (入力し直さない)");
   r = await act(koshiStaff, () => RA.registerReception(form({ id, intent: "inquiry", caseId: "o_cc_d", summary: "クロスの件", media: "repeat", confirmedUncertain: "on" })));
   const added = db().inquiries.find((i) => i.sourceRef === `reception:${id}`);
-  ok(!r.err && added?.caseId && r.path === `/cases/${added.caseId}`, `店舗スタッフもほかの店舗の案件に問い合わせを追加できる (${r.msg ?? r.err})`);
+  ok(!r.err && added?.caseId && (r.path === `/cases/${added.caseId}` || r.path?.startsWith("/inquiries/reception/")), `店舗スタッフもほかの店舗の案件に問い合わせを追加できる (${r.msg ?? r.err})`);
 }
 {
   // 新規案件は caseId なし
@@ -201,7 +201,7 @@ const newReception = async (user, text, extra = {}) => {
   await act(koshiStaff, () => RA.registerReception(form({ id, quick: "link:cust_cc1", confirmedUncertain: "on" })));
   let r = await act(koshiStaff, () => RA.registerReception(form({ id, intent: "inquiry", caseId: "new", summary: "洋室のクロスの張替え (新しいご依頼)", media: "repeat", storeId: "koshi", storeAuto: "1", confirmedUncertain: "on" })));
   const inq = db().inquiries.find((i) => i.sourceRef === `reception:${id}`);
-  ok(!r.err && inq && !inq.caseId && r.path === `/inquiries/${inq.id}` && /新しい案件/.test(r.msg ?? ""), `新規案件として登録 (caseId なし) → 問い合わせの画面へ (${r.msg ?? r.err})`);
+  ok(!r.err && inq && !inq.caseId && (r.path === `/inquiries/${inq.id}` || r.path?.startsWith("/inquiries/reception/")) && /新しい案件/.test(r.msg ?? ""), `新規案件として登録 (caseId なし) (${r.msg ?? r.err})`);
   eq(CG.caseIdOf(db(), inq.id), inq.id, "新しい問い合わせが新しい案件の始まり");
 }
 
@@ -260,7 +260,7 @@ section("4b. 日程の決まった・次の対応が不要な問い合わせは�
   const threads0 = db().threads.length;
   const appts = [{ kind: "survey", date: future(6), time: "13:00", slot: "", text: "見積り", register: true }];
   let r = await act(koshiStaff, () => RA.registerReception(form({ id: id1, intent: "inquiry", caseId: "new", summary: "襖の張替え (日程決定)", media: "flyer", storeId: "koshi", storeAuto: "1", assignedUserId: other.id, handoff: "on", handoffSent: "1", appointments: JSON.stringify(appts), confirmedUncertain: "on" })));
-  const i1 = db().inquiries.find((i) => i.id === r.path?.split("/").pop());
+  const i1 = db().inquiries.find((i) => i.sourceRef === `reception:${id1}`);
   eq([Boolean(r.err), db().threads.length - threads0, i1?.status], [false, 0, "in_progress"], `日程の決まった問い合わせは引き継ぎのメンションを作らない (予定を登録したので対応中) (${r.msg ?? r.err})`);
   ok(/日程が決まっているため/.test(r.msg ?? ""), "知らせなかった理由を伝える");
   ok(i1 && !NT.inquiryNeedsNotice(db(), i1), "日程があれば「知らせる」の対象外");
@@ -268,13 +268,13 @@ section("4b. 日程の決まった・次の対応が不要な問い合わせは�
   const id2 = await newReception(koshiStaff, "別人二郎様 090-8302-0002 先日の工事のお礼の電話");
   await act(koshiStaff, () => RA.registerReception(form({ id: id2, quick: "link:cust_cc2", confirmedUncertain: "on" })));
   r = await act(koshiStaff, () => RA.registerReception(form({ id: id2, intent: "inquiry", caseId: "new", summary: "お礼の電話", media: "repeat", storeId: "koshi", storeAuto: "1", assignedUserId: other.id, handoff: "on", handoffSent: "1", noAction: "1", confirmedUncertain: "on" })));
-  const i2 = db().inquiries.find((i) => i.id === r.path?.split("/").pop());
+  const i2 = db().inquiries.find((i) => i.sourceRef === `reception:${id2}`);
   eq([Boolean(r.err), db().threads.length - threads0, i2?.status, i2?.nextAction, i2?.inquiryOnly?.by, /問い合わせのみ/.test(r.msg ?? "")], [false, 0, "closed", undefined, koshiStaff.id, true], `問い合わせのみ: 完了として登録し、メンションしない (${r.msg ?? r.err})`);
   // 日程も次の対応もない: これまでどおり引き継ぐ
   const id3 = await newReception(koshiStaff, "別人二郎様 090-8302-0002 網戸の見積がほしい");
   await act(koshiStaff, () => RA.registerReception(form({ id: id3, quick: "link:cust_cc2", confirmedUncertain: "on" })));
   r = await act(koshiStaff, () => RA.registerReception(form({ id: id3, intent: "inquiry", caseId: "new", summary: "網戸の見積", media: "repeat", storeId: "koshi", storeAuto: "1", assignedUserId: other.id, handoff: "on", handoffSent: "1", confirmedUncertain: "on" })));
-  const i3 = db().inquiries.find((i) => i.id === r.path?.split("/").pop());
+  const i3 = db().inquiries.find((i) => i.sourceRef === `reception:${id3}`);
   ok(!r.err && db().threads.length - threads0 === 1 && i3 && NT.inquiryNeedsNotice(db(), i3), `対応が必要な問い合わせはこれまでどおり担当者に引き継ぐ (${r.msg ?? r.err})`);
   // ヘッダーのベル (未対応の問い合わせ) にも対応が必要なものだけ
   const n = Q.notificationsFor(admin);

@@ -1,4 +1,5 @@
 import Link from "@/components/ui/Link";
+import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
 import { canAccessStore, canEditCaseStore, canSeeAllStores, scopeByStore } from "@/lib/auth/permissions";
@@ -39,6 +40,11 @@ export default async function ReceptionPage({ searchParams }: { searchParams: Pr
   const preset = presetCustomerId ? db.customers.find((c) => c.id === presetCustomerId && canEditCaseStore(user, c.storeId)) : undefined;
   const caseForInput = presetCase && preset && presetCase.customerId === preset.id ? presetCase : undefined;
   const defaultChannel = sp.channel && (RECEPTION_CHANNELS as readonly string[]).includes(sp.channel) ? (sp.channel as Channel) : "phone";
+  // 確認待ちがあるときは一覧に残さず、いちばん古い受付の確認画面へ進む (お客様のご要望 2026-12-23「■3」)。案件・お客様が決まっている入口と、処理済みの一覧は今までどおり
+  if (!preset && tab !== "done" && pending.length) {
+    const oldest = [...pending].sort((a, b) => a.uploadedAt.localeCompare(b.uploadedAt))[0];
+    redirect(`${receptionHref(oldest.id)}?need=1`);
+  }
 
   return (
     <div>

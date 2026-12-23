@@ -296,6 +296,7 @@ export async function registerPostcards(ids: string[], countMonth?: string): Pro
         registerSurveyFromDoc(d, user, doc, doc.extracted ?? {}, {
           clerkUserId: row.clerkUserId,
           salesUserId: row.salesUserId,
+          salesUserIds: row.salesUserIds,
           deliveryUserIds: row.deliveryUserIds,
           canAccess: (storeId) => canAccessStore(user, storeId),
           via: "はがきをまとめて読み取り",

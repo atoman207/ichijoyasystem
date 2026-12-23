@@ -128,7 +128,7 @@ ok(p("u_z").salesSum === 15 && p("u_z").reviewCount === 5, "0 円の社員の点
 eq(p("u_z").withheld, "支給対象外 (点数のみ表示)", "0 円の理由");
 const salesRank = r1.rankings.find((k) => k.key === "sales");
 ok(!salesRank.rows.some((x) => x.userId === "u_z"), "0 円の社員はランキングに入れない");
-eq(salesRank.rows[0].userId, "u_a", "② 営業対応のランキング 1 位は累計点数の多い社員 (0 円の社員を除く)");
+eq(salesRank.rows[0].userId, "u_a", "② 営業対応のランキング 1 位は平均点の高い社員 (0 円の社員を除く)");
 const reviewMvp = p("u_a").lines.find((l) => l.key === "reviewMvp");
 ok(reviewMvp && reviewMvp.yen === s1.incentive.mvp.reviews[0], "口コミ MVP の 1 位の賞金は 0 円の社員を除いた 1 位 (件数の多い 0 円の社員に取られない)");
 ok(r1.rankings.every((k) => k.rows.length <= 5), "ランキングは各部門 5 人まで");

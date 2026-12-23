@@ -3,7 +3,7 @@ import { addAudit, diffChanges, newId, nextNumber, nowIso } from "@/lib/db/store
 import type { AppSetting, Database, HolidayWork, LeaveGrant, LeaveRequest, LeaveSlot, LeaveType, ScheduleEvent, User } from "@/lib/db/types";
 import { isClosedDay } from "@/lib/schedule-capacity";
 import { toDateKey } from "@/lib/format";
-import { baseDateOf, type LeaveImportPlan } from "./leave-import";
+import { baseDateOf, planLeaveImport, type LeaveImportPlan } from "./leave-import";
 import { canApproveLeave, canCancelLeave, canChangeLeaveDate, canExceptLeave, canManageLeaveGrants, canManageLeaveSettings, canRegisterHolidayWork, canRequestLeaveFor } from "@/lib/auth/permissions";
 import {
   HR_SETTINGS_ID,
@@ -17,6 +17,7 @@ import {
   grantExpiry,
   hrSettings,
   isDateKey,
+  adoptableLeaveEvent,
   leaveConflicts,
   leaveDates,
   leaveDays,
@@ -198,8 +199,16 @@ function approveIn(db: Database, actor: User, req: LeaveRequest, comment?: strin
     withdrawPendingChanges(db, actor, replaced.id, `${req.number} の日付の変更を承認したため取下げ`, req.id);
   }
   const now = nowIso();
-  const event: ScheduleEvent = { id: newId("ev"), ...leaveEventShape(db, req), createdBy: actor.id, createdAt: now };
-  db.schedule.push(event);
+  const adopted = adoptableLeaveEvent(db, req);
+  const shape = leaveEventShape(db, req);
+  let event: ScheduleEvent;
+  if (adopted) {
+    Object.assign(adopted, shape);
+    event = adopted;
+  } else {
+    event = { id: newId("ev"), ...shape, createdBy: actor.id, createdAt: now };
+    db.schedule.push(event);
+  }
   const before = req.status;
   req.status = "approved";
   req.decidedBy = actor.id;
@@ -208,8 +217,8 @@ function approveIn(db: Database, actor: User, req: LeaveRequest, comment?: strin
   req.eventId = event.id;
   req.updatedAt = now;
   const label = leaveLabel(db, req);
-  addAudit(db, { userId: actor.id, action: "approve", entity: "leave", entityId: req.id, entityLabel: label, summary: `${LEAVE_TYPE[req.leaveType].label}${replaced ? `の日付の変更を承認 (${replaced.number} ${when(replaced)} → ${when(req)}。元の休暇は取り消し、予定表を入れ替え)` : "を承認 (予定表に登録)"}${comment ? ` (${comment})` : ""}`, storeId: req.storeId, changes: [{ field: "status", before, after: "approved" }] });
-  addAudit(db, { userId: actor.id, action: "create", entity: "schedule", entityId: event.id, entityLabel: event.title, summary: `休暇の承認で予定を登録 (${req.number})`, storeId: event.storeId });
+  addAudit(db, { userId: actor.id, action: "approve", entity: "leave", entityId: req.id, entityLabel: label, summary: `${LEAVE_TYPE[req.leaveType].label}${replaced ? `の日付の変更を承認 (${replaced.number} ${when(replaced)} → ${when(req)}。元の休暇は取り消し、予定表を入れ替え)` : adopted ? "を承認 (予定表の休暇に結び付け)" : "を承認 (予定表に登録)"}${comment ? ` (${comment})` : ""}`, storeId: req.storeId, changes: [{ field: "status", before, after: "approved" }] });
+  addAudit(db, { userId: actor.id, action: adopted ? "update" : "create", entity: "schedule", entityId: event.id, entityLabel: event.title, summary: adopted ? `休暇の承認で予定表の休暇に結び付け (${req.number})` : `休暇の承認で予定を登録 (${req.number})`, storeId: event.storeId });
   return leaveConflicts(db, req).map((c) => c.label);
 }
 
@@ -299,14 +308,22 @@ export function applyLeaveImport(db: Database, actor: User, plan: LeaveImportPla
   }
   const opening = rows.map((b) => b.opening).filter((o): o is OpeningRow => Boolean(o && (o.baseDate || o.comp !== undefined)));
   if (opening.length) res.balances = applyOpeningImport(db, actor, opening).users;
-  for (const l of [...plan.leaves].filter((x) => x.status === "new").sort((a, b) => a.date!.localeCompare(b.date!))) {
+  const takeLeave = (l: (typeof plan.leaves)[number], comment: string) => {
     try {
-      addApprovedLeave(db, actor, { userId: l.user!.id, leaveType: l.leaveType!, date: l.date!, endDate: l.endDate, slot: l.slot, reason: l.reason, comment: "以前の勤怠システムで承認済みの休暇の引き継ぎ", source: "import" }, today);
+      addApprovedLeave(db, actor, { userId: l.user!.id, leaveType: l.leaveType!, date: l.date!, endDate: l.endDate, slot: l.slot, reason: l.reason, comment, source: "import" }, today);
       res.leaves += 1;
     } catch (e) {
       if (!(e instanceof LeaveError)) throw e;
       res.failed.push(`${l.user!.name} さん ${md(l.date!)}: ${e.message}`);
     }
+  };
+  for (const l of [...plan.leaves].filter((x) => x.status === "new").sort((a, b) => a.date!.localeCompare(b.date!))) {
+    takeLeave(l, "以前の勤怠システムで承認済みの休暇の引き継ぎ");
+  }
+  // 残日数を書いたあと、予定表の締め後の休暇を登録する (計画の時点では残日数がまだない)
+  const after = planLeaveImport(db, [], today);
+  for (const l of after.scheduleLeaves.filter((x) => x.status === "new").sort((a, b) => a.date!.localeCompare(b.date!))) {
+    takeLeave(l, "予定表に入れた休暇の引き継ぎ");
   }
   const edited = plan.balances.filter((b) => b.edit && b.user && !b.errors.length);
   const outside = plan.balances.filter((b) => b.skipped);

@@ -176,11 +176,16 @@ section("3. 一覧の 1 行");
   ok(!row("d_nishi2").orderId, "同じ番号のアンケートがすでにあれば、先の案件には付けない");
   db.documents.push(doc("d_closed", ex({ postcardNo: "13338", orderNumber: "", craftsmanName: "山田", salesName: "山田" }), { status: "confirmed" }));
   ok(SB.pendingPostcards(db, admin, { now }).some((d) => d.id === "d_closed"), "確定しただけで登録していないはがきは一覧に出す");
-  const pair = SB.markListDuplicates([
-    { docId: "p1", status: "check", storeId: "nishi", postcardNo: "13337", reasons: [] },
-    { docId: "p2", status: "check", storeId: "nishi", postcardNo: "13337", reasons: [] },
+  const pairSame = SB.markListDuplicates([
+    { docId: "p1", status: "check", storeId: "nishi", postcardNo: "13337", scores: [5, 4, 4, 4], reasons: [] },
+    { docId: "p2", status: "check", storeId: "nishi", postcardNo: "13337", scores: [5, 4, 4, 4], reasons: [] },
   ]);
-  ok(pair.every((r) => r.reasons[0].includes("別のお客様")), "一覧に同じ番号が 2 枚あっても、別のお客様ならそれぞれ登録できると案内する");
+  ok(pairSame.every((r) => r.status === "duplicate"), "一覧に記入内容も同じはがきが 2 枚あれば二重と判定する");
+  const pair = SB.markListDuplicates([
+    { docId: "p1", status: "check", storeId: "nishi", postcardNo: "13337", scores: [5, 4, 4, 4], reasons: [] },
+    { docId: "p2", status: "check", storeId: "nishi", postcardNo: "13337", scores: [3, 3, 3, 3], reasons: [] },
+  ]);
+  ok(pair.every((r) => r.status === "check" && r.reasons[0].includes("記入内容の違う")), "同じ番号でも記入内容が違うときは見比べて登録できると案内する");
   db.documents.push(doc("d_nodate", ex({ postcardNo: "14677", answeredOn: undefined, _aiWarnings: ["右上の日付が読めません", "日付「13月」を読み取れませんでした"] })));
   eq(row("d_nodate").status, "ready", "日付がなくても・日付の注意があっても要確認にしない");
   ok(!row("d_nodate").reasons.some((x) => /日付|回答/.test(x)), "日付の理由は一覧に出さない");
@@ -212,8 +217,16 @@ section("4. まとめての登録 (書類取込と同じ決まり)");
   const svA = SR.registerSurveyFromDoc(db, admin, nishiDoc, nishiDoc.extracted, { canAccess: () => true, storeId: "nishi" });
   const nishiDoc2 = doc("d_nishi_b", ex({ postcardNo: "13337", orderNumber: "", craftsmanName: "山田", salesName: "山田", _store: "nishi" }));
   db.documents.push(nishiDoc2);
-  const svB = SR.registerSurveyFromDoc(db, admin, nishiDoc2, nishiDoc2.extracted, { canAccess: () => true, storeId: "nishi" });
-  eq([svA.postcardNo, svB.postcardNo, svA.storeId, svB.storeId], ["13337", "13337", "nishi", "nishi"], "西店の同じ番号でも 2 枚とも登録する");
+  let nishiDup = "";
+  try {
+    SR.registerSurveyFromDoc(db, admin, nishiDoc2, nishiDoc2.extracted, { canAccess: () => true, storeId: "nishi" });
+  } catch (e) {
+    nishiDup = e instanceof SR.SurveyRegisterError ? e.message : String(e);
+  }
+  ok(nishiDup.includes("記入内容も同じ"), "西店でも記入内容が同じなら二重に登録しない");
+  nishiDoc2.extracted = { ...nishiDoc2.extracted, phoneScore: 3, salesScore: 3, craftsmanScore: 3, finishScore: 3 };
+  const svB = SR.registerSurveyFromDoc(db, admin, nishiDoc2, nishiDoc2.extracted, { canAccess: () => true, storeId: "nishi", allowSharedNo: true });
+  eq([svA.postcardNo, svB.postcardNo, svA.storeId, svB.storeId], ["13337", "13337", "nishi", "nishi"], "記入内容が違い、別のはがきと確かめたら同じ番号でも 2 枚とも登録する");
   ok(svA.id !== svB.id && db.surveys.filter((s) => s.postcardNo === "13337" && s.storeId === "nishi").length === 2, "2 枚とも別のアンケート");
   ok(!svB.orderId, "2 枚目は先の案件に付けない");
   msg = "";

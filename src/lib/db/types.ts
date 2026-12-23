@@ -1668,6 +1668,8 @@ export interface SurveyResponse {
   phoneScore?: number;
   salesName?: string;
   salesUserId?: string;
+  /** ② 営業担当 (複数のことがある。お客様のご要望 2026-12-23「■2」。1 人目は salesUserId にも入れる) */
+  salesUserIds?: string[];
   salesScore?: number;
   craftsmanName?: string;
   craftsmanUserId?: string;

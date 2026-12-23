@@ -65,9 +65,9 @@ section("2. 受注の作業の担当 → ② 営業担当・③ 工事担当");
   eq([s.salesUserId, s.deliveryUserIds, s.source], ["u_sales", ["u_craft2", "u_craft1"], "saved"], "確定した作業の担当: 見積 = 営業担当、納品・施工・引取 = 工事担当 (③ の評価の対象は納品の担当から)");
   const u = SL.orderSurveyStaff(db, unconfirmed);
   eq([u.salesUserId, u.deliveryUserIds, u.source], [undefined, ["u_worker"], "auto"], "まだ確定していない受注は予定の担当者 (なければ受注の施工担当)");
-  eq(SL.fillSurveyStaff(db, confirmed, { deliveryUserIds: [] }), { salesUserId: "u_sales", deliveryUserIds: ["u_craft2", "u_craft1"] }, "担当を選んでいなければ受注の担当を入れる");
-  eq(SL.fillSurveyStaff(db, confirmed, { salesUserId: "u_other", deliveryUserIds: ["u_x"] }), { salesUserId: "u_other", deliveryUserIds: ["u_x"] }, "選んだ担当は変えない");
-  eq(SL.fillSurveyStaff(db, undefined, { deliveryUserIds: [] }), { deliveryUserIds: [] }, "案件が決まらなければそのまま");
+  eq(SL.fillSurveyStaff(db, confirmed, { deliveryUserIds: [] }), { salesUserId: "u_sales", salesUserIds: ["u_sales"], deliveryUserIds: ["u_craft2", "u_craft1"] }, "担当を選んでいなければ受注の担当を入れる");
+  eq(SL.fillSurveyStaff(db, confirmed, { salesUserId: "u_other", deliveryUserIds: ["u_x"] }), { salesUserId: "u_other", salesUserIds: ["u_other"], deliveryUserIds: ["u_x"] }, "選んだ担当は変えない");
+  eq(SL.fillSurveyStaff(db, undefined, { deliveryUserIds: [] }), { salesUserId: undefined, salesUserIds: [], deliveryUserIds: [] }, "案件が決まらなければそのまま");
 }
 
 section("3. 担当者の名前のないはがきも KPI に数える");
@@ -123,8 +123,12 @@ section("4c. 西店のはがき No. 13336〜13351 は同じ番号でも別のお
   eq([SL.nishiSharedPostcard("13336", "nishi"), SL.nishiSharedPostcard("13351", "nishi"), SL.nishiSharedPostcard("13335", "nishi"), SL.nishiSharedPostcard("13352", "nishi"), SL.nishiSharedPostcard("13337", "koshi"), SL.nishiSharedPostcard("N13340")], [true, true, false, false, false, true], "西店の 13336〜13351 だけ");
   const dbDup = { surveys: [{ id: "s_prev", postcardNo: "13337", storeId: "nishi", countMonth: "2031-11", receivedAt: "2031-12-05T00:00:00.000Z" }] };
   ok(!SL.findSurveyByPostcard(dbDup, "13337", { storeId: "nishi", countMonth: "2031-11" }), "西店の同じ番号は登録済みでも二重としない");
-  const second = SL.surveyFromExtracted(dbDup, { extracted: { postcardNo: "13337", phoneScore: 5 }, storeId: "nishi", deliveryUserIds: [], userId: "u_clerk", source: "capture", countMonth: "2031-11" });
-  ok(!("error" in second), "同じ番号の 2 枚目も登録できる");
+  const secondBare = SL.surveyFromExtracted(dbDup, { extracted: { postcardNo: "13337", phoneScore: 5 }, storeId: "nishi", deliveryUserIds: [], userId: "u_clerk", source: "capture", countMonth: "2031-11" });
+  ok("error" in secondBare, "同じ番号で記入内容が違うときは、確かめるまで登録しない");
+  const second = SL.surveyFromExtracted(dbDup, { extracted: { postcardNo: "13337", phoneScore: 5 }, storeId: "nishi", deliveryUserIds: [], userId: "u_clerk", source: "capture", countMonth: "2031-11", allowSharedNo: true });
+  ok(!("error" in second), "別のはがきと確かめたら、同じ番号の 2 枚目も登録できる");
+  const sameNishi = SL.surveyFromExtracted({ surveys: [{ id: "s_same", postcardNo: "13337", storeId: "nishi", countMonth: "2031-11", receivedAt: "2031-12-05T00:00:00.000Z", phoneScore: 5, salesScore: 3, craftsmanScore: 3, finishScore: 3 }] }, { extracted: { postcardNo: "13337", phoneScore: 5, salesScore: 3, craftsmanScore: 3, finishScore: 3 }, storeId: "nishi", deliveryUserIds: [], userId: "u_clerk", source: "manual", countMonth: "2031-11", allowSharedNo: true });
+  ok("error" in sameNishi, "記入内容も同じなら、西店の同じ番号でも二重に登録しない");
   const koshi = { surveys: [{ id: "s_k", postcardNo: "13337", storeId: "koshi", countMonth: "2031-11", receivedAt: "2031-12-05T00:00:00.000Z" }] };
   ok(SL.findSurveyByPostcard(koshi, "13337", { storeId: "koshi", countMonth: "2031-11" })?.id === "s_k", "ほかの店舗はこれまでどおり二重を見つける");
   const nishiOther = { surveys: [{ id: "s_o", postcardNo: "13352", storeId: "nishi", countMonth: "2031-11", receivedAt: "2031-12-05T00:00:00.000Z" }] };

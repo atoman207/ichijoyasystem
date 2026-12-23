@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
+import { JapaneseIme } from "@/components/ui/JapaneseIme";
 
 // Vercel の関数の実行時間の上限 (秒)。サーバーの起動直後は全データ (約 6 万行) の読み込みを待つため、既定 (10 秒の場合がある) より長くする
 export const maxDuration = 60;
@@ -37,7 +38,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link href={FONT_URL} rel="stylesheet" />
       </head>
-      <body className="min-h-full font-sans">{children}</body>
+      <body className="min-h-full font-sans">
+        <JapaneseIme />
+        {children}
+      </body>
     </html>
   );
 }

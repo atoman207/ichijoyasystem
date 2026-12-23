@@ -15,6 +15,7 @@ const CM = await imp("lib/hr/castime-month.ts");
 const AB = await imp("lib/hr/attendance-build.ts");
 const LI = await imp("lib/hr/leave-import.ts");
 const LA = await imp("lib/hr/apply.ts");
+const L = await imp("lib/hr/leave.ts");
 const SS = await imp("lib/hr/simple-sheet.ts");
 const T = await imp("lib/hr/timecard.ts");
 
@@ -65,7 +66,7 @@ const text = [
   // a: 職人 (固定残業 30 時間)。シフト外残業 35:30 → 残業 5:30。有休 1.5 日・振休 1 日・休日出勤 2 日
   page({ name: nm(a), d: [24, 0, 0, 0, 0, 1, 1, 3, 5], t: ["192:21", "30:30", "181:40", "172:20", "37:30", "35:30", "2:52", "23:06", "0:00", "9:43", "9:35", "0:00", "0:00", "0:00", "0:00"], lv: "   1.5日 1日 0日 0日                     0日 0日 0日 0日                       33日 1.5日 0日 0日                                32日 /1日         1.5日 /0日           0日 /0日         0日 /0日", days: DAYS }),
   // b: シフト外残業 24:52 (固定残業以内)・遅刻 0:04 + 早退 0:10
-  page({ dept: "玉名店", name: ` ${b.name} `.trim(), id: "32", d: [23, 0, 1, 1, 0, 0, 0, 2, 5], t: ["198:22", "31:30", "173:30", "171:40", "24:52", "24:52", "4:32", "34:08", "0:00", "0:00", "0:00", "0:00", "0:00", "0:04", "0:10"], lv: "   0日 0日 0日 0日                     10日 0日 0日 0日                       10日 0日 0日 0日                                10日 /0日         0日 /0日           0日 /0日         0日 /0日", days: DAYS.slice(2, 4) }),
+  page({ dept: "玉名店", name: ` ${b.name} `.trim(), id: "32", d: [23, 0, 1, 1, 0, 0, 0, 2, 5], t: ["198:22", "31:30", "173:30", "171:40", "24:52", "24:52", "4:32", "34:08", "0:00", "0:00", "0:00", "0:00", "0:00", "0:04", "0:10"], lv: "   0日 0日 0日 0日                     10日 0日 0日 0日                       10日 0日 0日 0日                                10日 /0日         0日 /0日           0日 /0日         0日 /0日", days: DAYS }),
   // p: パート (勤務 63:11・欠勤 7 日)
   page({ dept: "襖部", name: nm(p), d: [12, 7, 1, 3, 0, 0, 0, 4, 5], t: ["63:11", "10:00", "70:00", "63:08", "0:03", "0:03", "0:03", "0:00", "0:00", "0:00", "0:00", "56:00", "56:00", "0:47", "4:25"], lv: "   0日 0日 0日 0日                     0日 0日 0日 0日                       45日 0日 0日 0日                                45日 /0日         0日 /0日           0日 /0日         0日 /0日", days: DAYS.slice(3, 4) }),
   // 役員・分からない人
@@ -156,7 +157,36 @@ section("3. 有給・振休の残日数 (締めの日) の取込");
   ok(plan.balances.some((x) => x.skipped?.includes("退職") || x.skipped?.includes("アカウントのない")) || plan.balances.some((x) => x.raw.startsWith("架空太郎") && x.errors.length), "分からない人は登録しない");
 }
 
-section("4. 出勤表");
+section("4. 残日数の取込と、予定表の締め後の休暇");
+{
+  const today = "2026-12-23";
+  db.schedule = db.schedule.filter((e) => e.kind !== "leave");
+  const beforeId = "ev_sched_paid";
+  db.schedule.push({ id: beforeId, title: `${a.name} 有休`, kind: "leave", date: "2026-12-21", storeId: a.storeId, assigneeIds: [a.id], source: "manual" });
+  db.schedule.push({ id: "ev_sched_unknown", title: `${hq.name} 休み`, kind: "leave", date: "2027-01-09", storeId: a.storeId, assigneeIds: [hq.id], source: "manual" });
+  db.schedule.push({ id: "ev_sched_old", title: `${b.name} 有休`, kind: "leave", date: "2026-12-10", storeId: b.storeId, assigneeIds: [b.id], source: "manual" });
+  const t = LI.castimeBalanceTable(parsed.records, "CastimeStamp_勤務記録表.pdf");
+  const plan = LI.planLeaveImport(store.getDb(), [t], today);
+  const neu = plan.scheduleLeaves.filter((l) => l.status === "new");
+  eq(neu.map((l) => [l.user?.id, l.date, l.leaveType, l.slot]), [[a.id, "2026-12-21", "paid", "day"]], "締めの翌日以降の有給だけ登録する");
+  ok(plan.scheduleLeaves.some((l) => l.user?.id === hq.id && l.status === "skip" && (l.note ?? "").includes("区別")), "種類の分からない休みは登録しない");
+  ok(!plan.scheduleLeaves.some((l) => l.date === "2026-12-10"), "締めの日までの予定表の休暇は出さない (残日数に入っている)");
+  const paidBefore = LI.planLeaveImport(store.getDb(), [t], today).balances.find((x) => x.user?.id === a.id)?.opening;
+  const res = await store.mutate((d) => LA.applyLeaveImport(d, hq, LI.planLeaveImport(d, [t], today), today));
+  eq(res.failed, [], "休暇の登録で失敗しない");
+  ok(res.leaves >= 1, "予定表の締め後の有給を休暇として登録する");
+  const now = store.getDb();
+  const req = now.leaveRequests.find((r) => r.userId === a.id && r.date === "2026-12-21" && r.status === "approved");
+  ok(req && req.eventId === beforeId, "予定表の今の休みを使い回す");
+  eq(now.schedule.filter((e) => e.kind === "leave" && e.date === "2026-12-21" && e.assigneeIds.includes(a.id)).length, 1, "同じ日の休暇を二重に載せない");
+  eq(L.paidBalance(now, a.id, "2026-12-20").remaining, (paidBefore.current + paidBefore.carry) - 1, "締め後の有給 1 日を残りから差し引く");
+  ok(!now.leaveRequests.some((r) => r.userId === hq.id && r.date === "2027-01-09"), "種類の分からない休みは申請にしない");
+  const again = await store.mutate((d) => LA.applyLeaveImport(d, hq, LI.planLeaveImport(d, [t], today), today));
+  eq(again.failed, [], "もう一度取り込んでも失敗しない");
+  eq(store.getDb().leaveRequests.filter((r) => r.userId === a.id && r.date === "2026-12-21" && r.status === "approved").length, 1, "もう一度取り込んでも二重に登録しない");
+}
+
+section("5. 出勤表");
 {
   const r = parsed.records[0];
   const sh = SS.simpleFromCastime(r, { part: false, fixedMin: 1800, showBalance: true });

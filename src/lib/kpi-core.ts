@@ -137,3 +137,9 @@ export function deliveryOf(s: Pick<SurveyResponse, "deliveryUserIds" | "craftsma
   if (s.deliveryUserIds && s.deliveryUserIds.length) return s.deliveryUserIds;
   return s.craftsmanUserId ? [s.craftsmanUserId] : [];
 }
+
+/** 営業担当 (② の評価対象。複数のことがある。お客様のご要望 2026-12-23「■2」)。以前の記録は 1 人 (salesUserId) */
+export function salesOf(s: Pick<SurveyResponse, "salesUserIds" | "salesUserId">): string[] {
+  if (s.salesUserIds && s.salesUserIds.length) return s.salesUserIds;
+  return s.salesUserId ? [s.salesUserId] : [];
+}

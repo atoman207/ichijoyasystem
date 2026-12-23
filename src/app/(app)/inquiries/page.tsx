@@ -1,7 +1,8 @@
 import Link from "@/components/ui/Link";
 import { requireUser } from "@/lib/auth/session";
 import { getDb } from "@/lib/db/store";
-import { canImportData, canSeeAllStores } from "@/lib/auth/permissions";
+import { canImportData } from "@/lib/auth/permissions";
+import { inquiriesListHref, inquiryListSearchAll, inquiryListStoreView } from "@/lib/inquiry-list-store";
 import { userName } from "@/lib/db/queries";
 import { fmtDate, fmtDateTime, toDateKey } from "@/lib/format";
 import { CATEGORY_LABEL, CHANNEL_LABEL, INQUIRY_STATUS } from "@/lib/constants";
@@ -11,7 +12,7 @@ import { isDateKey } from "@/lib/calendar";
 import { MEDIA_KEYS, MEDIA_LABEL, MEDIA_NONE, UNCLASSIFIED, isMediaKey } from "@/lib/media";
 import { filterInquiries, inquiryMediaMap } from "@/lib/ops-reports/promo-analysis";
 import { MediaTag } from "@/components/ops-reports/MediaFields";
-import { pendingReceptionCount } from "@/lib/reception";
+import { nextPendingReception, pendingReceptionCount, receptionHref } from "@/lib/reception";
 import { inquiryContact } from "@/lib/link-search";
 import { inquiryMapMark } from "@/lib/maps/list-marks";
 import { mapIndex } from "@/lib/maps/resolve";
@@ -33,18 +34,14 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
   const user = await requireUser();
   const db = getDb();
   // 問い合わせは全社員が全店舗を確認・対応できる (内部受注のため。お客様のご要望 2026-12-22「■1」)。初めの一覧は自店舗だけ
-  const canAllStores = Boolean(user.active);
-  const hqAll = canSeeAllStores(user);
-  // 店舗のロールは初めは自店舗だけ。store=all で全店舗、store=<店舗> でその店舗
-  const storeParam = sp.store ?? "";
-  const viewAll = canAllStores && (storeParam === "all" || (hqAll && !storeParam));
-  const filterStore = !canAllStores ? user.storeId : viewAll ? "" : storeParam && storeParam !== "all" ? storeParam : user.storeId;
+  const { canAllStores, hqAll, viewAll, filterStore, selectValue } = inquiryListStoreView(user, sp.store, db.stores.map((s) => s.id));
   const today = toDateKey(new Date());
   // 削除した問い合わせ (誤って登録したもの) は通常の一覧に出さず、検索したときだけ「削除済み」として出す (お客様のご要望 2026-11-25。src/lib/inquiry-delete.ts)
   const visible = db.inquiries;
   // 検索のときは全店舗から探す (ほかの店舗の問い合わせにも対応できるように)
   const qRaw = (sp.q ?? "").trim();
-  const withDeleted = qRaw && canAllStores ? visible : filterStore ? visible.filter((i) => i.storeId === filterStore) : visible;
+  const searchAll = inquiryListSearchAll(user, qRaw);
+  const withDeleted = searchAll ? visible : filterStore ? visible.filter((i) => i.storeId === filterStore) : visible;
   const scoped = withDeleted.filter(isLiveInquiry);
   const status = sp.status as InquiryStatus | "open" | undefined;
   // 対応状況 (担当者への依頼待ち・日程調整中・期限超過・お客様都合で日程未定・日程確定…。お客様のご要望 2026-11-24「業務フロー ⑥」。src/lib/inquiry-flow.ts)
@@ -62,7 +59,7 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
   if (status === "open") rows = rows.filter((i) => ["new", "in_progress", "quoted"].includes(statusOf(i)));
   else if (status && INQUIRY_STATUS[status as InquiryStatus]) rows = rows.filter((i) => statusOf(i) === status);
   if (sp.channel) rows = rows.filter((i) => i.channel === sp.channel);
-  if (filterStore && !(qRaw && canAllStores)) rows = rows.filter((i) => i.storeId === filterStore);
+  if (filterStore && !searchAll) rows = rows.filter((i) => i.storeId === filterStore);
   // お客様の電話・住所 (顧客にひも付いていれば顧客の情報、なければ受付で聞いた情報。お客様のご要望 2026-11-24「■5」)
   const customerMap = new Map(db.customers.map((c) => [c.id, c]));
   const contactOf = (i: (typeof rows)[number]) => inquiryContact(i, i.customerId ? customerMap.get(i.customerId) : undefined);
@@ -70,7 +67,7 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
   // 全角の数字 (「０９０」) も数字として電話番号を探す
   const qDigits = q.normalize("NFKC").replace(/[^0-9]/g, "");
   // 検索のときは削除済みも探す (状態・入口などの絞り込みは同じ)
-  if (q) rows = [...rows, ...withDeleted.filter((i) => isDeletedInquiry(i) && !undatedOnly && (!flowParam || flowParam === "closed") && (!status || status === "closed") && (!sp.channel || i.channel === sp.channel) && (!(filterStore && !(qRaw && canAllStores)) || i.storeId === filterStore))];
+  if (q) rows = [...rows, ...withDeleted.filter((i) => isDeletedInquiry(i) && !undatedOnly && (!flowParam || flowParam === "closed") && (!status || status === "closed") && (!sp.channel || i.channel === sp.channel) && (!(filterStore && !searchAll) || i.storeId === filterStore))];
   if (q)
     rows = rows.filter((i) => {
       const c = i.customerId ? customerMap.get(i.customerId) : undefined;
@@ -111,9 +108,9 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
     return { id, number: first?.number ?? "", kind, others: m.inquiries.length - 1, quotes: m.quotes.length, orders: m.orders.length } as const;
   };
   const storeMap = new Map(db.stores.map((s) => [s.id, s]));
-  const base = "/inquiries";
   const pendingReceptions = pendingReceptionCount(db, user);
-  const current = flowParam ? `${base}?flow=${flowParam}` : undatedOnly ? `${base}?flow=undated` : status ? `${base}?status=${status}` : base;
+  const firstPending = nextPendingReception(db, user);
+  const current = inquiriesListHref(sp, flowParam ? { flow: flowParam, status: "" } : undatedOnly ? { flow: "undated", status: "" } : status ? { status, flow: "" } : { flow: "", status: "" });
   const flowCount = (f: FlowState) => scoped.filter((i) => flowOf.get(i.id)?.state === f).length;
   const overdueCount = flowCount("overdue");
   const waitingCount = flowCount("request_waiting");
@@ -133,19 +130,19 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
       {pendingReceptions > 0 && (
         <div className="mb-4">
           <Note tone="warn">
-            確認待ちの受付が {pendingReceptions} 件あります (メモの写真・電話の内容などを AI が読み取ったもの)。<Link href="/inquiries/reception" className="font-medium underline">受付の一覧で確かめて登録する</Link>
+            確認が必要な受付が {pendingReceptions} 件あります。登録漏れを防ぐため、問合せ登録の確認画面で確かめてください。<Link href={firstPending ? `${receptionHref(firstPending.id)}?need=1` : "/inquiries/reception"} className="font-medium underline">確認して登録する</Link>
           </Note>
         </div>
       )}
       {(overdueCount > 0 || waitingCount > 0) && (
         <div className="mb-3 flex flex-wrap gap-2 text-sm" data-testid="inquiry-flow-alert">
           {overdueCount > 0 && (
-            <Link href={`${base}?flow=overdue`} className="rounded-lg bg-critical-soft px-3 py-1.5 font-medium text-critical-ink hover:underline">
+            <Link href={inquiriesListHref(sp, { flow: "overdue", status: "" })} className="rounded-lg bg-critical-soft px-3 py-1.5 font-medium text-critical-ink hover:underline">
               期限超過 {overdueCount} 件 (日程の登録・返答がないまま期限を過ぎた問い合わせ)
             </Link>
           )}
           {waitingCount > 0 && (
-            <Link href={`${base}?flow=request_waiting`} className="rounded-lg bg-warn-soft px-3 py-1.5 font-medium text-warn-ink hover:underline">
+            <Link href={inquiriesListHref(sp, { flow: "request_waiting", status: "" })} className="rounded-lg bg-warn-soft px-3 py-1.5 font-medium text-warn-ink hover:underline">
               担当者への依頼待ち {waitingCount} 件
             </Link>
           )}
@@ -154,7 +151,7 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
       {(preOrderUndated > 0 || orderedUndated > 0) && (
         <div className="mb-3 flex flex-wrap items-center gap-2 text-sm" data-testid="inquiry-undated-strip">
           <span className="text-xs text-ink-3">日程未定の案件:</span>
-          <Link href={`${base}?flow=undated`} className={`rounded-lg px-3 py-1.5 hover:underline ${undatedOnly ? "bg-accent-soft font-medium text-accent-ink" : "bg-subtle text-ink-2"}`} data-testid="inquiry-undated-link">
+          <Link href={inquiriesListHref(sp, { flow: "undated", status: "" })} className={`rounded-lg px-3 py-1.5 hover:underline ${undatedOnly ? "bg-accent-soft font-medium text-accent-ink" : "bg-subtle text-ink-2"}`} data-testid="inquiry-undated-link">
             受注前 (問い合わせ) {preOrderUndated} 件
           </Link>
           <Link href="/orders?status=undated" className={`rounded-lg px-3 py-1.5 hover:underline ${orderedUndated ? "bg-warn-soft font-medium text-warn-ink" : "bg-subtle text-ink-3"}`} data-testid="inquiry-ordered-undated-link">
@@ -165,20 +162,39 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
       <LinkTabs
         current={current}
         items={[
-          { href: base, label: "すべて", count: scoped.length },
-          ...FLOW_TABS.map((f) => ({ href: `${base}?flow=${f}`, label: f === "visited" ? "訪問済み" : FLOW_STATE[f].label, count: flowCount(f) })),
+          { href: inquiriesListHref(sp, { flow: "", status: "" }), label: "すべて", count: scoped.length },
+          ...FLOW_TABS.map((f) => ({ href: inquiriesListHref(sp, { flow: f, status: "" }), label: f === "visited" ? "訪問済み" : FLOW_STATE[f].label, count: flowCount(f) })),
         ]}
       />
       {undatedOnly && (
         <p className="mb-2 text-xs text-ink-3">
-          受注前の日程未定 (担当者への依頼待ち・日程調整中・期限超過・お客様都合で日程未定) を表示しています。受注済みで引取・納品・施工の日程が未定の案件は<Link href="/orders?status=undated" className="text-accent hover:underline">受注一覧の「日程未定 (受注済み)」</Link>です。<Link href={base} className="text-accent hover:underline">解除</Link>
+          受注前の日程未定 (担当者への依頼待ち・日程調整中・期限超過・お客様都合で日程未定) を表示しています。受注済みで引取・納品・施工の日程が未定の案件は<Link href="/orders?status=undated" className="text-accent hover:underline">受注一覧の「日程未定 (受注済み)」</Link>です。<Link href={inquiriesListHref(sp, { flow: "", status: "" })} className="text-accent hover:underline">解除</Link>
         </p>
       )}
-      {status && <p className="mb-2 text-xs text-ink-3">状態「{status === "open" ? "対応中のすべて" : INQUIRY_STATUS[status as InquiryStatus]?.label}」で絞り込んでいます。<Link href={base} className="text-accent hover:underline">解除</Link></p>}
+      {status && <p className="mb-2 text-xs text-ink-3">状態「{status === "open" ? "対応中のすべて" : INQUIRY_STATUS[status as InquiryStatus]?.label}」で絞り込んでいます。<Link href={inquiriesListHref(sp, { flow: "", status: "" })} className="text-accent hover:underline">解除</Link></p>}
       <form method="get" className="mb-4 flex flex-wrap items-end gap-2">
         {status && <input type="hidden" name="status" value={status} />}
         {flowParam && <input type="hidden" name="flow" value={flowParam} />}
         {undatedOnly && <input type="hidden" name="flow" value="undated" />}
+        {canAllStores && (
+          <label className="block">
+            <span className="label">店舗</span>
+            <Select name="store" defaultValue={selectValue} className="h-9 w-auto py-1 text-sm" aria-label="店舗" data-testid="inquiry-store-filter">
+              {hqAll ? (
+                <>
+                  <option value="all">全店舗</option>
+                  {db.stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </>
+              ) : (
+                <>
+                  <option value={user.storeId}>自店舗</option>
+                  <option value="all">全店舗</option>
+                  {db.stores.filter((s) => s.id !== user.storeId).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </>
+              )}
+            </Select>
+          </label>
+        )}
         <div className="w-full @xl:w-72"><Input name="q" defaultValue={sp.q} placeholder="番号・お客様名・電話・住所・内容で検索" /></div>
         <Select name="channel" defaultValue={sp.channel ?? ""} className="w-auto">
           <option value="">すべての入口</option>
@@ -192,17 +208,10 @@ export default async function InquiriesPage({ searchParams }: { searchParams: Pr
           <option value={MEDIA_NONE}>{UNCLASSIFIED}</option>
         </Select>
         <label className="flex items-center gap-1 text-xs text-ink-3">受付日<Input type="date" name="from" defaultValue={fromParam} className="w-auto" aria-label="受付日 (から)" />〜<Input type="date" name="to" defaultValue={toParam} className="w-auto" aria-label="受付日 (まで)" /></label>
-        {canAllStores && (
-          <Select name="store" defaultValue={viewAll ? "all" : filterStore || user.storeId} className="w-auto" aria-label="店舗">
-            <option value={user.storeId}>自店舗</option>
-            <option value="all">全店舗</option>
-            {db.stores.filter((s) => s.id !== user.storeId).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-          </Select>
-        )}
         <Button type="submit" variant="secondary">絞り込む</Button>
       </form>
       {q && <p className="mb-2 text-xs text-ink-3">検索の結果には、削除した問い合わせも「削除済み」として出ます (通常の一覧には出ません)。{canAllStores ? " 名前・電話での検索は全店舗から探します。" : ""}</p>}
-      {!q && canAllStores && !viewAll && <p className="mb-2 text-xs text-ink-3">初めは自店舗の問い合わせを表示しています。ほかの店舗の問い合わせを見るときは、店舗で「全店舗」を選んでください。</p>}
+      {!q && canAllStores && !viewAll && <p className="mb-2 text-xs text-ink-3">初めは自店舗の問い合わせを表示しています。ほかの店舗の問い合わせを見るときは、左の「店舗」で「全店舗」を選んでください。</p>}
       <Table>
         <thead>
           <tr>

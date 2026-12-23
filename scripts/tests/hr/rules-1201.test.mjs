@@ -257,6 +257,7 @@ section("■7・■8 休日出勤の申請 (事前) と振休の前取り");
   for (const c of ["compOver", "sameDayPaid"]) ok(c in L.HR_DEFAULTS, `設定 ${c} の既定がある`);
   db.leaveRequests = [];
   db.holidayWorks = [];
+  db.schedule = db.schedule.filter((e) => e.kind !== "leave");
   db.attendanceRequests = [];
   db.attendanceDays = [];
 }
@@ -294,6 +295,7 @@ section("■4 キャスタイムなどからの引き継ぎ (CSV・Excel)");
     d.leaveRequests = [];
     d.leaveGrants = [];
     d.holidayWorks = [];
+    d.schedule = d.schedule.filter((e) => e.kind !== "leave");
     d.settings = d.settings.filter((s) => s.id !== T.ATTENDANCE_SETTINGS_ID && s.id !== L.HR_SETTINGS_ID);
     d.settings.push({ id: T.ATTENDANCE_SETTINGS_ID, value: { profiles: { [c.id]: { employeeNo: "24" } } }, updatedAt: "" });
   });
@@ -334,6 +336,7 @@ section("キャスタイムの月次の集計の CSV (お客様から 2026-12-02
     d.leaveRequests = [];
     d.leaveGrants = [];
     d.holidayWorks = [];
+    d.schedule = d.schedule.filter((e) => e.kind !== "leave");
     d.settings = d.settings.filter((s) => s.id !== T.ATTENDANCE_SETTINGS_ID && s.id !== L.HR_SETTINGS_ID);
   });
   const head = "ユーザー名,入社日,一日所定労働時間,有休消化日数,出勤日数,法休出勤日数,所休出勤日数,休憩時間,所定労働時間,全日欠勤日数,残業時間,打刻時間,勤務時間,シフト時間,法定外残業時間,シフト外残業時間,遅刻日数,早退日数,有休残時間(集計時点)(日数単位管理),有休付与時間(集計月)(日数単位管理),有休消化時間(集計月)(日数単位管理),休日日数,所定休日日数,法定休日日数,所定休日労働時間,法定休日労働時間,振休消化時間(集計月)(日数単位管理),振休付与時間(集計月)(日数単位管理),振休残時間(集計時点)(日数単位管理)";
@@ -365,6 +368,7 @@ section("キャスタイムの「休暇残数」の CSV (お客様から 2026-12
     d.leaveRequests = [];
     d.leaveGrants = [];
     d.holidayWorks = [];
+    d.schedule = d.schedule.filter((e) => e.kind !== "leave");
     d.settings = d.settings.filter((s) => s.id !== T.ATTENDANCE_SETTINGS_ID && s.id !== L.HR_SETTINGS_ID);
     d.settings.push({ id: T.ATTENDANCE_SETTINGS_ID, value: { extraStaff: [{ name: "勤務表 花子", kind: "staff", employeeNo: "56", until: "2031-11" }] }, updatedAt: "" });
   });

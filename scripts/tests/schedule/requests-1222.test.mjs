@@ -11,6 +11,7 @@ const POST = await imp("lib/posting-stages.ts");
 const WORK = await imp("lib/schedule-work.ts");
 const IO = await imp("lib/internal-order-store.ts");
 const PERM = await imp("lib/auth/permissions.ts");
+const LIST = await imp("lib/inquiry-list-store.ts");
 
 section("■5 同じ品目の納品予定が違う日にある");
 {
@@ -87,8 +88,21 @@ section("■4 見積時・引取時・納品時のポスティング");
 section("■1 ほかの店舗の問い合わせにも対応できる");
 {
   const staff = { id: "u_s", active: true, role: "store_staff", storeId: "koshi" };
+  const manager = { id: "u_m", active: true, role: "store_manager", storeId: "chuo" };
+  const hq = { id: "u_h", active: true, role: "hq_staff", storeId: "hq" };
+  const stores = ["koshi", "chuo", "nishi", "tamana", "hq"];
   ok(PERM.canEditCaseStore(staff, "chuo"), "店舗スタッフもほかの店舗の問い合わせ・案件を扱える");
   ok(!PERM.canAccessStore(staff, "chuo"), "予定表の店舗の登録は自店舗のまま");
+  ok(LIST.inquiryListCanAllStores(staff) && LIST.inquiryListCanAllStores(manager), "店舗スタッフ・店長も一覧で全店舗を選べる");
+  eq(LIST.inquiryListStoreView(staff, undefined, stores), { canAllStores: true, hqAll: false, viewAll: false, filterStore: "koshi", selectValue: "koshi" }, "店舗スタッフの初めの一覧は自店舗");
+  eq(LIST.inquiryListStoreView(staff, "all", stores).viewAll, true, "店舗スタッフが全店舗を選べる");
+  eq(LIST.inquiryListStoreView(staff, "nishi", stores).filterStore, "nishi", "店舗スタッフがほかの店舗だけを見られる");
+  eq(LIST.inquiryListStoreView(manager, undefined, stores).filterStore, "chuo", "店長の初めの一覧も自店舗");
+  eq(LIST.inquiryListStoreView(hq, undefined, stores), { canAllStores: true, hqAll: true, viewAll: true, filterStore: "", selectValue: "all" }, "本部は初めから全店舗");
+  eq(LIST.inquiryListStoreView(staff, "unknown", stores).filterStore, "koshi", "知らない店舗は自店舗に戻す");
+  ok(LIST.inquiryListSearchAll(staff, "090"), "名前・電話の検索は全店舗");
+  ok(!LIST.inquiryListSearchAll(staff, "  "), "空の検索では店舗の絞り込みのまま");
+  eq(LIST.inquiriesListHref({ store: "all" }, { flow: "overdue" }), "/inquiries?store=all&flow=overdue", "タブを切り替えても全店舗の選択を残す");
 }
 
 section("■2 内部受注にする / しない");

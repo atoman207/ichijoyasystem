@@ -21,7 +21,7 @@ export function SurveyForm({
   orderOptions: { value: string; label: string }[];
   users: { id: string; label: string }[];
   stores: Store[];
-  defaults?: { storeId?: string; clerkUserId?: string; salesUserId?: string; deliveryUserIds?: string[] };
+  defaults?: { storeId?: string; clerkUserId?: string; salesUserId?: string; salesUserIds?: string[]; deliveryUserIds?: string[] };
   cancelHref: string;
   submitLabel: string;
   edit?: boolean;
@@ -31,6 +31,7 @@ export function SurveyForm({
   const media = s ? (s.mediaList?.length ? s.mediaList : splitAnswers(s.media, MEDIA_OPTIONS)) : [];
   const otherOf = (text: string | undefined) => text?.match(/その他 \((.*)\)/)?.[1] ?? "";
   const delivery = s ? (s.deliveryUserIds?.length ? s.deliveryUserIds : s.craftsmanUserId ? [s.craftsmanUserId] : []) : (defaults?.deliveryUserIds ?? []);
+  const sales = s ? (s.salesUserIds?.length ? s.salesUserIds : s.salesUserId ? [s.salesUserId] : []) : (defaults?.salesUserIds?.length ? defaults.salesUserIds : defaults?.salesUserId ? [defaults.salesUserId] : []);
   const chip = "inline-flex cursor-pointer items-center gap-1 rounded-full border border-line px-2.5 py-1 text-xs has-[:checked]:border-accent has-[:checked]:bg-accent-soft has-[:checked]:text-accent-ink";
   return (
     <form action={action} className="space-y-5">
@@ -91,23 +92,23 @@ export function SurveyForm({
         <Field label="工事担当 (はがきの記入)"><Input name="craftsmanName" defaultValue={s?.craftsmanName} /></Field>
       </div>
       <Field label="⑧ ご指摘・お褒めの言葉"><Textarea name="comment" defaultValue={s?.comment} rows={3} /></Field>
+      <label className="flex items-start gap-2 text-xs text-ink-2">
+        <input type="checkbox" name="sameNoOk" className="mt-0.5 h-4 w-4" />
+        <span>同じはがき No. で記入内容が違う登録がすでにあるとき、別のはがきとして登録する</span>
+      </label>
 
       <div className="space-y-3 rounded-xl border border-line p-3">
         <div className="text-xs font-medium text-ink">担当者との紐づけ (KPI・インセンティブの集計に使います)</div>
-        <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
-          <Field label="営業担当 (② の評価対象)">
-            <Select name="salesUserId" defaultValue={s?.salesUserId ?? defaults?.salesUserId ?? ""}>
-              <option value="">(未設定)</option>
-              {users.map((u) => <option key={u.id} value={u.id}>{u.label}</option>)}
-            </Select>
-          </Field>
-          <Field label="事務担当 (① 電話対応の担当)">
-            <Select name="clerkUserId" defaultValue={s?.clerkUserId ?? defaults?.clerkUserId ?? ""}>
-              <option value="">(未設定)</option>
-              {users.map((u) => <option key={u.id} value={u.id}>{u.label}</option>)}
-            </Select>
-          </Field>
-        </div>
+        <Field label="事務担当 (① 電話対応の担当)">
+          <Select name="clerkUserId" defaultValue={s?.clerkUserId ?? defaults?.clerkUserId ?? ""}>
+            <option value="">(未設定)</option>
+            {users.map((u) => <option key={u.id} value={u.id}>{u.label}</option>)}
+          </Select>
+        </Field>
+        <fieldset>
+          <legend className="label">営業担当 (② の評価対象・複数可)</legend>
+          <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">{users.map((u) => <label key={u.id} className={chip}><input type="checkbox" name="salesUserIds" value={u.id} defaultChecked={sales.includes(u.id)} className="sr-only" />{u.label}</label>)}</div>
+        </fieldset>
         <fieldset>
           <legend className="label">工事担当 (③ の評価対象・複数可)</legend>
           <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">{users.map((u) => <label key={u.id} className={chip}><input type="checkbox" name="deliveryUserIds" value={u.id} defaultChecked={delivery.includes(u.id)} className="sr-only" />{u.label}</label>)}</div>

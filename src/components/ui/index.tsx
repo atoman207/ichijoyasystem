@@ -460,8 +460,11 @@ export function Field({ label, hint, required, children, className }: { label: s
   );
 }
 
+const LATIN_INPUT = new Set(["password", "email", "number", "tel", "url", "date", "time", "datetime-local", "month", "week", "hidden", "checkbox", "radio", "file", "submit", "button", "reset", "range", "color"]);
+
 export function Input(props: React.InputHTMLAttributes<HTMLInputElement>) {
-  return <input {...props} className={clsx("field", props.className)} />;
+  const lang = props.lang ?? (props.type && LATIN_INPUT.has(props.type) ? undefined : "ja");
+  return <input {...props} lang={lang} className={clsx("field", props.className)} />;
 }
 
 export function Select(props: React.SelectHTMLAttributes<HTMLSelectElement>) {
@@ -469,7 +472,7 @@ export function Select(props: React.SelectHTMLAttributes<HTMLSelectElement>) {
 }
 
 export function Textarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  return <textarea {...props} className={clsx("field min-h-[88px]", props.className)} />;
+  return <textarea lang={props.lang ?? "ja"} {...props} className={clsx("field min-h-[88px]", props.className)} />;
 }
 
 export function FormActions({ children }: { children: ReactNode }) {

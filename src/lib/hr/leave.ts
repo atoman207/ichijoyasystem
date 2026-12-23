@@ -1013,6 +1013,46 @@ export function leaveEventShape(db: Pick<Database, "settings" | "users">, req: P
   };
 }
 
+/** 予定表の「休暇」から種類を読む (題名の 有給・振休。分からなければ undefined) */
+export function leaveTypeFromScheduleTitle(title: string): LeaveType | undefined {
+  const s = title.normalize("NFKC");
+  if (/有[休給]|年休|年次有給/.test(s)) return "paid";
+  if (/振休|振替休日|代休/.test(s)) return "comp";
+  if (/特別休暇|特休/.test(s)) return "special";
+  return undefined;
+}
+
+/** 予定表の「休暇」の全日 / 午前 / 午後 (予定の区分 → 題名) */
+export function leaveSlotFromSchedule(event: Pick<ScheduleEvent, "title" | "slot">): LeaveSlot {
+  if (event.slot === "am" || event.slot === "pm") return event.slot;
+  const s = event.title.normalize("NFKC");
+  if (/午後|後半/.test(s)) return "pm";
+  if (/午前|前半|半休/.test(s) && !/午後|後半/.test(s)) return "am";
+  return "day";
+}
+
+/**
+ * 承認する休暇と同じ日・同じ本人の、まだ申請に結び付いていない予定表の「休暇」。
+ * 先に予定表へ入れた休暇を使い回し、同じ休みが二重に載らないようにする
+ */
+export function adoptableLeaveEvent(
+  db: Pick<Database, "schedule" | "leaveRequests">,
+  req: Pick<LeaveRequest, "userId" | "date" | "endDate" | "slot" | "leaveType" | "eventId">,
+): ScheduleEvent | undefined {
+  const linked = new Set(db.leaveRequests.filter((r) => r.eventId && (r.status === "approved" || r.status === "pending") && r.eventId !== req.eventId).map((r) => r.eventId!));
+  const end = req.slot === "day" && req.endDate && req.endDate > req.date ? req.endDate : req.date;
+  const candidates = db.schedule.filter((e) => {
+    if (e.kind !== "leave" || linked.has(e.id) || e.id === req.eventId) return false;
+    if (!e.assigneeIds.includes(req.userId) || e.assigneeIds.length !== 1) return false;
+    if (e.date !== req.date || (e.endDate && e.endDate > e.date ? e.endDate : e.date) !== end) return false;
+    const slot = leaveSlotFromSchedule(e);
+    return slot === req.slot;
+  });
+  if (candidates.length === 1) return candidates[0];
+  const typed = candidates.filter((e) => leaveTypeFromScheduleTitle(e.title) === req.leaveType);
+  return typed.length === 1 ? typed[0] : undefined;
+}
+
 /** 休暇の期間に入っている本人の予定 (承認の前の確認・承認後の重複の警告) */
 export function leaveConflicts(db: Pick<Database, "settings" | "users" | "schedule">, req: Pick<LeaveRequest, "userId" | "storeId" | "leaveType" | "date" | "endDate" | "slot" | "number" | "eventId">): { event: ScheduleEvent; day: string; label: string }[] {
   const shape = leaveEventShape(db, req);

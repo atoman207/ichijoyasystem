@@ -21,12 +21,16 @@ export interface SurveyLinkProps {
   orderOptions: { value: string; label: string }[];
   users: { id: string; label: string }[];
   salesUserId: string;
+  salesUserIds: string[];
   deliveryUserIds: string[];
   clerkUserId: string;
   /** はがきの記入と受注の作業の担当の違い・社員に当てられない名前 */
   staffNotes?: string[];
-  /** 同じ番号が登録済み (登録できない) か、西店の重なった番号の案内 (登録できる) */
+  /** 記入内容も同じ登録済みのはがき (登録できない) */
   duplicate?: string;
+  /** 同じ番号で記入内容の違う登録済みのはがき (画像を見比べて、別なら登録できる) */
+  sharedNo?: { note: string; currentPhotoId?: string; others: { id: string; postcardNo?: string; photoId?: string; scores: (number | undefined)[] }[] };
+  nishiNote?: string;
   /** はがきの店舗 (選んだ店舗。空 = 自動で決める)・自動で決めた店舗の表示・選べる店舗 (本部を除く 4 店舗) */
   storeId: string;
   autoStoreLabel: string;
@@ -126,7 +130,7 @@ export function DocumentReview({
   const [values, setValues] = useState<Row>(() =>
     Object.fromEntries(scalarFields.map((f) => [f.key, f.type === "multi" ? (Array.isArray(initial[f.key]) ? (initial[f.key] as unknown[]).map(String).join("|") : "") : toText(initial[f.key])])),
   );
-  const [link, setLink] = useState(() => ({ orderRef: survey?.orderRef ?? "", salesUserId: survey?.salesUserId ?? "", deliveryUserIds: survey?.deliveryUserIds ?? [], clerkUserId: survey?.clerkUserId ?? "" }));
+  const [link, setLink] = useState(() => ({ orderRef: survey?.orderRef ?? "", salesUserIds: survey?.salesUserIds?.length ? survey.salesUserIds : survey?.salesUserId ? [survey.salesUserId] : [], deliveryUserIds: survey?.deliveryUserIds ?? [], clerkUserId: survey?.clerkUserId ?? "" }));
   const [countMonth, setCountMonth] = useState(survey?.countMonth ?? "");
   const [tables, setTables] = useState<Record<string, Row[]>>(() =>
     Object.fromEntries(
@@ -430,6 +434,38 @@ export function DocumentReview({
               <div className="space-y-3 rounded-lg border border-line bg-panel p-3">
                 <div className="text-xs font-medium text-ink">案件・担当者との紐づけ (KPI・インセンティブの集計に使います)</div>
                 {survey.duplicate && <p className="rounded-lg bg-warn-soft px-3 py-2 text-xs text-warn-ink">{survey.duplicate}</p>}
+                {survey.nishiNote && <p className="rounded-lg bg-subtle px-3 py-2 text-xs text-ink-2">{survey.nishiNote}</p>}
+                {survey.sharedNo && (
+                  <div className="space-y-2 rounded-lg bg-warn-soft px-3 py-2 text-xs text-warn-ink">
+                    <p>{survey.sharedNo.note}</p>
+                    <div className="grid grid-cols-1 gap-2 @xl:grid-cols-2">
+                      <div className="rounded-lg border border-line bg-panel p-2 text-ink">
+                        <div className="mb-1 font-medium">いま確認しているはがき</div>
+                        {survey.sharedNo.currentPhotoId ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={`/api/attachments/${survey.sharedNo.currentPhotoId}`} alt="いま確認しているはがき" className="max-h-48 w-full object-contain" />
+                        ) : (
+                          <p className="text-ink-3">写真はありません</p>
+                        )}
+                      </div>
+                      {survey.sharedNo.others.map((o) => (
+                        <div key={o.id} className="rounded-lg border border-line bg-panel p-2 text-ink">
+                          <div className="mb-1 font-medium">登録済み はがき No.{o.postcardNo ?? "-"} · ①{o.scores[0] ?? "-"} ②{o.scores[1] ?? "-"} ③{o.scores[2] ?? "-"} ④{o.scores[3] ?? "-"}</div>
+                          {o.photoId ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img src={`/api/attachments/${o.photoId}`} alt="登録済みのはがき" className="max-h-48 w-full object-contain" />
+                          ) : (
+                            <p className="text-ink-3">写真はありません</p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                    <label className="flex items-start gap-2 text-ink">
+                      <input type="checkbox" name="sameNoOk" className="mt-0.5 h-4 w-4" />
+                      <span>別のはがきとして登録する (番号は同じでも、記入内容が違うことを確認しました)</span>
+                    </label>
+                  </div>
+                )}
                 <SurveyCountFields fiscalStartMonth={survey.fiscalStartMonth} years={survey.fiscalYears} countMonth={countMonth || survey.countMonth} onCountMonth={setCountMonth} name="surveyCountMonth" />
                 <label className="block">
                   <span className="label">はがきの店舗</span>
@@ -448,23 +484,29 @@ export function DocumentReview({
                   {survey.orderLabel && <span className="mt-1 block text-[11px] text-good-ink">はがきの受注番号・No. で見つかった案件: {survey.orderLabel}</span>}
                   <span className="mt-1 block text-[11px] text-ink-3">はがきの下の欄に書かれた名前が担当の初期値です。名前がないときは、営業担当・工事担当を空欄のまま登録しても、受注の作業の担当 (施工完了・売上確定で確定した担当) が入ります。</span>
                 </label>
-                <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2">
-                  <label className="block">
-                    <span className="label">事務担当 (① 電話対応の担当)</span>
-                    <select name="clerkUserId" value={link.clerkUserId} onChange={(e) => setLink((l) => ({ ...l, clerkUserId: e.target.value }))} className="field">
-                      <option value="">(未設定)</option>
-                      {survey.users.map((u) => <option key={u.id} value={u.id}>{u.label}</option>)}
-                    </select>
-                  </label>
-                  <label className="block">
-                    <span className="label">営業担当 (② の評価対象)</span>
-                    <select name="salesUserId" value={link.salesUserId} onChange={(e) => setLink((l) => ({ ...l, salesUserId: e.target.value }))} className="field">
-                      <option value="">(未設定)</option>
-                      {survey.users.map((u) => <option key={u.id} value={u.id}>{u.label}</option>)}
-                    </select>
-                  </label>
-                </div>
+                <label className="block">
+                  <span className="label">事務担当 (① 電話対応の担当)</span>
+                  <select name="clerkUserId" value={link.clerkUserId} onChange={(e) => setLink((l) => ({ ...l, clerkUserId: e.target.value }))} className="field">
+                    <option value="">(未設定)</option>
+                    {survey.users.map((u) => <option key={u.id} value={u.id}>{u.label}</option>)}
+                  </select>
+                </label>
                 {survey.staffNotes?.length ? <ul className="space-y-0.5 rounded-lg bg-warn-soft px-3 py-2 text-xs text-warn-ink">{survey.staffNotes.map((n) => <li key={n}>{n}</li>)}</ul> : null}
+                <fieldset>
+                  <legend className="label">営業担当 (② の評価対象・複数可)</legend>
+                  <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">
+                    {survey.users.map((u) => {
+                      const on = link.salesUserIds.includes(u.id);
+                      return (
+                        <label key={u.id} className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-xs ${on ? "border-accent bg-accent-soft text-accent-ink" : "border-line text-ink-2 hover:bg-subtle"}`}>
+                          <input type="checkbox" name="salesUserIds" value={u.id} className="sr-only" checked={on} onChange={() => setLink((l) => ({ ...l, salesUserIds: on ? l.salesUserIds.filter((x) => x !== u.id) : [...l.salesUserIds, u.id] }))} />
+                          {on ? "✓ " : ""}
+                          {u.label}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </fieldset>
                 <fieldset>
                   <legend className="label">工事担当 (③ の評価対象・複数可)</legend>
                   <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto">

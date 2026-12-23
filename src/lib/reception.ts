@@ -58,7 +58,7 @@ export const RECEPTION_TYPES = Object.keys(RECEPTION_TYPE_LABEL) as ReceptionTyp
 export const isReceptionType = (v: unknown): v is ReceptionType => typeof v === "string" && v in RECEPTION_TYPE_LABEL;
 
 /** 受付の入り方 */
-export type ReceptionSource = "photo" | "voice" | "text" | "audio" | "phone_api" | "mail";
+export type ReceptionSource = "photo" | "voice" | "text" | "audio" | "phone_api" | "mail" | "line";
 
 export const RECEPTION_SOURCE_LABEL: Record<ReceptionSource, string> = {
   photo: "手書きメモの写真",
@@ -68,6 +68,8 @@ export const RECEPTION_SOURCE_LABEL: Record<ReceptionSource, string> = {
   phone_api: "電話のシステム (自動)",
   /** ホームページのお問い合わせのフォームのメール (src/lib/inbound/web-form.ts) */
   mail: "ホームページのお問い合わせ (メール・自動)",
+  /** 未登録のお客様からの LINE (お客様のご要望 2026-12-23「■4」「■5」) */
+  line: "LINE",
 };
 
 /** 受付の入口 (問い合わせの入口 Channel のうち、この画面で選ぶもの) */
@@ -638,10 +640,10 @@ export function receptionRegOf(raw: unknown): ReceptionReg {
 
 export function receptionMetaOf(doc: Pick<CapturedDocument, "extracted">): ReceptionMeta {
   const x = (doc.extracted ?? {}) as Record<string, unknown>;
-  const source = (["photo", "voice", "text", "audio", "phone_api", "mail"] as const).find((s) => s === x._source) ?? "text";
+  const source = (["photo", "voice", "text", "audio", "phone_api", "mail", "line"] as const).find((s) => s === x._source) ?? "text";
   return {
     source,
-    channel: (typeof x._channel === "string" ? x._channel : source === "phone_api" || source === "audio" ? "phone" : "unknown") as Channel,
+    channel: (typeof x._channel === "string" ? x._channel : source === "phone_api" || source === "audio" ? "phone" : source === "line" ? "line" : "unknown") as Channel,
     text: typeof x._text === "string" ? x._text : undefined,
     call: x._call && typeof x._call === "object" ? (x._call as ReceptionMeta["call"]) : undefined,
     decision: x._decision && typeof x._decision === "object" ? (x._decision as ReceptionMeta["decision"]) : undefined,
@@ -663,5 +665,15 @@ export function pendingReceptionCount(db: Pick<Database, "documents">, user: Use
 
 /** 利用者が見られる確認待ちの受付の ID (ヘッダーの数字の「確認済み」。src/lib/notify-seen.ts) */
 export function pendingReceptionIds(db: Pick<Database, "documents">, user: User): string[] {
-  return db.documents.filter((d) => isPendingReception(d) && canAccessStore(user, d.storeId)).map((d) => d.id);
+  return pendingReceptionDocs(db, user).map((d) => d.id);
+}
+
+/** 確認待ちの受付 (古い順。問合せ登録を開いたときは先頭の確認画面へ進む) */
+export function pendingReceptionDocs(db: Pick<Database, "documents">, user: User): CapturedDocument[] {
+  return db.documents.filter((d) => isPendingReception(d) && canAccessStore(user, d.storeId)).sort((a, b) => a.uploadedAt.localeCompare(b.uploadedAt));
+}
+
+/** 次に確かめる受付 (いま開いているものは除く) */
+export function nextPendingReception(db: Pick<Database, "documents">, user: User, exceptId?: string): CapturedDocument | undefined {
+  return pendingReceptionDocs(db, user).find((d) => d.id !== exceptId);
 }

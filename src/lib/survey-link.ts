@@ -10,6 +10,7 @@ import { toKatakana } from "@/lib/kana";
 import { countMonthEnd, countMonthOf, defaultCountMonth, fiscalYearOfCountMonth, parseCountMonth } from "@/lib/survey-count";
 import { kpiSettings } from "@/lib/kpi-settings";
 import { surveyKpiDate } from "@/lib/kpi-core";
+import { sameSurveyCard, surveyCardFieldsOf, surveyCardHasContent } from "@/lib/survey-dup";
 
 /**
  * アンケートはがきを案件・担当者に紐づける
@@ -173,31 +174,37 @@ export function surveyOrderOf(db: Pick<Database, "orders"> & Partial<Pick<Databa
  * 受注の担当をはがきの ② 営業担当・③ 工事担当に (お客様のご確認 2026-11-30「担当者名を書かなくても自動で紐付け」)。
  * 作業の担当 (施工完了・売上確定で確定した実績。まだなら予定の担当者から) の 見積 = 営業担当、引取・納品・施工 = 工事担当。どれもなければ受注の施工担当
  */
-export function orderSurveyStaff(db: Pick<Database, "schedule" | "quotes" | "inquiries">, order: Order): { salesUserId?: string; deliveryUserIds: string[]; source: "saved" | "auto" } {
+export function orderSurveyStaff(db: Pick<Database, "schedule" | "quotes" | "inquiries">, order: Order): { salesUserId?: string; salesUserIds: string[]; deliveryUserIds: string[]; source: "saved" | "auto" } {
   const ws = workStaffOf(db, order);
   const delivery = deliveryStaffOf(ws);
-  return { salesUserId: ws.survey[0], deliveryUserIds: delivery.length ? delivery : [...(order.workerIds ?? [])], source: ws.source };
+  const salesUserIds = [...ws.survey];
+  return { salesUserId: salesUserIds[0], salesUserIds, deliveryUserIds: delivery.length ? delivery : [...(order.workerIds ?? [])], source: ws.source };
 }
 
 /**
  * 登録するはがきの担当の空の欄だけを受注の担当で埋める (選んだ担当は変えない)。はがきの記入 > 確定した作業の担当 > 予定の担当者 の順は survey-bulk.ts の postcardStaff
  */
-export function fillSurveyStaff(db: Pick<Database, "schedule" | "quotes" | "inquiries">, order: Order | undefined, picked: { salesUserId?: string; deliveryUserIds: string[] }): { salesUserId?: string; deliveryUserIds: string[] } {
-  if (!order) return picked;
+export function fillSurveyStaff(
+  db: Pick<Database, "schedule" | "quotes" | "inquiries">,
+  order: Order | undefined,
+  picked: { salesUserId?: string; salesUserIds?: string[]; deliveryUserIds: string[] },
+): { salesUserId?: string; salesUserIds: string[]; deliveryUserIds: string[] } {
+  const pickedSales = [...new Set((picked.salesUserIds?.length ? picked.salesUserIds : picked.salesUserId ? [picked.salesUserId] : []).filter(Boolean))];
+  if (!order) return { salesUserId: pickedSales[0], salesUserIds: pickedSales, deliveryUserIds: picked.deliveryUserIds };
   const o = orderSurveyStaff(db, order);
-  return { salesUserId: picked.salesUserId || o.salesUserId, deliveryUserIds: picked.deliveryUserIds.length ? picked.deliveryUserIds : o.deliveryUserIds };
+  const salesUserIds = pickedSales.length ? pickedSales : o.salesUserIds;
+  return { salesUserId: salesUserIds[0], salesUserIds, deliveryUserIds: picked.deliveryUserIds.length ? picked.deliveryUserIds : o.deliveryUserIds };
 }
 
-/** 登録済みの同じはがき (No. が同じ・同じ店舗。集計月があれば同じ年度、なければ日付が 300 日以内)。西店の 13336〜13351 は、同じ番号でも別のお客様のはがきとして扱う */
-export function findSurveyByPostcard(db: Pick<Database, "surveys">, no: string | undefined, opts: { exceptId?: string; storeId?: StoreId; date?: string; countMonth?: string; fiscalStartMonth?: number } = {}): SurveyResponse | undefined {
+/** 同じ店舗・同じ年度 (または 300 日以内) の、同じはがき No. のアンケート */
+export function findSurveysByPostcard(db: Pick<Database, "surveys">, no: string | undefined, opts: { exceptId?: string; storeId?: StoreId; date?: string; countMonth?: string; fiscalStartMonth?: number } = {}): SurveyResponse[] {
   const n = normPostcardNo(no);
-  if (!n) return undefined;
-  if (nishiSharedPostcard(no, opts.storeId)) return undefined;
+  if (!n) return [];
   const month = parseCountMonth(opts.countMonth);
   const start = opts.fiscalStartMonth ?? 12;
   const date = (month ? `${month}-01` : opts.date) ?? new Date().toISOString().slice(0, 10);
   const fy = month ? fiscalYearOfCountMonth(month, start) : undefined;
-  return db.surveys.find(
+  return db.surveys.filter(
     (s) =>
       s.id !== opts.exceptId &&
       s.postcardNo &&
@@ -205,6 +212,34 @@ export function findSurveyByPostcard(db: Pick<Database, "surveys">, no: string |
       (!opts.storeId || s.storeId === opts.storeId) &&
       (fy !== undefined ? fiscalYearOfCountMonth(surveyKpiDate(s).slice(0, 7), start) === fy : daysBetween((s.answeredOn ?? s.receivedAt).slice(0, 10), date) <= 300),
   );
+}
+
+/**
+ * 登録済みの同じはがき。記入内容が同じものだけを返す (二重取り込み)。
+ * 番号が同じでも内容が違うものは返さない (別のはがきとして確認のうえ登録できる。お客様のご要望 2026-12-23「■7」)
+ */
+export function findSurveyByPostcard(db: Pick<Database, "surveys">, no: string | undefined, opts: { exceptId?: string; storeId?: StoreId; date?: string; countMonth?: string; fiscalStartMonth?: number; content?: SurveyResponse | Record<string, unknown> } = {}): SurveyResponse | undefined {
+  const hits = findSurveysByPostcard(db, no, opts);
+  if (!opts.content) {
+    // 西店の同じ番号は、記入内容を見ないと二重と決めない (お客様のご連絡 2026-12-23)
+    if (nishiSharedPostcard(no, opts.storeId)) return undefined;
+    return hits[0];
+  }
+  const want = surveyCardFieldsOf(opts.content as Record<string, unknown>);
+  return hits.find((s) => isSameImportedCard(s, want, no, opts.storeId));
+}
+
+/** 同じ番号で、記入内容の違う登録済みのはがき */
+export function findSharedNoSurveys(db: Pick<Database, "surveys">, no: string | undefined, content: SurveyResponse | Record<string, unknown>, opts: { exceptId?: string; storeId?: StoreId; date?: string; countMonth?: string; fiscalStartMonth?: number } = {}): SurveyResponse[] {
+  const want = surveyCardFieldsOf(content as Record<string, unknown>);
+  return findSurveysByPostcard(db, no, opts).filter((s) => !isSameImportedCard(s, want, no, opts.storeId));
+}
+
+/** 記入内容が同じ、または点数が残っていない以前の登録 (西店の同じ番号は内容があるときだけ二重) */
+function isSameImportedCard(existing: SurveyResponse, want: ReturnType<typeof surveyCardFieldsOf>, no: string | undefined, storeId?: StoreId): boolean {
+  if (sameSurveyCard(existing, want)) return true;
+  if (!surveyCardHasContent(surveyCardFieldsOf(existing)) && !nishiSharedPostcard(no, storeId ?? existing.storeId)) return true;
+  return false;
 }
 
 const clean = (s: string) => s.normalize("NFKC").replace(/[\s　]/g, "").replace(/(様|さん|君|くん)$/, "");
@@ -309,27 +344,32 @@ function joinAnswers(items: string[], other?: string): string | undefined {
 
 export function surveyFromExtracted(
   db: Pick<Database, "surveys"> & Partial<Pick<Database, "settings">>,
-  opts: { extracted: Record<string, unknown>; order?: Order; storeId: StoreId; clerkUserId?: string; salesUserId?: string; deliveryUserIds: string[]; documentId?: string; userId: string; source?: SurveyResponse["source"]; ocrScores?: boolean; countMonth?: string },
+  opts: { extracted: Record<string, unknown>; order?: Order; storeId: StoreId; clerkUserId?: string; salesUserId?: string; salesUserIds?: string[]; deliveryUserIds: string[]; documentId?: string; userId: string; source?: SurveyResponse["source"]; ocrScores?: boolean; countMonth?: string; allowSharedNo?: boolean },
 ): { survey: SurveyResponse } | { error: string } {
   const ex = opts.extracted;
   const postcardNo = normPostcardNo(text(ex.postcardNo)) || undefined;
   const countMonth = parseCountMonth(opts.countMonth) ?? countMonthOf(ex) ?? parseCountMonth(ex.countMonth);
   const start = db.settings ? kpiSettings({ settings: db.settings }).fiscalStartMonth : 12;
   const fromCapture = (opts.source ?? "capture") !== "manual";
-  const dup = findSurveyByPostcard(db, postcardNo, { storeId: opts.storeId, countMonth: fromCapture ? (countMonth ?? defaultCountMonth()) : countMonth, date: text(ex.answeredOn), fiscalStartMonth: start });
-  if (dup) return { error: `はがき No.${postcardNo} (同じ店舗・同じ年度) のアンケートはすでに登録されています。二重に集計しないよう、登録しませんでした (登録済みのアンケートを開いて修正してください)。` };
+  const look = { storeId: opts.storeId, countMonth: fromCapture ? (countMonth ?? defaultCountMonth()) : countMonth, date: text(ex.answeredOn), fiscalStartMonth: start };
+  const fromRead = (opts.source ?? "capture") !== "manual" && opts.ocrScores !== false;
+  const previewScores = fromRead
+    ? applySurveyScoreRules(ex, { flip: !surveyScoresReviewed(ex) }).scores
+    : { phoneScore: surveyScoreOf(ex.phoneScore), salesScore: surveyScoreOf(ex.salesScore), craftsmanScore: surveyScoreOf(ex.craftsmanScore), finishScore: surveyScoreOf(ex.finishScore) };
+  const content = { ...ex, ...previewScores };
+  const dup = findSurveyByPostcard(db, postcardNo, { ...look, content });
+  if (dup) return { error: `はがき No.${postcardNo} (同じ店舗・同じ年度) のアンケートは、記入内容も同じためすでに登録されています。二重に集計しないよう、登録しませんでした (登録済みのアンケートを開いて修正してください)。` };
+  const shared = findSharedNoSurveys(db, postcardNo, content, look);
+  if (shared.length && !opts.allowSharedNo && ex._sameNoOk !== true) return { error: `はがき No.${postcardNo} は、同じ番号で記入内容の違うアンケートがすでに登録されています。2 枚の画像を見比べ、別のはがきなら「別のはがきとして登録する」にチェックしてから登録してください。` };
   const priorityList = list(ex.priorityList);
   const mediaList = list(ex.mediaList);
   const delivery = [...new Set(opts.deliveryUserIds)];
+  const salesUserIds = [...new Set((opts.salesUserIds?.length ? opts.salesUserIds : opts.salesUserId ? [opts.salesUserId] : []).filter(Boolean))];
   const comment = text(ex.comment);
   const auto = tagComment(comment);
   const tags = list(ex.commentTags);
   const now = nowIso();
-  // 読み取り: ○なしは 3、すべて 1 で次も頼みたいなら 5。手入力と、確認の画面で直したあとは入れた点数のまま
-  const fromRead = (opts.source ?? "capture") !== "manual" && opts.ocrScores !== false;
-  const scores = fromRead
-    ? applySurveyScoreRules(ex, { flip: !surveyScoresReviewed(ex) }).scores
-    : { phoneScore: surveyScoreOf(ex.phoneScore), salesScore: surveyScoreOf(ex.salesScore), craftsmanScore: surveyScoreOf(ex.craftsmanScore), finishScore: surveyScoreOf(ex.finishScore) };
+  const scores = previewScores;
   return {
     survey: {
       id: newId("sv"),
@@ -340,7 +380,8 @@ export function surveyFromExtracted(
       customerId: opts.order?.customerId,
       phoneScore: scores.phoneScore,
       salesName: text(ex.salesName),
-      salesUserId: opts.salesUserId,
+      salesUserId: salesUserIds[0],
+      salesUserIds,
       salesScore: scores.salesScore,
       craftsmanName: text(ex.craftsmanName),
       craftsmanUserId: delivery[0],

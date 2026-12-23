@@ -461,7 +461,8 @@ function staffLinks(formData: FormData, userIds: Set<string>) {
   const pick = (v: string) => (v && userIds.has(v) ? v : undefined);
   return {
     clerkUserId: pick(str(formData, "clerkUserId")),
-    salesUserId: pick(str(formData, "salesUserId")),
+    salesUserIds: [...new Set(formData.getAll("salesUserIds").map(String).filter((v) => userIds.has(v)))],
+    salesUserId: [...new Set(formData.getAll("salesUserIds").map(String).filter((v) => userIds.has(v)))][0] ?? pick(str(formData, "salesUserId")),
     deliveryUserIds: [...new Set(formData.getAll("deliveryUserIds").map(String).filter((v) => userIds.has(v)))],
   };
 }
@@ -490,7 +491,7 @@ export async function createSurvey(formData: FormData) {
     const picked = staffLinks(formData, new Set(db.users.map((u) => u.id)));
     // 担当を選んでいない欄は受注の作業の担当から (お客様のご確認 2026-11-30)
     const links = { ...picked, ...fillSurveyStaff(db, order, picked) };
-    const r = surveyFromExtracted(db, { extracted: f, order, storeId, ...links, userId: user.id, source: "manual" });
+    const r = surveyFromExtracted(db, { extracted: { ...f, _sameNoOk: formData.get("sameNoOk") === "on" }, order, storeId, ...links, userId: user.id, source: "manual", allowSharedNo: formData.get("sameNoOk") === "on" });
     if ("error" in r) fail(back, r.error);
     r.survey.countMonth = f.countMonth || defaultCountMonth();
     db.surveys.push(r.survey);
@@ -530,7 +531,10 @@ export async function updateSurvey(id: string, formData: FormData) {
       assertStore(user, formStore, back);
       storeId = formStore;
     } else if (!isSurveyStore(db, storeId)) storeId = storeFromPostcard(postcardNo) ?? storeId;
-    if (postcardNo && findSurveyByPostcard(db, postcardNo, { exceptId: sv.id, storeId, countMonth: f.countMonth || sv.countMonth, date: f.answeredOn || sv.answeredOn, fiscalStartMonth: kpiSettings(db).fiscalStartMonth })) fail(back, `はがき No.${postcardNo} (同じ店舗・同じ年度) は別のアンケートで登録されています。`);
+    if (postcardNo) {
+      const look = { exceptId: sv.id, storeId, countMonth: f.countMonth || sv.countMonth, date: f.answeredOn || sv.answeredOn, fiscalStartMonth: kpiSettings(db).fiscalStartMonth };
+      if (findSurveyByPostcard(db, postcardNo, { ...look, content: { ...f, ...sv, postcardNo } })) fail(back, `はがき No.${postcardNo} (同じ店舗・同じ年度) は、記入内容も同じアンケートがすでに登録されています。`);
+    }
     const picked = staffLinks(formData, new Set(db.users.map((u) => u.id)));
     const links = { ...picked, ...fillSurveyStaff(db, order ?? db.orders.find((o) => o.id === sv.orderId), picked) };
     const r = surveyFromExtracted({ surveys: [] }, { extracted: { ...f, postcardNo }, order: order ?? db.orders.find((o) => o.id === sv.orderId), storeId, ...links, userId: user.id, source: sv.source, ocrScores: false });
@@ -545,9 +549,10 @@ export async function updateSurvey(id: string, formData: FormData) {
     const fields: (keyof SurveyResponse)[] = ["postcardNo", "answeredOn", "countMonth", "phoneScore", "salesScore", "craftsmanScore", "finishScore", "priorities", "media", "wouldUseAgain", "comment", "clerkUserId", "salesUserId", "orderId", "storeId"];
     const changes = fields.filter((k) => JSON.stringify(sv[k] ?? null) !== JSON.stringify(next[k] ?? null)).map((k) => ({ field: k, before: sv[k] ?? null, after: next[k] ?? null }));
     const deliveryChanged = JSON.stringify(sv.deliveryUserIds ?? []) !== JSON.stringify(next.deliveryUserIds ?? []);
-    if (!changes.length && !deliveryChanged) fail(back, "変更はありませんでした。");
+    const salesChanged = JSON.stringify(sv.salesUserIds ?? []) !== JSON.stringify(next.salesUserIds ?? []);
+    if (!changes.length && !deliveryChanged && !salesChanged) fail(back, "変更はありませんでした。");
     Object.assign(sv, next);
-    addAudit(db, { userId: user.id, action: "update", entity: "survey", entityId: sv.id, entityLabel: `はがき No.${sv.postcardNo ?? "-"}`, summary: `お客様アンケートを修正 (${[...changes.map((c) => String(c.field)), ...(deliveryChanged ? ["deliveryUserIds"] : [])].join("・")})`, storeId: sv.storeId, changes });
+    addAudit(db, { userId: user.id, action: "update", entity: "survey", entityId: sv.id, entityLabel: `はがき No.${sv.postcardNo ?? "-"}`, summary: `お客様アンケートを修正 (${[...changes.map((c) => String(c.field)), ...(salesChanged ? ["salesUserIds"] : []), ...(deliveryChanged ? ["deliveryUserIds"] : [])].join("・")})`, storeId: sv.storeId, changes });
   });
   revalidatePath("/kpi");
   redirect(withMsg(back, "アンケートを修正しました。集計に反映されています。"));

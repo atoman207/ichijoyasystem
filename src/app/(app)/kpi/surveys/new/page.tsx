@@ -21,7 +21,7 @@ export default async function NewSurveyPage({ searchParams }: { searchParams: Pr
     <div className="max-w-5xl">
       <Flash err={sp.err} />
       <PageHeader title="アンケートを手入力で登録" back={{ href: order ? `/orders/${order.id}` : "/kpi/surveys", label: order ? "案件に戻る" : "アンケート一覧" }} />
-      <Note tone="accent">はがきの写真があるときは「書類取込」で撮影すると AI が読み取ります。はがき No. が同じ店舗で同じ年度に登録済みのときは、二重に集計しないよう登録できません。西店のはがき No. 13336〜13351 は、別のお客様に同じ番号が使われているため、同じ番号でも別のお客様のはがきとして登録できます。案件は受注番号で決めてください。</Note>
+      <Note tone="accent">はがきの写真があるときは「書類取込」で撮影すると AI が読み取ります。同じ店舗・同じ年度で、はがき No. も記入内容も同じものは、二重に集計しないよう登録できません。番号が同じでも記入内容が違うときは、別のはがきとしてそれぞれ登録できます。営業担当・工事担当は複数選べます。案件は受注番号で決めてください。</Note>
       <Card className="mt-4">
         <SurveyForm
           action={createSurvey}
@@ -29,7 +29,7 @@ export default async function NewSurveyPage({ searchParams }: { searchParams: Pr
           orderOptions={recentOrderOptions(db, user)}
           users={staffOptions(db, storeId)}
           stores={db.stores.filter((s) => isSurveyStore(db, s.id) && canAccessStore(user, s.id))}
-          defaults={{ storeId: order && isSurveyStore(db, order.storeId) ? order.storeId : "", clerkUserId: kpiSettings(db).clerkByStore[storeId], salesUserId: ws?.survey[0] ?? order?.createdBy, deliveryUserIds: ws ? deliveryStaffOf(ws) : order?.workerIds }}
+          defaults={{ storeId: order && isSurveyStore(db, order.storeId) ? order.storeId : "", clerkUserId: kpiSettings(db).clerkByStore[storeId], salesUserIds: ws?.survey?.length ? ws.survey : order?.createdBy ? [order.createdBy] : [], deliveryUserIds: ws ? deliveryStaffOf(ws) : order?.workerIds }}
           cancelHref={order ? `/orders/${order.id}` : "/kpi/surveys"}
           submitLabel="登録する"
         />

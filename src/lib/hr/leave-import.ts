@@ -1,7 +1,7 @@
 import type { Database, LeaveSlot, LeaveType, User } from "@/lib/db/types";
 import { attendanceSettings } from "./timecard";
 import type { CastimeRecord } from "./castime-record";
-import { LEAVE_SLOT, LEAVE_TYPE, addMonthsKey, currentBaseOn, daysBetweenKeys, fmtDays, hrSettings, isDateKey, leaveEmployees, matchEmployee, md, overlappingLeave, leaveDates, parseDateLoose, parseDaysLoose, parseOpeningImport, serviceMonths, shiftDays, statutoryGrantDays, type OpeningRow } from "./leave";
+import { LEAVE_SLOT, LEAVE_TYPE, addMonthsKey, currentBaseOn, daysBetweenKeys, fmtDays, hrSettings, isDateKey, leaveDates, leaveEmployees, leaveSlotFromSchedule, leaveTypeFromScheduleTitle, matchEmployee, md, overlappingLeave, parseDateLoose, parseDaysLoose, parseOpeningImport, serviceMonths, shiftDays, statutoryGrantDays, type OpeningRow } from "./leave";
 
 /**
  * 勤怠システム (キャスタイムなど) の CSV・Excel からの引き継ぎ (お客様のご要望 2026-12-01「■4 勤怠管理のデータ引き継ぎ」)
@@ -182,6 +182,8 @@ export interface LeavePlanRow {
 export interface LeaveImportPlan {
   balances: BalancePlanRow[];
   leaves: LeavePlanRow[];
+  /** 残日数の時点より後に予定表へ入れた有給・振休 (締めのあとの休暇。残日数から差し引く) */
+  scheduleLeaves: LeavePlanRow[];
   problems: string[];
 }
 
@@ -294,8 +296,8 @@ interface BalanceInput {
   fifo?: boolean;
 }
 
-export function planLeaveImport(db: Pick<Database, "users" | "stores" | "settings" | "leaveRequests" | "leaveGrants" | "holidays" | "holidayWorks">, tables: ImportTable[], today: string, edits: Record<string, BalanceEdit> = {}): LeaveImportPlan {
-  const out: LeaveImportPlan = { balances: [], leaves: [], problems: [] };
+export function planLeaveImport(db: Pick<Database, "users" | "stores" | "settings" | "leaveRequests" | "leaveGrants" | "holidays" | "holidayWorks"> & { schedule?: Database["schedule"] }, tables: ImportTable[], today: string, edits: Record<string, BalanceEdit> = {}): LeaveImportPlan {
+  const out: LeaveImportPlan = { balances: [], leaves: [], scheduleLeaves: [], problems: [] };
   const find = finder(db);
   const heads = tables.map((t) => findHead(t));
   const periods = tables.map((t, i) => (heads[i] ? grantPeriodOf(t, heads[i]!.row) : undefined));
@@ -396,7 +398,62 @@ export function planLeaveImport(db: Pick<Database, "users" | "stores" | "setting
       l.note = `残日数の時点 (${md(asOf)}${through ? " まで" : ""}) の休暇です (残日数に入っているため登録しません)`;
     }
   }
+  out.scheduleLeaves = planScheduleLeaveHandover(db, out, today);
   return out;
+}
+
+/** 社員の残日数の時点 (今回の取込 → 済みの切り替え時点) */
+function openingAsOfOf(db: Pick<Database, "leaveGrants" | "settings">, plan: LeaveImportPlan, userId: string): string | undefined {
+  const row = plan.balances.find((b) => b.user?.id === userId && !b.skipped && b.opening?.asOf);
+  if (row?.opening?.asOf) return row.opening.asOf;
+  const grant = db.leaveGrants.filter((g) => g.userId === userId && g.kind === "opening").map((g) => g.grantDate).sort().at(-1);
+  return grant ?? hrSettings(db).profiles[userId]?.openingAsOf;
+}
+
+/**
+ * 残日数の時点より後の、予定表の「休暇」を引き継ぎの行にする。
+ * 時点までの休暇は残日数に入っているので登録しない。種類の分からない「休み」も登録しない
+ */
+export function planScheduleLeaveHandover(
+  db: Pick<Database, "users" | "stores" | "settings" | "leaveRequests" | "leaveGrants" | "holidays"> & { schedule?: Database["schedule"] },
+  plan: LeaveImportPlan,
+  today: string,
+): LeavePlanRow[] {
+  const events = [...(db.schedule ?? [])].filter((e) => e.kind === "leave").sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+  const rows: LeavePlanRow[] = [];
+  const linked = new Set(db.leaveRequests.filter((r) => r.eventId && (r.status === "approved" || r.status === "pending")).map((r) => r.eventId!));
+  const importAsOf = plan.balances.map((b) => b.opening?.asOf).filter((d): d is string => Boolean(d)).sort()[0];
+  for (const [i, e] of events.entries()) {
+    const file = "予定表";
+    const line = i + 1;
+    const raw = `${e.date} ${e.title}`.slice(0, 160);
+    const uid = e.assigneeIds.length === 1 ? e.assigneeIds[0] : undefined;
+    const user = uid ? leaveEmployees(db).find((u) => u.id === uid) : undefined;
+    const row: LeavePlanRow = { file, line, raw, user, slot: leaveSlotFromSchedule(e), status: "skip", date: e.date, endDate: e.endDate && e.endDate > e.date ? e.endDate : undefined };
+    const asOf = user ? openingAsOfOf(db, plan, user.id) : undefined;
+    const after = asOf ?? importAsOf;
+    if (!after || e.date <= after) continue;
+    if (!user) {
+      rows.push({ ...row, status: "skip", note: "担当の社員が 1 人に決まらないため登録しません" });
+      continue;
+    }
+    if (linked.has(e.id)) {
+      rows.push({ ...row, status: "same", note: "休暇の申請に結び付いています" });
+      continue;
+    }
+    const leaveType = leaveTypeFromScheduleTitle(e.title);
+    if (!leaveType) {
+      rows.push({ ...row, status: "skip", note: "有給・振休・特別休暇の区別が題名から分からないため登録しません" });
+      continue;
+    }
+    if (!asOf) {
+      rows.push({ ...row, status: "skip", note: "この社員の残日数の時点がまだないため登録しません" });
+      continue;
+    }
+    const planned = planLeaveRow(db, file, line, raw, { user }, { type: `${LEAVE_TYPE[leaveType].label}${row.slot === "am" ? " (前半)" : row.slot === "pm" ? " (後半)" : ""}`, date: e.date, end: row.endDate ?? "", slot: row.slot === "day" ? "終日" : row.slot === "am" ? "午前" : "午後", reason: e.title, status: "承認済み" }, today, [...plan.leaves, ...rows]);
+    rows.push(planned.status === "new" ? { ...planned, note: "予定表の休暇を登録します (残日数から差し引きます)" } : planned);
+  }
+  return rows;
 }
 
 /** 残日数の 1 行を確かめる (直した内容を当ててから) */

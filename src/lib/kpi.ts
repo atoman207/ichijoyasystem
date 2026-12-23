@@ -1,6 +1,6 @@
 import type { Customer, Database, GoogleReview, QualityIssue, StoreId, SurveyResponse } from "@/lib/db/types";
 import { MEDIA_OPTIONS, PRIORITY_OPTIONS, SCORE_QUESTIONS, tallyAnswers, type ScoreKey } from "@/lib/survey";
-import { countedIssue, deliveryOf, inPeriod, issueCounts, issuePoints, periodOrders, surveyKpiDate, type IssueCounts, type Period } from "./kpi-core";
+import { countedIssue, deliveryOf, inPeriod, issueCounts, issuePoints, periodOrders, salesOf, surveyKpiDate, type IssueCounts, type Period } from "./kpi-core";
 import { kpiBasis, kpiCards, kpiDenominators, personScores, scoreAverage, unnamedCard, type Denominators, type KpiBasis } from "./kpi-basis";
 import { qualityCaseMax } from "./kpi-settings";
 import { isCountedReview } from "./google-reviews";
@@ -18,7 +18,7 @@ import { isCountedReview } from "./google-reviews";
  * 案件の日付は 売上計上日 → 完了日 → 契約日 の順に使う。アンケートは 集計月 → はがきの回答日 → 登録日 (surveyKpiDate)
  */
 
-export { countedIssue, countedOrder, deliveryOf, inPeriod, isCard, orderDate, periodOrders, surveyDate, surveyKpiDate, type Period } from "./kpi-core";
+export { countedIssue, countedOrder, deliveryOf, inPeriod, isCard, orderDate, periodOrders, salesOf, surveyDate, surveyKpiDate, type Period } from "./kpi-core";
 
 const pct = (n: number, d: number): number | null => (d > 0 ? (n / d) * 100 : null);
 
@@ -156,7 +156,7 @@ export function staffKpis(db: Pick<Database, "orders" | "surveys" | "qualityIssu
     const myIssues = issues.filter((q) => q.responsibleUserIds.includes(u.id));
     const myReviews = reviews.filter((r) => r.userId === u.id);
     const qualityPoints = issuePoints(myIssues, caseMax).points;
-    const deliveryCount = new Set(cards.filter((s) => s.salesUserId === u.id || deliveryOf(s).includes(u.id)).map((s) => s.id)).size;
+    const deliveryCount = new Set(cards.filter((s) => salesOf(s).includes(u.id) || deliveryOf(s).includes(u.id)).map((s) => s.id)).size;
     if (!u.active && !asClerk.length && !ps && !myIssues.length && !myReviews.length) continue;
     rows.push({
       userId: u.id,

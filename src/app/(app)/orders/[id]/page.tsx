@@ -57,7 +57,7 @@ import { isPrepayOrder } from "@/lib/prepay";
 import { QUALITY_CATEGORIES, QUALITY_KIND_HELP, QUALITY_KIND_LABEL, kpiSettings } from "@/lib/kpi-settings";
 import { QualityGuide } from "@/components/kpi/QualityGuide";
 import { SCORE_QUESTIONS, SCORE_LABEL } from "@/lib/survey";
-import { deliveryOf } from "@/lib/kpi";
+import { deliveryOf, salesOf } from "@/lib/kpi";
 import { AiSummary } from "@/components/features/AiSummary";
 import { RecordDocDrafts } from "@/components/features/DocDrafts";
 import { lineGroupName, lineGroups } from "@/lib/line-groups";
@@ -507,7 +507,7 @@ export default async function OrderDetailPage({ params, searchParams }: { params
                   ))}
                 </div>
                 <p className="text-xs text-ink-2">
-                  営業担当: {survey.salesUserId ? userName(survey.salesUserId) : survey.salesName ?? "-"} · 工事担当: {deliveryOf(survey).map((u) => userName(u)).join("・") || survey.craftsmanName || "-"}
+                  営業担当: {salesOf(survey).map((u) => userName(u)).join("・") || survey.salesName || "-"} · 工事担当: {deliveryOf(survey).map((u) => userName(u)).join("・") || survey.craftsmanName || "-"}
                   {survey.media && <> · 依頼のきっかけ: {survey.media}</>}
                   {survey.wouldUseAgain && <> · 次回も依頼したい: {survey.wouldUseAgain}</>}
                 </p>

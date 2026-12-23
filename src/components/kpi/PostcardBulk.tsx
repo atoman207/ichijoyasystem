@@ -1,13 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Camera, CheckCircle2, FileStack, Pencil, Trash2, Upload } from "lucide-react";
+import { Camera, FileStack, Pencil, Upload } from "lucide-react";
 import { prepareFile } from "@/components/attachments/image-prep";
 import { toast } from "@/components/ui/toast";
 import { Badge, buttonClass } from "@/components/ui";
 import Link from "@/components/ui/Link";
-import { cancelPostcardUpload, discardPostcards, readPostcardPage, registerPostcards, setPostcardStore, splitPostcardPage } from "@/lib/actions/survey-bulk";
+import { cancelPostcardUpload, readPostcardPage, setPostcardStore, splitPostcardPage } from "@/lib/actions/survey-bulk";
 import type { PostcardRow, PostcardStatus } from "@/lib/survey-bulk";
 import { SurveyCountFields } from "@/components/kpi/SurveyCountFields";
 import { countMonthLabel, defaultCountMonth } from "@/lib/survey-count";
@@ -16,7 +16,7 @@ import { countMonthLabel, defaultCountMonth } from "@/lib/survey-count";
  * アンケートはがきをまとめて読み取る (お客様のご要望 2026-12-10「■9」)。
  * 写真 (何枚でも)・複合機でスキャンした PDF を選ぶ → 写真・ページごとに はがき 1 枚ずつに分ける (何枚か並べて撮影・スキャンしたもの。
  * お客様のご要望 2026-12-13。splitPostcardPage) → 1 枚ずつ AI で読み取る (同時に 5 枚) →
- * 一覧で 案件・店舗・担当・二重登録 を確かめ → 「登録できる」はがきをまとめて登録。要確認のはがきは「確認・修正」(書類取込の画面) か、選んで登録
+ * 読み終わったら 1 枚ずつ内容を確認する画面へ進む (お客様のご要望 2026-12-23「■7」)
  */
 
 const ACCEPT = "application/pdf,.pdf,image/jpeg,image/png,image/webp";
@@ -48,8 +48,6 @@ const STATUS: Record<PostcardStatus, { label: string; tone: "good" | "warn" | "n
   failed: { label: "読み取れません", tone: "critical" },
   blocked: { label: "権限なし", tone: "critical" },
 };
-const HOW: Record<PostcardRow["orderHow"], string> = { ref: "受注番号", order_number: "はがきの受注番号", postcard_no: "はがきの受注番号", ledger: "はがき No. と売上台帳", none: "" };
-const FROM: Record<PostcardRow["staffFrom"], string> = { saved: "作業の担当 (確定)", written: "はがきの手書き", auto: "予定の担当者", none: "" };
 
 const STORE_FROM: Record<PostcardRow["storeFrom"], string> = { chosen: "選んだ店舗", order: "案件の店舗", number: "はがき No. から", upload: "読み取るときに選んだ店舗", none: "" };
 
@@ -95,23 +93,6 @@ export function PostcardBulk({ rows, names, storeNames, stores, rowStores = [], 
   const [busy, setBusy] = useState<{ done: number; total: number; file: string; step: "send" | "split" | "read" } | null>(null);
   const [over, setOver] = useState(false);
   const [notes, setNotes] = useState<string[]>([]);
-  const [pending, start] = useTransition();
-  const ready = useMemo(() => rows.filter((r) => r.status === "ready").map((r) => r.docId), [rows]);
-  const [chosen, setChosen] = useState<Set<string>>(() => new Set(ready));
-  // 読み取りで増えた「登録できる」はがきは選んだ状態にする (外したものはそのまま)
-  const seen = useRef(new Set(rows.map((r) => r.docId)));
-  useEffect(() => {
-    const fresh = rows.filter((r) => !seen.current.has(r.docId));
-    if (!fresh.length) return;
-    for (const r of fresh) seen.current.add(r.docId);
-    setChosen((cur) => {
-      const next = new Set(cur);
-      for (const r of fresh) if (r.status === "ready") next.add(r.docId);
-      return next;
-    });
-  }, [rows]);
-  const selectable = (r: PostcardRow) => r.status === "ready" || r.status === "check";
-  const selected = rows.filter((r) => chosen.has(r.docId) && selectable(r));
   const counts = rows.reduce<Record<PostcardStatus, number>>((a, r) => ((a[r.status] += 1), a), { ready: 0, check: 0, duplicate: 0, failed: 0, blocked: 0 });
 
   async function readAll(list: File[]) {
@@ -122,6 +103,7 @@ export function PostcardBulk({ rows, names, storeNames, stores, rowStores = [], 
     let done = 0;
     let total = files.length;
     let read = 0;
+    const readIds: string[] = [];
     setBusy({ done, total, file: files[0].name, step: "send" });
     for (const f of files) {
       let key = "";
@@ -187,7 +169,10 @@ export function PostcardBulk({ rows, names, storeNames, stores, rowStores = [], 
           try {
             const r = await readPostcardPage(key, t.page, t.card);
             if (!r.ok || r.failed) out.push(r.message);
-            if (r.ok && !r.failed) read += 1;
+            if (r.ok && !r.failed) {
+              read += 1;
+              if (r.docId) readIds.push(r.docId);
+            }
           } catch {
             out.push(`${f.name}${pages > 1 ? ` (${t.page} ページ目)` : ""}${t.card ? ` の ${t.card} 枚目` : ""}: 読み取りの途中で止まりました。もう一度選んでください`);
           }
@@ -201,44 +186,13 @@ export function PostcardBulk({ rows, names, storeNames, stores, rowStores = [], 
     }
     setBusy(null);
     setNotes(out);
-    if (read) toast.success(`${read} 枚のはがきを読み取りました。下の一覧で確かめてから登録してください。`);
+    if (read) toast.success(`${read} 枚のはがきを読み取りました。内容を確認して登録してください。`);
     else toast.warn("読み取れたはがきはありません。下の理由を確かめてください。");
     if (pick.current) pick.current.value = "";
     if (shoot.current) shoot.current.value = "";
-    router.refresh();
+    if (readIds[0]) router.push(`/capture?doc=${readIds[0]}&returnTo=${encodeURIComponent("/kpi/surveys/bulk")}`);
+    else router.refresh();
   }
-
-  function register() {
-    if (!selected.length) return toast.warn("登録するはがきを選んでください。");
-    const checks = selected.filter((r) => r.status === "check").length;
-    if (checks && !window.confirm(`要確認のはがきが ${checks} 枚含まれています。読み取った内容のまま登録しますか？ (あとからアンケートの画面で直せます)`)) return;
-    start(async () => {
-      const r = await registerPostcards(selected.map((x) => x.docId), countMonth);
-      if (r.ok) toast.success(r.message);
-      else toast.error(r.message);
-      setNotes(r.skipped.map((s) => `${rows.find((x) => x.docId === s.docId)?.fileName ?? s.docId}: ${s.reason}`));
-      router.refresh();
-    });
-  }
-
-  function discard() {
-    if (!selected.length) return toast.warn("外すはがきを選んでください。");
-    if (!window.confirm(`選んだ ${selected.length} 枚を一覧から外しますか？ (アンケートとしては登録しません)`)) return;
-    start(async () => {
-      const r = await discardPostcards(selected.map((x) => x.docId));
-      if (r.ok) toast.success(r.message);
-      else toast.error(r.message);
-      router.refresh();
-    });
-  }
-
-  const toggle = (id: string, on: boolean) =>
-    setChosen((cur) => {
-      const next = new Set(cur);
-      if (on) next.add(id);
-      else next.delete(id);
-      return next;
-    });
 
   return (
     <div className="@container space-y-4" data-testid="postcard-bulk">
@@ -291,7 +245,7 @@ export function PostcardBulk({ rows, names, storeNames, stores, rowStores = [], 
             <div className="mt-1 h-2 rounded-full bg-subtle">
               <div className="h-2 rounded-full bg-accent transition-[width]" style={{ width: `${busy.total ? Math.round((busy.done / busy.total) * 100) : 0}%` }} />
             </div>
-            <p className="mt-1 text-xs text-ink-3">はがき 1 枚 5〜10 秒ほど (5 枚ずつ同時に読みます)。読み終わると下の一覧にはがき No. の順に並びます (画面を閉じると、それより後のはがきは読み取りません)。</p>
+            <p className="mt-1 text-xs text-ink-3">はがき 1 枚 5〜10 秒ほど (5 枚ずつ同時に読みます)。読み終わると、1 枚ずつ内容を確認する画面に進みます (画面を閉じると、それより後のはがきは読み取りません)。</p>
           </div>
         ) : (
           <div className="mt-2 space-y-1 text-xs text-ink-3" data-testid="postcard-bulk-help">
@@ -299,7 +253,7 @@ export function PostcardBulk({ rows, names, storeNames, stores, rowStores = [], 
               はがきを何枚か並べて 1 枚の写真に撮っても、複合機で 1 ページに何枚か並べてスキャンしても、はがき 1 枚ずつに分けて読み取ります (1 枚ずつ撮った写真・1 ページに 1 枚の PDF もそのまま読めます。1 つの PDF は 60 ページまで)。ここにファイルを落としても読み取れます。
             </p>
             <p>
-              きれいに読み取るこつ: 真上から、影が入らないように明るい場所で撮る・はがきどうしを少し離して重ねない・はがきの四隅がすべて写るようにする・1 枚の写真は 6 枚くらいまで (多いと 1 枚あたりの字が小さくなり、区切りにも時間がかかります)。何枚撮っても、あとからまとめて登録できます。
+              きれいに読み取るこつ: 真上から、影が入らないように明るい場所で撮る・はがきどうしを少し離して重ねない・はがきの四隅がすべて写るようにする・1 枚の写真は 6 枚くらいまで (多いと 1 枚あたりの字が小さくなり、区切りにも時間がかかります)。読み終わると、1 枚ずつ内容を確認する画面に進みます。
             </p>
             <p>案件ははがきに書いた受注番号 → はがき No. で、担当ははがきの手書きの名前 (略字・名字だけ・3 人以上も) → 確定した作業の担当 → 予定の担当者 の順に決めます。一覧は左上のナンバー順です。</p>
           </div>
@@ -317,88 +271,46 @@ export function PostcardBulk({ rows, names, storeNames, stores, rowStores = [], 
       {rows.length > 0 && (
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm text-ink-2">
-            読み取り済み {rows.length} 枚: <span className="font-medium text-good-ink">登録できる {counts.ready}</span> · 要確認 {counts.check} · 登録済みと同じ {counts.duplicate} · 読み取れない {counts.failed + counts.blocked}
+            まだ登録していないはがき {rows.length} 枚: <span className="font-medium text-good-ink">登録できる {counts.ready}</span> · 要確認 {counts.check} · 登録済みと同じ {counts.duplicate} · 読み取れない {counts.failed + counts.blocked}
           </span>
           <span className="flex-1" />
-          <button type="button" className={buttonClass("ghost", "sm")} onClick={() => setChosen(new Set(rows.filter(selectable).map((r) => r.docId)))}>
-            すべて選ぶ
-          </button>
-          <button type="button" className={buttonClass("ghost", "sm")} onClick={() => setChosen(new Set(ready))}>
-            登録できるものだけ
-          </button>
-          <button type="button" className={buttonClass("danger", "sm")} disabled={pending || !selected.length} onClick={discard} data-testid="postcard-bulk-discard">
-            <Trash2 aria-hidden /> 選んだはがきを外す
-          </button>
-          <button type="button" className={buttonClass("primary", "md")} disabled={pending || Boolean(busy) || !selected.length} onClick={register} data-testid="postcard-bulk-register">
-            <CheckCircle2 aria-hidden /> 選んだ {selected.length} 枚をまとめて登録
-          </button>
+          {rows[0] && (
+            <Link href={`/capture?doc=${rows[0].docId}&returnTo=${encodeURIComponent("/kpi/surveys/bulk")}`} className={buttonClass("primary", "md")} data-testid="postcard-bulk-next">
+              次のはがきを確認する
+            </Link>
+          )}
         </div>
       )}
 
-      <ul className="grid grid-cols-1 gap-3 @4xl:grid-cols-2" data-testid="postcard-bulk-rows">
+      <ul className="space-y-2" data-testid="postcard-bulk-rows">
         {rows.map((r) => {
           const st = STATUS[r.status];
-          const can = selectable(r);
           return (
-            <li key={r.docId} data-testid="postcard-bulk-row" data-status={r.status} className={`flex gap-3 rounded-xl border bg-panel p-3 ${chosen.has(r.docId) && can ? "border-accent" : "border-line"}`}>
-              <div className="flex shrink-0 flex-col items-center gap-2">
-                <input type="checkbox" className="h-5 w-5" checked={can && chosen.has(r.docId)} disabled={!can} onChange={(e) => toggle(r.docId, e.target.checked)} aria-label={`${r.fileName} を選ぶ`} />
-                {r.attachmentId ? (
-                  <a href={`/api/attachments/${r.attachmentId}`} target="_blank" rel="noreferrer" className="block">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={`/api/attachments/${r.attachmentId}${r.photo ? "?size=thumb" : ""}`} alt="はがきの画像" className="h-24 w-20 rounded border border-line object-cover" loading="lazy" />
-                  </a>
-                ) : (
-                  <span className="flex h-24 w-20 items-center justify-center rounded border border-line text-xs text-ink-3">画像なし</span>
-                )}
+            <li key={r.docId} data-testid="postcard-bulk-row" data-status={r.status} className="rounded-xl border border-line bg-panel p-3">
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <Badge tone={st.tone}>{st.label}</Badge>
+                <span className="font-medium">No.{r.postcardNo ?? "—"}</span>
+                <span className="text-xs text-ink-3">{r.countMonth ? `集計 ${countMonthLabel(r.countMonth)}` : ""}</span>
+                <span className="text-xs text-ink-3">店舗</span>
+                <RowStore r={r} rowStores={rowStores} storeNames={storeNames} />
+                <span className="flex-1" />
+                <Link href={`/capture?doc=${r.docId}&returnTo=${encodeURIComponent("/kpi/surveys/bulk")}`} className="inline-flex items-center gap-1 text-xs text-accent-ink hover:underline" data-testid="postcard-row-edit">
+                  <Pencil className="h-3.5 w-3.5" aria-hidden /> 確認して登録
+                </Link>
               </div>
-              <div className="min-w-0 flex-1 space-y-1 text-sm">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge tone={st.tone}>{st.label}</Badge>
-                  <span className="font-medium">No.{r.postcardNo ?? "—"}</span>
-                  <span className="text-xs text-ink-3">{r.countMonth ? `集計 ${countMonthLabel(r.countMonth)}` : ""}</span>
-                  <span className="flex-1" />
-                  <Link href={`/capture?doc=${r.docId}&returnTo=${encodeURIComponent("/kpi/surveys/bulk")}`} className="inline-flex items-center gap-1 text-xs text-accent-ink hover:underline" data-testid="postcard-row-edit">
-                    <Pencil className="h-3.5 w-3.5" aria-hidden /> 確認・修正
-                  </Link>
-                </div>
-                <p className="text-xs tnum">
-                  {["① 電話", "② 営業", "③ 職人", "④ 仕上がり"].map((l, i) => (
-                    <span key={l} className={`mr-2 ${r.scores[i] === null ? "text-warn-ink" : ""}`}>
-                      {l} {r.scores[i] ?? "?"}
-                    </span>
+              <p className="mt-1 text-xs">
+                <span className="text-ink-3">② 営業 </span>
+                {r.salesUserIds.length ? r.salesUserIds.map((id) => names[id] ?? id).join("・") : <span className="text-warn-ink">未定</span>}
+                <span className="text-ink-3"> · ③ 工事 </span>
+                {r.deliveryUserIds.length ? r.deliveryUserIds.map((id) => names[id] ?? id).join("・") : <span className="text-warn-ink">未定</span>}
+              </p>
+              {r.reasons.length > 0 && (
+                <ul className={`mt-1 text-xs ${r.status === "ready" ? "text-ink-3" : "text-warn-ink"}`}>
+                  {r.reasons.slice(0, 4).map((x, i) => (
+                    <li key={i}>・{x}</li>
                   ))}
-                </p>
-                <p className="text-xs">
-                  <span className="text-ink-3">案件 </span>
-                  {r.orderId ? (
-                    <Link href={`/orders/${r.orderId}`} className="hover:underline">
-                      {r.orderLabel}
-                    </Link>
-                  ) : (
-                    <span className="text-warn-ink">見つかりません{r.orderNumber ? ` (受注番号 ${r.orderNumber})` : ""}</span>
-                  )}
-                  {r.orderId && HOW[r.orderHow] && <span className="text-ink-3"> ({HOW[r.orderHow]}から)</span>}
-                  <span className="text-ink-3"> · 店舗 </span>
-                  <RowStore r={r} rowStores={rowStores} storeNames={storeNames} />
-                </p>
-                <p className="text-xs">
-                  <span className="text-ink-3">② 営業 </span>
-                  {r.salesUserId ? names[r.salesUserId] : <span className="text-warn-ink">未定</span>}
-                  {r.salesName && <span className="text-ink-3"> (手書き「{r.salesName}」)</span>}
-                  <span className="text-ink-3"> · ③ 工事 </span>
-                  {r.deliveryUserIds.length ? r.deliveryUserIds.map((id) => names[id] ?? id).join("・") : <span className="text-warn-ink">未定</span>}
-                  {r.craftsmanName && <span className="text-ink-3"> (手書き「{r.craftsmanName}」)</span>}
-                  {FROM[r.staffFrom] && <span className="text-ink-3"> · {FROM[r.staffFrom]}から</span>}
-                </p>
-                {r.reasons.length > 0 && (
-                  <ul className={`text-xs ${r.status === "ready" ? "text-ink-3" : "text-warn-ink"}`}>
-                    {r.reasons.slice(0, 5).map((x, i) => (
-                      <li key={i}>・{x}</li>
-                    ))}
-                  </ul>
-                )}
-              </div>
+                </ul>
+              )}
             </li>
           );
         })}

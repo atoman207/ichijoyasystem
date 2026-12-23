@@ -58,13 +58,16 @@ export function applyWorkStaff(db: Database, user: User, o: Order, next: Omit<Or
     // はがきの下の欄に名前が書かれていれば、そちらが ②③ の評価の相手 (お客様のご確認 2026-12-14「■13」)。作業の担当では変えない
     const writtenSales = matchStaff(db.users, sv.salesName, sv.storeId).length > 0;
     const writtenCraft = matchStaff(db.users, sv.craftsmanName, sv.storeId).length > 0;
-    const b = { salesUserId: sv.salesUserId, deliveryUserIds: [...(sv.deliveryUserIds ?? [])] };
-    if (next.survey.length && !writtenSales) sv.salesUserId = next.survey[0];
+    const b = { salesUserId: sv.salesUserId, salesUserIds: [...(sv.salesUserIds ?? (sv.salesUserId ? [sv.salesUserId] : []))], deliveryUserIds: [...(sv.deliveryUserIds ?? [])] };
+    if (next.survey.length && !writtenSales) {
+      sv.salesUserIds = [...next.survey];
+      sv.salesUserId = next.survey[0];
+    }
     if (delivery.length && !writtenCraft) {
       sv.deliveryUserIds = delivery;
       sv.craftsmanUserId = delivery[0];
     }
-    const ch = diffChanges(b, { salesUserId: sv.salesUserId, deliveryUserIds: sv.deliveryUserIds ?? [] }, ["salesUserId", "deliveryUserIds"]);
+    const ch = diffChanges(b, { salesUserId: sv.salesUserId, salesUserIds: sv.salesUserIds ?? [], deliveryUserIds: sv.deliveryUserIds ?? [] }, ["salesUserId", "salesUserIds", "deliveryUserIds"]);
     if (!ch.length) continue;
     sv.updatedAt = now;
     addAudit(db, { userId: user.id, action: "update", entity: "survey", entityId: sv.id, entityLabel: `はがき No.${sv.postcardNo ?? "-"}`, summary: `受注 ${o.number} の作業の担当に合わせてアンケートの担当を変更`, storeId: sv.storeId, changes: ch });
