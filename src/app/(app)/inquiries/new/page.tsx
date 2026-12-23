@@ -13,6 +13,8 @@ import { caseSummary } from "@/lib/case-group";
 import { caseOptionsForCustomer, initialCaseChoice } from "@/lib/case-choice";
 import { toDateKey } from "@/lib/format";
 import { Card, Flash, Note, PageHeader } from "@/components/ui";
+import { nextPendingReception, receptionHref } from "@/lib/reception";
+import { redirect } from "next/navigation";
 
 /**
  * 手入力の問い合わせの登録。既存のお客様を選ぶと、そのお客様の案件から「新規案件 / この案件に問い合わせを追加」を選ぶ (お客様のご要望 2026-11-26「■5」)。
@@ -22,6 +24,11 @@ export default async function NewInquiryPage({ searchParams }: { searchParams: P
   const { err, customerId: qCustomer, cq, caseId } = await searchParams;
   const user = await requireUser();
   const db = getDb();
+  // 確認が必要な受付があるときは、手入力の前に確認画面へ進む (お客様のご要望 2026-12-23「■3」)。案件・お客様が決まっている入口は今までどおり
+  if (!qCustomer && !caseId) {
+    const pending = nextPendingReception(db, user);
+    if (pending) redirect(`${receptionHref(pending.id)}?need=1`);
+  }
   const allStores = canSeeAllStores(user);
   const today = toDateKey(new Date());
   // 案件の画面から開いたとき: 案件のお客様

@@ -287,6 +287,46 @@ export function inboundBellGroups(items: InboundItem[]): InboundBellGroup[] {
   ].filter((g) => g.items.length > 0);
 }
 
+/** LINE の 1 対 1 を、同じお客様の会話としてまとめるキー (お客様のご要望 2026-12-23「■5」) */
+export function lineTalkKey(i: Pick<InboundItem, "channel" | "party" | "lineUserId" | "href" | "from" | "fromDetail">): string | undefined {
+  if (i.channel !== "line" || i.party === "supplier") return undefined;
+  if (i.lineUserId) return i.lineUserId;
+  const m = i.href?.match(/^\/notices\/inbound\/line\/([^/?#]+)/);
+  if (m) return decodeURIComponent(m[1]);
+  // 以前の通知 (ユーザー ID がない) も、同じ送り主の 1 対 1 を一つの会話にする
+  if (i.fromDetail?.includes("LINE (1 対 1)") && i.from) return `from:${i.from}`;
+  return undefined;
+}
+
+export interface InboundTalkGroup {
+  key: string;
+  items: InboundItem[];
+  latest: InboundItem;
+}
+
+/** 同じお客様の LINE を一つの会話にまとめる。まとめられないメッセージはそのまま 1 件 */
+export function groupInboundTalks(items: InboundItem[]): ({ kind: "talk"; talk: InboundTalkGroup } | { kind: "item"; item: InboundItem })[] {
+  const talks = new Map<string, InboundItem[]>();
+  const order: ({ kind: "talk"; key: string } | { kind: "item"; item: InboundItem })[] = [];
+  for (const item of items) {
+    const key = lineTalkKey(item);
+    if (!key) {
+      order.push({ kind: "item", item });
+      continue;
+    }
+    if (!talks.has(key)) {
+      talks.set(key, []);
+      order.push({ kind: "talk", key });
+    }
+    talks.get(key)!.push(item);
+  }
+  return order.map((row) => {
+    if (row.kind === "item") return row;
+    const grouped = talks.get(row.key)!.slice().sort((a, b) => b.at.localeCompare(a.at));
+    return { kind: "talk" as const, talk: { key: row.key, items: grouped, latest: grouped[0] } };
+  });
+}
+
 /** 送り主と本文の 1 行 (ベル・トースト) */
 export function inboundLine(i: Pick<InboundItem, "from" | "subject" | "text">): string {
   const body = (i.subject ? `${i.subject} — ${i.text}` : i.text).replace(/\s+/g, " ").trim();

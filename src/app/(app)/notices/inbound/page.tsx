@@ -7,7 +7,7 @@ import { getDb } from "@/lib/db/store";
 import { canManageIntegrations, canManageMailSenders, canSeeAllStores } from "@/lib/auth/permissions";
 import { isEmail } from "@/lib/notify/channels";
 import { isMailId } from "@/lib/inbound/mail-access";
-import { INBOUND_CHANNELS, INBOUND_CHANNEL_LABEL, INBOUND_PARTIES, INBOUND_PARTY_LABEL, inboundForUser, type InboundChannel, type InboundItem, type InboundParty } from "@/lib/inbound/feed";
+import { INBOUND_CHANNELS, INBOUND_CHANNEL_LABEL, INBOUND_PARTIES, INBOUND_PARTY_LABEL, groupInboundTalks, inboundForUser, type InboundChannel, type InboundItem, type InboundParty } from "@/lib/inbound/feed";
 import { Badge, Button, Card, EmptyState, Flash, LinkButton, PageHeader } from "@/components/ui";
 
 export const metadata: Metadata = { title: "届いたメッセージ" };
@@ -37,6 +37,7 @@ export default async function InboundPage({ searchParams }: { searchParams: Prom
   if (sp.store) list = list.filter((i) => i.storeId === sp.store);
   if (q) list = list.filter((i) => [i.from, i.fromDetail, i.subject, i.text, i.ref].join(" ").includes(q));
   list = list.slice(0, 300);
+  const grouped = groupInboundTalks(list);
   const countOf = (c?: InboundChannel) => all.filter((i) => !c || i.channel === c).length;
   const qs = (patch: Record<string, string | undefined>) => {
     const p = new URLSearchParams();
@@ -45,8 +46,11 @@ export default async function InboundPage({ searchParams }: { searchParams: Prom
     const s = p.toString();
     return `/notices/inbound${s ? `?${s}` : ""}`;
   };
-  const byDay = new Map<string, InboundItem[]>();
-  for (const i of list) byDay.set(day(i.at), [...(byDay.get(day(i.at)) ?? []), i]);
+  const byDay = new Map<string, typeof grouped>();
+  for (const row of grouped) {
+    const at = row.kind === "talk" ? row.talk.latest.at : row.item.at;
+    byDay.set(day(at), [...(byDay.get(day(at)) ?? []), row]);
+  }
   /** メールへの返信 (お客様のご質問 2026-12-11「■14」。/mail/new?reply=)。自動送信・メールマガジンには出さない */
   const canReply = (i: InboundItem) => i.channel === "email" && !i.bulk && isEmail(i.fromDetail);
   const storeName = (id: string) => (id === "hq" ? "本部・管理者" : (db.stores.find((s) => s.id === id)?.name ?? id));
@@ -110,7 +114,35 @@ export default async function InboundPage({ searchParams }: { searchParams: Prom
             <section key={d}>
               <h2 className="mb-1.5 text-xs font-semibold text-ink-2">{d}</h2>
               <ul className="space-y-2">
-                {items.map((i) => {
+                {items.map((row) => {
+                  if (row.kind === "talk") {
+                    const i = row.talk.latest;
+                    const href = `/notices/inbound/line/${encodeURIComponent(row.talk.key)}`;
+                    const Icon = ICON.line;
+                    return (
+                      <li key={`talk-${row.talk.key}`} className="rounded-xl border border-line bg-panel p-3" data-testid="inbound-item" data-channel="line" data-talk={row.talk.key}>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${TONE.line}`}>
+                            <Icon className="h-3.5 w-3.5" aria-hidden />
+                            {INBOUND_CHANNEL_LABEL.line}
+                          </span>
+                          {partyOf(i) && <span className="rounded-md bg-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-accent-ink" data-testid="inbound-party">{INBOUND_PARTY_LABEL[partyOf(i)!]}</span>}
+                          <span className="min-w-0 text-sm font-semibold text-ink">{i.from}</span>
+                          <Badge dot={false}>{row.talk.items.length} 件のやり取り</Badge>
+                          {i.ref && <Badge dot={false}>{i.ref}</Badge>}
+                          <span className="ml-auto text-[11px] text-ink-3 tnum">
+                            {time(i.at)}
+                            {canSeeAllStores(user) && <> · {storeName(i.storeId)}</>}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[13px] leading-relaxed whitespace-pre-wrap text-ink-2 [overflow-wrap:anywhere]">{i.text}</p>
+                        <div className="mt-1.5 flex justify-end">
+                          <Link href={href} className="text-xs font-medium text-accent hover:underline">やり取りを開く →</Link>
+                        </div>
+                      </li>
+                    );
+                  }
+                  const i = row.item;
                   const Icon = ICON[i.channel];
                   return (
                     <li key={i.id} className="rounded-xl border border-line bg-panel p-3" data-testid="inbound-item" data-channel={i.channel}>

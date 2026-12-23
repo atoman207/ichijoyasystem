@@ -328,6 +328,12 @@ body {
   background-image: repeating-linear-gradient(90deg, #1c4911 0 10px, #24581a 10px 14px);
 }
 
+/* パソコンの文字入力を、できる限り日本語 (ひらがな) で始められるようにする (お客様のご要望 2026-12-23「■6」) */
+input:not([type="password"]):not([type="email"]):not([type="number"]):not([type="tel"]):not([type="url"]):not([type="date"]):not([type="time"]):not([type="datetime-local"]):not([type="month"]):not([type="week"]):not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="range"]):not([type="color"]),
+textarea {
+  ime-mode: active;
+}
+
 /* 細いスクロールバー */
 * {
   scrollbar-width: thin;

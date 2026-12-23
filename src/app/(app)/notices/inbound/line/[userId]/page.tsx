@@ -30,7 +30,7 @@ export default async function LineTalkPage({ params, searchParams }: { params: P
   const pending = reception && isPendingReception(reception) ? reception : undefined;
   const inquiry = db.inquiries.find((i) => i.sourceRef?.startsWith(`line:${userId}`) && (i.status === "new" || i.status === "in_progress")) ?? db.inquiries.find((i) => reception?.linkedId && i.id === reception.linkedId);
   const items = inboundForUser(db, user, { includeBulk: true })
-    .filter((i) => i.channel === "line" && (i.lineUserId === userId || i.href === href || (inquiry && i.href === `/inquiries/${inquiry.id}`)))
+    .filter((i) => i.channel === "line" && (i.lineUserId === userId || i.href === href || i.href?.startsWith(`${href}?`) || (inquiry && (i.href === `/inquiries/${inquiry.id}` || i.ref === `問い合わせ ${inquiry.number}`))))
     .sort((a, b) => a.at.localeCompare(b.at));
   const stores = new Set(items.map((i) => i.storeId));
   if (customer) stores.add(customer.storeId);

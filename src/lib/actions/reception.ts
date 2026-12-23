@@ -780,7 +780,7 @@ export async function registerReception(formData: FormData) {
           ? requested
           : add.storeId
         : newCaseStore(d, user, { requested: requested || customer.storeId || doc.storeId, auto, address: f.siteAddress || f.address, customer }).storeId;
-      if (meta0.source === "line" && storeId === "hq" && auto) fail(back, "LINE からの問い合わせは、担当店舗を選んでから登録してください。");
+      if (meta0.source === "line" && (!storeId || storeId === "hq")) fail(back, "LINE からの問い合わせは、担当店舗を選んでから登録してください。");
       const contactName = customer.name;
       const storeLabel = d.stores.find((s) => s.id === storeId)?.name ?? storeId;
       const selectable = (u: User) => canSeeAllStores(user) || u.storeId === storeId || u.role === "admin" || u.role === "hq_staff" || isCommonStaff(d, u);

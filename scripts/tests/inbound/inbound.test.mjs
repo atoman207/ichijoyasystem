@@ -137,6 +137,10 @@ const IN = await imp("lib/notify/inbound.ts");
   ok(db().documents.some((d) => d.id === "doc_line_U0000000000000000000000000000ffff" && d.kind === "reception" && d.status === "extracted"), "未登録の LINE は確認待ちの受付に入る");
   const c = it("line_70003");
   ok(c && c.text === "[画像]" && c.href === b.href && /確認待ち/.test(c.ref ?? ""), "続きのメッセージ (画像) → 同じやり取り・本文は [画像]");
+  const talks = F.groupInboundTalks(F.inboundItems(db()).filter((i) => i.channel === "line" && i.party !== "supplier"));
+  const unreg = talks.find((row) => row.kind === "talk" && row.talk.key === "U0000000000000000000000000000ffff");
+  ok(unreg && unreg.kind === "talk" && unreg.talk.items.length >= 2, "同じお客様の LINE は一つの会話にまとめる");
+  ok(!talks.some((row) => row.kind === "item" && (row.item.id === "line_70002" || row.item.id === "line_70003")), "まとめた LINE はメッセージごとに並べない");
 
   // グループ (店舗別・ひも付け前)
   const gid = "C" + "a".repeat(32);

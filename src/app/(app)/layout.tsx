@@ -36,7 +36,7 @@ import { docDraftAttention } from "@/lib/doc-drafts";
 import { casePostAttention } from "@/lib/case-posts";
 import { costAlerts, costRequestLabel } from "@/lib/mgmt/cost-requests";
 import { canEditMgmt } from "@/lib/mgmt/access";
-import { pendingReceptionIds } from "@/lib/reception";
+import { nextPendingReception, pendingReceptionIds, receptionHref } from "@/lib/reception";
 import { seenKey } from "@/lib/notify-seen";
 import { faxAttention } from "@/lib/fax/attention";
 import { attendanceTodo } from "@/lib/hr/attendance-auto";
@@ -246,6 +246,10 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   }
   if (n.newInquiries > 0) {
     notifications.push({ kind: "inquiry", title: `未対応の問い合わせ ${n.newInquiries} 件`, detail: "担当者の割当と初回対応をお願いします", href: "/inquiries?status=new", keys: inquiryKeys });
+  }
+  if (receptionKeys.length > 0) {
+    const first = nextPendingReception(getDb(), user);
+    notifications.push({ kind: "inquiry", title: `確認が必要な受付 ${receptionKeys.length} 件`, detail: "問合せ登録の確認画面で、問い合わせとして登録するか、記録せずに閉じてください", href: first ? `${receptionHref(first.id)}?need=1` : "/inquiries/reception", keys: receptionKeys });
   }
   if (n.overdueInvoices > 0) {
     notifications.push({ kind: "overdue", title: `支払期日超過の請求 ${n.overdueInvoices} 件`, detail: "入金確認・督促が必要です", href: "/invoices?status=overdue", keys: invoiceKeys });

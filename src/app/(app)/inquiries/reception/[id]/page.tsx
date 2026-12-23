@@ -28,6 +28,7 @@ import {
 import { providerLabel } from "@/lib/reception-docs";
 import { userCanCreateCustomer } from "@/lib/ops-settings";
 import { ReceptionReview, type ChosenCustomer, type ReviewCase, type ReviewCustomer } from "@/components/reception/ReceptionReview";
+import { ReceptionNeedAlert } from "@/components/reception/ReceptionNeedAlert";
 import { MemoPhoto } from "@/components/reception/MemoPhoto";
 import { areaStoreOf } from "@/lib/store-area";
 import { buildCaseMap } from "@/lib/case-group";
@@ -136,10 +137,12 @@ export default async function ReceptionDetailPage({ params, searchParams }: { pa
     const initialAddress = f.siteAddress || f.address;
     const area = areaStoreOf(db, initialAddress || suggested?.address) ?? null;
     const custStore = suggested && (allStores || canEditCaseStore(user, suggested.storeId)) ? suggested.storeId : undefined;
-    const fallbackStoreId = custStore ?? doc.storeId;
+    // LINE の受付は本部のままにせず、担当店舗を選ばせる (お客様のご要望 2026-12-23「■4」)
+    const rawFallback = custStore ?? doc.storeId;
+    const fallbackStoreId = meta.source === "line" && rawFallback === "hq" ? (area?.storeId && area.storeId !== "hq" ? area.storeId : "") : rawFallback;
     const target = area?.storeId ?? fallbackStoreId;
     const caseStores = [...(caseOptions?.open ?? []), ...(caseOptions?.past ?? [])].filter((c) => c.canAdd).map((c) => c.storeId);
-    const storeChoices = [...new Set([user.storeId, doc.storeId, fallbackStoreId])];
+    const storeChoices = [...new Set([user.storeId, doc.storeId, fallbackStoreId].filter(Boolean))];
     const picked = meta.reg.storeManual && meta.reg.storeId && db.stores.some((s) => s.id === meta.reg.storeId) ? meta.reg.storeId : undefined;
     // 担当者の選択肢: 自店舗・担当店舗・案件の店舗の社員 + 本部の社員 (全店舗共通。お客様のご要望 2026-11-24「④」)
     const near = new Set([user.storeId, target, ...caseStores, ...(picked ? [picked] : [])]);
@@ -169,8 +172,8 @@ export default async function ReceptionDetailPage({ params, searchParams }: { pa
         cases={cases}
         suppliers={suppliers}
         users={users}
-        stores={db.stores.map((s) => ({ id: s.id, name: s.name }))}
-        canChooseStore={allStores || db.stores.every((s) => canEditCaseStore(user, s.id))}
+        stores={(meta.source === "line" ? db.stores.filter((s) => s.kind !== "hq") : db.stores).map((s) => ({ id: s.id, name: s.name }))}
+        canChooseStore={meta.source === "line" || allStores || db.stores.every((s) => canEditCaseStore(user, s.id))}
         store={{ fallbackStoreId, choices: storeChoices, initialAddress, initialArea: area, fallbackAddress: suggested?.address ?? "", pickedStoreId: picked }}
         currentUserId={user.id}
         userStoreId={user.storeId}
@@ -198,8 +201,9 @@ export default async function ReceptionDetailPage({ params, searchParams }: { pa
   return (
     <div className="max-w-6xl">
       <Flash msg={sp.msg} err={sp.err} />
+      {pending && <ReceptionNeedAlert title={receptionTitle(f)} />}
       {pending && (
-        <div className="mb-4">
+        <div className="mb-4" role="alert">
           <Note tone="warn">確認が必要な受付です。内容を確かめて、問い合わせとして登録するか、記録せずに閉じてください。登録漏れを防ぐため、終わるまで次の確認へ進みます。</Note>
         </div>
       )}

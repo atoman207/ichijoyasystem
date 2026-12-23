@@ -107,11 +107,13 @@ export function AutoStoreSelect({
   useEffect(() => {
     onValue?.(value);
   }, [onValue, value]);
-  const nameOf = (id: string) => stores.find((s) => s.id === id)?.name ?? id;
+  const nameOf = (id: string) => stores.find((s) => s.id === id)?.name ?? (id || "未選択");
 
   const note = checking
     ? "住所から担当店舗を確かめています…"
-    : manual
+    : !value
+      ? "担当店舗を選んでください"
+      : manual
       ? caseStore && value !== caseStore.id
         ? `手で選んだ店舗にします (追加する案件 ${caseStore.number} の店舗は ${caseStore.name})`
         : area && value !== area.storeId
@@ -123,7 +125,9 @@ export function AutoStoreSelect({
           ? `住所から自動: ${area.storeName} (「${area.town}」の地域)。必要なら選び直してください`
           : address.length >= 2
             ? `住所から担当店舗を決められませんでした (地域一覧にない地域)。${nameOf(fallbackStoreId)}にします。必要なら選んでください`
-            : `住所を入れると、担当エリアの店舗を自動で選びます (いまは ${nameOf(fallbackStoreId)})`;
+            : fallbackStoreId
+              ? `住所を入れると、担当エリアの店舗を自動で選びます (いまは ${nameOf(fallbackStoreId)})`
+              : "担当店舗を選んでください";
 
   return (
     <div ref={ref}>
@@ -140,6 +144,7 @@ export function AutoStoreSelect({
           className="field"
           data-testid={testId}
         >
+          {!value && <option value="">選んでください</option>}
           {options.map((s) => (
             <option key={s.id} value={s.id}>
               {s.name}

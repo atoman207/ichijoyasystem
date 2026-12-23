@@ -175,7 +175,8 @@ export function markListDuplicates(rows: PostcardRow[]): PostcardRow[] {
     if (!live(r)) return r;
     const sameNo = rows.filter((o) => live(o) && o.storeId === r.storeId && samePostcardNo(o.postcardNo, r.postcardNo));
     if (sameNo.length < 2) return r;
-    const sameContent = sameNo.filter((o) => (o.scores ?? []).join(",") === (r.scores ?? []).join(","));
+    const cardKey = (o: PostcardRow) => [(o.scores ?? []).join(","), o.salesName ?? "", o.craftsmanName ?? "", o.orderNumber ?? ""].join("|");
+    const sameContent = sameNo.filter((o) => cardKey(o) === cardKey(r));
     if (sameContent.length >= 2) return { ...r, status: "duplicate", reasons: [`この一覧に同じはがき No.${r.postcardNo} で記入内容も同じものが ${sameContent.length} 枚あります (同じはがきを 2 回読み取った可能性があります)`, ...r.reasons] };
     return { ...r, status: "check", reasons: [`この一覧に同じはがき No.${r.postcardNo} で記入内容の違うものが ${sameNo.length} 枚あります。画像を見比べ、別のはがきならそれぞれ確認して登録できます`, ...r.reasons] };
   });

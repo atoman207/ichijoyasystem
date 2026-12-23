@@ -23,7 +23,7 @@ import { orderNetIndex } from "@/lib/order-net";
 import { canApprove, canSeeAllStores, canViewReports, scopeByStore } from "@/lib/auth/permissions";
 import { fmtShortMonth, fmtMonth, toDateKey, yen, pct, fmtDate } from "@/lib/format";
 import { APPROVAL_TYPE_LABEL, INQUIRY_STATUS, ORDER_STATUS } from "@/lib/constants";
-import { Badge, Card, CardHeader, Delta, Flash, LinkButton, PageHeader, Stat, StatusBadge, StoreTag, ChannelTag, Avatar, Table, Th, Td, Tr } from "@/components/ui";
+import { Badge, Card, CardHeader, Delta, Flash, LinkButton, Note, PageHeader, Stat, StatusBadge, StoreTag, ChannelTag, Avatar, Table, Th, Td, Tr } from "@/components/ui";
 import { StackedBarChart } from "@/components/charts";
 import { analyzeConflicts, compareInDay, occursOn, shortTime, timeLabel } from "@/lib/calendar";
 import { ConflictBadge, KindBadge, kindStyle } from "@/components/schedule/parts";
@@ -31,6 +31,7 @@ import { NewInquiryButton } from "@/components/features/NewInquiryButton";
 import { scheduleWeekHref } from "@/lib/msg-link";
 import { progressIndex } from "@/lib/inquiry-progress";
 import { scheduleViewIndex } from "@/lib/schedule-view";
+import { nextPendingReception, pendingReceptionCount, receptionHref } from "@/lib/reception";
 
 function greeting(hour: number): string {
   if (hour < 5) return "お疲れさまです";
@@ -113,6 +114,16 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   return (
     <div>
       <Flash msg={msg} err={err} />
+      {pendingReceptionCount(db, user) > 0 && (
+        <div className="mb-4">
+          <Note tone="warn">
+            確認が必要な受付が {pendingReceptionCount(db, user)} 件あります。登録漏れを防ぐため、問合せ登録の確認画面で確かめてください。
+            <Link href={nextPendingReception(db, user) ? `${receptionHref(nextPendingReception(db, user)!.id)}?need=1` : "/inquiries/reception"} className="ml-1 font-medium underline">
+              確認して登録する
+            </Link>
+          </Note>
+        </div>
+      )}
 
       <PageHeader
         title="ダッシュボード"

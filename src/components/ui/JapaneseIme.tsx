@@ -13,6 +13,10 @@ function latinField(el: HTMLInputElement): boolean {
 }
 
 function applyJa(el: EventTarget | null) {
+  if (el instanceof HTMLElement && el.isContentEditable) {
+    if (!el.lang) el.lang = "ja";
+    return;
+  }
   if (el instanceof HTMLTextAreaElement) {
     if (!el.lang) el.lang = "ja";
     return;
@@ -28,8 +32,21 @@ export function JapaneseIme() {
   useEffect(() => {
     const onFocus = (e: FocusEvent) => applyJa(e.target);
     document.addEventListener("focusin", onFocus);
-    document.querySelectorAll("input, textarea").forEach(applyJa);
-    return () => document.removeEventListener("focusin", onFocus);
+    document.querySelectorAll("input, textarea, [contenteditable='true']").forEach(applyJa);
+    const obs = new MutationObserver((records) => {
+      for (const rec of records) {
+        rec.addedNodes.forEach((n) => {
+          if (!(n instanceof Element)) return;
+          if (n.matches("input, textarea, [contenteditable='true']")) applyJa(n);
+          n.querySelectorAll("input, textarea, [contenteditable='true']").forEach(applyJa);
+        });
+      }
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
+    return () => {
+      document.removeEventListener("focusin", onFocus);
+      obs.disconnect();
+    };
   }, []);
   return null;
 }
