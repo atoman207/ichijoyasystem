@@ -6,6 +6,7 @@ import { chosenPostcardStore, findSurveyByPostcard, isSurveyStore, matchStaff, o
 const storeLabel = (db: Pick<Database, "stores">, id: string) => db.stores.find((s) => s.id === id)?.name ?? id;
 import { kpiSettings } from "@/lib/kpi-settings";
 import { SURVEY_SCORE_KEYS, applySurveyScoreRules, surveyScoresReviewed } from "@/lib/survey-score";
+import { countMonthOf, defaultCountMonth, isSurveyDateWarning } from "@/lib/survey-count";
 
 /**
  * アンケートはがきをまとめて読み取る画面 (/kpi/surveys/bulk。お客様のご要望 2026-12-10「■9」) の一覧の 1 行。
@@ -25,7 +26,8 @@ export interface PostcardRow {
   photo: boolean;
   postcardNo?: string;
   orderNumber?: string;
-  answeredOn?: string;
+  /** 集計月 (消印の月。YYYY-MM) */
+  countMonth?: string;
   /** ①〜④ の評価 (○なしは 3。すべて 1 で次も頼みたいなら 5) */
   scores: number[];
   orderId?: string;
@@ -86,10 +88,11 @@ export function postcardStaff(db: Pick<Database, "users" | "schedule" | "quotes"
 export function postcardRow(db: Database, user: User, doc: CapturedDocument): PostcardRow {
   const ex = doc.extracted ?? {};
   const chosen = chosenPostcardStore(ex);
-  const found = surveyOrderOf(db, ex, undefined, chosen);
+  const storedMonth = countMonthOf(ex);
+  const countMonth = storedMonth ?? defaultCountMonth();
+  const found = surveyOrderOf(db, { ...ex, _countMonth: countMonth }, undefined, chosen);
   const order = found.order;
   const no = text(ex.postcardNo);
-  const answeredOn = text(ex.answeredOn);
   // 店舗: 選んだ店舗 → はがき No. の決まり → 案件 → 取り込んだときの店舗。本部にはしない (お客様のご連絡 2026-12-15「■3」・2026-12-23「■3」)
   const st = postcardStoreOf(db, { chosen, order, no, uploadStore: doc.storeId });
   const storeId = (st.storeId ?? "") as StoreId;
@@ -107,10 +110,10 @@ export function postcardRow(db: Database, user: User, doc: CapturedDocument): Po
     status = "blocked";
     reasons.push("この案件の店舗のアンケートを登録する権限がありません");
   } else {
-    const dup = st.storeId ? findSurveyByPostcard(db, no, { storeId: st.storeId, date: answeredOn }) : undefined;
+    const dup = st.storeId ? findSurveyByPostcard(db, no, { storeId: st.storeId, countMonth, fiscalStartMonth: kpiSettings(db).fiscalStartMonth }) : undefined;
     if (dup) {
       status = "duplicate";
-      reasons.push(`はがき No.${dup.postcardNo} (同じ店舗・1 年以内) はすでに登録されています`);
+      reasons.push(`はがき No.${dup.postcardNo} (同じ店舗・同じ年度) はすでに登録されています`);
     } else {
       if (!st.storeId) reasons.push("はがきの店舗が決まりません。右の「店舗」で選んでください (本部はインセンティブの対象でないため、はがきの店舗にしません)");
       else if (order && isSurveyStore(db, order.storeId) && st.numberStore && order.storeId !== st.numberStore) reasons.push(`はがき No. の決まりでは${storeLabel(db, st.numberStore)}ですが、案件は${storeLabel(db, order.storeId)}です。違うときは「店舗」で選び直してください`);
@@ -121,7 +124,7 @@ export function postcardRow(db: Database, user: User, doc: CapturedDocument): Po
       if (!staff.deliveryUserIds.length) reasons.push("③ 工事担当が決まりません");
       if (typeof doc.confidence === "number" && doc.confidence < 0.6) reasons.push(`読み取りの確度が低めです (${Math.round(doc.confidence * 100)}%)`);
       const ai = Array.isArray(ex._aiWarnings) ? (ex._aiWarnings as unknown[]).filter((w): w is string => typeof w === "string" && w.trim() !== "") : [];
-      for (const w of postcardCheckWarnings(ai)) if (!reasons.includes(w)) reasons.push(w);
+      for (const w of postcardCheckWarnings(ai.filter((x) => !isSurveyDateWarning(x)))) if (!reasons.includes(w)) reasons.push(w);
       if (reasons.length) status = "check";
     }
   }
@@ -133,7 +136,7 @@ export function postcardRow(db: Database, user: User, doc: CapturedDocument): Po
     photo: original?.kind === "photo",
     postcardNo: no,
     orderNumber: text(ex.orderNumber),
-    answeredOn,
+    countMonth: storedMonth,
     scores,
     orderId: order?.id,
     orderLabel: order ? `${order.number} ${customer?.name ?? ""} 様 · ${order.title}` : undefined,

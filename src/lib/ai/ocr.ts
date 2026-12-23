@@ -267,7 +267,6 @@ const SCHEMAS: Record<DocumentKind, Schema> = {
   survey_postcard: obj({
     postcardNo: s("はがき左上の No. (例: 13338・T698・H1309。英字も書かれたとおり)"),
     orderNumber: s("はがきに手書き・スタンプで書き足された受注番号 (例: O-2026-0123。「受注」「O-」で始まる番号。左上の No. とは別。なければ空文字)"),
-    answeredOn: s(`はがき右上の回答${DATE}`),
     phoneScore: n("① 電話対応: ○が付いた番号 (1=大変不満 2=不満 3=普通 4=満足 5=大変満足)"),
     salesScore: n("② 営業担当者の対応: ○が付いた番号 (1〜5)"),
     craftsmanScore: n("③ 職人の対応: ○が付いた番号 (1〜5)"),
@@ -326,7 +325,7 @@ const KIND_HINT: Record<DocumentKind, string> = {
   receipt: "レシートまたは領収書です。店名・日付・品目・支払金額・消費税額・支払方法を読み取り、勘定科目を選んでください。",
   contract: "工事の契約書です。契約者・契約日・工事名・現場・契約金額・明細を読み取ってください。",
   survey_postcard:
-    "株式会社一畳屋のお客様アンケートはがき (手書きの記入・○囲み) です。左上の No.、書き足された受注番号 (O-2026-0123 の形。あれば)、右上の日付、設問①〜④は○が付いた番号 (1〜5)、⑤⑥は○が付いた項目すべて、⑦ははい/いいえ (「次も頼みたい」に○ならはい)、⑧は自由記述、下部の営業担当・工事担当の名前を読み取ってください。工事担当は 3 人以上書かれていても 1 人も省かず、全員を「、」で区切って craftsmanName に書いてください。○が数字と項目名のどちらに付いていても、その選択肢を選んだものとして扱ってください。○が付いていない設問は null にしてください (あとで 3 として扱います)。○が 2 つにまたがるなど判断できない設問は null にして warnings に書いてください。①〜④がすべて 1 でも、読んだとおり返してください (次も頼みたいとの組み合わせはシステムが直します)。",
+    "株式会社一畳屋のお客様アンケートはがき (手書きの記入・○囲み) です。左上の No.、書き足された受注番号 (O-2026-0123 の形。あれば)、設問①〜④は○が付いた番号 (1〜5)、⑤⑥は○が付いた項目すべて、⑦ははい/いいえ (「次も頼みたい」に○ならはい)、⑧は自由記述、下部の営業担当・工事担当の名前を読み取ってください。右上の日付は集計に使わないので読まないでください。日付が空欄・読めない・内容がおかしくても warnings に書かないでください。工事担当は 3 人以上書かれていても 1 人も省かず、全員を「、」で区切って craftsmanName に書いてください。○が数字と項目名のどちらに付いていても、その選択肢を選んだものとして扱ってください。○が付いていない設問は null にしてください (あとで 3 として扱います)。○が 2 つにまたがるなど判断できない設問は null にして warnings に書いてください。①〜④がすべて 1 でも、読んだとおり返してください (次も頼みたいとの組み合わせはシステムが直します)。",
   reception: "来店・イベント・電話のときに社員が書いた手書きの受付メモです。お客様のお名前・電話番号・住所・用件・内容を読み取ってください。",
   other: "書類の内容を読み取り、件名・日付・取引先・要約と主な項目をまとめてください。",
 };
@@ -595,6 +594,8 @@ export function normalizeExtracted(kind: DocumentKind, raw: Record<string, unkno
     if (k === "confidence" || k === "warnings" || k.startsWith("_")) continue;
     if (v === null || v === undefined || v === "") continue;
     if (DATE_FIELDS.includes(k)) {
+      // はがきの日付は集計に使わない (空欄・読めない日付でも注意にしない。お客様のご連絡 2026-12-23)
+      if (kind === "survey_postcard") continue;
       const d = validDate(v);
       if (d) ex[k] = d;
       else warnings.push(`日付「${String(v)}」を読み取れませんでした`);
@@ -667,7 +668,8 @@ export function normalizeExtracted(kind: DocumentKind, raw: Record<string, unkno
     for (const k of SURVEY_SCORE_KEYS) ex[k] = scores.scores[k];
     warnings.push(...scores.warnings);
     if (!ex.postcardNo && !ex.orderNumber) warnings.push("はがきの No.・受注番号が読み取れていません (案件との紐づけに使います)");
-    return { extracted: ex, warnings: [...new Set(warnings)] };
+    delete ex.answeredOn;
+    return { extracted: ex, warnings: [...new Set(warnings.filter((w) => !/日付「|回答日|右上の日付|日付が|日付を読み取/.test(w)))] };
   }
   if (!Array.isArray(ex.items)) ex.items = [];
   if (kind === "handwritten_quote") ex.items = applyRateRows(ex.items as LineItem[]);
@@ -861,7 +863,6 @@ export function mockExtract(kind: DocumentKind, fileName: string, products: Prod
       return done(
         {
           postcardNo: no,
-          answeredOn: addDays(today, -(h % 5)),
           phoneScore: pick([4, 5, 4], 1),
           salesScore: pick([5, 4, 5], 2),
           craftsmanScore: pick([5, 4, 5], 3),

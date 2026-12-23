@@ -115,7 +115,7 @@ section("2b. 写真から登録済みのはがきを、はがきの「工事担�
 }
 
 const admin = { id: "u_admin", name: "管理 者", role: "admin", storeId: "hq", active: true };
-const ex = (extra = {}) => ({ postcardNo: "14638", orderNumber: "O-2031-0123", answeredOn: "2031-05-20", phoneScore: 5, salesScore: 4, craftsmanScore: 5, finishScore: 5, priorityList: ["対応"], mediaList: ["店舗"], comment: "", salesName: "", craftsmanName: "", ...extra });
+const ex = (extra = {}) => ({ postcardNo: "14638", orderNumber: "O-2031-0123", _countMonth: "2031-05", phoneScore: 5, salesScore: 4, craftsmanScore: 5, finishScore: 5, priorityList: ["対応"], mediaList: ["店舗"], comment: "", salesName: "", craftsmanName: "", ...extra });
 const doc = (id, extracted, extra = {}) => ({ id, kind: "survey_postcard", fileName: `${id}.jpg`, uploadedBy: "u_admin", storeId: "koshi", uploadedAt: "2031-05-21T01:00:00.000Z", status: "extracted", extracted, confidence: 0.9, ...extra });
 function makeDb() {
   return {
@@ -167,8 +167,11 @@ section("3. 一覧の 1 行");
   db.documents.push(doc("d_nocase", ex({ postcardNo: "13351", orderNumber: "", craftsmanName: "山田", salesName: "山田" })));
   eq([row("d_nocase").status, row("d_nocase").storeId], ["ready", "nishi"], "案件がなくても店舗と担当が決まれば登録できる");
   eq(row("d_failed").status, "failed", "読み取れなかったはがき");
-  db.surveys.push({ id: "sv_prev", postcardNo: "14638", storeId: "koshi", answeredOn: "2031-05-01", receivedAt: "2031-05-02T00:00:00Z" });
-  eq(row("d_ready").status, "duplicate", "同じはがき No. (同じ店舗・1 年以内) が登録済み → 登録しない");
+  db.surveys.push({ id: "sv_prev", postcardNo: "14638", storeId: "koshi", countMonth: "2031-05", receivedAt: "2031-05-02T00:00:00Z" });
+  eq(row("d_ready").status, "duplicate", "同じはがき No. (同じ店舗・同じ年度) が登録済み → 登録しない");
+  db.documents.push(doc("d_nodate", ex({ postcardNo: "14677", answeredOn: undefined, _aiWarnings: ["右上の日付が読めません", "日付「13月」を読み取れませんでした"] })));
+  eq(row("d_nodate").status, "ready", "日付がなくても・日付の注意があっても要確認にしない");
+  ok(!row("d_nodate").reasons.some((x) => /日付|回答/.test(x)), "日付の理由は一覧に出さない");
   const blocked = SB.postcardRow(db, { ...koshiStaff, storeId: "koshi" }, db.documents.find((d) => d.id === "d_tamana"));
   eq(blocked.status, "blocked", "案件がほかの店舗で操作できない社員 → 権限なし");
 }
@@ -179,7 +182,7 @@ section("4. まとめての登録 (書類取込と同じ決まり)");
   const d = db.documents.find((x) => x.id === "d_ready");
   const row = SB.postcardRow(db, admin, d);
   const sv = SR.registerSurveyFromDoc(db, admin, d, d.extracted, { salesUserId: row.salesUserId, deliveryUserIds: row.deliveryUserIds, canAccess: () => true, via: "はがきをまとめて読み取り" });
-  eq([sv.orderId, sv.customerId, sv.storeId, sv.salesUserId, sv.deliveryUserIds, sv.phoneScore, sv.postcardNo], ["o1", "c1", "koshi", "u_ueno", ["u_yamada"], 5, "14638"], "アンケートに案件・お客様・店舗・担当・評価");
+  eq([sv.orderId, sv.customerId, sv.storeId, sv.salesUserId, sv.deliveryUserIds, sv.phoneScore, sv.postcardNo, sv.countMonth], ["o1", "c1", "koshi", "u_ueno", ["u_yamada"], 5, "14638", "2031-05"], "アンケートに案件・お客様・店舗・担当・評価・集計月");
   eq([d.status, d.linkedType, d.linkedId], ["confirmed", "survey", sv.id], "取込書類は登録済み (アンケートへのつながり)");
   const o = db.orders.find((x) => x.id === "o1");
   ok(o.progressNotes.some((p) => p.body.includes("お客様アンケートを登録")) && o.postcardNo === "14638", "受注の経過メモ・はがき No.");
@@ -206,6 +209,12 @@ section("4. まとめての登録 (書類取込と同じ決まり)");
   }
   ok(msg.includes("権限"), "ほかの店舗の案件は権限のある社員だけ");
   eq(db.surveys.length, 1, "断ったはがきは登録しない");
+  const withoutMonth = { ...ex({ postcardNo: "14680" }) };
+  delete withoutMonth._countMonth;
+  db.documents.push(doc("d_nomonth", withoutMonth));
+  const old = db.documents.find((x) => x.id === "d_nomonth");
+  const svOld = SR.registerSurveyFromDoc(db, admin, old, withoutMonth, { canAccess: () => true, countMonth: "2031-11" });
+  eq(svOld.countMonth, "2031-11", "集計月のないはがきは、登録時に選んだ消印の月を使う");
 }
 
 section("5. AI への注意");

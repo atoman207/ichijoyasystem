@@ -6,6 +6,7 @@ import { canAccessStore, canSeeAllStores } from "@/lib/auth/permissions";
 import { inspectPdf } from "@/lib/maps/pdf";
 import { putObject } from "@/lib/storage";
 import { POSTCARD_MAX_PAGES, POSTCARD_UPLOAD_MAX, postcardUploadKey, type PostcardUpload } from "@/lib/survey-bulk-upload";
+import { defaultCountMonth, parseCountMonth } from "@/lib/survey-count";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -39,6 +40,7 @@ export async function POST(req: Request) {
   const asked = String(form.get("storeId") ?? "");
   const storeId = canSeeAllStores(user) && db.stores.some((s) => s.id === asked) ? asked : user.storeId;
   if (!canAccessStore(user, storeId)) return json(403, "この店舗のアンケートを登録する権限がありません。");
+  const countMonth = parseCountMonth(form.get("countMonth")) ?? defaultCountMonth();
   const bytes = Buffer.from(await f.arrayBuffer());
   let pages = 1;
   if (ext === "pdf") {
@@ -49,7 +51,7 @@ export async function POST(req: Request) {
     if (pages > POSTCARD_MAX_PAGES) return json(400, `「${f.name}」は ${pages} ページあります。1 つの PDF は ${POSTCARD_MAX_PAGES} ページ (はがき ${POSTCARD_MAX_PAGES} 枚) までにしてください。`);
   }
   const key = `pc${randomBytes(8).toString("hex")}`;
-  const meta: PostcardUpload = { name: (f.name || "はがき").slice(0, 120), ext, pages, storeId, at: new Date().toISOString() };
+  const meta: PostcardUpload = { name: (f.name || "はがき").slice(0, 120), ext, pages, storeId, countMonth, at: new Date().toISOString() };
   try {
     await putObject(postcardUploadKey(user.id, key, ext), bytes);
     await putObject(postcardUploadKey(user.id, key, "json"), Buffer.from(JSON.stringify(meta)));

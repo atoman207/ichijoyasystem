@@ -21,6 +21,7 @@ import { chosenPostcardStore, findSurveyByPostcard, isSurveyStore, postcardStore
 import { applySurveyScoreRules, surveyScoresReviewed, withSurveyScoreRules } from "@/lib/survey-score";
 import { postcardStaff } from "@/lib/survey-bulk";
 import { kpiSettings } from "@/lib/kpi-settings";
+import { countMonthOf, defaultCountMonth, isSurveyDateWarning, recentFiscalYears } from "@/lib/survey-count";
 import { userCanCreateCustomer } from "@/lib/ops-settings";
 import { accuracyStats } from "@/lib/ocr-accuracy";
 import { customerHasPhone } from "@/lib/customer-contacts";
@@ -79,7 +80,7 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
   // 以前に読み取ったはがき (決まりより前) も、確認の画面では ○なし = 3・すべて 1 で次も頼みたい = 5 で出す
   const surveyFix = selected?.kind === "survey_postcard" && !surveyScoresReviewed(rawEx) ? applySurveyScoreRules(rawEx) : undefined;
   const ex = surveyFix ? (withSurveyScoreRules(rawEx) as Record<string, unknown>) : rawEx;
-  const warnings = [...new Set([...(Array.isArray(rawEx._warnings) ? (rawEx._warnings as string[]) : []), ...(surveyFix?.warnings ?? [])])];
+  const warnings = [...new Set([...(Array.isArray(rawEx._warnings) ? (rawEx._warnings as string[]) : []), ...(surveyFix?.warnings ?? [])])].filter((w) => selected?.kind !== "survey_postcard" || !isSurveyDateWarning(w));
   const edited = ex._edited as { by?: string; at?: string } | undefined;
   const calcCheck = ex._calcCheck as { checked?: number; issues?: string[] } | undefined;
   const providerText = selected ? `${PROVIDER_LABEL[String(ex._provider)] ?? "読取"}${ex._model ? ` (${ex._model})` : ""}` : "";
@@ -122,7 +123,7 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
     if (d.kind !== "survey_postcard") return d.storeId;
     const extracted = d.extracted ?? {};
     const chosen = chosenPostcardStore(extracted);
-    const order = surveyOrderOf(db, extracted, undefined, chosen).order;
+    const order = surveyOrderOf(db, { ...extracted, _countMonth: countMonthOf(extracted) ?? defaultCountMonth() }, undefined, chosen).order;
     const no = typeof extracted.postcardNo === "string" ? extracted.postcardNo : undefined;
     return postcardStoreOf(db, { chosen, order, no, uploadStore: d.storeId }).storeId ?? "";
   };
@@ -131,14 +132,14 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
   let surveyLink: SurveyLinkProps | undefined;
   if (selected && editable && selected.kind === "survey_postcard") {
     const no = ex.postcardNo as string | undefined;
-    const answeredOn = ex.answeredOn as string | undefined;
+    const countMonth = countMonthOf(ex) ?? defaultCountMonth();
     // 案件: はがきに書いた受注番号 (No. の欄に書いたときも) → はがき No. と売上台帳の「ハガキ」欄
     // 店舗: 選んだ店舗 → はがき No. の決まり (14,000 番台 = 合志店・13,000 番台と N = 西店・H = 中央店・T = 玉名店) → 案件 → 取り込んだ人の店舗。本部は使わない (まとめて読み取る画面と同じ)
     const chosen = chosenPostcardStore(ex);
-    const order = surveyOrderOf(db, ex, undefined, chosen).order;
+    const order = surveyOrderOf(db, { ...ex, _countMonth: countMonth }, undefined, chosen).order;
     const st = postcardStoreOf(db, { chosen, order, no, uploadStore: selected.storeId });
     const storeId = st.storeId ?? "";
-    const dup = storeId ? findSurveyByPostcard(db, no, { storeId, date: answeredOn }) : undefined;
+    const dup = storeId ? findSurveyByPostcard(db, no, { storeId, countMonth, fiscalStartMonth: kpiSettings(db).fiscalStartMonth }) : undefined;
     const staff = postcardStaff(db, ex, order, storeId || (isSurveyStore(db, selected.storeId) ? selected.storeId : ""));
     const recent = scopeByStore(user, db.orders)
       .filter((o) => ["completed", "invoiced", "paid"].includes(o.status))
@@ -161,8 +162,11 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
       storeId: chosen ?? "",
       autoStoreLabel: st.storeId && st.from !== "chosen" ? `${db.stores.find((x) => x.id === st.storeId)?.name ?? st.storeId}${st.from === "order" ? " (案件の店舗)" : st.from === "number" ? " (はがき No. から)" : " (取り込んだ人の店舗)"}` : "",
       storeOptions: db.stores.filter((x) => isSurveyStore(db, x.id) && canAccessStore(user, x.id)).map((x) => ({ id: x.id, label: x.name })),
+      countMonth,
+      fiscalStartMonth: kpiSettings(db).fiscalStartMonth,
+      fiscalYears: recentFiscalYears(kpiSettings(db).fiscalStartMonth),
       returnTo: sp.returnTo && isSitePath(sp.returnTo) ? sp.returnTo : undefined,
-      duplicate: dup ? `はがき No.${dup.postcardNo} (同じ店舗・1 年以内) のアンケートはすでに登録されています (二重に集計しないよう、登録できません)。` : undefined,
+      duplicate: dup ? `はがき No.${dup.postcardNo} (同じ店舗・同じ年度) のアンケートはすでに登録されています (二重に集計しないよう、登録できません)。` : undefined,
     };
   }
 
@@ -178,7 +182,7 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
       <div className="grid grid-cols-1 gap-4 @4xl:grid-cols-5">
         <Card className="@4xl:col-span-2">
           <CardHeader title="1. 撮影・取込" description="タブレット・スマートフォンのカメラで撮影、または画像/PDF を選択" />
-          <CaptureUploader action={uploadDocument} defaultKind={kind} stores={db.stores.map((s) => ({ id: s.id, name: s.name }))} defaultStoreId={user.storeId} canChooseStore={allStores} aiEnabled={ai.enabled} sampleAllowed={sampleAllowed()} />
+          <CaptureUploader action={uploadDocument} defaultKind={kind} stores={db.stores.map((s) => ({ id: s.id, name: s.name }))} defaultStoreId={user.storeId} canChooseStore={allStores} aiEnabled={ai.enabled} sampleAllowed={sampleAllowed()} surveyCount={{ fiscalStartMonth: kpiSettings(db).fiscalStartMonth, years: recentFiscalYears(kpiSettings(db).fiscalStartMonth), defaultCountMonth: defaultCountMonth() }} />
         </Card>
         <Card className="@4xl:col-span-3">
           <CardHeader

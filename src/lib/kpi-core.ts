@@ -19,8 +19,8 @@ export const orderDate = (o: Pick<Order, "salesDate" | "completedAt" | "contract
 export const surveyDate = (s: Pick<SurveyResponse, "answeredOn" | "receivedAt">): string => (s.answeredOn ?? s.receivedAt).slice(0, 10);
 
 /**
- * KPI の期間の判定に使う日: 集計月 (countMonth = シートの「月」の列。はがきを集計した月) があればその月の 1 日、なければ回答日 → 登録日。
- * スプレッドシートでは前月のはがきを月初にまとめて入力していたため、入力の日 (移行データの登録日) は集計月の翌月になっていることが多い
+ * KPI の期間の判定に使う日: 集計月 (countMonth = シートの「月」の列・写真取込で選んだ消印の月) があればその月の 1 日、なければ回答日 → 登録日。
+ * スプレッドシートでは前月のはがきを月初にまとめて入力していたため、入力の日 (移行データの登録日) は集計月の翌月になっていることが多い。写真の取込でははがきに書かれた日付を使わない
  */
 export const surveyKpiDate = (s: Pick<SurveyResponse, "answeredOn" | "receivedAt" | "countMonth">): string => (s.countMonth && /^\d{4}-\d{2}$/.test(s.countMonth) ? `${s.countMonth}-01` : surveyDate(s));
 

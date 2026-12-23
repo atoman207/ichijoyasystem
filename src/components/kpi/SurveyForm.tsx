@@ -36,8 +36,8 @@ export function SurveyForm({
     <form action={action} className="space-y-5">
       <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @3xl:grid-cols-4">
         <Field label="はがき No."><Input name="postcardNo" defaultValue={s?.postcardNo} placeholder="例: 13338 / T698 / H1309" /></Field>
-        <Field label="回答日"><Input type="date" name="answeredOn" defaultValue={s?.answeredOn} /></Field>
-        <Field label="集計月 (KPI)" hint="はがきを集計する月。空欄 = 回答日 (なければ登録日) の月">
+        <Field label="回答日" hint="任意です。集計には使いません"><Input type="date" name="answeredOn" defaultValue={s?.answeredOn} /></Field>
+        <Field label="集計月 (消印の月)" hint="郵便の消印の月。空欄 = 登録した月">
           <Input type="month" name="countMonth" defaultValue={s?.countMonth} />
         </Field>
         <Field label="案件 (受注番号)" hint="はがき No. が売上台帳にあれば、空欄でも自動で探します">

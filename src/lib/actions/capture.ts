@@ -13,6 +13,7 @@ import { REGISTER_TARGETS } from "@/lib/capture-fields";
 import { DOCUMENT_KIND_LABEL } from "@/lib/constants";
 import { registerSurveyFromDoc, SurveyRegisterError } from "@/lib/survey-register";
 import { isSurveyStore } from "@/lib/survey-link";
+import { defaultCountMonth, parseCountMonth } from "@/lib/survey-count";
 import { assertCaseStore, assertStore, choice, fail, requireActionUser, resolveStoreId, safeReturn, str, withErr, withMsg } from "./guards";
 import { canAccessStore, canEditCaseStore } from "@/lib/auth/permissions";
 import { customerHasPhone } from "@/lib/customer-contacts";
@@ -122,9 +123,10 @@ export async function uploadDocument(formData: FormData) {
   // 元の画像・PDF を保存する (確認画面・登録した見積・経費・仕入請求書・受注の画面で表示する)。保存できなくても読取結果は登録する
   const original = up ? await storeOriginal(user, formData, { id, storeId, fileName }, up) : undefined;
   const failed = result.provider === "error";
+  const countMonth = kind === "survey_postcard" ? (parseCountMonth(str(formData, "countMonth")) ?? defaultCountMonth()) : undefined;
   await mutate((d) => {
     if (original) d.attachments.push(original!);
-    d.documents.push({ id, kind, fileName, uploadedBy: user.id, storeId, uploadedAt: nowIso(), status: failed ? "failed" : "extracted", extracted: toExtracted(result, !up, mode), confidence: result.confidence });
+    d.documents.push({ id, kind, fileName, uploadedBy: user.id, storeId, uploadedAt: nowIso(), status: failed ? "failed" : "extracted", extracted: { ...toExtracted(result, !up, mode), ...(countMonth ? { _countMonth: countMonth } : {}) }, confidence: result.confidence });
     addAudit(d, { userId: user.id, action: "create", entity: "document", entityId: id, entityLabel: fileName, summary: `書類を取込・AI読取 (${DOCUMENT_KIND_LABEL[kind]}${mode === "calc" ? "・金額の計算" : ""} / ${PROVIDER_LABEL[result.provider]}${failed ? `: ${result.error}` : ""})`, storeId });
   }).catch(async (err) => {
     if (original) await discardStored(original);
@@ -232,8 +234,12 @@ export async function retryExtraction(formData: FormData) {
     const x = findDoc(d, user, id);
     assertEditable(x, back);
     const before = x.kind;
+    const keepCount = parseCountMonth(x.extracted?._countMonth);
+    const keepStore = typeof x.extracted?._store === "string" ? x.extracted._store : undefined;
+    const keepBulk = x.extracted?._bulk;
+    const keepSplit = x.extracted?._split;
     x.kind = kind;
-    x.extracted = toExtracted(result, sample, mode);
+    x.extracted = { ...toExtracted(result, sample, mode), ...(kind === "survey_postcard" ? { _countMonth: keepCount ?? defaultCountMonth() } : {}), ...(keepStore ? { _store: keepStore } : {}), ...(keepBulk ? { _bulk: keepBulk } : {}), ...(keepSplit ? { _split: keepSplit } : {}) };
     x.confidence = result.confidence;
     x.status = failed ? "failed" : "extracted";
     addAudit(d, { userId: user.id, action: "update", entity: "document", entityId: id, entityLabel: x.fileName, summary: `書類を読み直し (${before !== kind ? `${DOCUMENT_KIND_LABEL[before]} → ` : ""}${DOCUMENT_KIND_LABEL[kind]} / ${PROVIDER_LABEL[result.provider]}${failed ? `: ${result.error}` : ""})`, storeId: x.storeId });
@@ -266,7 +272,7 @@ function parseEdited(formData: FormData, kind: DocumentKind, back: string): Reco
   return Object.fromEntries(Object.entries(data as Record<string, unknown>).filter(([k]) => allowed.has(k)).map(([k, v]) => [k, clip(v)]));
 }
 
-const META_KEYS = ["_case", "_provider", "_model", "_aiWarnings", "_error", "_ms", "_readAt", "_sample", "_ai", "_accountCandidates", "_mode", "_calc", "_calcCheck", "_patternQuotes", "_carryIgnored", "_store", "_bulk", "_split", "_surveyReviewed"];
+const META_KEYS = ["_case", "_provider", "_model", "_aiWarnings", "_error", "_ms", "_readAt", "_sample", "_ai", "_accountCandidates", "_mode", "_calc", "_calcCheck", "_patternQuotes", "_carryIgnored", "_store", "_countMonth", "_bulk", "_split", "_surveyReviewed"];
 // _store = 一覧で選んだはがきの店舗・_bulk / _split = まとめて読み取ったはがきの印 (1 枚ずつの確認の画面で「修正を保存」しても残す)
 
 /** 確認の画面で明細を直しても、AI が読み取った明細のパターン (src/lib/quote-patterns.ts) を行の順に引き継ぐ (行の数が同じとき) */
@@ -327,6 +333,10 @@ export async function saveExtraction(formData: FormData) {
       const doc = findDoc(d, user, id);
       assertEditable(doc, back);
       applyEdits(doc, extracted, warnings, user);
+      if (doc.kind === "survey_postcard") {
+        const month = parseCountMonth(str(formData, "surveyCountMonth"));
+        if (month) doc.extracted = { ...(doc.extracted ?? {}), _countMonth: month };
+      }
     });
     fail(back, "読み取りに自信がない項目 (黄色) があります。修正は保存しました。元の書類と見比べて確認し、「確認しました」にチェックを入れてから登録してください。");
   }
@@ -344,6 +354,10 @@ export async function saveExtraction(formData: FormData) {
       if (sid && (!isSurveyStore(d, sid) || !canAccessStore(user, sid))) fail(back, "その店舗は選べません。");
       if (sid) doc.extracted = { ...(doc.extracted ?? {}), _store: sid };
       else if (doc.extracted) delete doc.extracted._store;
+    }
+    if (doc.kind === "survey_postcard") {
+      const month = parseCountMonth(str(formData, "surveyCountMonth"));
+      if (month) doc.extracted = { ...(doc.extracted ?? {}), _countMonth: month };
     }
     if (intent === "confirm") doc.status = "confirmed";
     addAudit(d, { userId: user.id, action: "update", entity: "document", entityId: id, entityLabel: doc.fileName, summary: intent === "confirm" ? "取込書類の読取内容を確認・確定" : "取込書類の読取内容を確認・修正", storeId: doc.storeId });

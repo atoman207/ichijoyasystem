@@ -7,6 +7,9 @@ import { deliveryStaffOf, workStaffOf } from "@/lib/work-staff";
 import { foldName } from "@/lib/survey-workbook/staff";
 import { staffInitials } from "@/lib/schedule-sheet/initials";
 import { toKatakana } from "@/lib/kana";
+import { countMonthEnd, countMonthOf, defaultCountMonth, fiscalYearOfCountMonth, parseCountMonth } from "@/lib/survey-count";
+import { kpiSettings } from "@/lib/kpi-settings";
+import { surveyKpiDate } from "@/lib/kpi-core";
 
 /**
  * アンケートはがきを案件・担当者に紐づける
@@ -58,13 +61,14 @@ const daysBetween = (a: string, b: string) => Math.abs(Date.parse(a.slice(0, 10)
 const caseDate = (o: Order) => (o.salesDate ?? o.completedAt ?? o.contractDate).slice(0, 10);
 
 /**
- * はがき No. から案件を探す。No. は年度や店舗をまたいで重複するため、店舗 (分かれば) と回答日に近い案件 (回答日より前・1 年以内) に絞る。
- * 候補が 1 件に決まらないときは見つからない扱い (担当者が受注番号を入力する)
+ * はがき No. から案件を探す。No. は年度や店舗をまたいで重複するため、店舗 (分かれば) と集計月 (消印の月。なければ今日) に近い案件 (集計月の末日より前・1 年以内) に絞る。
+ * はがきに書かれた日付は使わない。候補が 1 件に決まらないときは見つからない扱い (担当者が受注番号を入力する)
  */
-export function findOrderByPostcard(db: Pick<Database, "orders">, no: string | undefined, hint: { storeId?: StoreId; date?: string; strict?: boolean } = {}): Order | undefined {
+export function findOrderByPostcard(db: Pick<Database, "orders">, no: string | undefined, hint: { storeId?: StoreId; date?: string; countMonth?: string; strict?: boolean } = {}): Order | undefined {
   const n = normPostcardNo(no);
   if (!n) return undefined;
-  const date = hint.date ?? new Date().toISOString().slice(0, 10);
+  const month = parseCountMonth(hint.countMonth);
+  const date = (month ? countMonthEnd(month) : hint.date) ?? new Date().toISOString().slice(0, 10);
   const storeId = hint.storeId ?? storeFromPostcard(n);
   const pick = (list: Order[]): Order | undefined => {
     let c = list.filter((o) => o.status !== "cancelled");
@@ -131,7 +135,8 @@ export function surveyOrderOf(db: Pick<Database, "orders">, extracted: Record<st
   const chosen = typeof extracted._store === "string" && extracted._store ? extracted._store : storeHint;
   const byRule = storeFromPostcard(no);
   const strict = Boolean(chosen) || /^([HNT]\d|14\d{3}$)/.test(normPostcardNo(no));
-  const ledger = findOrderByPostcard(db, no, { storeId: chosen || byRule, strict, date: extracted.answeredOn as string | undefined });
+  const countMonth = countMonthOf(extracted) ?? defaultCountMonth();
+  const ledger = findOrderByPostcard(db, no, { storeId: chosen || byRule, strict, countMonth });
   return ledger ? { order: ledger, how: "ledger" } : { how: "none" };
 }
 
@@ -154,18 +159,21 @@ export function fillSurveyStaff(db: Pick<Database, "schedule" | "quotes" | "inqu
   return { salesUserId: picked.salesUserId || o.salesUserId, deliveryUserIds: picked.deliveryUserIds.length ? picked.deliveryUserIds : o.deliveryUserIds };
 }
 
-/** 登録済みの同じはがき (No. が同じ・同じ店舗・回答日が 300 日以内) */
-export function findSurveyByPostcard(db: Pick<Database, "surveys">, no: string | undefined, opts: { exceptId?: string; storeId?: StoreId; date?: string } = {}): SurveyResponse | undefined {
+/** 登録済みの同じはがき (No. が同じ・同じ店舗。集計月があれば同じ年度、なければ日付が 300 日以内) */
+export function findSurveyByPostcard(db: Pick<Database, "surveys">, no: string | undefined, opts: { exceptId?: string; storeId?: StoreId; date?: string; countMonth?: string; fiscalStartMonth?: number } = {}): SurveyResponse | undefined {
   const n = normPostcardNo(no);
   if (!n) return undefined;
-  const date = opts.date ?? new Date().toISOString().slice(0, 10);
+  const month = parseCountMonth(opts.countMonth);
+  const start = opts.fiscalStartMonth ?? 12;
+  const date = (month ? `${month}-01` : opts.date) ?? new Date().toISOString().slice(0, 10);
+  const fy = month ? fiscalYearOfCountMonth(month, start) : undefined;
   return db.surveys.find(
     (s) =>
       s.id !== opts.exceptId &&
       s.postcardNo &&
       (normPostcardNo(s.postcardNo) === n || (Boolean(opts.storeId) && samePostcardNo(s.postcardNo, n))) &&
       (!opts.storeId || s.storeId === opts.storeId) &&
-      daysBetween((s.answeredOn ?? s.receivedAt).slice(0, 10), date) <= 300,
+      (fy !== undefined ? fiscalYearOfCountMonth(surveyKpiDate(s).slice(0, 7), start) === fy : daysBetween((s.answeredOn ?? s.receivedAt).slice(0, 10), date) <= 300),
   );
 }
 
@@ -270,13 +278,16 @@ function joinAnswers(items: string[], other?: string): string | undefined {
 }
 
 export function surveyFromExtracted(
-  db: Pick<Database, "surveys">,
-  opts: { extracted: Record<string, unknown>; order?: Order; storeId: StoreId; clerkUserId?: string; salesUserId?: string; deliveryUserIds: string[]; documentId?: string; userId: string; source?: SurveyResponse["source"]; ocrScores?: boolean },
+  db: Pick<Database, "surveys"> & Partial<Pick<Database, "settings">>,
+  opts: { extracted: Record<string, unknown>; order?: Order; storeId: StoreId; clerkUserId?: string; salesUserId?: string; deliveryUserIds: string[]; documentId?: string; userId: string; source?: SurveyResponse["source"]; ocrScores?: boolean; countMonth?: string },
 ): { survey: SurveyResponse } | { error: string } {
   const ex = opts.extracted;
   const postcardNo = normPostcardNo(text(ex.postcardNo)) || undefined;
-  const dup = findSurveyByPostcard(db, postcardNo, { storeId: opts.storeId, date: text(ex.answeredOn) });
-  if (dup) return { error: `はがき No.${postcardNo} (同じ店舗・1 年以内) のアンケートはすでに登録されています。二重に集計しないよう、登録しませんでした (登録済みのアンケートを開いて修正してください)。` };
+  const countMonth = parseCountMonth(opts.countMonth) ?? countMonthOf(ex) ?? parseCountMonth(ex.countMonth);
+  const start = db.settings ? kpiSettings({ settings: db.settings }).fiscalStartMonth : 12;
+  const fromCapture = (opts.source ?? "capture") !== "manual";
+  const dup = findSurveyByPostcard(db, postcardNo, { storeId: opts.storeId, countMonth: fromCapture ? (countMonth ?? defaultCountMonth()) : countMonth, date: text(ex.answeredOn), fiscalStartMonth: start });
+  if (dup) return { error: `はがき No.${postcardNo} (同じ店舗・同じ年度) のアンケートはすでに登録されています。二重に集計しないよう、登録しませんでした (登録済みのアンケートを開いて修正してください)。` };
   const priorityList = list(ex.priorityList);
   const mediaList = list(ex.mediaList);
   const delivery = [...new Set(opts.deliveryUserIds)];
@@ -308,7 +319,9 @@ export function surveyFromExtracted(
       priorities: joinAnswers(priorityList, text(ex.priorityOther)),
       media: joinAnswers(mediaList, text(ex.mediaOther)),
       wouldUseAgain: wouldUseAgainOf(ex.wouldUseAgain),
-      answeredOn: text(ex.answeredOn),
+      // 写真の取込でははがきの日付を使わない。手入力の回答日は残す
+      answeredOn: fromCapture ? undefined : text(ex.answeredOn),
+      countMonth: fromCapture ? (countMonth ?? defaultCountMonth()) : countMonth,
       clerkUserId: opts.clerkUserId,
       deliveryUserIds: delivery,
       priorityList,

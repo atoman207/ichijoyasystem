@@ -9,6 +9,8 @@ export interface PostcardUpload {
   ext: string;
   pages: number;
   storeId: string;
+  /** 集計月 (消印の月。YYYY-MM) */
+  countMonth?: string;
   at: string;
 }
 

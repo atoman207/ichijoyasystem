@@ -9,6 +9,8 @@ import { Badge, buttonClass } from "@/components/ui";
 import Link from "@/components/ui/Link";
 import { cancelPostcardUpload, discardPostcards, readPostcardPage, registerPostcards, setPostcardStore, splitPostcardPage } from "@/lib/actions/survey-bulk";
 import type { PostcardRow, PostcardStatus } from "@/lib/survey-bulk";
+import { SurveyCountFields } from "@/components/kpi/SurveyCountFields";
+import { countMonthLabel, defaultCountMonth } from "@/lib/survey-count";
 
 /**
  * アンケートはがきをまとめて読み取る (お客様のご要望 2026-12-10「■9」)。
@@ -84,11 +86,12 @@ function RowStore({ r, rowStores, storeNames }: { r: PostcardRow; rowStores: { i
   );
 }
 
-export function PostcardBulk({ rows, names, storeNames, stores, rowStores = [], defaultStoreId }: { rows: PostcardRow[]; names: Record<string, string>; storeNames: Record<string, string>; stores?: { id: string; name: string }[]; rowStores?: { id: string; name: string }[]; defaultStoreId: string }) {
+export function PostcardBulk({ rows, names, storeNames, stores, rowStores = [], defaultStoreId, fiscalStartMonth, fiscalYears, defaultCountMonth: initialCountMonth }: { rows: PostcardRow[]; names: Record<string, string>; storeNames: Record<string, string>; stores?: { id: string; name: string }[]; rowStores?: { id: string; name: string }[]; defaultStoreId: string; fiscalStartMonth: number; fiscalYears: number[]; defaultCountMonth: string }) {
   const router = useRouter();
   const pick = useRef<HTMLInputElement>(null);
   const shoot = useRef<HTMLInputElement>(null);
   const [storeId, setStoreId] = useState(defaultStoreId);
+  const [countMonth, setCountMonth] = useState(initialCountMonth || defaultCountMonth());
   const [busy, setBusy] = useState<{ done: number; total: number; file: string; step: "send" | "split" | "read" } | null>(null);
   const [over, setOver] = useState(false);
   const [notes, setNotes] = useState<string[]>([]);
@@ -134,6 +137,7 @@ export function PostcardBulk({ rows, names, storeNames, stores, rowStores = [], 
         const fd = new FormData();
         fd.set("file", prep, f.name);
         fd.set("storeId", storeId);
+        fd.set("countMonth", countMonth);
         const res = await fetch("/api/kpi/postcards", { method: "POST", body: fd });
         const j = (await res.json().catch(() => ({}))) as { ok?: boolean; key?: string; pages?: number; error?: string };
         if (!res.ok || !j.ok || !j.key) {
@@ -209,7 +213,7 @@ export function PostcardBulk({ rows, names, storeNames, stores, rowStores = [], 
     const checks = selected.filter((r) => r.status === "check").length;
     if (checks && !window.confirm(`要確認のはがきが ${checks} 枚含まれています。読み取った内容のまま登録しますか？ (あとからアンケートの画面で直せます)`)) return;
     start(async () => {
-      const r = await registerPostcards(selected.map((x) => x.docId));
+      const r = await registerPostcards(selected.map((x) => x.docId), countMonth);
       if (r.ok) toast.success(r.message);
       else toast.error(r.message);
       setNotes(r.skipped.map((s) => `${rows.find((x) => x.docId === s.docId)?.fileName ?? s.docId}: ${s.reason}`));
@@ -275,7 +279,9 @@ export function PostcardBulk({ rows, names, storeNames, stores, rowStores = [], 
               </select>
             </label>
           )}
+          <SurveyCountFields compact fiscalStartMonth={fiscalStartMonth} years={fiscalYears} countMonth={countMonth} onCountMonth={setCountMonth} disabled={Boolean(busy)} />
         </div>
+        <p className="mt-2 text-xs text-ink-3">はがきに書かれた日付は読み取りの判定に使いません。集計は郵便の消印の月です (12月に届いても消印が11月なら11月分)。読み取る前に年度と集計月を選んでください。</p>
         {busy ? (
           <div className="mt-3" data-testid="postcard-bulk-progress">
             <p className="text-sm text-ink-2">
@@ -350,7 +356,7 @@ export function PostcardBulk({ rows, names, storeNames, stores, rowStores = [], 
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge tone={st.tone}>{st.label}</Badge>
                   <span className="font-medium">No.{r.postcardNo ?? "—"}</span>
-                  <span className="text-xs text-ink-3">{r.answeredOn ? `回答 ${r.answeredOn}` : ""}</span>
+                  <span className="text-xs text-ink-3">{r.countMonth ? `集計 ${countMonthLabel(r.countMonth)}` : ""}</span>
                   <span className="flex-1" />
                   <Link href={`/capture?doc=${r.docId}&returnTo=${encodeURIComponent("/kpi/surveys/bulk")}`} className="inline-flex items-center gap-1 text-xs text-accent-ink hover:underline" data-testid="postcard-row-edit">
                     <Pencil className="h-3.5 w-3.5" aria-hidden /> 確認・修正

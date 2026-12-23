@@ -9,6 +9,7 @@ import { DOCUMENT_KIND_LABEL, EXPENSE_ACCOUNTS, EXPENSE_METHOD_LABEL } from "@/l
 import { SCORE_LABEL } from "@/lib/survey";
 import { insertRow, moveRow, removeRowAt } from "./line-order";
 import { RowInlineControls, RowMenu } from "./LineRowControls";
+import { SurveyCountFields } from "@/components/kpi/SurveyCountFields";
 
 type Row = Record<string, string>;
 type Target = RegisterTarget;
@@ -29,6 +30,10 @@ export interface SurveyLinkProps {
   storeId: string;
   autoStoreLabel: string;
   storeOptions: { id: string; label: string }[];
+  /** 集計月 (消印の月)・年度 */
+  countMonth: string;
+  fiscalStartMonth: number;
+  fiscalYears: number[];
   /** はがきをまとめて読み取る画面から開いたときの戻り先 (保存・登録のあと戻る) */
   returnTo?: string;
 }
@@ -121,6 +126,7 @@ export function DocumentReview({
     Object.fromEntries(scalarFields.map((f) => [f.key, f.type === "multi" ? (Array.isArray(initial[f.key]) ? (initial[f.key] as unknown[]).map(String).join("|") : "") : toText(initial[f.key])])),
   );
   const [link, setLink] = useState(() => ({ orderRef: survey?.orderRef ?? "", salesUserId: survey?.salesUserId ?? "", deliveryUserIds: survey?.deliveryUserIds ?? [], clerkUserId: survey?.clerkUserId ?? "" }));
+  const [countMonth, setCountMonth] = useState(survey?.countMonth ?? "");
   const [tables, setTables] = useState<Record<string, Row[]>>(() =>
     Object.fromEntries(
       layout.tables.map((t) => [
@@ -423,6 +429,7 @@ export function DocumentReview({
               <div className="space-y-3 rounded-lg border border-line bg-panel p-3">
                 <div className="text-xs font-medium text-ink">案件・担当者との紐づけ (KPI・インセンティブの集計に使います)</div>
                 {survey.duplicate && <p className="rounded-lg bg-warn-soft px-3 py-2 text-xs text-warn-ink">{survey.duplicate}</p>}
+                <SurveyCountFields fiscalStartMonth={survey.fiscalStartMonth} years={survey.fiscalYears} countMonth={countMonth || survey.countMonth} onCountMonth={setCountMonth} name="surveyCountMonth" />
                 <label className="block">
                   <span className="label">はがきの店舗</span>
                   <select name="surveyStoreId" defaultValue={survey.storeId} className="field" data-testid="survey-store">

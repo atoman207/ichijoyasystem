@@ -93,6 +93,29 @@ section("4. AI の読み取り");
   ok("orderNumber" in OCR.emptyExtracted("survey_postcard"), "AI なしの読み取りの空の形にも受注番号の欄");
   const F = await imp("lib/capture-fields.ts");
   ok(F.CAPTURE_LAYOUT.survey_postcard.top.some((f) => f.key === "orderNumber"), "確認の画面に受注番号の欄 (直して登録できる)");
+  ok(!F.CAPTURE_LAYOUT.survey_postcard.top.some((f) => f.key === "answeredOn"), "確認の画面にはがきの日付の欄を出さない");
+}
+
+section("4b. はがきの日付は判定に使わない・集計は消印の月");
+{
+  const bad = OCR.normalizeExtracted("survey_postcard", { postcardNo: "13338", answeredOn: "令和8年13月40日", phoneScore: 5, salesScore: 5, craftsmanScore: 5, finishScore: 5, warnings: ["右上の日付が読めません"] }, []);
+  ok(!("answeredOn" in bad.extracted), "読めない日付は残さない");
+  ok(!bad.warnings.some((w) => /日付|回答日/.test(w)), "日付の有無・内容で注意を出さない");
+  const empty = OCR.normalizeExtracted("survey_postcard", { postcardNo: "13338", phoneScore: 5, salesScore: 5, craftsmanScore: 5, finishScore: 5 }, []);
+  ok(!empty.warnings.some((w) => /日付|回答日/.test(w)), "日付が空欄でも注意を出さない");
+  const C = await imp("lib/survey-count.ts");
+  eq(C.fiscalMonths(2027, 12)[0], "2026-12", "12月始まりの 2027 年度は 2026-12 から");
+  eq(C.fiscalMonths(2027, 12).at(-1), "2027-11", "2027 年度の終わりは 2027-11");
+  const staff = SL.fillSurveyStaff(db, confirmed, { deliveryUserIds: [] });
+  const r = SL.surveyFromExtracted({ surveys: [] }, { extracted: { postcardNo: "18801", phoneScore: 5, salesScore: 5, craftsmanScore: 5, finishScore: 5, answeredOn: "2031-12-20" }, order: confirmed, storeId: "koshi", ...staff, userId: "u_clerk", source: "capture", countMonth: "2031-11" });
+  eq([r.survey.countMonth, r.survey.answeredOn], ["2031-11", undefined], "写真の登録は消印の月を集計月にし、はがきの日付は残さない");
+  const dbDup = { surveys: [{ id: "s_prev", postcardNo: "18801", storeId: "koshi", countMonth: "2031-11", receivedAt: "2031-12-05T00:00:00.000Z" }] };
+  ok("error" in SL.surveyFromExtracted(dbDup, { extracted: { postcardNo: "18801", phoneScore: 5 }, storeId: "koshi", deliveryUserIds: [], userId: "u_clerk", source: "capture", countMonth: "2031-11" }), "同じ店舗・同じ年度のはがき No. は二重に登録しない");
+  const nextYear = SL.surveyFromExtracted(dbDup, { extracted: { postcardNo: "18801", phoneScore: 5 }, storeId: "koshi", deliveryUserIds: [], userId: "u_clerk", source: "capture", countMonth: "2032-11" });
+  ok(!("error" in nextYear) && nextYear.survey.countMonth === "2032-11", "年度が違えば同じはがき No. でも登録できる");
+  const orders = { orders: [order("o_old", "O-2030-0001", { postcardNo: "14600", salesDate: "2030-05-10", contractDate: "2030-05-01" }), order("o_new", "O-2031-0001", { postcardNo: "14600", salesDate: "2031-05-10", contractDate: "2031-05-01" })] };
+  eq(SL.findOrderByPostcard(orders, "14600", { storeId: "koshi", countMonth: "2031-05" })?.id, "o_new", "同じはがき No. は集計月に近い案件");
+  eq(SL.surveyOrderOf(orders, { postcardNo: "14600", answeredOn: "2020-01-01", _countMonth: "2031-05" }).order?.id, "o_new", "はがきに書かれた日付は案件の照合に使わない");
 }
 
 section("5. 評価の整え (○なしは 3・すべて 1 で次も頼みたいなら 5)");

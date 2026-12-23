@@ -76,11 +76,11 @@ section("1b. 中央店の売上台帳の「H」を省いた番号");
   eq([SL.samePostcardNo("H187", "187"), SL.samePostcardNo("187", "h-187"), SL.samePostcardNo("H187", "H187"), SL.samePostcardNo("H187", "S187"), SL.samePostcardNo("H187", "H188"), SL.samePostcardNo("H", "")], [true, true, true, false, false, false], "同じはがき = 数字が同じで英字が同じか片方にない (S と H は別)");
   const o = (id, storeId, postcardNo, salesDate = "2031-05-10") => ({ id, number: id, customerId: "c1", storeId, title: "畳表替え", status: "completed", contractDate: salesDate, salesDate, postcardNo, workerIds: [] });
   const db = { orders: [o("o_c", "chuo", "187"), o("o_s", "chuo", "S190"), o("o_w", "nishi", "190")] };
-  eq(SL.surveyOrderOf(db, { postcardNo: "H187", answeredOn: "2031-05-20" }).order?.id, "o_c", "はがき H187 → 中央店の台帳の「187」の案件");
-  eq(SL.surveyOrderOf(db, { postcardNo: "H190", answeredOn: "2031-05-20" }).order?.id, undefined, "中央店の「S190」・西店の「190」には紐付けない");
-  const sv = { surveys: [{ id: "s_old", postcardNo: "187", storeId: "chuo", answeredOn: "2031-05-01", receivedAt: "2031-05-01T00:00:00.000Z" }] };
-  eq(SL.findSurveyByPostcard(sv, "H187", { storeId: "chuo", date: "2031-05-20" })?.id, "s_old", "登録済みの「187」と同じはがき (二重に登録しない)");
-  eq(SL.findSurveyByPostcard(sv, "H187", { storeId: "nishi", date: "2031-05-20" })?.id, undefined, "別の店舗なら別のはがき");
+  eq(SL.surveyOrderOf(db, { postcardNo: "H187", answeredOn: "2020-01-01", _countMonth: "2031-05" }).order?.id, "o_c", "はがき H187 → 中央店の台帳の「187」の案件 (はがきの日付は使わない)");
+  eq(SL.surveyOrderOf(db, { postcardNo: "H190", _countMonth: "2031-05" }).order?.id, undefined, "中央店の「S190」・西店の「190」には紐付けない");
+  const sv = { surveys: [{ id: "s_old", postcardNo: "187", storeId: "chuo", answeredOn: "2031-05-01", receivedAt: "2031-05-01T00:00:00.000Z", countMonth: "2031-05" }] };
+  eq(SL.findSurveyByPostcard(sv, "H187", { storeId: "chuo", countMonth: "2031-05" })?.id, "s_old", "登録済みの「187」と同じはがき (二重に登録しない)");
+  eq(SL.findSurveyByPostcard(sv, "H187", { storeId: "nishi", countMonth: "2031-05" })?.id, undefined, "別の店舗なら別のはがき");
   const rows = SB.markListDuplicates([
     { docId: "a", status: "ready", storeId: "chuo", postcardNo: "H187", reasons: [] },
     { docId: "b", status: "ready", storeId: "chuo", postcardNo: "187", reasons: [] },
@@ -128,7 +128,7 @@ section("3. カタカナ 1 文字の略字・続けて書いた略字");
 }
 
 const admin = { id: "u_admin", name: "管理 者", role: "admin", storeId: "hq", active: true };
-const ex = (extra = {}) => ({ postcardNo: "14619", answeredOn: "2031-05-20", phoneScore: 5, salesScore: 4, craftsmanScore: 5, finishScore: 5, priorityList: [], mediaList: [], comment: "", salesName: "", craftsmanName: "", ...extra });
+const ex = (extra = {}) => ({ postcardNo: "14619", _countMonth: "2031-05", phoneScore: 5, salesScore: 4, craftsmanScore: 5, finishScore: 5, priorityList: [], mediaList: [], comment: "", salesName: "", craftsmanName: "", ...extra });
 const doc = (id, extracted, extra = {}) => ({ id, kind: "survey_postcard", fileName: `${id}.jpg`, uploadedBy: "u_admin", storeId: "hq", uploadedAt: "2031-05-21T01:00:00.000Z", status: "extracted", extracted, confidence: 0.9, ...extra });
 function makeDb() {
   return {

@@ -12,6 +12,7 @@ import { extraKey, incentiveYearId, parseAssign, readIncentiveYear, writeIncenti
 import { monthlyEntryChanges, readMonthlyEntries, validPayMonth, type MonthlyEntry } from "@/lib/kpi-monthly";
 import { MEDIA_OPTIONS, PRIORITY_OPTIONS, normPostcardNo, tagComment } from "@/lib/survey";
 import { fillSurveyStaff, findOrderByNumber, findSurveyByPostcard, isSurveyStore, postcardStoreOf, storeFromPostcard, surveyFromExtracted, surveyOrderOf } from "@/lib/survey-link";
+import { defaultCountMonth } from "@/lib/survey-count";
 import { analyzeVoices } from "@/lib/ai/voice";
 import { findLineGroup, markLineMessageHandled, parseLineMessageRef } from "@/lib/line-groups";
 import { assertStore, choice, fail, numField, requireActionUser, safeReturn, str, withMsg } from "./guards";
@@ -479,7 +480,7 @@ export async function createSurvey(formData: FormData) {
     // 店舗: 選んだ店舗 → はがき No. の決まり → 案件 → 登録する人の店舗。本部は使わない (お客様のご連絡 2026-12-15「■3」。まとめて読み取る画面と同じ)
     const chosen = str(formData, "storeId") || undefined;
     if (chosen && !isSurveyStore(db, chosen)) fail(back, "その店舗は選べません (アンケートは合志店・中央店・西店・玉名店のどれかです)。");
-    const found = ref ? { order: findOrderByNumber(db, ref) } : surveyOrderOf(db, { postcardNo: f.postcardNo, answeredOn: f.answeredOn || undefined }, undefined, chosen);
+    const found = ref ? { order: findOrderByNumber(db, ref) } : surveyOrderOf(db, { postcardNo: f.postcardNo, _countMonth: f.countMonth || undefined }, undefined, chosen);
     const order = found.order;
     if (ref && !order) fail(back, `受注番号「${ref}」が見つかりません。`);
     const st = postcardStoreOf(db, { chosen, order, no: f.postcardNo, uploadStore: user.storeId });
@@ -491,7 +492,7 @@ export async function createSurvey(formData: FormData) {
     const links = { ...picked, ...fillSurveyStaff(db, order, picked) };
     const r = surveyFromExtracted(db, { extracted: f, order, storeId, ...links, userId: user.id, source: "manual" });
     if ("error" in r) fail(back, r.error);
-    if (f.countMonth) r.survey.countMonth = f.countMonth;
+    r.survey.countMonth = f.countMonth || defaultCountMonth();
     db.surveys.push(r.survey);
     id = r.survey.id;
     if (order) {
@@ -529,7 +530,7 @@ export async function updateSurvey(id: string, formData: FormData) {
       assertStore(user, formStore, back);
       storeId = formStore;
     } else if (!isSurveyStore(db, storeId)) storeId = storeFromPostcard(postcardNo) ?? storeId;
-    if (postcardNo && findSurveyByPostcard(db, postcardNo, { exceptId: sv.id, storeId, date: f.answeredOn || sv.answeredOn })) fail(back, `はがき No.${postcardNo} (同じ店舗・1 年以内) は別のアンケートで登録されています。`);
+    if (postcardNo && findSurveyByPostcard(db, postcardNo, { exceptId: sv.id, storeId, countMonth: f.countMonth || sv.countMonth, date: f.answeredOn || sv.answeredOn, fiscalStartMonth: kpiSettings(db).fiscalStartMonth })) fail(back, `はがき No.${postcardNo} (同じ店舗・同じ年度) は別のアンケートで登録されています。`);
     const picked = staffLinks(formData, new Set(db.users.map((u) => u.id)));
     const links = { ...picked, ...fillSurveyStaff(db, order ?? db.orders.find((o) => o.id === sv.orderId), picked) };
     const r = surveyFromExtracted({ surveys: [] }, { extracted: { ...f, postcardNo }, order: order ?? db.orders.find((o) => o.id === sv.orderId), storeId, ...links, userId: user.id, source: sv.source, ocrScores: false });

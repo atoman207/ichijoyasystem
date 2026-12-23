@@ -4,6 +4,8 @@ import { canAccessStore, canSeeAllStores } from "@/lib/auth/permissions";
 import { aiStatus } from "@/lib/ai/provider";
 import { markListDuplicates, pendingPostcards, postcardRow } from "@/lib/survey-bulk";
 import { isSurveyStore } from "@/lib/survey-link";
+import { kpiSettings } from "@/lib/kpi-settings";
+import { defaultCountMonth, recentFiscalYears } from "@/lib/survey-count";
 import { Badge, Card, CardHeader, LinkButton, Note, PageHeader } from "@/components/ui";
 import { KpiTabs } from "@/components/kpi/KpiTabs";
 import { PostcardBulk } from "@/components/kpi/PostcardBulk";
@@ -34,6 +36,9 @@ export default async function PostcardBulkPage({ searchParams }: { searchParams:
   const defaultStoreId = user.storeId;
   // 一覧の行で選び直せる店舗 (合志店・中央店・西店・玉名店など。本部は除く)
   const rowStores = db.stores.filter((s) => s.kind !== "hq" && canAccessStore(user, s.id)).map((s) => ({ id: s.id, name: s.name }));
+  const fiscalStartMonth = kpiSettings(db).fiscalStartMonth;
+  const fiscalYears = recentFiscalYears(fiscalStartMonth);
+  const countMonth = defaultCountMonth();
 
   return (
     <div>
@@ -55,7 +60,7 @@ export default async function PostcardBulkPage({ searchParams }: { searchParams:
           title="1. はがきを読み取る → 2. 確かめる → 3. まとめて登録"
           description="「登録できます」のはがきは、はじめから選んだ状態です。「要確認」は担当や店舗が決まらないときなど、本当に確かめが要るときだけ出します。一覧は左上のナンバー順です。登録すると返信率・評価・KPI・インセンティブの集計に入ります。"
         />
-        <PostcardBulk rows={rows} names={names} storeNames={storeNames} stores={stores} rowStores={rowStores} defaultStoreId={defaultStoreId} />
+        <PostcardBulk rows={rows} names={names} storeNames={storeNames} stores={stores} rowStores={rowStores} defaultStoreId={defaultStoreId} fiscalStartMonth={fiscalStartMonth} fiscalYears={fiscalYears} defaultCountMonth={countMonth} />
       </Card>
     </div>
   );

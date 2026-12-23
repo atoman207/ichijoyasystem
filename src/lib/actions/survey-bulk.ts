@@ -17,6 +17,7 @@ import { POSTCARD_KEY_RE, postcardUploadKey, type PostcardUpload } from "@/lib/s
 import { postcardRow, staffNameHint } from "@/lib/survey-bulk";
 import { registerSurveyFromDoc, SurveyRegisterError } from "@/lib/survey-register";
 import { isSurveyStore } from "@/lib/survey-link";
+import { defaultCountMonth, parseCountMonth } from "@/lib/survey-count";
 
 /**
  * アンケートはがきをまとめて読み取る (お客様のご要望 2026-12-10「■9」。画面 /kpi/surveys/bulk)。
@@ -217,6 +218,7 @@ export async function readPostcardPage(key: string, page: number, card?: number)
         _ms: result.ms,
         _readAt: nowIso(),
         _bulk: true,
+        _countMonth: parseCountMonth(meta.countMonth) ?? defaultCountMonth(),
         ...(card !== undefined && split ? { _split: { file: meta.name, page, card, of: split.cards } } : {}),
         ...(result.provider === "claude" || result.provider === "openai" ? { _ai: result.extracted } : {}),
       },
@@ -263,10 +265,11 @@ export interface RegisterPostcardsResult {
  * 選んだはがきをまとめてアンケートとして登録する。
  * 二重 (同じはがき No.)・読み取れなかったはがき・権限のない店舗のはがきは登録しない。要確認のはがきは、画面で選んだときだけ登録する
  */
-export async function registerPostcards(ids: string[]): Promise<RegisterPostcardsResult> {
+export async function registerPostcards(ids: string[], countMonth?: string): Promise<RegisterPostcardsResult> {
   const user = await actionUser();
   if (!user) return { ok: false, message: "ログインし直してください。", registered: 0, skipped: [] };
   const want = [...new Set(ids.filter((v) => typeof v === "string" && v))].slice(0, 200);
+  const month = parseCountMonth(countMonth);
   if (!want.length) return { ok: false, message: "登録するはがきを選んでください。", registered: 0, skipped: [] };
   if (BACKEND === "supabase" && missingTables().includes("survey_responses") && (await recheckMissingTables()).includes("survey_responses")) {
     return { ok: false, message: "データベースにアンケートの表がまだありません。システムの更新のあとに登録できるようになります。", registered: 0, skipped: [] };
@@ -296,6 +299,7 @@ export async function registerPostcards(ids: string[]): Promise<RegisterPostcard
           deliveryUserIds: row.deliveryUserIds,
           canAccess: (storeId) => canAccessStore(user, storeId),
           via: "はがきをまとめて読み取り",
+          countMonth: month,
         });
         registered += 1;
       } catch (e) {

@@ -1677,9 +1677,9 @@ export interface SurveyResponse {
   media?: string;
   wouldUseAgain?: string;
   sourceRef?: string;
-  /** はがきに書かれた回答日 */
+  /** はがきに書かれた回答日 (写真の取込では使わない。手入力・移行データ) */
   answeredOn?: string;
-  /** KPI の集計月 (YYYY-MM。スプレッドシートの「月」の列 = はがきを集計した月)。空 = 回答日 → 登録日の月 (src/lib/kpi-core.ts の surveyKpiDate) */
+  /** KPI の集計月 (YYYY-MM。スプレッドシートの「月」の列・取込で選んだ郵便の消印の月)。空 = 回答日 → 登録日の月 (src/lib/kpi-core.ts の surveyKpiDate) */
   countMonth?: string;
   /** ① 電話対応の評価対象 (事務担当) */
   clerkUserId?: string;

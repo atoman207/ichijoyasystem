@@ -3,6 +3,7 @@ import type { CapturedDocument, Database, StoreId, SurveyResponse, User } from "
 import { addAudit, newId, nowIso } from "@/lib/db/store";
 import { relinkDocumentAttachments } from "@/lib/attachments";
 import { chosenPostcardStore, fillSurveyStaff, postcardStoreOf, surveyFromExtracted, surveyOrderOf } from "@/lib/survey-link";
+import { countMonthOf, defaultCountMonth, parseCountMonth } from "@/lib/survey-count";
 
 /**
  * 読み取ったはがき (取込書類) をアンケートとして登録する (書類取込の確認の画面「アンケートとして登録」と、はがきをまとめて読み取る画面で共通)。
@@ -25,12 +26,15 @@ export interface SurveyRegisterInput {
   canAccess: (storeId: StoreId) => boolean;
   /** 変更履歴の「どこから」(例: はがきの写真から / はがきをまとめて読み取り) */
   via?: string;
+  /** 取込書類に集計月がないとき (反映前に読み取ったはがき) に使う消印の月 */
+  countMonth?: string;
 }
 
 export function registerSurveyFromDoc(d: Database, user: User, doc: CapturedDocument, extracted: Record<string, unknown>, input: SurveyRegisterInput): SurveyResponse {
   const chosenStore = input.storeId || chosenPostcardStore(doc.extracted) || chosenPostcardStore(extracted);
   // 店舗を選んでいれば、売上台帳のはがき No. はその店舗の案件だけ
-  const found = surveyOrderOf(d, extracted, input.orderRef, chosenStore);
+  const countMonth = countMonthOf(extracted) ?? countMonthOf(doc.extracted) ?? parseCountMonth(input.countMonth) ?? defaultCountMonth();
+  const found = surveyOrderOf(d, { ...extracted, _countMonth: countMonth }, input.orderRef, chosenStore);
   if (found.refMissing) throw new SurveyRegisterError(`受注番号「${(input.orderRef ?? "").trim()}」が見つかりません。番号を確認してください。`);
   const order = found.order;
   if (order && !input.canAccess(order.storeId)) throw new SurveyRegisterError("この案件の店舗のアンケートを登録する権限がありません。");
@@ -50,6 +54,7 @@ export function registerSurveyFromDoc(d: Database, user: User, doc: CapturedDocu
     ...fillSurveyStaff(d, order, { salesUserId: pickUser(input.salesUserId), deliveryUserIds: (input.deliveryUserIds ?? []).filter((v) => users.has(v)) }),
     documentId: doc.id,
     userId: user.id,
+    countMonth,
   });
   if ("error" in sv) throw new SurveyRegisterError(sv.error);
   d.surveys.push(sv.survey);
