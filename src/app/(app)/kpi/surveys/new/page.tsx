@@ -21,7 +21,7 @@ export default async function NewSurveyPage({ searchParams }: { searchParams: Pr
     <div className="max-w-5xl">
       <Flash err={sp.err} />
       <PageHeader title="アンケートを手入力で登録" back={{ href: order ? `/orders/${order.id}` : "/kpi/surveys", label: order ? "案件に戻る" : "アンケート一覧" }} />
-      <Note tone="accent">はがきの写真があるときは「書類取込」で撮影すると AI が読み取ります。はがき No. が同じ店舗で 1 年以内に登録済みのときは、二重に集計しないよう登録できません。</Note>
+      <Note tone="accent">はがきの写真があるときは「書類取込」で撮影すると AI が読み取ります。はがき No. が同じ店舗で同じ年度に登録済みのときは、二重に集計しないよう登録できません。西店のはがき No. 13336〜13351 は、別のお客様に同じ番号が使われているため、同じ番号でも別のお客様のはがきとして登録できます。案件は受注番号で決めてください。</Note>
       <Card className="mt-4">
         <SurveyForm
           action={createSurvey}

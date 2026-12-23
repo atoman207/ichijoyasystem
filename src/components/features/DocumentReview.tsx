@@ -25,6 +25,7 @@ export interface SurveyLinkProps {
   clerkUserId: string;
   /** はがきの記入と受注の作業の担当の違い・社員に当てられない名前 */
   staffNotes?: string[];
+  /** 同じ番号が登録済み (登録できない) か、西店の重なった番号の案内 (登録できる) */
   duplicate?: string;
   /** はがきの店舗 (選んだ店舗。空 = 自動で決める)・自動で決めた店舗の表示・選べる店舗 (本部を除く 4 店舗) */
   storeId: string;

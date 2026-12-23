@@ -16,7 +16,7 @@ import type { Attachment, User } from "@/lib/db/types";
 import { POSTCARD_KEY_RE, postcardUploadKey, type PostcardUpload } from "@/lib/survey-bulk-upload";
 import { postcardRow, staffNameHint } from "@/lib/survey-bulk";
 import { registerSurveyFromDoc, SurveyRegisterError } from "@/lib/survey-register";
-import { isSurveyStore } from "@/lib/survey-link";
+import { isSurveyStore, surveyPostcardOpen } from "@/lib/survey-link";
 import { defaultCountMonth, parseCountMonth } from "@/lib/survey-count";
 
 /**
@@ -283,8 +283,8 @@ export async function registerPostcards(ids: string[], countMonth?: string): Pro
         skipped.push({ docId: id, reason: "はがきが見つかりません" });
         continue;
       }
-      if (doc.status !== "extracted" || doc.linkedId) {
-        skipped.push({ docId: id, reason: doc.status === "confirmed" ? "登録済みです" : "読み取れていないはがきです" });
+      if (doc.linkedId || (doc.status !== "extracted" && doc.status !== "confirmed")) {
+        skipped.push({ docId: id, reason: doc.linkedId || doc.status === "confirmed" ? "登録済みです" : "読み取れていないはがきです" });
         continue;
       }
       const row = postcardRow(d, user, doc);
@@ -326,7 +326,7 @@ export async function setPostcardStore(docId: string, storeId: string): Promise<
   let message = "";
   await mutate((d) => {
     const doc = d.documents.find((x) => x.id === docId);
-    if (!doc || doc.kind !== "survey_postcard" || doc.status === "confirmed" || doc.status === "discarded" || !canAccessStore(user, doc.storeId)) {
+    if (!doc || doc.kind !== "survey_postcard" || !surveyPostcardOpen(doc) || !canAccessStore(user, doc.storeId)) {
       message = "はがきが見つかりません (登録済み・外したはがきは選び直せません)。";
       return;
     }
@@ -356,7 +356,7 @@ export async function discardPostcards(ids: string[]): Promise<{ ok: boolean; me
   await mutate((d) => {
     for (const id of new Set(ids)) {
       const doc = d.documents.find((x) => x.id === id);
-      if (!doc || doc.kind !== "survey_postcard" || doc.status === "confirmed" || doc.status === "discarded" || !canAccessStore(user, doc.storeId)) continue;
+      if (!doc || !surveyPostcardOpen(doc) || !canAccessStore(user, doc.storeId)) continue;
       doc.status = "discarded";
       n += 1;
       addAudit(d, { userId: user.id, action: "status", entity: "document", entityId: id, entityLabel: doc.fileName, summary: "取込書類を破棄 (はがきをまとめて読み取り)", storeId: doc.storeId });

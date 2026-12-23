@@ -103,6 +103,32 @@ export function samePostcardNo(a: string | undefined | null, b: string | undefin
 }
 
 /**
+ * 西店のはがき No. 13336〜13351 は、今回、別のお客様に同じ番号が使われている (お客様のご連絡 2026-12-23)。
+ * 同じ番号でも別のお客様のはがきとして登録・集計する。ほかの番号・ほかの店舗は、同じはがきの二重登録をこれまでどおり断る
+ */
+export function nishiSharedPostcard(no: string | undefined, storeId?: string | null): boolean {
+  const digits = splitPostcardNo(no).digits;
+  if (!/^\d+$/.test(digits)) return false;
+  const n = Number(digits);
+  if (n < 13336 || n > 13351) return false;
+  if (storeId) return storeId === "nishi";
+  return storeFromPostcard(no) === "nishi";
+}
+
+/** 同じ番号が別のお客様にも使われているはがきの案内 (登録は止めない) */
+export function nishiSharedPostcardNote(no: string | undefined, storeId?: string | null): string | undefined {
+  if (!nishiSharedPostcard(no, storeId)) return undefined;
+  const shown = normPostcardNo(no) || String(no ?? "");
+  return `西店のはがき No.${shown} は、別のお客様にも同じ番号が使われています。別のお客様のはがきなら、このまま登録して集計に入れます。案件は受注番号で決めてください (分からなければ、案件なしでも登録できます)。`;
+}
+
+/** 読み取り済みで、まだアンケートとして登録していないはがき (「確定して保存」しただけで登録していないものを含む) */
+export function surveyPostcardOpen(doc: { kind?: string; status?: string; linkedId?: string | null }): boolean {
+  if (doc.kind !== "survey_postcard" || doc.linkedId) return false;
+  return doc.status === "extracted" || doc.status === "failed" || doc.status === "confirmed";
+}
+
+/**
  * はがきに書いた受注番号 (お客様のご確認 2026-11-30「ハガキに受注番号さえ記載しておけば」) から受注を探す。
  * 手書きの揺れを許す: 「O-2026-0123」「O2026-123」「Ｏ－２０２６－０１２３」「2026-0123」(頭の O は 0 と読み違えることもある)。年と番号がそろわなければ探さない
  */
@@ -118,7 +144,7 @@ export function findOrderByNumber(db: Pick<Database, "orders">, raw: string | un
 }
 
 /** はがきの案件: 入力された受注番号 → はがきに書いた受注番号 → はがき No. → 売上台帳の「ハガキ」欄 (確認だけ。書き込まない。書類取込とまとめて読み取る画面で共通) */
-export function surveyOrderOf(db: Pick<Database, "orders">, extracted: Record<string, unknown>, orderRef?: string, storeHint?: string): { order?: Order; how: "ref" | "order_number" | "postcard_no" | "ledger" | "none"; refMissing?: boolean } {
+export function surveyOrderOf(db: Pick<Database, "orders"> & Partial<Pick<Database, "surveys">>, extracted: Record<string, unknown>, orderRef?: string, storeHint?: string): { order?: Order; how: "ref" | "order_number" | "postcard_no" | "ledger" | "none"; refMissing?: boolean } {
   const ref = (orderRef ?? "").normalize("NFKC").trim().split(/\s+/)[0]?.toUpperCase() ?? "";
   const no = extracted.postcardNo as string | undefined;
   if (ref) {
@@ -134,9 +160,12 @@ export function surveyOrderOf(db: Pick<Database, "orders">, extracted: Record<st
   // (以前は別の店舗の同じ番号の案件を拾い、中央店のはがきが西店の案件になった。13,000 番台は以前の合志店の番号もあるので、西店を先に探すだけ)
   const chosen = typeof extracted._store === "string" && extracted._store ? extracted._store : storeHint;
   const byRule = storeFromPostcard(no);
+  const storeId = chosen || byRule;
   const strict = Boolean(chosen) || /^([HNT]\d|14\d{3}$)/.test(normPostcardNo(no));
   const countMonth = countMonthOf(extracted) ?? defaultCountMonth();
-  const ledger = findOrderByPostcard(db, no, { storeId: chosen || byRule, strict, countMonth });
+  // 西店の 13336〜13351 は同じ番号が別のお客様にも使われている。片方の受注にだけ番号が付いていることもあるので、はがき No. では案件にしない (受注番号があれば上で決まる)
+  if (nishiSharedPostcard(no, storeId)) return { how: "none" };
+  const ledger = findOrderByPostcard(db, no, { storeId, strict, countMonth });
   return ledger ? { order: ledger, how: "ledger" } : { how: "none" };
 }
 
@@ -159,10 +188,11 @@ export function fillSurveyStaff(db: Pick<Database, "schedule" | "quotes" | "inqu
   return { salesUserId: picked.salesUserId || o.salesUserId, deliveryUserIds: picked.deliveryUserIds.length ? picked.deliveryUserIds : o.deliveryUserIds };
 }
 
-/** 登録済みの同じはがき (No. が同じ・同じ店舗。集計月があれば同じ年度、なければ日付が 300 日以内) */
+/** 登録済みの同じはがき (No. が同じ・同じ店舗。集計月があれば同じ年度、なければ日付が 300 日以内)。西店の 13336〜13351 は、同じ番号でも別のお客様のはがきとして扱う */
 export function findSurveyByPostcard(db: Pick<Database, "surveys">, no: string | undefined, opts: { exceptId?: string; storeId?: StoreId; date?: string; countMonth?: string; fiscalStartMonth?: number } = {}): SurveyResponse | undefined {
   const n = normPostcardNo(no);
   if (!n) return undefined;
+  if (nishiSharedPostcard(no, opts.storeId)) return undefined;
   const month = parseCountMonth(opts.countMonth);
   const start = opts.fiscalStartMonth ?? 12;
   const date = (month ? `${month}-01` : opts.date) ?? new Date().toISOString().slice(0, 10);

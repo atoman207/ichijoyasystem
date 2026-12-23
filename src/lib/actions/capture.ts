@@ -12,7 +12,7 @@ import { calcSheet, compareTranscription } from "@/lib/quote-sheet-calc";
 import { REGISTER_TARGETS } from "@/lib/capture-fields";
 import { DOCUMENT_KIND_LABEL } from "@/lib/constants";
 import { registerSurveyFromDoc, SurveyRegisterError } from "@/lib/survey-register";
-import { isSurveyStore } from "@/lib/survey-link";
+import { isSurveyStore, surveyPostcardOpen } from "@/lib/survey-link";
 import { defaultCountMonth, parseCountMonth } from "@/lib/survey-count";
 import { assertCaseStore, assertStore, choice, fail, requireActionUser, resolveStoreId, safeReturn, str, withErr, withMsg } from "./guards";
 import { canAccessStore, canEditCaseStore } from "@/lib/auth/permissions";
@@ -202,7 +202,7 @@ function findDoc(db: Database, user: User, id: string): CapturedDocument {
 const calcMode = (doc: CapturedDocument): OcrMode | undefined => (doc.kind === "handwritten_quote" && doc.extracted?._mode === "calc" ? "calc" : undefined);
 
 function assertEditable(doc: CapturedDocument, back: string) {
-  if (doc.status === "confirmed") fail(back, "登録済みの書類は変更できません (登録先の画面で修正してください)。");
+  if (doc.status === "confirmed" && !surveyPostcardOpen(doc)) fail(back, "登録済みの書類は変更できません (登録先の画面で修正してください)。");
   if (doc.status === "discarded") fail(back, "破棄した書類は変更できません。もう一度取り込んでください。");
 }
 
@@ -501,7 +501,7 @@ export async function discardDocument(id: string) {
   const user = await requireActionUser();
   await mutate((db) => {
     const doc = findDoc(db, user, id);
-    if (doc.status === "confirmed") fail(`/capture?doc=${id}`, "登録済みの書類は破棄できません。");
+    if (doc.status === "confirmed" && !surveyPostcardOpen(doc)) fail(`/capture?doc=${id}`, "登録済みの書類は破棄できません。");
     doc.status = "discarded";
     addAudit(db, { userId: user.id, action: "status", entity: "document", entityId: id, entityLabel: doc.fileName, summary: "取込書類を破棄", storeId: doc.storeId });
   });

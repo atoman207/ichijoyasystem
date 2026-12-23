@@ -17,7 +17,7 @@ import { DOCUMENT_KIND_LABEL, DOCUMENT_STATUS } from "@/lib/constants";
 import type { CapturedDocument, Customer, DocumentKind } from "@/lib/db/types";
 import { CaptureUploader } from "@/components/features/CaptureUploader";
 import { DocumentReview, type SurveyLinkProps } from "@/components/features/DocumentReview";
-import { chosenPostcardStore, findSurveyByPostcard, isSurveyStore, postcardStoreOf, surveyOrderOf } from "@/lib/survey-link";
+import { chosenPostcardStore, findSurveyByPostcard, isSurveyStore, nishiSharedPostcardNote, postcardStoreOf, surveyOrderOf, surveyPostcardOpen } from "@/lib/survey-link";
 import { applySurveyScoreRules, surveyScoresReviewed, withSurveyScoreRules } from "@/lib/survey-score";
 import { postcardStaff } from "@/lib/survey-bulk";
 import { kpiSettings } from "@/lib/kpi-settings";
@@ -84,7 +84,7 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
   const edited = ex._edited as { by?: string; at?: string } | undefined;
   const calcCheck = ex._calcCheck as { checked?: number; issues?: string[] } | undefined;
   const providerText = selected ? `${PROVIDER_LABEL[String(ex._provider)] ?? "読取"}${ex._model ? ` (${ex._model})` : ""}` : "";
-  const editable = Boolean(selected && (selected.status === "extracted" || selected.status === "failed" || selected.status === "uploaded"));
+  const editable = Boolean(selected && (selected.status === "extracted" || selected.status === "failed" || selected.status === "uploaded" || surveyPostcardOpen(selected)));
   const original = selected ? attachmentsOf(db, "document", selected.id)[0] : undefined;
   const linked = selected?.linkedType && selected.linkedId ? { ...LINKED[selected.linkedType], href: `/${LINKED[selected.linkedType].path}/${selected.linkedId}` } : undefined;
   // 手書き見積書を「確定して保存」「案件に保存 (顧客・問い合わせ)」しただけで、まだ見積になっていないもの → 見積の作成へ
@@ -166,7 +166,7 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
       fiscalStartMonth: kpiSettings(db).fiscalStartMonth,
       fiscalYears: recentFiscalYears(kpiSettings(db).fiscalStartMonth),
       returnTo: sp.returnTo && isSitePath(sp.returnTo) ? sp.returnTo : undefined,
-      duplicate: dup ? `はがき No.${dup.postcardNo} (同じ店舗・同じ年度) のアンケートはすでに登録されています (二重に集計しないよう、登録できません)。` : undefined,
+      duplicate: dup ? `はがき No.${dup.postcardNo} (同じ店舗・同じ年度) のアンケートはすでに登録されています (二重に集計しないよう、登録できません)。` : nishiSharedPostcardNote(no, storeId),
     };
   }
 
@@ -254,7 +254,8 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
                 </div>
               )}
               {quoteFromConfirmed && <p className="text-xs text-warn-ink">この書類はまだ見積になっていません ({linked ? `${linked.label}に添付しただけです` : "読取内容を確定しただけです"})。見積にするときは「この書類から見積を作成」を押し、お客様を選んで保存してください。</p>}
-              {selected.status === "confirmed" && !linked && !quoteFromConfirmed && <p className="border-t border-line pt-4 text-sm text-good-ink">確認済みのデータとして保存しています。</p>}
+              {selected.status === "confirmed" && !linked && !quoteFromConfirmed && !surveyPostcardOpen(selected) && <p className="border-t border-line pt-4 text-sm text-good-ink">確認済みのデータとして保存しています。</p>}
+              {surveyPostcardOpen(selected) && selected.status === "confirmed" && <p className="border-t border-line pt-4 text-sm text-warn-ink">このはがきは、まだアンケートとして登録していません。内容を確かめて「アンケートとして登録」を押してください。</p>}
               <p className="text-[11px] text-ink-3">
                 取込: {userName(selected.uploadedBy)} · {fmtDateTime(selected.uploadedAt)} · <StoreTag store={db.stores.find((s) => s.id === postcardStoreId(selected))} short />
                 {edited?.at && <> · 修正: {userName(edited.by ?? "")} {fmtDateTime(edited.at)}</>}

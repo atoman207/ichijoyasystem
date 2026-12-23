@@ -118,6 +118,38 @@ section("4b. はがきの日付は判定に使わない・集計は消印の月"
   eq(SL.surveyOrderOf(orders, { postcardNo: "14600", answeredOn: "2020-01-01", _countMonth: "2031-05" }).order?.id, "o_new", "はがきに書かれた日付は案件の照合に使わない");
 }
 
+section("4c. 西店のはがき No. 13336〜13351 は同じ番号でも別のお客様として数える");
+{
+  eq([SL.nishiSharedPostcard("13336", "nishi"), SL.nishiSharedPostcard("13351", "nishi"), SL.nishiSharedPostcard("13335", "nishi"), SL.nishiSharedPostcard("13352", "nishi"), SL.nishiSharedPostcard("13337", "koshi"), SL.nishiSharedPostcard("N13340")], [true, true, false, false, false, true], "西店の 13336〜13351 だけ");
+  const dbDup = { surveys: [{ id: "s_prev", postcardNo: "13337", storeId: "nishi", countMonth: "2031-11", receivedAt: "2031-12-05T00:00:00.000Z" }] };
+  ok(!SL.findSurveyByPostcard(dbDup, "13337", { storeId: "nishi", countMonth: "2031-11" }), "西店の同じ番号は登録済みでも二重としない");
+  const second = SL.surveyFromExtracted(dbDup, { extracted: { postcardNo: "13337", phoneScore: 5 }, storeId: "nishi", deliveryUserIds: [], userId: "u_clerk", source: "capture", countMonth: "2031-11" });
+  ok(!("error" in second), "同じ番号の 2 枚目も登録できる");
+  const koshi = { surveys: [{ id: "s_k", postcardNo: "13337", storeId: "koshi", countMonth: "2031-11", receivedAt: "2031-12-05T00:00:00.000Z" }] };
+  ok(SL.findSurveyByPostcard(koshi, "13337", { storeId: "koshi", countMonth: "2031-11" })?.id === "s_k", "ほかの店舗はこれまでどおり二重を見つける");
+  const nishiOther = { surveys: [{ id: "s_o", postcardNo: "13352", storeId: "nishi", countMonth: "2031-11", receivedAt: "2031-12-05T00:00:00.000Z" }] };
+  ok("error" in SL.surveyFromExtracted(nishiOther, { extracted: { postcardNo: "13352", phoneScore: 5 }, storeId: "nishi", deliveryUserIds: [], userId: "u_clerk", source: "capture", countMonth: "2031-11" }), "範囲の外の西店の番号は二重に登録しない");
+  const twoJobs = {
+    orders: [
+      order("o_a", "O-2031-1001", { storeId: "nishi", postcardNo: "13336", salesDate: "2031-10-09", contractDate: "2031-10-01", customerId: "c_a" }),
+      order("o_b", "O-2031-1002", { storeId: "nishi", postcardNo: "13336", salesDate: "2031-11-06", contractDate: "2031-11-01", customerId: "c_b" }),
+    ],
+    surveys: [],
+  };
+  eq(SL.surveyOrderOf(twoJobs, { postcardNo: "13336", _countMonth: "2031-11" }).how, "none", "同じ番号の案件が 2 件なら、はがき No. では決めない");
+  eq(SL.surveyOrderOf(twoJobs, { postcardNo: "13336", orderNumber: "O-2031-1002", _countMonth: "2031-11" }).order?.id, "o_b", "受注番号があればその案件");
+  const oneJob = {
+    orders: [order("o_c", "O-2031-1003", { storeId: "nishi", postcardNo: "13342", salesDate: "2031-10-22", contractDate: "2031-10-20", customerId: "c_c" })],
+    surveys: [{ id: "s_first", postcardNo: "13342", storeId: "nishi", orderId: "o_c", countMonth: "2031-10", receivedAt: "2031-10-23T00:00:00.000Z" }],
+  };
+  eq(SL.surveyOrderOf(oneJob, { postcardNo: "13342", _countMonth: "2031-11" }).how, "none", "同じ番号のアンケートがすでにあれば、先の案件には付けない");
+  const firstOnly = { orders: oneJob.orders, surveys: [] };
+  eq(SL.surveyOrderOf(firstOnly, { postcardNo: "13342", _countMonth: "2031-11" }).how, "none", "同じ番号が別のお客様にも使われているので、案件が 1 件でもはがき No. では決めない");
+  eq(SL.surveyOrderOf(firstOnly, { postcardNo: "13342", orderNumber: "O-2031-1003", _countMonth: "2031-11" }).order?.id, "o_c", "受注番号があれば、はがき No. が重なっていてもその案件");
+  ok(SL.surveyPostcardOpen({ kind: "survey_postcard", status: "confirmed", linkedId: null }), "確定しただけで登録していないはがきは、まだ登録できる");
+  ok(!SL.surveyPostcardOpen({ kind: "survey_postcard", status: "confirmed", linkedId: "sv_x" }), "登録済みのはがきは閉じたまま");
+}
+
 section("5. 評価の整え (○なしは 3・すべて 1 で次も頼みたいなら 5)");
 {
   const blank = OCR.normalizeExtracted("survey_postcard", { postcardNo: "13338", orderNumber: "O-2031-0123", phoneScore: 5, salesScore: 4, craftsmanScore: null, finishScore: 5, wouldUseAgain: "はい" }, []);

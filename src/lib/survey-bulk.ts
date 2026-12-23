@@ -1,7 +1,7 @@
 import type { CapturedDocument, Database, Order, StoreId, User } from "@/lib/db/types";
 import { canAccessStore } from "@/lib/auth/permissions";
 import { comparePostcardNo } from "@/lib/survey";
-import { chosenPostcardStore, findSurveyByPostcard, isSurveyStore, matchStaff, orderSurveyStaff, postcardStoreOf, samePostcardNo, surveyOrderOf, type PostcardStoreFrom } from "@/lib/survey-link";
+import { chosenPostcardStore, findSurveyByPostcard, isSurveyStore, matchStaff, nishiSharedPostcard, nishiSharedPostcardNote, orderSurveyStaff, postcardStoreOf, samePostcardNo, surveyOrderOf, surveyPostcardOpen, type PostcardStoreFrom } from "@/lib/survey-link";
 
 const storeLabel = (db: Pick<Database, "stores">, id: string) => db.stores.find((s) => s.id === id)?.name ?? id;
 import { kpiSettings } from "@/lib/kpi-settings";
@@ -123,6 +123,8 @@ export function postcardRow(db: Database, user: User, doc: CapturedDocument): Po
       if (!staff.salesUserId) reasons.push("② 営業担当が決まりません");
       if (!staff.deliveryUserIds.length) reasons.push("③ 工事担当が決まりません");
       if (typeof doc.confidence === "number" && doc.confidence < 0.6) reasons.push(`読み取りの確度が低めです (${Math.round(doc.confidence * 100)}%)`);
+      const shared = nishiSharedPostcardNote(no, st.storeId);
+      if (shared) reasons.push(shared);
       const ai = Array.isArray(ex._aiWarnings) ? (ex._aiWarnings as unknown[]).filter((w): w is string => typeof w === "string" && w.trim() !== "") : [];
       for (const w of postcardCheckWarnings(ai.filter((x) => !isSurveyDateWarning(x)))) if (!reasons.includes(w)) reasons.push(w);
       if (reasons.length) status = "check";
@@ -166,6 +168,9 @@ export function markListDuplicates(rows: PostcardRow[]): PostcardRow[] {
     if (!live(r)) return r;
     const n = rows.filter((o) => live(o) && o.storeId === r.storeId && samePostcardNo(o.postcardNo, r.postcardNo)).length;
     if (n < 2) return r;
+    if (nishiSharedPostcard(r.postcardNo, r.storeId)) {
+      return { ...r, status: "check", reasons: [`西店のはがき No.${r.postcardNo} が、この一覧に ${n} 枚あります。別のお客様のはがきなら、それぞれ選んで登録できます。同じはがきを 2 回読み取ったときは、重なっている分を外してください`, ...r.reasons] };
+    }
     return { ...r, status: "check", reasons: [`この一覧に同じはがき No.${r.postcardNo} が ${n} 枚あります (同じはがきを 2 回読み取った可能性があります)。写真を見比べて、重なっている分を「選んだはがきを外す」で外してください`, ...r.reasons] };
   });
 }
@@ -180,7 +185,7 @@ export function pendingPostcards(db: Database, user: User, opts: { days?: number
   const since = new Date((opts.now ?? new Date()).getTime() - (opts.days ?? 90) * 86_400_000).toISOString();
   const noOf = (d: CapturedDocument) => (typeof d.extracted?.postcardNo === "string" ? d.extracted.postcardNo : "");
   return db.documents
-    .filter((d) => d.kind === "survey_postcard" && (d.status === "extracted" || d.status === "failed") && !d.linkedId && d.uploadedAt >= since && canAccessStore(user, d.storeId))
+    .filter((d) => surveyPostcardOpen(d) && d.uploadedAt >= since && canAccessStore(user, d.storeId))
     .sort((a, b) => comparePostcardNo(noOf(a), noOf(b)) || a.uploadedAt.localeCompare(b.uploadedAt));
 }
 

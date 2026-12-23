@@ -164,11 +164,23 @@ section("3. 一覧の 1 行");
   ok(n.reasons.some((x) => x.includes("読めていません")), "理由: はがき No.・受注番号が読めていない");
   db.documents.push(doc("d_overlap", ex({ postcardNo: "14650", craftsmanName: "山田", salesName: "", _aiWarnings: ["3段目の左から2枚目と3枚目は、下部の端がわずかに重なっています。", "① は○が付いていないため 3 (普通) として扱いました"] })));
   eq(row("d_overlap").status, "ready", "重なりや○なしの注意だけでは要確認にしない");
-  db.documents.push(doc("d_nocase", ex({ postcardNo: "13351", orderNumber: "", craftsmanName: "山田", salesName: "山田" })));
+  db.documents.push(doc("d_nocase", ex({ postcardNo: "13320", orderNumber: "", craftsmanName: "山田", salesName: "山田" })));
   eq([row("d_nocase").status, row("d_nocase").storeId], ["ready", "nishi"], "案件がなくても店舗と担当が決まれば登録できる");
   eq(row("d_failed").status, "failed", "読み取れなかったはがき");
   db.surveys.push({ id: "sv_prev", postcardNo: "14638", storeId: "koshi", countMonth: "2031-05", receivedAt: "2031-05-02T00:00:00Z" });
   eq(row("d_ready").status, "duplicate", "同じはがき No. (同じ店舗・同じ年度) が登録済み → 登録しない");
+  db.surveys.push({ id: "sv_nishi", postcardNo: "13337", storeId: "nishi", countMonth: "2031-05", receivedAt: "2031-05-02T00:00:00Z" });
+  db.documents.push(doc("d_nishi2", ex({ postcardNo: "13337", orderNumber: "", craftsmanName: "山田", salesName: "山田" })));
+  eq(row("d_nishi2").status, "check", "西店の 13337 は登録済みでも、別のお客様のはがきとして要確認にする (登録はできる)");
+  ok(row("d_nishi2").reasons.some((x) => x.includes("別のお客様")), "理由: 別のお客様にも同じ番号");
+  ok(!row("d_nishi2").orderId, "同じ番号のアンケートがすでにあれば、先の案件には付けない");
+  db.documents.push(doc("d_closed", ex({ postcardNo: "13338", orderNumber: "", craftsmanName: "山田", salesName: "山田" }), { status: "confirmed" }));
+  ok(SB.pendingPostcards(db, admin, { now }).some((d) => d.id === "d_closed"), "確定しただけで登録していないはがきは一覧に出す");
+  const pair = SB.markListDuplicates([
+    { docId: "p1", status: "check", storeId: "nishi", postcardNo: "13337", reasons: [] },
+    { docId: "p2", status: "check", storeId: "nishi", postcardNo: "13337", reasons: [] },
+  ]);
+  ok(pair.every((r) => r.reasons[0].includes("別のお客様")), "一覧に同じ番号が 2 枚あっても、別のお客様ならそれぞれ登録できると案内する");
   db.documents.push(doc("d_nodate", ex({ postcardNo: "14677", answeredOn: undefined, _aiWarnings: ["右上の日付が読めません", "日付「13月」を読み取れませんでした"] })));
   eq(row("d_nodate").status, "ready", "日付がなくても・日付の注意があっても要確認にしない");
   ok(!row("d_nodate").reasons.some((x) => /日付|回答/.test(x)), "日付の理由は一覧に出さない");
@@ -194,6 +206,16 @@ section("4. まとめての登録 (書類取込と同じ決まり)");
     msg = e instanceof SR.SurveyRegisterError ? e.message : String(e);
   }
   ok(msg.includes("すでに登録されています"), "同じはがきは 2 回目を断る (二重に集計しない)");
+  db.orders.push(order("o_n1", "O-2031-2001", { storeId: "nishi", postcardNo: "13337", salesDate: "2031-05-10", customerId: "c1" }));
+  const nishiDoc = doc("d_nishi_a", ex({ postcardNo: "13337", orderNumber: "", craftsmanName: "山田", salesName: "山田", _store: "nishi" }));
+  db.documents.push(nishiDoc);
+  const svA = SR.registerSurveyFromDoc(db, admin, nishiDoc, nishiDoc.extracted, { canAccess: () => true, storeId: "nishi" });
+  const nishiDoc2 = doc("d_nishi_b", ex({ postcardNo: "13337", orderNumber: "", craftsmanName: "山田", salesName: "山田", _store: "nishi" }));
+  db.documents.push(nishiDoc2);
+  const svB = SR.registerSurveyFromDoc(db, admin, nishiDoc2, nishiDoc2.extracted, { canAccess: () => true, storeId: "nishi" });
+  eq([svA.postcardNo, svB.postcardNo, svA.storeId, svB.storeId], ["13337", "13337", "nishi", "nishi"], "西店の同じ番号でも 2 枚とも登録する");
+  ok(svA.id !== svB.id && db.surveys.filter((s) => s.postcardNo === "13337" && s.storeId === "nishi").length === 2, "2 枚とも別のアンケート");
+  ok(!svB.orderId, "2 枚目は先の案件に付けない");
   msg = "";
   try {
     SR.registerSurveyFromDoc(db, admin, db.documents.find((x) => x.id === "d_noorder"), {}, { orderRef: "O-2099-9999", canAccess: () => true });
@@ -208,7 +230,7 @@ section("4. まとめての登録 (書類取込と同じ決まり)");
     msg = e.message;
   }
   ok(msg.includes("権限"), "ほかの店舗の案件は権限のある社員だけ");
-  eq(db.surveys.length, 1, "断ったはがきは登録しない");
+  eq(db.surveys.filter((s) => s.postcardNo === "14638").length, 1, "断ったはがきは登録しない");
   const withoutMonth = { ...ex({ postcardNo: "14680" }) };
   delete withoutMonth._countMonth;
   db.documents.push(doc("d_nomonth", withoutMonth));
