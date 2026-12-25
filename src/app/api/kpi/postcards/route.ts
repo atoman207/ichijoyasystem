@@ -6,7 +6,8 @@ import { canAccessStore, canSeeAllStores } from "@/lib/auth/permissions";
 import { inspectPdf } from "@/lib/maps/pdf";
 import { putObject } from "@/lib/storage";
 import { POSTCARD_MAX_PAGES, POSTCARD_UPLOAD_MAX, postcardUploadKey, type PostcardUpload } from "@/lib/survey-bulk-upload";
-import { defaultCountMonth, parseCountMonth } from "@/lib/survey-count";
+import { countMonthForFiscalYear, defaultCountMonth, parseCountMonth, readingFiscalYears } from "@/lib/survey-count";
+import { kpiSettings } from "@/lib/kpi-settings";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -40,7 +41,10 @@ export async function POST(req: Request) {
   const asked = String(form.get("storeId") ?? "");
   const storeId = canSeeAllStores(user) && db.stores.some((s) => s.id === asked) ? asked : user.storeId;
   if (!canAccessStore(user, storeId)) return json(403, "この店舗のアンケートを登録する権限がありません。");
-  const countMonth = parseCountMonth(form.get("countMonth")) ?? defaultCountMonth();
+  // 画面で選ぶのは年度だけ (お客様のご要望 2026-12-25)。集計月は年度から決める
+  const start = kpiSettings(db).fiscalStartMonth;
+  const fy = Number(form.get("fiscalYear"));
+  const countMonth = readingFiscalYears(start).includes(fy) ? countMonthForFiscalYear(fy, start) : (parseCountMonth(form.get("countMonth")) ?? defaultCountMonth());
   const bytes = Buffer.from(await f.arrayBuffer());
   let pages = 1;
   if (ext === "pdf") {

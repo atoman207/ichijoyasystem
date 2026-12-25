@@ -624,7 +624,7 @@ function writeProfile(db: Database, actor: User, userId: string, f: (p: LeavePro
   row.value = { ...row.value, profiles };
   row.updatedBy = actor.id;
   row.updatedAt = nowIso();
-  const changes = diffChanges(before, after, ["hiredOn", "baseDate", "weeklyDays"]);
+  const changes = diffChanges(before, after, ["hiredOn", "baseDate", "weeklyDays", "noAutoGrant"]);
   if (audit && changes.length) addAudit(db, { userId: actor.id, action: "update", entity: "settings", entityId: HR_SETTINGS_ID, entityLabel: `${nameOf(db, userId)} の有給の基準日・雇い入れ日`, summary: "社員の有給の設定を変更", storeId: userOf(db, userId)?.storeId, changes });
 }
 
@@ -634,7 +634,13 @@ export function saveProfile(db: Database, actor: User, userId: string, input: Le
   if (input.hiredOn && !isDateKey(input.hiredOn)) err("雇い入れ日を正しく入力してください。");
   if (input.baseDate && !isDateKey(input.baseDate)) err("基準日を正しく入力してください。");
   if (input.weeklyDays !== undefined && !(input.weeklyDays >= 1 && input.weeklyDays <= 5)) err("週の所定労働日数は 1〜5 日にしてください (5 = 通常)。");
-  writeProfile(db, actor, userId, (p) => ({ ...p, hiredOn: input.hiredOn || undefined, baseDate: input.baseDate || undefined, weeklyDays: input.weeklyDays === 5 ? undefined : input.weeklyDays }));
+  writeProfile(db, actor, userId, (p) => ({ ...p, hiredOn: input.hiredOn || undefined, baseDate: input.baseDate || undefined, weeklyDays: input.weeklyDays === 5 ? undefined : input.weeklyDays, noAutoGrant: input.noAutoGrant === undefined ? p.noAutoGrant : input.noAutoGrant || undefined }));
+}
+
+/** 有給の自動の付与の対象にする・しない だけを変える */
+export function setNoAutoGrant(db: Database, actor: User, userId: string, off: boolean): void {
+  if (!canManageLeaveGrants(actor)) err("有給の自動の付与の設定は本部スタッフ (事務)・管理者が行います。");
+  writeProfile(db, actor, userId, (p) => ({ ...p, noAutoGrant: off || undefined }));
 }
 
 export type RuleInput = Omit<HrSettings, "profiles">;
@@ -653,6 +659,6 @@ export function saveRules(db: Database, actor: User, input: RuleInput): void {
   row.value = { ...row.value, ...input };
   row.updatedBy = actor.id;
   row.updatedAt = nowIso();
-  const changes = diffChanges(before as unknown as Record<string, unknown>, { ...before, ...input } as unknown as Record<string, unknown>, ["compLimit", "consumeOrder", "fiscalStartMonth", "closingDay", "compOver", "sameDayPaid", "amStart", "amEnd", "pmStart", "pmEnd"]);
+  const changes = diffChanges(before as unknown as Record<string, unknown>, { ...before, ...input } as unknown as Record<string, unknown>, ["compLimit", "consumeOrder", "autoGrant", "fiscalStartMonth", "closingDay", "compOver", "sameDayPaid", "amStart", "amEnd", "pmStart", "pmEnd"]);
   if (changes.length) addAudit(db, { userId: actor.id, action: "update", entity: "settings", entityId: HR_SETTINGS_ID, entityLabel: "有給・振休のルール", summary: "有給・振休のルールを変更", changes });
 }

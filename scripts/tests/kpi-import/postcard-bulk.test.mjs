@@ -171,8 +171,9 @@ section("3. 一覧の 1 行");
   eq(row("d_ready").status, "duplicate", "同じはがき No. (同じ店舗・同じ年度) が登録済み → 登録しない");
   db.surveys.push({ id: "sv_nishi", postcardNo: "13337", storeId: "nishi", countMonth: "2031-05", receivedAt: "2031-05-02T00:00:00Z" });
   db.documents.push(doc("d_nishi2", ex({ postcardNo: "13337", orderNumber: "", craftsmanName: "山田", salesName: "山田" })));
-  eq(row("d_nishi2").status, "check", "西店の 13337 は登録済みでも、別のお客様のはがきとして要確認にする (登録はできる)");
-  ok(row("d_nishi2").reasons.some((x) => x.includes("別のお客様")), "理由: 別のお客様にも同じ番号");
+  eq(row("d_nishi2").status, "ready", "西店の 13337 は登録済みでも、点数の違う 2 枚目は別のお客様のはがきとして登録できる");
+  Object.assign(db.surveys.at(-1), { phoneScore: 5, salesScore: 4, craftsmanScore: 5, finishScore: 5, comment: "ありがとう" });
+  eq([row("d_nishi2").status, row("d_nishi2").sharedSurveyIds, row("d_nishi2").fix], ["check", ["sv_nishi"], ["no"]], "点数が同じなら、登録済みのはがきと見比べてもらう");
   ok(!row("d_nishi2").orderId, "同じ番号のアンケートがすでにあれば、先の案件には付けない");
   db.documents.push(doc("d_closed", ex({ postcardNo: "13338", orderNumber: "", craftsmanName: "山田", salesName: "山田" }), { status: "confirmed" }));
   ok(SB.pendingPostcards(db, admin, { now }).some((d) => d.id === "d_closed"), "確定しただけで登録していないはがきは一覧に出す");
@@ -250,6 +251,46 @@ section("4. まとめての登録 (書類取込と同じ決まり)");
   const old = db.documents.find((x) => x.id === "d_nomonth");
   const svOld = SR.registerSurveyFromDoc(db, admin, old, withoutMonth, { canAccess: () => true, countMonth: "2031-11" });
   eq(svOld.countMonth, "2031-11", "集計月のないはがきは、登録時に選んだ消印の月を使う");
+}
+
+section("4b. アンケート読み込み: はっきり読めたものはその場で登録・残りは一覧でまとめて (お客様のご要望 2026-12-25)");
+{
+  const AU = await imp("lib/survey-auto.ts");
+  const CNT = await imp("lib/survey-count.ts");
+  const at = (d) => new Date(`${d}T03:00:00Z`);
+  eq([CNT.countMonthForFiscalYear(2032, 12, at("2031-12-25")), CNT.countMonthForFiscalYear(2031, 12, at("2031-12-25"))], ["2031-12", "2031-11"], "年度だけを選ぶ: 今年度 = 今月・前の年度 = その年度の最後の月");
+  eq(CNT.readingFiscalYears(12, at("2031-12-25")), [2031, 2032], "選べる年度は前の年度と今年度だけ");
+  const db = makeDb();
+  const get = (id) => db.documents.find((x) => x.id === id);
+  const s = AU.settlePostcard(db, admin, get("d_ready"));
+  eq([s.outcome, get("d_ready").status, db.surveys.length, db.surveys[0].orderId], ["registered", "confirmed", 1, "o1"], "はっきり読めたはがきは、人の確認なしで登録する");
+  db.documents.push(doc("d_again", ex()));
+  eq([AU.settlePostcard(db, admin, get("d_again")).outcome, get("d_again").status, db.surveys.length], ["duplicate", "discarded", 1], "同じはがきをもう一度読み込んでも二重に登録しない・一覧にも残さない");
+  for (const id of ["d_noscore", "d_noorder"]) eq([AU.settlePostcard(db, admin, get(id)).outcome, get(id).status], ["check", "extracted"], `${id}: 読み取れないところがあれば一覧に残す`);
+  eq(SB.postcardRow(db, admin, get("d_noscore")).fix, ["sales"], "直す欄だけに色を付ける (社員の分からない営業担当)");
+  // 低い点数・本部の社員に当たった工事担当は人が見る
+  db.documents.push(doc("d_low", ex({ postcardNo: "14701", orderNumber: "", salesName: "山田", craftsmanName: "山田", finishScore: 2 })), doc("d_hq", ex({ postcardNo: "14702", orderNumber: "", salesName: "山田", craftsmanName: "上野" })));
+  eq([AU.settlePostcard(db, admin, get("d_low")).row.fix, AU.settlePostcard(db, admin, get("d_hq")).row.fix], [["scores"], ["delivery"]], "低い点数・本部の社員に当たった工事担当は確かめる");
+  // 番号の書き方だけの違いでは確かめない
+  const w = (a, b) => `写真の中では No.${a} に見えたはがきを、No.${b} と読みました。元の写真と見比べてください。`;
+  eq([SB.harmlessNoMismatch(w("H8-59", "H859"), false), SB.harmlessNoMismatch(w("7698", "T698"), false), SB.harmlessNoMismatch(w("H1295", "H1299"), true), SB.harmlessNoMismatch(w("H1337", "H1377"), false)], [true, true, true, false], "No. の見え方の違い: 書き方・T と 7・受注と合う番号は確かめない、数字が違えば確かめる");
+  // 一覧で直してまとめて登録
+  const edit = (docId, extra = {}) => ({ docId, postcardNo: "14710", storeId: "koshi", scores: [5, 5, 4, 5], salesUserIds: ["u_yamada"], deliveryUserIds: ["u_yamada"], ...extra });
+  eq(AU.registerEditedPostcard(db, admin, edit("d_noorder", { storeId: "hq" })).error, "はがきの店舗を選んでください。", "本部は店舗に選べない");
+  eq(AU.registerEditedPostcard(db, admin, edit("d_noorder", { postcardNo: "" })).error, "はがき No. を入れてください。", "番号がなければ登録しない");
+  eq(AU.registerEditedPostcard(db, admin, edit("d_failed", { scores: [0, 5, 5, 5] })).error, "①〜④ の点数を選んでください。", "読み取れなかったはがきは点数を入れてから");
+  ok(AU.registerEditedPostcard(db, admin, edit("d_noorder", { deliveryUserIds: [] })).error?.startsWith("工事担当を選んでください"), "担当が空のままなら、一度知らせる");
+  const r = AU.registerEditedPostcard(db, admin, edit("d_noorder"));
+  const sv = db.surveys.find((x) => x.id === r.surveyId);
+  eq([sv.postcardNo, sv.storeId, sv.phoneScore, sv.craftsmanScore, sv.salesUserIds, sv.deliveryUserIds], ["14710", "koshi", 5, 4, ["u_yamada"], ["u_yamada"]], "直した内容で登録する");
+  ok(db.auditLogs.some((a) => a.entityId === "d_noorder" && a.changes?.some((c) => c.field === "postcardNo" && c.after === "14710")), "直した内容は変更履歴に残る");
+  const f = AU.registerEditedPostcard(db, admin, edit("d_failed", { postcardNo: "14711", scores: [1, 1, 1, 1] }));
+  eq([db.surveys.find((x) => x.id === f.surveyId)?.finishScore, get("d_failed").status], [1, "confirmed"], "読み取れなかったはがきも一覧で入れて登録できる・人が入れた点数は変えない");
+  db.documents.push(doc("d_same", ex({ postcardNo: "14710", orderNumber: "", salesName: "山田", craftsmanName: "山田", phoneScore: 3 })));
+  eq(SB.postcardRow(db, admin, get("d_same")).sharedSurveyIds, [sv.id], "同じ番号で内容の違うはがきは、登録済みのはがきを並べて出す");
+  ok(AU.registerEditedPostcard(db, admin, edit("d_same", { scores: [3, 4, 5, 5] })).error?.includes("同じ番号"), "見比べる前は登録しない");
+  ok(AU.registerEditedPostcard(db, admin, edit("d_same", { scores: [3, 4, 5, 5], compared: true })).surveyId, "見比べて登録を押せば、別のはがきとして登録する");
+  ok(AU.registerEditedPostcard(db, { id: "u_yamada", name: "山田", role: "store_staff", storeId: "koshi", active: true }, edit("d_tamana", { storeId: "tamana" })).error, "ほかの店舗のはがきは登録できない");
 }
 
 section("5. AI への注意");

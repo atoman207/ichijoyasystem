@@ -151,6 +151,7 @@ export default async function NewPurchasePage({ searchParams }: { searchParams: 
             newSupplierName: !supplierId && ex.supplier ? ex.supplier : undefined,
             invoiceDate: doc ? docInvoiceDate : today,
             dueDate: ex.dueDate,
+            scheduledPayDate: inbox?.payDate,
             // 前回の繰越を含む請求書: 仕入請求書は当月分 (繰越は下の「繰越の照合」で支払予定に入れる)
             amount: carry ? carry.current : ex.amount,
             taxAmount: carry ? carry.currentTax : ex.taxAmount,

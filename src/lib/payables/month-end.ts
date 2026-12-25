@@ -2,9 +2,10 @@ import type { CapturedDocument, Database, PurchaseInvoice, PurchasePayMethod, Su
 import { billCloseDate, billDueDate, payDateOf, supplierTermsOrDefault, termsLabel } from "@/lib/suppliers";
 import { bankDayOnOrBefore, liveTransferOf, transferBatches } from "@/lib/payables/transfer";
 import { payMonthSettings } from "@/lib/payables/schedule";
-import { bankProblems } from "@/lib/payables/zengin";
+import { bankLabel, bankProblems } from "@/lib/payables/zengin";
 import { bankLines } from "@/lib/bank/lines";
 import { billFields, billMeta, billNotices } from "@/lib/bills/inbox";
+import { sameBillNo } from "@/lib/bills/bill-no";
 import { billMonth } from "@/lib/payables/arrival";
 import { storeOfAddressee } from "@/lib/bills/learn";
 import { carryIncluded, carryoverCheck, carrySettledText, closeOnOrBefore, isCarryPurchase, type CarryCheck } from "@/lib/payables/carryover";
@@ -22,6 +23,8 @@ import { fixedRows } from "@/lib/payables/fixed-lines";
  *     前回の繰越を含む請求書は 当月分 + 繰越のうち未払いの残り (src/lib/payables/carryover.ts の照合: 繰越 − システムの未払い − 締め日のあとの支払 (12/1 の総合振込など))
  * 除くもの (理由つきで下に出す): 口座振替・カード・現金の仕入先 / 支払日が来月以降 / 支払済み (12/1 の総合振込で払った繰越・請求書) / 同じ請求書の二重の取り込み
  * 一覧と合計は総合振込 (と支払方法がまだ決まっていない仕入先)。都度振込は合計に入れず、別の一覧に出す (お客様のご連絡 2026-12-23)
+ * 仕入先マスタにない請求書も、請求書から読んだ支払先・金額・振込先で出す (unregistered。お客様のご連絡 2026-12-24「わからないものはそのままで、支払えるように一覧に出力」)。
+ * 支払日が来月以降の請求書は「今月末に支払う」で今月に変えられる (pickPayThisMonth。受信箱 = _inbox.payDate・登録済み = 支払予定日)
  * 確かめること (problems): 仕入先・金額・請求日の分からない請求書、照会中、繰越が合わない、口座がない、手数料の負担が銀行の登録と違う など。block = 支払額が決まらない
  * 振込手数料: 先方負担は「支払金額 − 手数料」を振り込む (12/1 の総合振込の明細と同じ。インターネットバンキングで受取人マスタから入れるときは支払金額を入れれば銀行が差し引く)
  * 栄工業団地など: 届いた請求書と、請求書のない毎月定額 (一般賦課金・固定資産税) を同じ仕入先の支払金額に合算する
@@ -48,6 +51,23 @@ export interface MonthEndItem {
   batchNo?: string;
   /** 毎月定額の支払 (請求書なし) の月 */
   fixedMonth?: string;
+  /** 「今月末に支払う」を取り消せる (人が今月に変えた請求書)。値 = もともとの支払日 */
+  pickedFrom?: string;
+}
+
+/** 仕入先マスタにない請求書 (支払先・振込先は請求書から) */
+export interface MonthEndUnregistered {
+  key: string;
+  documentId: string;
+  name: string;
+  label: string;
+  amount: number;
+  invoiceDate?: string;
+  dueDate: string;
+  bankText?: string;
+  notes: string[];
+  href: string;
+  pickedFrom?: string;
 }
 
 export type MonthEndMethod = "bulk_transfer" | "transfer" | "unset";
@@ -62,6 +82,8 @@ export interface MonthEndSupplier {
   bankFeeBearer?: "ours" | "theirs";
   fee: number;
   hasBank: boolean;
+  /** 振込先 (総合振込の口座 → 仕入先の「振込先 (メモ)」) */
+  bankText?: string;
   items: MonthEndItem[];
   /** 請求の額の合計 (買掛金などを消し込む額) */
   invoiced: number;
@@ -93,6 +115,8 @@ export interface MonthEndExcluded {
   paidBy?: { batchId: string; batchNo: string; date: string; purchaseId: string };
   /** 繰越だけの請求書を登録した仕入請求書: 取り下げる */
   withdraw?: string;
+  /** 「今月末に支払う」にできる請求書 (d:<取込書類> / p:<仕入請求書>) */
+  pickKey?: string;
 }
 
 export interface MonthEndProblem {
@@ -113,6 +137,10 @@ export interface MonthEndPlan {
   suppliers: MonthEndSupplier[];
   /** 都度振込 (総合振込の合計には入れない) */
   spot: MonthEndSupplier[];
+  /** 仕入先マスタにない請求書 (総合振込の合計には入れない) */
+  unregistered: MonthEndUnregistered[];
+  /** 今月末に支払うものすべて (総合振込 + 都度振込 + 仕入先が未登録の請求書) */
+  all: { count: number; payAmount: number };
   excluded: MonthEndExcluded[];
   problems: MonthEndProblem[];
   /** 取り込んだ銀行の明細の最後の日 */
@@ -183,6 +211,7 @@ export function monthEndPlan(db: Database, month: string, today: string): MonthE
   const rows = new Map<string, MonthEndSupplier>();
   const excluded: MonthEndExcluded[] = [];
   const problems: MonthEndProblem[] = [];
+  const unregistered: MonthEndUnregistered[] = [];
   const live = liveTransferOf(db.settings);
   const covered = coveredByPaidBatches(db, today);
   const st = payMonthSettings(db.settings, month);
@@ -192,10 +221,11 @@ export function monthEndPlan(db: Database, month: string, today: string): MonthE
     if (!r) {
       const bank = s.payProfile?.bank;
       const bfb = s.payProfile?.bankFeeBearer;
-      rows.set(s.id, (r = { supplierId: s.id, name: s.name, method, terms: termsLabel(s), feeBearer: s.payProfile?.feeBearer === "theirs" ? "theirs" : "ours", ...(bfb === "ours" || bfb === "theirs" ? { bankFeeBearer: bfb } : {}), fee: 0, hasBank: Boolean(bank) && !bankProblems(bank).length, items: [], invoiced: 0, offset: 0, add: 0, payAmount: 0, transfer: 0, outflow: 0, ready: true, notes: [] }));
+      rows.set(s.id, (r = { supplierId: s.id, name: s.name, method, terms: termsLabel(s), feeBearer: s.payProfile?.feeBearer === "theirs" ? "theirs" : "ours", ...(bfb === "ours" || bfb === "theirs" ? { bankFeeBearer: bfb } : {}), fee: 0, hasBank: Boolean(bank) && !bankProblems(bank).length, ...(bank && !bankProblems(bank).length ? { bankText: bankLabel(bank) } : s.bankInfo ? { bankText: s.bankInfo } : {}), items: [], invoiced: 0, offset: 0, add: 0, payAmount: 0, transfer: 0, outflow: 0, ready: true, notes: [] }));
     }
     return r;
   };
+  const pickable = (item: MonthEndItem) => (item.kind === "purchase" && !item.batchNo) || (item.kind === "bill" && Boolean(billMeta(db.documents.find((d) => d.id === item.documentId)!)));
   /** 支払日が月末までなら一覧に、来月以降なら除く。支払方法が振込でない仕入先は除く */
   const place = (s: Supplier, item: MonthEndItem) => {
     const method = methodOfSupplier(s);
@@ -204,10 +234,11 @@ export function monthEndPlan(db: Database, month: string, today: string): MonthE
       return;
     }
     if (item.dueDate > monthEndDate) {
-      excluded.push({ reason: "later", supplierId: s.id, name: s.name, label: item.label, amount: item.amount, date: item.dueDate, text: `支払日 ${item.dueDate} (${s.payMonthOffset === 2 ? "翌々月末払い" : termsLabel(s)})`, href: item.href });
+      excluded.push({ reason: "later", supplierId: s.id, name: s.name, label: item.label, amount: item.amount, date: item.dueDate, text: `支払日 ${item.dueDate} (${s.payMonthOffset === 2 ? "翌々月末払い" : termsLabel(s)})`, href: item.href, ...(pickable(item) ? { pickKey: item.key } : {}) });
       return;
     }
     if (item.dueDate < `${month}-01`) item.notes.push(`支払日 (${item.dueDate}) を過ぎています`);
+    else if (item.dueDate < payDate) item.notes.push(`支払期限 ${item.dueDate} は、月末の振込指定日 ${payDate} より前です`);
     rowOf(s, method === "bulk_transfer" || method === "transfer" ? method : "unset").items.push(item);
   };
 
@@ -248,7 +279,10 @@ export function monthEndPlan(db: Database, month: string, today: string): MonthE
     if (inc) notes.push(`前回の繰越を含む今回御請求額 ${yen(inc.total)} のまま登録されています。当月分は ${yen(inc.current)} です`);
     if (p.status === "received") notes.push("支払依頼の前 (受領)");
     if (p.status === "pending_approval") notes.push("支払の承認待ち");
-    const item: MonthEndItem = { key: `p:${p.id}`, kind: "purchase", label: isCarryPurchase(p) ? `${p.number} 前月までの繰越` : `${p.number}${p.supplierInvoiceNo ? ` (請求書 ${p.supplierInvoiceNo})` : ""}`, invoiceDate: p.invoiceDate, dueDate: due, amount: p.amount, purchaseId: p.id, purchaseNo: p.number, status: p.status, ...(p.documentId ? { documentId: p.documentId } : {}), href, notes, ...(dueFix ? { dueFix } : {}), ...(live.get(p.id) ? { batchNo: live.get(p.id)!.no } : {}) };
+    // 人が今月に変えた請求書 (もともとの支払期限は来月以降)
+    const pickedFrom = p.scheduledPayDate && p.dueDate > monthEndDate && p.scheduledPayDate <= monthEndDate ? p.dueDate : undefined;
+    if (pickedFrom) notes.push(`支払期限は ${pickedFrom} ですが、今月末に支払います`);
+    const item: MonthEndItem = { ...(pickedFrom ? { pickedFrom } : {}), key: `p:${p.id}`, kind: "purchase", label: isCarryPurchase(p) ? `${p.number} 前月までの繰越` : `${p.number}${p.supplierInvoiceNo ? ` (請求書 ${p.supplierInvoiceNo})` : ""}`, invoiceDate: p.invoiceDate, dueDate: due, amount: p.amount, purchaseId: p.id, purchaseNo: p.number, status: p.status, ...(p.documentId ? { documentId: p.documentId } : {}), href, notes, ...(dueFix ? { dueFix } : {}), ...(live.get(p.id) ? { batchNo: live.get(p.id)!.no } : {}) };
     if (inc) problems.push({ level: "block", supplierId: s.id, name: s.name, text: `${p.number} は繰越を含む額 (${yen(inc.total)}) のまま登録されています。当月分 ${yen(inc.current)} に直してください`, amount: p.amount, href });
     place(s, item);
   }
@@ -269,9 +303,9 @@ export function monthEndPlan(db: Database, month: string, today: string): MonthE
     const supKey = s?.id ?? `n:${nameKey(f.supplierName)}`;
     // 二重の取り込み (登録済み・ほかの受信箱の請求書と同じ請求書)
     const no = normNo(f.invoiceNo);
-    const regSame = s && no ? db.purchases.find((p) => p.supplierId === s.id && p.status !== "rejected" && normNo(p.supplierInvoiceNo) === no) : undefined;
+    const regSame = s && no ? db.purchases.find((p) => p.supplierId === s.id && p.status !== "rejected" && sameBillNo(no, normNo(p.supplierInvoiceNo), [total, f.carry?.current], [p.amount])) : undefined;
     const regNear = s && !no && total !== undefined && f.invoiceDate ? db.purchases.find((p) => p.supplierId === s.id && p.status !== "rejected" && !isCarryPurchase(p) && (p.amount === total || p.amount === f.carry?.current) && dayDiff(p.invoiceDate, f.invoiceDate!) <= 3) : undefined;
-    const twin = kept.find((k) => k.sup === supKey && ((no && normNo(k.f.invoiceNo) === no) || (!no && total !== undefined && (k.f.carry ? k.f.carry.total : k.f.amount) === total && k.f.invoiceDate === f.invoiceDate && (k.f.addressee ?? "") === (f.addressee ?? ""))));
+    const twin = kept.find((k) => k.sup === supKey && (sameBillNo(no, normNo(k.f.invoiceNo), [total], [k.f.carry ? k.f.carry.total : k.f.amount]) || (!no && total !== undefined && (k.f.carry ? k.f.carry.total : k.f.amount) === total && k.f.invoiceDate === f.invoiceDate && (k.f.addressee ?? "") === (f.addressee ?? ""))));
     const page = total === undefined && kept.find((k) => k.sup === supKey && fileStem(k.d.fileName) === fileStem(d.fileName) && k.d.fileName !== d.fileName && (!f.invoiceDate || k.f.invoiceDate === f.invoiceDate));
     const dupText = regSame ? `登録済みの ${regSame.number} と同じ請求書番号です` : regNear ? `登録済みの ${regNear.number} (${regNear.invoiceDate} ${yen(regNear.amount)}) と同じ金額・同じころの請求書です` : twin ? `受信箱の「${twin.d.fileName}」と同じ請求書です (2 回取り込まれています)` : page ? `受信箱の「${page.d.fileName}」の続きのページです` : "";
     if (dupText) {
@@ -281,6 +315,25 @@ export function monthEndPlan(db: Database, month: string, today: string): MonthE
     kept.push({ d, sup: supKey, f });
     if (d.status === "uploaded") {
       problems.push({ level: "block", supplierId: s?.id, name, text: `まだ読み取りが終わっていません (${d.fileName})`, href });
+      continue;
+    }
+    if (!s && total !== undefined && total > 0 && d.status === "extracted") {
+      const base = f.dueDate ?? (f.invoiceDate ? billDueDate(f.invoiceDate, supplierTermsOrDefault(undefined)) : monthEndDate);
+      const due = meta?.payDate ?? base;
+      const key = `d:${d.id}`;
+      const notes = ["仕入先マスタに未登録です。支払先・振込先は請求書から読み取ったものなので、請求書と見比べてください"];
+      if (f.carry) notes.push(`前回の繰越 ${yen(f.carry.carryover)} を含む額です。支払済みの分が入っていないか確かめてください`);
+      if (!f.dueDate) notes.push("請求書に支払期限がないため、請求日の翌月末を支払日にしています");
+      if (due > monthEndDate) {
+        excluded.push({ reason: "later", name, label, amount: total, date: due, text: `仕入先は未登録です。支払日 ${due}${f.dueDate ? " (請求書の支払期限)" : ""}`, href, ...(meta ? { pickKey: key } : {}) });
+        continue;
+      }
+      const pickedFrom = meta?.payDate && base > monthEndDate ? base : undefined;
+      if (pickedFrom) notes.push(`支払期限は ${pickedFrom} ですが、今月末に支払います`);
+      else if (due < payDate) notes.push(due < `${month}-01` ? `支払日 (${due}) を過ぎています` : `支払期限 ${due} は、月末の振込指定日 ${payDate} より前です`);
+      const ex = d.extracted as Record<string, unknown>;
+      const bankText = ["bankName", "bankBranch", "bankAccountType", "bankAccountNumber", "bankAccountHolder"].map((k) => (typeof ex[k] === "string" || typeof ex[k] === "number" ? String(ex[k]).trim() : "")).filter(Boolean).join(" ");
+      unregistered.push({ key, documentId: d.id, name, label, amount: total, ...(f.invoiceDate ? { invoiceDate: f.invoiceDate } : {}), dueDate: due, ...(bankText ? { bankText } : {}), notes, href, ...(pickedFrom ? { pickedFrom } : {}) });
       continue;
     }
     if (!s) {
@@ -305,8 +358,11 @@ export function monthEndPlan(db: Database, month: string, today: string): MonthE
     if (f.dueDate && f.dueDate < billDueDate(f.invoiceDate, terms)) notes.push(`請求書の支払期限は ${f.dueDate} です`);
     if (billCloseDate(f.invoiceDate, terms) !== f.invoiceDate) notes.push(`請求日が月の初め (${f.invoiceDate}) のため、前の月の締めの請求書として支払日を決めています`);
     if (current > 0) {
-      const due = billDueDate(f.invoiceDate, terms);
-      place(s, { key: `d:${d.id}`, kind: "bill", label: f.carry ? `${label} の当月分 (今回御請求額 ${yen(f.carry.total)} − 繰越 ${yen(f.carry.carryover)})` : label, invoiceDate: f.invoiceDate, dueDate: due, amount: current, documentId: d.id, href, notes: [...notes, "未登録 (受信箱)"] });
+      const base = billDueDate(f.invoiceDate, terms);
+      const due = meta?.payDate ?? base;
+      const pickedFrom = meta?.payDate && base > monthEndDate ? base : undefined;
+      if (pickedFrom) notes.push(`支払日は ${pickedFrom} ですが、今月末に支払います`);
+      place(s, { ...(pickedFrom ? { pickedFrom } : {}), key: `d:${d.id}`, kind: "bill", label: f.carry ? `${label} の当月分 (今回御請求額 ${yen(f.carry.total)} − 繰越 ${yen(f.carry.carryover)})` : label, invoiceDate: f.invoiceDate, dueDate: due, amount: current, documentId: d.id, href, notes: [...notes, "未登録 (受信箱)"] });
     }
     if (f.carry && f.carry.carryover > 0) {
       const close = closeOnOrBefore(f.invoiceDate, terms.closingDay);
@@ -394,7 +450,7 @@ export function monthEndPlan(db: Database, month: string, today: string): MonthE
     r.outflow = r.payAmount > 0 ? r.transfer + (r.feeBearer === "ours" ? r.fee : 0) : 0;
     r.ready = r.method === "bulk_transfer" && r.items.every((i) => i.kind === "purchase" && i.status === "approved" && !i.dueFix);
     if (r.offset || r.add) r.notes.push(`支払予定表の相殺 ${yen(r.offset)}・調整 ${yen(r.add)} を入れています`);
-    if (!r.hasBank) problems.push({ level: "check", supplierId: r.supplierId, name: r.name, text: r.method === "transfer" ? "振込先の口座が登録されていません。インターネットバンキングで手入力してください" : "振込先の口座が登録されていません。総合振込のファイルに入らないため、インターネットバンキングで手入力してください (仕入先の画面で口座を登録するとファイルに入ります)", amount: r.payAmount, href: `/suppliers/${r.supplierId}` });
+    if (!r.hasBank && !(r.method === "transfer" && r.bankText)) problems.push({ level: "check", supplierId: r.supplierId, name: r.name, text: r.method === "transfer" ? "振込先の口座が登録されていません。インターネットバンキングで手入力してください" : "振込先の口座が登録されていません。総合振込のファイルに入らないため、インターネットバンキングで手入力してください (仕入先の画面で口座を登録するとファイルに入ります)", amount: r.payAmount, href: `/suppliers/${r.supplierId}` });
     if (r.method === "transfer") r.notes.push("都度振込の仕入先です。総合振込の一覧と合計には入れていません (インターネットバンキングで手入力)");
     if (r.items.some((i) => i.kind === "fixed") && r.items.some((i) => i.kind !== "fixed")) r.notes.push("届いた請求書と、請求書のない毎月定額を合算した金額が支払依頼額です");
     else if (r.items.some((i) => i.kind === "fixed")) r.notes.push("請求書のない毎月定額の支払です");
@@ -418,6 +474,8 @@ export function monthEndPlan(db: Database, month: string, today: string): MonthE
     monthEndDate,
     suppliers: suppliersList,
     spot,
+    unregistered,
+    all: { count: suppliersList.length + spot.length + unregistered.length, payAmount: [...suppliersList, ...spot].reduce((a, r) => a + r.payAmount, 0) + unregistered.reduce((a, r) => a + r.amount, 0) },
     excluded,
     problems,
     ...(bankUntil ? { bankUntil } : {}),

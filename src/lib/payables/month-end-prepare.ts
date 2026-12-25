@@ -106,6 +106,7 @@ function purchaseFromDoc(db: Database, d: CapturedDocument, user: Pick<User, "id
     storeId: head.storeId,
     invoiceDate: f.invoiceDate,
     dueDate: billDueDate(f.invoiceDate, supplierTermsOrDefault(s)),
+    ...(meta?.payDate ? { scheduledPayDate: meta.payDate } : {}),
     amount: target,
     taxAmount,
     ...(purchaseItems.length ? { items: purchaseItems } : {}),
@@ -243,6 +244,37 @@ export function prepareMonthEnd(db: Database, user: Pick<User, "id" | "role">, m
   }
   if (pendingChanged) writeAllocPending(db, pendingList, user.id, now);
   return result;
+}
+
+/**
+ * 支払日が来月以降の請求書を「今月末に支払う」にする・取り消す (お客様のご連絡 2026-12-24)。key = d:<取込書類> (受信箱の未登録の請求書) / p:<仕入請求書>。
+ * 受信箱の請求書は _inbox.payDate に残し、仕入請求書に登録すると支払予定日になる。支払期限そのものは変えない
+ */
+export function pickPayThisMonth(db: Database, userId: string, key: string, month: string, on: boolean, today: string, now: string): { error?: string; text?: string } {
+  const plan = monthEndPlan(db, month, today);
+  const items = [...plan.suppliers, ...plan.spot].flatMap((r) => r.items);
+  const target = on ? plan.excluded.find((e) => e.pickKey === key) : (items.find((i) => i.key === key && i.pickedFrom) ?? plan.unregistered.find((u) => u.key === key && u.pickedFrom));
+  if (!target) return { error: on ? "この請求書は、いまは今月末の支払に変えられません (支払済み・すでに一覧にあるなど)。画面を最新にして確かめてください。" : "「今月末に支払う」にした請求書ではありません。" };
+  const next = on ? plan.payDate : undefined;
+  const id = key.slice(2);
+  if (key.startsWith("p:")) {
+    const p = db.purchases.find((x) => x.id === id)!;
+    if (!on && items.find((i) => i.key === key)?.batchNo) return { error: `${p.number} は総合振込に入っています。先に総合振込を取り消してください。` };
+    const before = p.scheduledPayDate ?? "";
+    p.scheduledPayDate = next;
+    p.updatedAt = now;
+    addAudit(db, { userId, action: "update", entity: "purchase", entityId: p.id, entityLabel: p.number, summary: on ? `今月末に支払う (支払予定日 ${next}。支払期限 ${p.dueDate})` : "「今月末に支払う」を取り消し", storeId: p.storeId, changes: [{ field: "scheduledPayDate", before, after: next ?? "" }] });
+    return { text: `${p.number} を${on ? "今月末の支払に入れました" : "今月末の支払から外しました"}。` };
+  }
+  const d = db.documents.find((x) => x.id === id)!;
+  const meta = { ...billMeta(d)! };
+  const before = meta.payDate ?? "";
+  if (next) meta.payDate = next;
+  else delete meta.payDate;
+  d.extracted = { ...(d.extracted ?? {}), _inbox: meta };
+  addAudit(db, { userId, action: "update", entity: "document", entityId: d.id, entityLabel: d.fileName, summary: on ? `請求書を今月末に支払う (支払日 ${next})` : "請求書の「今月末に支払う」を取り消し", storeId: d.storeId, changes: [{ field: "scheduledPayDate", before, after: next ?? "" }] });
+  const name = db.suppliers.find((s) => s.id === meta.supplierId)?.name ?? billFields(d).supplierName ?? d.fileName;
+  return { text: `${name} の請求書を${on ? "今月末の支払に入れました" : "今月末の支払から外しました"}。` };
 }
 
 /**

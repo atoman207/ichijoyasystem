@@ -242,7 +242,7 @@ function BillDetail({ db, user, d, returnTo, suppliers, supplierName, ai, check 
               <NoEnterSubmit />
               <input type="hidden" name="id" value={d.id} />
               <input type="hidden" name="returnTo" value={returnTo} />
-              <Field label="仕入先を選ぶ" hint={m.senderKey ? "選ぶと、次からこの差出人は同じ仕入先にします" : undefined}>
+              <Field label="仕入先を選ぶ" hint={[!m.supplierId ? "一覧にないときは、上の「仕入先マスタに新しく登録」から登録できます。登録しなくても「今月末の支払」の一覧には出ます" : "", m.senderKey ? "選ぶと、次からこの差出人は同じ仕入先にします" : ""].filter(Boolean).join("。") || undefined}>
                 <Select name="supplierId" defaultValue={m.supplierId ?? match?.candidates[0]?.supplier.id ?? ""}>
                   <option value="">(未確定)</option>
                   {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}

@@ -5,6 +5,7 @@ import { payablesSetupFix, payeeMasterFix } from "@/lib/data-fix/payables-1205";
 import { mandayAllowanceFix, postingTargetsFix } from "@/lib/data-fix/kpi-1210";
 import { incentivePeopleFix } from "@/lib/data-fix/kpi-1217";
 import { hireDatesFix } from "@/lib/data-fix/kpi-1219";
+import { leaveAutoOffFix, payThisMonthFix } from "@/lib/data-fix/leave-1224";
 import { castimeRecordFix } from "@/lib/data-fix/castime-1221";
 import { reviewPayFix } from "@/lib/data-fix/review-pay-1221";
 import { apOpsFix } from "@/lib/data-fix/ap-1222";
@@ -228,6 +229,8 @@ export const maxDuration = 60;
  *   task = posting-targets: ポスティングの目標 (KPI → ポスティング の「目標」と同じ。お客様のご回答 2026-12-10「■4」。src/lib/posting-kpi.ts)。
  *     本文 (JSON) = { from (YYYY-MM-DD。その週の月曜から), stores: { 店舗の ID: 枚数 | null }, users: { 社員の ID: 枚数 | null }, reason }。既定は確認だけ、apply=1 で書き込み、変更履歴
  *   task = incentive-people: インセンティブの支給の対象外 (設定 → KPI・インセンティブ の「集計・順位・支給から外す社員」と「点数は表示し、支給額を 0 円にする社員」。
+ *   task = pay-this-month: 支払日が来月以降の請求書を今月末の支払に入れる (本文 { keys, month, on?, reason }。src/lib/data-fix/leave-1224.ts)
+ *   task = leave-auto-off: 有給の自動の付与の対象から社員を外す・戻す (本文 { users, off?, reason }。src/lib/data-fix/leave-1224.ts)
  *   task = hire-dates: キャスタイムの CSV の入社日を社員の雇い入れ日 (有給の設定) に入れる (本文 { name, file (base64), reason, replace? }。空の雇い入れ日だけ。src/lib/data-fix/kpi-1219.ts)
  *   task = castime-record: キャスタイムの勤務記録表 (PDF) から 労務士へ送る勤務表 (下書き) と締めの日の有給・振休の残日数を登録する
  *     (本文 { name, file (base64), reason, parts?, replace?, edits? }。画面の取込と同じ処理。src/lib/data-fix/castime-1221.ts)
@@ -335,6 +338,8 @@ export async function POST(req: Request) {
   if (task === "posting-targets") return postingTargetsFix(url, req);
   if (task === "incentive-people") return incentivePeopleFix(url, req);
   if (task === "hire-dates") return hireDatesFix(url, req);
+  if (task === "pay-this-month") return payThisMonthFix(url, req);
+  if (task === "leave-auto-off") return leaveAutoOffFix(url, req);
   if (task === "castime-record") return castimeRecordFix(url, req);
   if (task === "review-pay") return reviewPayFix(url, req);
   if (task === "ap-ops") return apOpsFix(url, req);

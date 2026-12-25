@@ -12,11 +12,11 @@ import { splitPostcards } from "@/lib/ai/postcard-split";
 import { withAiContext } from "@/lib/ai/usage";
 import { pdfPageToPng } from "@/lib/maps/render";
 import { postcardNoKey, postcardNoMismatch } from "@/lib/postcard-layout";
-import type { Attachment, User } from "@/lib/db/types";
+import type { Attachment, CapturedDocument, Database, User } from "@/lib/db/types";
 import { POSTCARD_KEY_RE, postcardUploadKey, type PostcardUpload } from "@/lib/survey-bulk-upload";
-import { postcardRow, staffNameHint } from "@/lib/survey-bulk";
-import { registerSurveyFromDoc, SurveyRegisterError } from "@/lib/survey-register";
-import { isSurveyStore, surveyPostcardOpen } from "@/lib/survey-link";
+import { staffNameHint } from "@/lib/survey-bulk";
+import { registerEditedPostcard, settlePostcard, type PostcardEdit, type PostcardOutcome, type SettledPostcard } from "@/lib/survey-auto";
+import { surveyPostcardOpen } from "@/lib/survey-link";
 import { defaultCountMonth, parseCountMonth } from "@/lib/survey-count";
 
 /**
@@ -24,8 +24,9 @@ import { defaultCountMonth, parseCountMonth } from "@/lib/survey-count";
  * 1. 画面がファイルを /api/kpi/postcards に預ける (写真・PDF。PDF は 1 ページずつ)
  * 2. splitPostcardPage が写真・ページを はがき 1 枚ずつの画像に分ける (何枚か並べて撮影・スキャンしたもの。お客様のご要望 2026-12-13。
  *    src/lib/ai/postcard-split.ts)。分けた画像は一時保存 (<キー>.p<ページ>c<番号>.jpg) に置く。分けられなければ写真・ページ全体を 1 枚として読む
- * 3. readPostcardPage が 1 枚ずつ AI で読み取り、取込書類 (kind = survey_postcard) と はがきの画像を保存する (書類取込と同じ記録)
- * 4. 一覧で確かめて registerPostcards がまとめて登録する (書類取込の「アンケートとして登録」と同じ決まり = src/lib/survey-register.ts)
+ * 3. readPostcardPage が 1 枚ずつ AI で読み取り、取込書類 (kind = survey_postcard) と はがきの画像を保存する (書類取込と同じ記録)。
+ *    はっきり読めたはがきはその場で登録する (お客様のご要望 2026-12-25。src/lib/survey-auto.ts の settlePostcard)
+ * 4. 確認の要るはがきだけを一覧に出し、直した内容で registerPostcardRows がまとめて登録する (決まりは src/lib/survey-register.ts で共通)
  * 一時保存は、読み取りの終わり (途中でやめたときも) に画面が cancelPostcardUpload で消す。どれも画面を移らずに { ok, message } を返す
  */
 
@@ -34,6 +35,9 @@ export interface PostcardActionResult {
   message: string;
   docId?: string;
   failed?: boolean;
+  /** registered = そのまま登録した / duplicate = 登録済みと同じはがき / check = 一覧で確かめる */
+  outcome?: PostcardOutcome;
+  card?: { surveyId?: string; no: string; storeId: string; scores: number[]; salesUserIds: string[]; deliveryUserIds: string[] };
 }
 
 const PAGE_WIDTH = 1400;
@@ -198,9 +202,11 @@ export async function readPostcardPage(key: string, page: number, card?: number)
     }
   }
   const failed = result.provider === "error";
+  const ready = !failed && (await surveysReady());
+  let settled: SettledPostcard | undefined;
   await mutate((d) => {
     if (original) d.attachments.push(original);
-    d.documents.push({
+    const doc: CapturedDocument = {
       id,
       kind: "survey_postcard",
       fileName: file.name,
@@ -223,11 +229,23 @@ export async function readPostcardPage(key: string, page: number, card?: number)
         ...(result.provider === "claude" || result.provider === "openai" ? { _ai: result.extracted } : {}),
       },
       confidence: result.confidence,
-    });
+    };
+    d.documents.push(doc);
     addAudit(d, { userId: user.id, action: "create", entity: "document", entityId: id, entityLabel: file.name, summary: `アンケートはがきを取込・AI読取 (まとめて読み取り${failed ? `: ${result.error}` : ""})`, storeId: meta.storeId });
+    // はっきり読めたはがきは、その場で登録する (お客様のご要望 2026-12-25。src/lib/survey-auto.ts)
+    if (ready) settled = settlePostcard(d, user, doc);
   });
   if (card !== undefined) await removeObjects([postcardUploadKey(user.id, key, `p${page}c${card}.jpg`)]).catch(() => undefined);
-  return failed ? { ok: true, failed: true, docId: id, message: `「${file.name}」は読み取れませんでした (${result.error ?? "原因不明"})。` } : { ok: true, docId: id, message: `「${file.name}」を読み取りました。` };
+  if (failed) return { ok: true, failed: true, docId: id, outcome: "check", message: `「${file.name}」は読み取れませんでした (${result.error ?? "原因不明"})。` };
+  const row = settled?.row;
+  if (settled?.outcome === "registered") refresh();
+  return {
+    ok: true,
+    docId: id,
+    message: `「${file.name}」を読み取りました。`,
+    outcome: settled?.outcome ?? "check",
+    ...(row ? { card: { surveyId: settled?.surveyId, no: row.postcardNo ?? "", storeId: row.storeId, scores: row.scores, salesUserIds: row.salesUserIds, deliveryUserIds: row.deliveryUserIds } } : {}),
+  };
 }
 
 /** 一時保存したファイル (預けたファイル・分けた はがきの画像) を消す (読み取りの終わり・途中でやめたとき) */
@@ -254,116 +272,54 @@ export async function cancelPostcardUpload(key: string): Promise<void> {
   await removeObjects(keys).catch(() => undefined);
 }
 
-export interface RegisterPostcardsResult {
+export interface RegisterRowsResult {
   ok: boolean;
   message: string;
   registered: number;
-  skipped: { docId: string; reason: string }[];
+  skipped: number;
+  /** 登録できなかったはがきと理由 (一覧のその行に出す) */
+  errors: { docId: string; message: string }[];
 }
 
 /**
- * 選んだはがきをまとめてアンケートとして登録する。
- * 二重 (同じはがき No.)・読み取れなかったはがき・権限のない店舗のはがきは登録しない。要確認のはがきは、画面で選んだときだけ登録する
+ * 一覧で確かめた・直したはがきをまとめて登録する (お客様のご要望 2026-12-25「一覧画面でまとめて確認・修正」)。
+ * 登録できないはがきだけ理由を返し、ほかは登録する。直した内容は、登録できなかったはがきにも残る。skip = 「登録しない」にしたはがき
  */
-export async function registerPostcards(ids: string[], countMonth?: string): Promise<RegisterPostcardsResult> {
+export async function registerPostcardRows(edits: PostcardEdit[], skip: string[] = []): Promise<RegisterRowsResult> {
   const user = await actionUser();
-  if (!user) return { ok: false, message: "ログインし直してください。", registered: 0, skipped: [] };
-  const want = [...new Set(ids.filter((v) => typeof v === "string" && v))].slice(0, 200);
-  const month = parseCountMonth(countMonth);
-  if (!want.length) return { ok: false, message: "登録するはがきを選んでください。", registered: 0, skipped: [] };
-  if (BACKEND === "supabase" && missingTables().includes("survey_responses") && (await recheckMissingTables()).includes("survey_responses")) {
-    return { ok: false, message: "データベースにアンケートの表がまだありません。システムの更新のあとに登録できるようになります。", registered: 0, skipped: [] };
-  }
+  if (!user) return { ok: false, message: "ログインし直してください。", registered: 0, skipped: 0, errors: [] };
+  if (!(await surveysReady())) return { ok: false, message: "データベースにアンケートの表がまだありません。システムの更新のあとに登録できるようになります。", registered: 0, skipped: 0, errors: [] };
+  const list = (Array.isArray(edits) ? edits : []).slice(0, 200).filter((e) => e && typeof e.docId === "string");
+  const ids = (v: unknown) => (Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === "string" && x !== ""))].slice(0, 20) : []);
+  const errors: RegisterRowsResult["errors"] = [];
   let registered = 0;
-  const skipped: { docId: string; reason: string }[] = [];
+  let skipped = 0;
   await mutate((d) => {
-    for (const id of want) {
-      const doc = d.documents.find((x) => x.id === id);
-      if (!doc || doc.kind !== "survey_postcard" || !canAccessStore(user, doc.storeId)) {
-        skipped.push({ docId: id, reason: "はがきが見つかりません" });
-        continue;
-      }
-      if (doc.linkedId || (doc.status !== "extracted" && doc.status !== "confirmed")) {
-        skipped.push({ docId: id, reason: doc.linkedId || doc.status === "confirmed" ? "登録済みです" : "読み取れていないはがきです" });
-        continue;
-      }
-      const row = postcardRow(d, user, doc);
-      if (row.status === "duplicate" || row.status === "blocked" || row.status === "failed") {
-        skipped.push({ docId: id, reason: row.reasons[0] ?? "登録できません" });
-        continue;
-      }
-      try {
-        registerSurveyFromDoc(d, user, doc, doc.extracted ?? {}, {
-          clerkUserId: row.clerkUserId,
-          salesUserId: row.salesUserId,
-          salesUserIds: row.salesUserIds,
-          deliveryUserIds: row.deliveryUserIds,
-          canAccess: (storeId) => canAccessStore(user, storeId),
-          via: "はがきをまとめて読み取り",
-          countMonth: month,
-        });
-        registered += 1;
-      } catch (e) {
-        if (e instanceof SurveyRegisterError) skipped.push({ docId: id, reason: e.message });
-        else throw e;
-      }
+    for (const id of new Set((Array.isArray(skip) ? skip : []).slice(0, 200))) if (discardOne(d, user, id)) skipped += 1;
+    for (const e of list) {
+      const r = registerEditedPostcard(d, user, { docId: e.docId, postcardNo: String(e.postcardNo ?? "").slice(0, 40), storeId: String(e.storeId ?? ""), scores: (Array.isArray(e.scores) ? e.scores : []).map(Number), salesUserIds: ids(e.salesUserIds), deliveryUserIds: ids(e.deliveryUserIds), compared: e.compared === true, noStaffOk: e.noStaffOk === true });
+      if (r.error) errors.push({ docId: e.docId, message: r.error });
+      else registered += 1;
     }
   });
-  revalidatePath("/kpi");
-  revalidatePath("/kpi/surveys");
-  revalidatePath("/kpi/surveys/bulk");
-  revalidatePath("/capture");
-  const message = registered ? `${registered} 枚のアンケートを登録しました。返信率・評価・KPI に反映されています。${skipped.length ? ` (${skipped.length} 枚は登録していません)` : ""}` : "登録したはがきはありません。理由を確かめてください。";
-  return { ok: registered > 0, message, registered, skipped };
+  refresh();
+  const parts = [registered ? `${registered} 枚を登録しました` : "", skipped ? `${skipped} 枚は登録しないで外しました` : "", errors.length ? `${errors.length} 枚は登録できませんでした。理由を確かめてください` : ""].filter(Boolean);
+  return { ok: errors.length === 0, message: parts.length ? `${parts.join("。")}。` : "登録するはがきがありません。", registered, skipped, errors };
 }
 
-/**
- * はがきの店舗を選ぶ・選び直す (お客様のご要望 2026-12-15「■3」: 読み取りのあとに店舗も変えられるように)。
- * 取込書類の extracted._store に残し、一覧・登録はこの店舗を最優先にする (案件の店舗・はがき No. の決まりより先)。空 = 自動に戻す
- */
-export async function setPostcardStore(docId: string, storeId: string): Promise<{ ok: boolean; message: string }> {
-  const user = await actionUser();
-  if (!user) return { ok: false, message: "ログインし直してください。" };
-  let message = "";
-  await mutate((d) => {
-    const doc = d.documents.find((x) => x.id === docId);
-    if (!doc || doc.kind !== "survey_postcard" || !surveyPostcardOpen(doc) || !canAccessStore(user, doc.storeId)) {
-      message = "はがきが見つかりません (登録済み・外したはがきは選び直せません)。";
-      return;
-    }
-    if (storeId && (!isSurveyStore(d, storeId) || !canAccessStore(user, storeId))) {
-      message = "この店舗は選べません (本部はインセンティブの対象でないため、はがきの店舗にしません)。";
-      return;
-    }
-    const before = typeof doc.extracted?._store === "string" ? doc.extracted._store : null;
-    if ((before ?? "") === storeId) return;
-    const ex = { ...(doc.extracted ?? {}) };
-    if (storeId) ex._store = storeId;
-    else delete ex._store;
-    doc.extracted = ex;
-    addAudit(d, { userId: user.id, action: "update", entity: "document", entityId: docId, entityLabel: doc.fileName, summary: storeId ? `はがきの店舗を選びました: ${d.stores.find((s) => s.id === storeId)?.name ?? storeId}` : "はがきの店舗を自動 (案件・はがき No.) に戻しました", storeId: doc.storeId, changes: [{ field: "store", before, after: storeId || null }] });
-  });
-  if (message) return { ok: false, message };
-  revalidatePath("/kpi/surveys/bulk");
-  revalidatePath("/capture");
-  return { ok: true, message: storeId ? "店舗を変えました。" : "店舗を自動に戻しました。" };
+function refresh() {
+  for (const p of ["/kpi", "/kpi/surveys", "/kpi/surveys/bulk", "/capture"]) revalidatePath(p);
 }
 
-/** 選んだはがきを破棄する (撮り直し・はがきでないもの。書類取込の「破棄」と同じ) */
-export async function discardPostcards(ids: string[]): Promise<{ ok: boolean; message: string }> {
-  const user = await actionUser();
-  if (!user) return { ok: false, message: "ログインし直してください。" };
-  let n = 0;
-  await mutate((d) => {
-    for (const id of new Set(ids)) {
-      const doc = d.documents.find((x) => x.id === id);
-      if (!doc || !surveyPostcardOpen(doc) || !canAccessStore(user, doc.storeId)) continue;
-      doc.status = "discarded";
-      n += 1;
-      addAudit(d, { userId: user.id, action: "status", entity: "document", entityId: id, entityLabel: doc.fileName, summary: "取込書類を破棄 (はがきをまとめて読み取り)", storeId: doc.storeId });
-    }
-  });
-  revalidatePath("/kpi/surveys/bulk");
-  revalidatePath("/capture");
-  return n ? { ok: true, message: `${n} 枚を一覧から外しました。` } : { ok: false, message: "外せるはがきがありません。" };
+async function surveysReady(): Promise<boolean> {
+  return !(BACKEND === "supabase" && missingTables().includes("survey_responses") && (await recheckMissingTables()).includes("survey_responses"));
+}
+
+/** 撮り直し・はがきでないもの・同じはがきを外す (書類取込の「破棄」と同じ) */
+function discardOne(d: Database, user: User, id: string): boolean {
+  const doc = d.documents.find((x) => x.id === id);
+  if (!doc || !surveyPostcardOpen(doc) || !canAccessStore(user, doc.storeId)) return false;
+  doc.status = "discarded";
+  addAudit(d, { userId: user.id, action: "status", entity: "document", entityId: id, entityLabel: doc.fileName, summary: "読み取ったはがきを登録しないで外しました", storeId: doc.storeId });
+  return true;
 }

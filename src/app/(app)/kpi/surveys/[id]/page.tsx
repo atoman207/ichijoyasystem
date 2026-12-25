@@ -8,13 +8,15 @@ import { policyReader } from "@/lib/access-policy";
 import { deleteSurvey, updateSurvey } from "@/lib/actions/kpi";
 import { deliveryOf, salesOf, surveyKpiDate } from "@/lib/kpi";
 import { recentOrderOptions, staffOptions, surveyPhoto } from "@/lib/kpi-options";
-import { fmtDate, fmtDateTime } from "@/lib/format";
+import { fmtDateTime } from "@/lib/format";
 import { COMMENT_TONE_LABEL, SCORE_LABEL, SCORE_QUESTIONS } from "@/lib/survey";
 import { userName } from "@/lib/db/queries";
 import { toView } from "@/lib/attachments";
 import { RotatableImage } from "@/components/attachments/RotateTools";
 import { SurveyForm } from "@/components/kpi/SurveyForm";
 import { isSurveyStore } from "@/lib/survey-link";
+import { kpiSettings } from "@/lib/kpi-settings";
+import { fiscalYearOfCountMonth, recentFiscalYears } from "@/lib/survey-count";
 import { Badge, Button, Card, CardHeader, Dl, Field, Flash, Input, PageHeader, StoreTag } from "@/components/ui";
 
 export default async function SurveyDetailPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string | undefined>> }) {
@@ -30,6 +32,9 @@ export default async function SurveyDetailPage({ params, searchParams }: { param
   const customer = order ? db.customers.find((c) => c.id === order.customerId) : undefined;
   const photo = surveyPhoto(db, s.documentId, s.orderId);
   const canEdit = canAccessStore(user, s.storeId) && (canManageKpi(user) || s.createdBy === user.id);
+  const start = kpiSettings(db).fiscalStartMonth;
+  const fy = fiscalYearOfCountMonth(surveyKpiDate(s).slice(0, 7), start);
+  const years = [...new Set([...recentFiscalYears(start, undefined, 1, 0), fy])].sort((a, b) => a - b);
   const logs = db.auditLogs.filter((l) => l.entity === "survey" && l.entityId === s.id).reverse();
 
   return (
@@ -37,8 +42,8 @@ export default async function SurveyDetailPage({ params, searchParams }: { param
       <Flash msg={sp.msg} err={sp.err} />
       <PageHeader
         title={`お客様アンケート はがき No.${s.postcardNo ?? "-"}`}
-        description={<span className="inline-flex flex-wrap items-center gap-2"><StoreTag store={db.stores.find((x) => x.id === s.storeId)} />{s.answeredOn ? ` · 回答 ${fmtDate(s.answeredOn)}` : ""} · 集計月 {surveyKpiDate(s).slice(0, 7)}{s.countMonth ? " (消印の月)" : " (登録した月)"} · 登録 {s.createdBy ? `${userName(s.createdBy)} ` : ""}{fmtDateTime(s.createdAt ?? s.receivedAt)}</span>}
-        back={{ href: "/kpi/surveys", label: "アンケート一覧" }}
+        description={<span className="inline-flex flex-wrap items-center gap-2"><StoreTag store={db.stores.find((x) => x.id === s.storeId)} /> · {fy}年度 · 登録 {s.createdBy ? `${userName(s.createdBy)} ` : ""}{fmtDateTime(s.createdAt ?? s.receivedAt)}</span>}
+        back={{ href: "/kpi/surveys", label: "アンケート集計" }}
       />
       <div className="grid grid-cols-1 gap-4 @4xl:grid-cols-3">
         <div className="space-y-4 @4xl:col-span-2">
@@ -83,6 +88,7 @@ export default async function SurveyDetailPage({ params, searchParams }: { param
                 stores={db.stores.filter((x) => isSurveyStore(db, x.id) && canAccessStore(user, x.id))}
                 cancelHref={`/kpi/surveys/${s.id}`}
                 submitLabel="修正を保存"
+                year={{ value: fy, options: years, startMonth: start }}
                 edit
               />
             </Card>

@@ -6,7 +6,7 @@ import { mutate, nowIso } from "@/lib/db/store";
 import { canPay } from "@/lib/auth/permissions";
 import { toDateKey } from "@/lib/format";
 import { notifyNewApprovals } from "@/lib/notify/approvals";
-import { markPaidByEarlierBatch, prepareMonthEnd, type PrepareResult } from "@/lib/payables/month-end-prepare";
+import { markPaidByEarlierBatch, pickPayThisMonth, prepareMonthEnd, type PrepareResult } from "@/lib/payables/month-end-prepare";
 import { fail, requireActionUser, str, withMsg } from "./guards";
 
 /** 今月末の支払一覧 (src/lib/payables/month-end.ts) の操作。本部スタッフ・管理者 */
@@ -38,6 +38,23 @@ export async function prepareMonthEndPayments(formData: FormData) {
   revalidatePath("/payables");
   revalidatePath("/purchases");
   redirect(withMsg(back, parts.length ? `${parts.join("・")}しました。「総合振込」のタブでファイルを作れます。${skipped}` : `準備することはありませんでした。${skipped}`));
+}
+
+/** 支払日が来月以降の請求書を「今月末に支払う」にする (on = 1)・取り消す */
+export async function setPayThisMonth(formData: FormData) {
+  const user = await requireActionUser();
+  const month = monthOf(str(formData, "month"));
+  const back = `/payables?tab=monthend&month=${month}`;
+  if (!canPay(user)) fail(back, "支払日の変更は本部スタッフ・管理者が行います。");
+  let text = "";
+  await mutate((db) => {
+    const r = pickPayThisMonth(db, user.id, str(formData, "key"), month, str(formData, "on") === "1", toDateKey(new Date()), nowIso());
+    if (r.error) fail(back, r.error);
+    text = r.text!;
+  });
+  revalidatePath("/payables");
+  revalidatePath("/payables/inbox");
+  redirect(withMsg(back, text));
 }
 
 /** 締め日のあとの総合振込 (12/1 など) で払った分を、その仕入請求書の支払完了にする */

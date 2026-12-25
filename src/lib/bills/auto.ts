@@ -145,7 +145,7 @@ export function checkBillAuto(db: Database, d: CapturedDocument, today: string):
   // 二重の可能性
   const dups = billDuplicates(db, d);
   if (dups.length) reasons.push(`二重の可能性があります (${dups[0].label})`);
-  if (supplier && f.invoiceNo && duplicatePurchase(db, supplier.id, f.invoiceNo)) reasons.push(`同じ請求書番号 (${f.invoiceNo}) の仕入請求書が登録済みです`);
+  if (supplier && f.invoiceNo && duplicatePurchase(db, supplier.id, f.invoiceNo, undefined, [target, f.amount])) reasons.push(`同じ請求書番号 (${f.invoiceNo}) の仕入請求書が登録済みです`);
   if (supplier && target && f.invoiceDate && similarPurchases(db, { supplierId: supplier.id, amount: target, invoiceDate: f.invoiceDate, invoiceNo: f.invoiceNo }).some((x) => x.level === "same")) reasons.push("同じ金額・同じ請求日の仕入請求書が登録済みです");
   // 前回の繰越
   let carryCheck: CarryCheck | undefined;
@@ -198,6 +198,7 @@ export function registerCheckedBill(db: Database, d: CapturedDocument, check: Au
     storeId: draft.storeId,
     invoiceDate: draft.invoiceDate,
     dueDate: draft.dueDate,
+    ...(billMeta(d)?.payDate ? { scheduledPayDate: billMeta(d)!.payDate } : {}),
     amount: draft.amount,
     taxAmount: draft.taxAmount,
     items: draft.items,

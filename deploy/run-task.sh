@@ -8,6 +8,7 @@
 #   inbound-mail: 会社のメールボックスの新しいメールを通知にする (設定 → 外部連携・AI でオンのときだけ)
 #   google-reviews: Google 口コミの取り込みと、返信のない口コミの店舗への知らせ (管理者が Google に接続したときだけ。src/lib/google/business-reviews.ts)
 #   attendance-trial: 勤怠の確認の期間の記録を消す (期間の翌日 0:00 から 1 回だけ。期間が過ぎていなければ何もしない。src/lib/hr/trial-reset.ts)
+#                     続けて、付与日の来た社員に有給を付与する (/api/cron/leave-grant。毎日。src/lib/hr/leave-auto-grant.ts)
 #   shared-table-reminders: 共有の表の期限のお知らせのプッシュ通知 (日本時間 7〜21 時・1 つの行に 1 日 1 回)
 #   health:         /api/health を確かめ、2 回続けて応答がなければアプリを再起動する
 set -uo pipefail
@@ -70,6 +71,9 @@ case "${1:-}" in
     [[ -n "${CRON_SECRET:-}" ]] || { echo "[$(date '+%F %T')] CRON_SECRET が未設定"; exit 1; }
     out=$(curl -sS -m 120 -X POST -H "Authorization: Bearer $CRON_SECRET" "$DATA_BASE/api/cron/attendance-trial")
     echo "[$(date '+%F %T')] attendance-trial: $out"
+    # 有給の自動の付与 (毎日 0:01 のこの処理に続けて動かす = /etc/cron.d を入れ直さなくてよい)
+    out=$(curl -sS -m 60 -X POST -H "Authorization: Bearer $CRON_SECRET" "$DATA_BASE/api/cron/leave-grant")
+    echo "[$(date '+%F %T')] leave-grant: $out"
     ;;
   shared-table-reminders)
     # 共有の表の期限のお知らせのプッシュ通知 (src/lib/shared-tables/reminders-run.ts。日本時間 7〜21 時・1 つの行に 1 日 1 回。画面の読み込みからも動く)

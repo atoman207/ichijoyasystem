@@ -515,7 +515,7 @@ export default async function OrderDetailPage({ params, searchParams }: { params
               </div>
             ) : (
               <div className="flex flex-wrap gap-2">
-                <LinkButton href="/capture?kind=survey_postcard" variant="secondary" size="sm">はがきを撮影して登録</LinkButton>
+                <LinkButton href="/kpi/surveys/bulk" variant="secondary" size="sm">アンケート読み込み</LinkButton>
                 <LinkButton href={`/kpi/surveys/new?orderId=${o.id}`} variant="ghost" size="sm">手入力で登録</LinkButton>
               </div>
             )}

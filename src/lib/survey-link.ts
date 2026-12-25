@@ -344,7 +344,7 @@ function joinAnswers(items: string[], other?: string): string | undefined {
 
 export function surveyFromExtracted(
   db: Pick<Database, "surveys"> & Partial<Pick<Database, "settings">>,
-  opts: { extracted: Record<string, unknown>; order?: Order; storeId: StoreId; clerkUserId?: string; salesUserId?: string; salesUserIds?: string[]; deliveryUserIds: string[]; documentId?: string; userId: string; source?: SurveyResponse["source"]; ocrScores?: boolean; countMonth?: string; allowSharedNo?: boolean },
+  opts: { extracted: Record<string, unknown>; order?: Order; storeId: StoreId; clerkUserId?: string; salesUserId?: string; salesUserIds?: string[]; deliveryUserIds: string[]; documentId?: string; userId: string; source?: SurveyResponse["source"]; ocrScores?: boolean; countMonth?: string; allowSharedNo?: boolean; allowSameCard?: boolean },
 ): { survey: SurveyResponse } | { error: string } {
   const ex = opts.extracted;
   const postcardNo = normPostcardNo(text(ex.postcardNo)) || undefined;
@@ -358,7 +358,8 @@ export function surveyFromExtracted(
     : { phoneScore: surveyScoreOf(ex.phoneScore), salesScore: surveyScoreOf(ex.salesScore), craftsmanScore: surveyScoreOf(ex.craftsmanScore), finishScore: surveyScoreOf(ex.finishScore) };
   const content = { ...ex, ...previewScores };
   const dup = findSurveyByPostcard(db, postcardNo, { ...look, content });
-  if (dup) return { error: `はがき No.${postcardNo} (同じ店舗・同じ年度) のアンケートは、記入内容も同じためすでに登録されています。二重に集計しないよう、登録しませんでした (登録済みのアンケートを開いて修正してください)。` };
+  // 西店の同じ番号のはがきは、記入内容まで同じでも別のお客様のことがある。2 枚を見比べたときだけ登録する
+  if (dup && !(opts.allowSameCard && nishiSharedPostcard(postcardNo, opts.storeId))) return { error: `はがき No.${postcardNo} (同じ店舗・同じ年度) のアンケートは、記入内容も同じためすでに登録されています。二重に集計しないよう、登録しませんでした (登録済みのアンケートを開いて修正してください)。` };
   const shared = findSharedNoSurveys(db, postcardNo, content, look);
   if (shared.length && !opts.allowSharedNo && ex._sameNoOk !== true) return { error: `はがき No.${postcardNo} は、同じ番号で記入内容の違うアンケートがすでに登録されています。2 枚の画像を見比べ、別のはがきなら「別のはがきとして登録する」にチェックしてから登録してください。` };
   const priorityList = list(ex.priorityList);

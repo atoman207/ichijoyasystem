@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
 import { BellRing, X } from "lucide-react";
 import { toast } from "@/components/ui/toast";
 import { enablePush, pushDeviceOff, pushState } from "./client";
@@ -46,6 +47,7 @@ async function serverInfo(endpoint?: string): Promise<{ vapidKey: string; regist
 }
 
 export function PushPrompt({ pushOn }: { pushOn: boolean }) {
+  const pathname = usePathname();
   const [mode, setMode] = useState<"none" | "ask" | "ios">("none");
   const [vapidKey, setVapidKey] = useState("");
   const [busy, setBusy] = useState(false);
@@ -75,7 +77,8 @@ export function PushPrompt({ pushOn }: { pushOn: boolean }) {
     };
   }, [pushOn]);
 
-  if (mode === "none") return null;
+  // 読み込みの作業だけに集中する画面では出さない (お客様のご要望 2026-12-25「そのときに必要な操作だけが分かる画面」)
+  if (mode === "none" || pathname === "/kpi/surveys/bulk") return null;
 
   const close = (days: number) => {
     setLater(days);

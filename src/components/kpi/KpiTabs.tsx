@@ -10,7 +10,9 @@ export function KpiTabs({ current, sp, user }: { current: string; sp: Record<str
   const href = (path: string) => (q ? `${path}?${q}` : path);
   const items = [
     { path: "/kpi", label: "概要" },
-    { path: "/kpi/surveys", label: "アンケート" },
+    // 読み込み (はがきを取り込む作業だけの画面) と集計を分ける (お客様のご要望 2026-12-25)
+    { path: "/kpi/surveys/bulk", label: "アンケート読み込み" },
+    { path: "/kpi/surveys", label: "アンケート集計" },
     { path: "/kpi/voice", label: "お客様の声" },
     { path: "/kpi/quality", label: "クレーム・手直し" },
     { path: "/kpi/reviews", label: "Google 口コミ" },

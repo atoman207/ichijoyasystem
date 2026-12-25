@@ -6,8 +6,6 @@ import type { DocumentKind, StoreId } from "@/lib/db/types";
 import { DOCUMENT_KIND_LABEL } from "@/lib/constants";
 import { prepareFile } from "@/components/attachments/image-prep";
 import { CameraDialog, useCameraPresence, useTouchDevice } from "@/components/attachments/CameraDialog";
-import { SurveyCountFields } from "@/components/kpi/SurveyCountFields";
-import { defaultCountMonth } from "@/lib/survey-count";
 
 /** 送信できる大きさ (Vercel の 1 回の送信は 4.5 MB まで。写真は縮小してから送る) */
 const MAX_BYTES = 4 * 1024 * 1024;
@@ -66,7 +64,6 @@ export function CaptureUploader({
   labels = {},
   zoneFirst = false,
   extra,
-  surveyCount,
 }: {
   action: (formData: FormData) => Promise<void>;
   defaultKind: DocumentKind;
@@ -87,14 +84,11 @@ export function CaptureUploader({
   zoneFirst?: boolean;
   /** 撮影の欄のすぐ下に置く入力 (問合せ登録の入口など) */
   extra?: ReactNode;
-  /** アンケートはがきの集計の年度・消印の月 */
-  surveyCount?: { fiscalStartMonth: number; years: number[]; defaultCountMonth: string };
 }) {
   const touch = useTouchDevice();
   const pc = touch === false;
   const hasCamera = useCameraPresence(pc);
   const [kind, setKind] = useState<DocumentKind>(defaultKind);
-  const [countMonth, setCountMonth] = useState(surveyCount?.defaultCountMonth ?? defaultCountMonth());
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [sample, setSample] = useState<string>(SAMPLES[defaultKind][0]);
@@ -188,8 +182,8 @@ export function CaptureUploader({
           }}
           className="field"
         >
-          {/* 受付メモは問い合わせの「受付を登録」で取り込む */}
-          {(Object.keys(DOCUMENT_KIND_LABEL) as DocumentKind[]).filter((k) => k !== "reception").map((k) => (
+          {/* 受付メモは「問合せ登録」・アンケートはがきは「アンケート読み込み」で取り込む */}
+          {(Object.keys(DOCUMENT_KIND_LABEL) as DocumentKind[]).filter((k) => k !== "reception" && k !== "survey_postcard").map((k) => (
             <option key={k} value={k}>{DOCUMENT_KIND_LABEL[k]}</option>
           ))}
         </select>
@@ -204,11 +198,6 @@ export function CaptureUploader({
           ))}
         </select>
       </label>
-      )}
-      {kind === "survey_postcard" && surveyCount && (
-        <div className="sm:col-span-2">
-          <SurveyCountFields fiscalStartMonth={surveyCount.fiscalStartMonth} years={surveyCount.years} countMonth={countMonth} onCountMonth={setCountMonth} name="countMonth" />
-        </div>
       )}
     </>
   );

@@ -3,6 +3,7 @@ import type { CapturedDocument, Database, StoreId, SurveyResponse, User } from "
 import { addAudit, newId, nowIso } from "@/lib/db/store";
 import { relinkDocumentAttachments } from "@/lib/attachments";
 import { chosenPostcardStore, fillSurveyStaff, postcardStoreOf, surveyFromExtracted, surveyOrderOf } from "@/lib/survey-link";
+import { kpiSettings } from "@/lib/kpi-settings";
 import { countMonthOf, defaultCountMonth, parseCountMonth } from "@/lib/survey-count";
 
 /**
@@ -23,6 +24,8 @@ export interface SurveyRegisterInput {
   deliveryUserIds?: string[];
   /** 同じ番号で記入内容の違うはがきを、別のはがきとして登録する */
   allowSharedNo?: boolean;
+  /** 記入内容まで同じはがきを、見比べたうえで別のはがきとして登録する (西店の同じ番号だけ) */
+  allowSameCard?: boolean;
   /** 画面で選んだはがきの店舗 (空なら 一覧で選んだ店舗 → はがき No. の決まり → 案件 → 取り込んだときの店舗) */
   storeId?: string;
   /** 案件の店舗を操作できるか (assertStore と同じ判定) */
@@ -52,13 +55,14 @@ export function registerSurveyFromDoc(d: Database, user: User, doc: CapturedDocu
     extracted,
     order,
     storeId: st.storeId,
-    clerkUserId: pickUser(input.clerkUserId),
+    clerkUserId: pickUser(input.clerkUserId ?? kpiSettings(d).clerkByStore[st.storeId]),
     // 担当を選んでいない欄は受注の作業の担当から (はがきに担当者の名前がなくても ②③ の担当と KPI に入る)
     ...fillSurveyStaff(d, order, { salesUserId: pickUser(input.salesUserId), salesUserIds: (input.salesUserIds ?? []).filter((v) => users.has(v)), deliveryUserIds: (input.deliveryUserIds ?? []).filter((v) => users.has(v)) }),
     documentId: doc.id,
     userId: user.id,
     countMonth,
     allowSharedNo: input.allowSharedNo || extracted._sameNoOk === true,
+    allowSameCard: input.allowSameCard,
   });
   if ("error" in sv) throw new SurveyRegisterError(sv.error);
   d.surveys.push(sv.survey);

@@ -1,4 +1,5 @@
 import type { Store, SurveyResponse } from "@/lib/db/types";
+import { fiscalYearLabel } from "@/lib/survey-count";
 import { MEDIA_OPTIONS, PRIORITY_OPTIONS, SCORE_LABEL, SCORE_QUESTIONS, splitAnswers } from "@/lib/survey";
 import { Button, Field, FormActions, Input, LinkButton, Select, Textarea } from "@/components/ui";
 
@@ -13,6 +14,7 @@ export function SurveyForm({
   defaults,
   cancelHref,
   submitLabel,
+  year,
   edit = false,
 }: {
   action: (fd: FormData) => Promise<void>;
@@ -24,6 +26,8 @@ export function SurveyForm({
   defaults?: { storeId?: string; clerkUserId?: string; salesUserId?: string; salesUserIds?: string[]; deliveryUserIds?: string[] };
   cancelHref: string;
   submitLabel: string;
+  /** 集計の年度 (いまの年度・選べる年度) */
+  year: { value: number; options: number[]; startMonth: number };
   edit?: boolean;
 }) {
   const s = survey;
@@ -37,9 +41,10 @@ export function SurveyForm({
     <form action={action} className="space-y-5">
       <div className="grid grid-cols-1 gap-3 @xl:grid-cols-2 @3xl:grid-cols-4">
         <Field label="はがき No."><Input name="postcardNo" defaultValue={s?.postcardNo} placeholder="例: 13338 / T698 / H1309" /></Field>
-        <Field label="回答日" hint="任意です。集計には使いません"><Input type="date" name="answeredOn" defaultValue={s?.answeredOn} /></Field>
-        <Field label="集計月 (消印の月)" hint="郵便の消印の月。空欄 = 登録した月">
-          <Input type="month" name="countMonth" defaultValue={s?.countMonth} />
+        <Field label="集計の年度">
+          <Select name="fiscalYear" defaultValue={String(year.value)}>
+            {year.options.map((y) => <option key={y} value={y}>{fiscalYearLabel(y, year.startMonth)}</option>)}
+          </Select>
         </Field>
         <Field label="案件 (受注番号)" hint="はがき No. が売上台帳にあれば、空欄でも自動で探します">
           <Input name="orderRef" list="survey-orders" defaultValue={orderRef} autoComplete="off" placeholder="例: O-2026-0123" />

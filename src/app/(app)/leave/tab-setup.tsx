@@ -65,6 +65,12 @@ export async function SetupTab({ ctx }: { ctx: Ctx }) {
                 <option value="newest">当年度分 (新しい付与) から</option>
               </Select>
             </Field>
+            <Field label="有給の付与" hint="付与日 (基準日) に、勤続年数に応じた法定の日数を付与します">
+              <Select name="autoGrant" defaultValue={settings.autoGrant ? "on" : "off"} disabled={!canManageLeaveSettings(user)}>
+                <option value="on">付与日に自動で付与する</option>
+                <option value="off">自動で付与しない (社員の画面で登録)</option>
+              </Select>
+            </Field>
             <Field label="年度の始まりの月">
               <Select name="fiscalStartMonth" defaultValue={String(settings.fiscalStartMonth)} disabled={!canManageLeaveSettings(user)}>
                 {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => <option key={m} value={m}>{m} 月</option>)}

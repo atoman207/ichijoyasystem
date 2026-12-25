@@ -194,7 +194,7 @@ section("2. 今月末の支払一覧 (monthEndPlan)");
   eq(s4?.payAmount, 261800, "口座のない仕入先も一覧に入れる");
   ok(plan.problems.some((p) => p.level === "check" && p.supplierId === "s4" && /口座/.test(p.text)), "口座がなければ手入力を案内");
   ok(plan.problems.some((p) => p.level === "check" && p.supplierId === "s2" && /受取人マスタ/.test(p.text)), "手数料の負担が銀行の受取人マスタと違えば知らせる");
-  ok(plan.problems.some((p) => p.level === "block" && p.name === "Coding8" && p.amount === 33000), "仕入先の決まらない請求書は要対応 (合計に入れない)");
+  ok(!plan.problems.some((p) => p.name === "Coding8") && plan.excluded.some((e) => e.reason === "later" && e.name === "Coding8" && e.pickKey === "d:d_unknown"), "仕入先が未登録でも支払日で分ける (12/15 の請求書は 1/31 = 来月以降。「今月末に支払う」にできる)");
   ok(plan.problems.some((p) => p.level === "block" && /読み取れていません/.test(p.text)), "読み取れなかった請求書は要対応");
   eq(plan.totals.payAmount, 700000 + 164482 + 261800, "合計 = 仕入先ごとの支払金額の合計");
   eq(plan.spot.length, 0, "都度振込がなければ別の一覧は空");
@@ -210,7 +210,7 @@ section("2. 今月末の支払一覧 (monthEndPlan)");
     ok(p2.problems.some((p) => p.name === "Web の請求書" && /1 件/.test(p.text)), "取得が必要な Web の請求書のお知らせを知らせる");
   }
   const sheets = MX.monthEndSheets(db, plan);
-  eq(sheets.map((s) => s.name), ["振込一覧", "請求書ごとの内訳", "外したもの", "確かめること"], "Excel のシート");
+  eq(sheets.map((s) => s.name), ["今月末の支払", "振込一覧", "請求書ごとの内訳", "外したもの", "確かめること"], "Excel のシート");
   ok(XW.writeXlsx(sheets).length > 1000, "Excel を書き出せる");
 }
 
@@ -279,6 +279,49 @@ section("3c. 総合振込だけを合計し、都度振込は別に出す");
   eq(plan.totals.payAmount, 1390 + 9446 + 39676, "合計は総合振込だけ");
   const sheets = MX.monthEndSheets(db, plan);
   ok(sheets.some((s) => s.name === "都度振込"), "Excel にも都度振込のシート");
+}
+
+section("3d. 仕入先が未登録の請求書・今月末に支払う・短い請求書番号 (お客様のご連絡 2026-12-24)");
+{
+  const db = makeDb();
+  const now = "2026-12-19T03:00:00.000Z";
+  const T = "2026-12-19";
+  db.documents = [
+    doc("d_new", undefined, { supplier: "架空催事場", invoiceDate: "2026-12-20", dueDate: "2027-01-31", amount: 66000, bankName: "架空銀行", bankBranch: "本店", bankAccountNumber: "1234567" }),
+    doc("d_due", undefined, { supplier: "架空協賛", invoiceDate: "2026-12-16", dueDate: "2026-12-28", amount: 100000 }),
+    doc("d_noamt", undefined, { supplier: "読めない会社", invoiceDate: "2026-12-16" }),
+    doc("d_no1a", "s2", { invoiceNumber: "1", invoiceDate: "2026-11-30", amount: 33000 }),
+    doc("d_no1b", "s2", { invoiceNumber: "1", invoiceDate: "2026-11-30", amount: 27500 }),
+    doc("d_no1c", "s2", { invoiceNumber: "1", invoiceDate: "2026-11-30", amount: 27500 }),
+  ];
+  let plan = ME.monthEndPlan(db, "2026-12", T);
+  eq(plan.unregistered.map((u) => [u.name, u.amount, u.dueDate]), [["架空協賛", 100000, "2026-12-28"]], "仕入先が未登録でも支払の一覧に出す");
+  ok(plan.unregistered[0].notes.some((n) => /12-28.*より前/.test(n)), "月末の振込指定日より前の支払期限を知らせる");
+  ok(plan.problems.some((p) => p.level === "block" && p.name === "読めない会社"), "金額の分からない請求書は要対応のまま");
+  const bills = plan.suppliers.find((r) => r.supplierId === "s2").items.filter((i) => i.documentId?.startsWith("d_no1")).map((i) => i.amount);
+  eq(bills, [33000, 27500], "番号「1」の別々の請求書 (金額が違う) は両方出す");
+  eq(plan.excluded.filter((e) => e.reason === "duplicate").length, 1, "番号も金額も同じ請求書は二重として外す");
+  const all0 = plan.all.payAmount;
+  eq(all0, plan.totals.payAmount + 100000, "今月末に支払うものすべて = 総合振込 + 未登録");
+  ok(MP.pickPayThisMonth(db, "u_admin", "d:d_due", "2026-12", true, T, now).error, "すでに一覧にある請求書は断る");
+  ok(MP.pickPayThisMonth(db, "u_admin", "d:d_new", "2026-12", true, T, now).text, "来月以降の請求書を今月末に支払う");
+  plan = ME.monthEndPlan(db, "2026-12", T);
+  const u = plan.unregistered.find((x) => x.key === "d:d_new");
+  eq([u?.dueDate, u?.pickedFrom, u?.bankText], ["2026-12-30", "2027-01-31", "架空銀行 本店 1234567"], "支払日は振込指定日・もともとの支払期限と振込先を出す");
+  eq([plan.all.payAmount, plan.totals.payAmount], [all0 + 66000, all0 - 100000], "すべての合計に入り、総合振込の合計は変わらない");
+  const sheet = MX.monthEndSheets(db, plan)[0];
+  ok(JSON.stringify(sheet.rows).includes("架空催事場") && JSON.stringify(sheet.rows).includes(String(plan.all.payAmount)), "Excel の最初のシートにまとめて出す");
+  // 仕入先を登録しても今月末のまま
+  db.documents[0].extracted._inbox.supplierId = "s2";
+  ok(ME.monthEndPlan(db, "2026-12", T).suppliers.find((r) => r.supplierId === "s2").items.some((i) => i.documentId === "d_new" && i.pickedFrom === "2027-01-31"), "あとで仕入先を登録しても今月末の支払のまま");
+  MP.prepareMonthEnd(db, admin, "2026-12", T, now);
+  const p = db.purchases.find((x) => x.documentId === "d_new");
+  eq([p?.dueDate, p?.scheduledPayDate], ["2027-01-31", "2026-12-30"], "登録すると支払予定日になる (支払期限は変えない)");
+  eq(db.purchases.filter((x) => x.supplierInvoiceNo === "1").map((x) => x.amount), [33000, 27500], "番号「1」の 2 通とも登録できる");
+  ok(MP.pickPayThisMonth(db, "u_admin", `p:${p.id}`, "2026-12", false, T, now).text && !p.scheduledPayDate, "取り消すと来月以降に戻る");
+  ok(ME.monthEndPlan(db, "2026-12", T).excluded.some((e) => e.pickKey === `p:${p.id}`), "登録済みの請求書も「今月末に支払う」にできる");
+  const NO = await imp("lib/bills/bill-no.ts");
+  eq([NO.sameBillNo("INV777", "INV777", [1], [2]), NO.sameBillNo("0001", "0001", [1], [2]), NO.sameBillNo("1", "1", [undefined], [2]), NO.sameBillNo("", "", [1], [1])], [true, false, true, false], "長い番号は番号だけで二重・短い連番は金額も見る");
 }
 
 section("4. 12/1 の総合振込で支払済みにする (markPaidByEarlierBatch)");

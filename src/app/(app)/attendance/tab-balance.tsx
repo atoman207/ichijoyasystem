@@ -57,7 +57,7 @@ export function BalanceTab({ ctx }: { ctx: Ctx }) {
                       {r.comp.shortage > 0 && <div className="text-[11px] font-normal text-critical-ink">休日出勤のない振休 {fmtDays(r.comp.shortage)}</div>}
                     </Td>
                     <Td className="text-xs">{r.obligation ? r.obligation.met ? <span className="text-good-ink">取得済み</span> : <span className="text-warn-ink">{fmtDate(r.obligation.deadline)} まであと {fmtDays(r.obligation.required - r.obligation.taken)}</span> : <span className="text-ink-3">-</span>}</Td>
-                    <Td className="text-xs">{r.next ? <span className={r.next.due ? "font-medium text-critical-ink" : "text-ink-2"}>{fmtDate(r.next.date)}{r.next.days !== undefined ? ` ${r.next.days} 日` : ""}{r.next.due ? " (付与日を過ぎています)" : ""}</span> : <span className="text-ink-3">基準日が未登録</span>}</Td>
+                    <Td className="text-xs">{r.next && hr.profiles[r.user.id]?.noAutoGrant ? <span className="text-ink-3">自動で付与しない</span> : r.next ? <span className={r.next.due ? "font-medium text-critical-ink" : "text-ink-2"}>{fmtDate(r.next.date)}{r.next.days !== undefined ? ` ${r.next.days} 日` : ""}{r.next.due ? " (付与日を過ぎています)" : ""}</span> : <span className="text-ink-3">基準日が未登録</span>}</Td>
                   </Tr>
                 );
               })}

@@ -63,6 +63,8 @@ export interface LeaveProfile {
   openingBase?: string;
   /** 切り替え時点の残日数の取込の時点 */
   openingAsOf?: string;
+  /** 自動で付与しない社員 (出勤率 8 割未満の状態が続く社員など。お客様のご連絡 2026-12-24) */
+  noAutoGrant?: boolean;
 }
 
 export interface HrSettings {
@@ -74,6 +76,8 @@ export interface HrSettings {
   sameDayPaid: "deny" | "allow";
   /** 有給の消化の順番: oldest = 期限の早い (古い) 付与から / newest = 当年度分 (新しい付与) から */
   consumeOrder: "oldest" | "newest";
+  /** 付与日に有給を自動で付与する (お客様のご要望 2026-12-24。leave-auto-grant.ts) */
+  autoGrant: boolean;
   /** 年度の始まりの月 (7 = 7 月〜翌 6 月) */
   fiscalStartMonth: number;
   /** 勤怠の締め日 (20 = 前月 21 日〜当月 20 日。31 = 月末) */
@@ -92,6 +96,7 @@ export const HR_DEFAULTS: HrSettings = {
   sameDayPaid: "deny",
   // お客様の決定 (2026-11-20): 有給は今年度分 (新しい付与) から使う
   consumeOrder: "newest",
+  autoGrant: true,
   fiscalStartMonth: 7,
   closingDay: 20,
   amStart: "08:00",
@@ -117,6 +122,7 @@ export function hrSettings(db: Pick<Database, "settings">): HrSettings {
       weeklyDays: typeof p.weeklyDays === "number" && p.weeklyDays >= 1 && p.weeklyDays <= 5 ? Math.round(p.weeklyDays) : undefined,
       openingBase: isKey(p.openingBase) ? p.openingBase : undefined,
       openingAsOf: isKey(p.openingAsOf) ? p.openingAsOf : undefined,
+      noAutoGrant: p.noAutoGrant === true ? true : undefined,
     };
   }
   return {
@@ -124,6 +130,7 @@ export function hrSettings(db: Pick<Database, "settings">): HrSettings {
     compOver: v.compOver === "warn" ? "warn" : v.compOver === "require" ? "require" : HR_DEFAULTS.compOver,
     sameDayPaid: v.sameDayPaid === "allow" ? "allow" : v.sameDayPaid === "deny" ? "deny" : HR_DEFAULTS.sameDayPaid,
     consumeOrder: v.consumeOrder === "oldest" ? "oldest" : v.consumeOrder === "newest" ? "newest" : HR_DEFAULTS.consumeOrder,
+    autoGrant: typeof v.autoGrant === "boolean" ? v.autoGrant : HR_DEFAULTS.autoGrant,
     fiscalStartMonth: Math.round(n(v.fiscalStartMonth, 1, 12, HR_DEFAULTS.fiscalStartMonth)),
     closingDay: Math.round(n(v.closingDay, 1, 31, HR_DEFAULTS.closingDay)),
     amStart: isTime(v.amStart) ? v.amStart : HR_DEFAULTS.amStart,
@@ -276,12 +283,28 @@ export interface GrantSuggestion {
   due: boolean;
 }
 
-/** 次の付与の目安 (基準日と勤続年数から)。基準日が分からないときは undefined */
+/** 自動で付与した印 (leave-auto-grant.ts)。done のキー = 「社員 ID|付与日」 */
+export const AUTO_GRANT_ID = "leave_auto_grant";
+export interface AutoGrantMark {
+  at: string;
+  days: number;
+  grantId: string;
+}
+export function autoGrantMarks(db: Pick<Database, "settings">): Record<string, AutoGrantMark> {
+  const v = (db.settings ?? []).find((s) => s.id === AUTO_GRANT_ID)?.value as { done?: Record<string, AutoGrantMark> } | undefined;
+  return v?.done && typeof v.done === "object" ? v.done : {};
+}
+/** 自動で付与した付与日 (あとで人が削除したもの = 付与しないと決めたものも含む) */
+export function autoGrantDates(db: Pick<Database, "settings">, userId: string): string[] {
+  return Object.keys(autoGrantMarks(db)).filter((k) => k.startsWith(`${userId}|`)).map((k) => k.slice(userId.length + 1));
+}
+
+/** 次の付与の目安 (基準日と勤続年数から)。自動で付与した付与日は、削除しても済んだものとして次の年の付与日を出す。基準日が分からないときは undefined */
 export function suggestGrant(db: Pick<Database, "settings" | "leaveGrants">, user: Pick<User, "id" | "hiredOn">, today: string): GrantSuggestion | undefined {
   const prof = leaveProfile(db, user);
   if (!prof.baseDate) return undefined;
   const opened = hrSettings(db).profiles[user.id]?.openingBase;
-  const last = [...db.leaveGrants.filter((g) => g.userId === user.id).map((g) => (g.kind === "grant" ? g.grantDate : (g.baseDate ?? g.grantDate))), ...(opened ? [opened] : [])]
+  const last = [...db.leaveGrants.filter((g) => g.userId === user.id).map((g) => (g.kind === "grant" ? g.grantDate : (g.baseDate ?? g.grantDate))), ...(opened ? [opened] : []), ...autoGrantDates(db, user.id)]
     .sort()
     .at(-1);
   let date: string;

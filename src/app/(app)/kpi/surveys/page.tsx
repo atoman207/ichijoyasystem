@@ -4,7 +4,7 @@ import { getDb } from "@/lib/db/store";
 import { canReadStoreRecords, canSeeAllStoreFigures } from "@/lib/auth/permissions";
 import { policyReader } from "@/lib/access-policy";
 
-import { answerCounts, deliveryOf, fmtRate, salesOf, storeKpi, surveyDate, surveyKpiDate } from "@/lib/kpi";
+import { answerCounts, deliveryOf, fmtRate, salesOf, storeKpi, surveyKpiDate } from "@/lib/kpi";
 import { unnamedCard } from "@/lib/kpi-basis";
 import { surveyTallyView, surveyView } from "@/lib/survey-tally-view";
 import { kpiSettings } from "@/lib/kpi-settings";
@@ -12,6 +12,7 @@ import { resolvePeriod } from "@/lib/kpi-period";
 import { fmtDate, toDateKey } from "@/lib/format";
 import { comparePostcardNo, SCORE_QUESTIONS } from "@/lib/survey";
 import { KpiTabs } from "@/components/kpi/KpiTabs";
+import { fiscalYearOfCountMonth } from "@/lib/survey-count";
 import { PeriodSelect } from "@/components/kpi/PeriodSelect";
 import { Card, CardHeader, Flash, LinkButton, PageHeader, Pager, Select, StoreTag, paginate } from "@/components/ui";
 import { SurveyYearCompare } from "@/components/kpi/SurveyYearCompare";
@@ -47,24 +48,29 @@ export default async function SurveysPage({ searchParams }: { searchParams: Prom
   const orders = new Map(db.orders.map((o) => [o.id, o]));
   const customers = new Map(db.customers.map((c) => [c.id, c]));
   // はがきは集計月 (スプレッドシートの「月」) で期間を判定する (src/lib/kpi-core.ts の surveyKpiDate)。一覧・集計表・CSV で同じ絞り込み (survey-tally-view.ts)
-  const view = surveyView(db, reader, rp.period, { store: sp.store, link: sp.link, q: sp.q });
+  const q = sp.q?.trim() ?? "";
+  let view = surveyView(db, reader, rp.period, { store: sp.store, link: sp.link, q });
+  // 番号などで探して、選んだ年度になければ、ほかの年度からも探す (お客様のご要望 2026-12-25: 検索の手間を減らす)
+  let otherYears = false;
+  if (q && !view.rows.length && rp.period) {
+    const all = surveyView(db, reader, null, { store: sp.store, link: sp.link, q });
+    if (all.rows.length) {
+      view = all;
+      otherYears = true;
+    }
+  }
   const { basis, store, unnamed, counted } = view;
   // 担当の名前が未記入のはがき (シートの「ノーカウント」)。集計には入れず、一覧で確かめられるようにする
   let rows = sp.unnamed === "1" ? unnamed : view.rows;
   rows = [...rows].sort((a, b) => comparePostcardNo(a.postcardNo, b.postcardNo) || surveyKpiDate(b).localeCompare(surveyKpiDate(a)));
   const paged = paginate(rows, sp.page, 50);
   const counts = answerCounts(counted);
-  // 集計表: 列 = 月 (店舗ごとの表) / 店舗 (シートの合計の表)。月の列は 24 か月まで
-  const axis = sp.tcol === "store" ? "store" : "month";
-  const tv = surveyTallyView(db, reader, view, rp.period, axis);
-  const tq = (tcol: string) => {
-    const p = new URLSearchParams(Object.entries(sp).filter(([k, v]) => v && k !== "tcol" && k !== "page" && k !== "msg" && k !== "err") as [string, string][]);
-    if (tcol === "store") p.set("tcol", "store");
-    return p.toString();
-  };
+  // 集計表は年度の累計 (列 = 店舗)。月ごとの表は出さない (お客様のご要望 2026-12-25「年度単位・累計のみで大丈夫」)
+  const tv = q ? null : surveyTallyView(db, reader, view, rp.period, "store");
+  const csvQuery = new URLSearchParams([...(Object.entries(sp).filter(([k, v]) => v && !["tcol", "page", "msg", "err"].includes(k)) as [string, string][]), ["tcol", "store"]]).toString();
+  const filtered = Boolean(sp.link || sp.unnamed);
   const stores = db.stores.filter((s) => s.kind === "store" && canReadStoreRecords(reader, s.id));
   const cmap = customers;
-  const SOURCE: Record<string, string> = { import: "移行", capture: "写真", manual: "手入力" };
   // 年度ごとの比較: 経営の数字を全店舗見られない人は自店舗だけ (全社・ほかの店舗の数字を見せない)
   const compareStore = canSeeAllStoreFigures(reader) ? ((store || undefined) as typeof user.storeId | undefined) : user.storeId;
   const compareCols = surveyYearComparison(db, { storeId: compareStore, fiscalStartMonth: settings.fiscalStartMonth });
@@ -73,16 +79,7 @@ export default async function SurveysPage({ searchParams }: { searchParams: Prom
   return (
     <div>
       <Flash msg={sp.msg} err={sp.err} />
-      <PageHeader
-        title="KPI · お客様アンケート"
-        actions={
-          <>
-            <LinkButton href="/kpi/surveys/bulk" size="sm">はがきをまとめて読み取る</LinkButton>
-            <LinkButton href="/capture?kind=survey_postcard" variant="secondary" size="sm">はがきを撮影して登録</LinkButton>
-            <LinkButton href="/kpi/surveys/new" variant="secondary" size="sm">手入力で登録</LinkButton>
-          </>
-        }
-      />
+      <PageHeader title="アンケート集計" actions={<LinkButton href="/kpi/surveys/bulk" size="sm">アンケート読み込み</LinkButton>} />
       <KpiTabs current="/kpi/surveys" sp={sp} user={user} />
       <PeriodSelect
         action="/kpi/surveys"
@@ -91,15 +88,17 @@ export default async function SurveysPage({ searchParams }: { searchParams: Prom
         today={today}
         extra={
           <>
-            <label className="block"><span className="label">店舗</span><Select name="store" defaultValue={store} className="h-9 py-1 text-sm"><option value="">すべて</option>{db.stores.filter((s) => canReadStoreRecords(reader, s.id)).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select></label>
-            <label className="block"><span className="label">案件の紐づけ</span><Select name="link" defaultValue={sp.link ?? ""} className="h-9 py-1 text-sm"><option value="">すべて</option><option value="linked">紐づけ済み</option><option value="unlinked">未設定</option></Select></label>
-            <label className="block"><span className="label">キーワード</span><input name="q" defaultValue={sp.q ?? ""} className="field h-9 py-1 text-sm" placeholder="No.・担当者・記述" /></label>
-            {axis === "store" && <input type="hidden" name="tcol" value="store" />}
-            <label className="block"><span className="label">はがき</span><Select name="unnamed" defaultValue={sp.unnamed ?? ""} className="h-9 py-1 text-sm"><option value="">すべて</option><option value="1">担当の名前がなく数えないもの</option></Select></label>
+            <label className="block"><span className="label">店舗</span><Select name="store" defaultValue={store} className="h-9 py-1 text-sm"><option value="">すべて</option>{db.stores.filter((s) => s.kind === "store" && canReadStoreRecords(reader, s.id)).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select></label>
+            <label className="block"><span className="label">はがき No.・担当者で探す</span><input name="q" type="search" defaultValue={sp.q ?? ""} className="field h-9 py-1 text-sm" placeholder="例: 14650" /></label>
+            {filtered && sp.link && <input type="hidden" name="link" value={sp.link} />}
+            {filtered && sp.unnamed && <input type="hidden" name="unnamed" value={sp.unnamed} />}
           </>
         }
       />
 
+      {/* 探したときは、見つかったはがきだけをすぐ下に出す (集計の下までスクロールしなくてよいように) */}
+      {!q && (
+        <>
       <div className="grid grid-cols-1 gap-4 @4xl:grid-cols-3">
         <Card>
           <CardHeader title="返信率 (店舗別)" description={basis.denominator === "sheet" ? "はがきの枚数 ÷ 個人件数 (年間チラシ計画の本年度実績。値のない月はシステムの個人のお客様の案件数)" : "はがきの枚数 ÷ 個人のお客様の案件数"} />
@@ -123,38 +122,26 @@ export default async function SurveysPage({ searchParams }: { searchParams: Prom
         </Card>
       </div>
 
-      {tv ? (
-        <SurveyTally
-          tally={tv.tally}
-          extraRows={tv.extraRows}
-          scopeLabel={`${store ? (db.stores.find((x) => x.id === store)?.name ?? store) : "表示中のはがき"} · ${rp.label}`}
-          axisHref={{ month: `/kpi/surveys?${tq("month")}#tally`, store: `/kpi/surveys?${tq("store")}#tally` }}
-          csvHref={`/api/kpi/survey-tally?${tq(axis)}`}
-        />
-      ) : (
-        <p className="mt-4 text-xs text-ink-3">
-          アンケート集計表 (①〜⑦) は、月の列なら期間が 24 か月までのときに表示します。<Link href={`/kpi/surveys?${tq("store")}#tally`} className="text-accent underline">店舗の列で表示する</Link>
-        </p>
+          {tv && <SurveyTally tally={tv.tally} extraRows={tv.extraRows} scopeLabel={`${store ? (db.stores.find((x) => x.id === store)?.name ?? store) : "全店舗"} · ${rp.label}`} csvHref={`/api/kpi/survey-tally?${csvQuery}`} />}
+      <SurveyYearCompare cols={compareCols} scopeLabel={compareLabel} />
+        </>
       )}
 
-      <SurveyYearCompare cols={compareCols} scopeLabel={compareLabel} />
-
-      <Card className="mt-4" padded={false}>
-        <div className="px-5 pt-5"><CardHeader title={`アンケート一覧 (${rp.label})`} description={`${rows.length.toLocaleString("ja-JP")} 枚`} /></div>
+      <Card className={q ? "" : "mt-4"} padded={false}>
+        <div className="px-5 pt-5"><CardHeader title={q ? `「${q}」の検索結果 ${rows.length.toLocaleString("ja-JP")} 枚` : `アンケート一覧 (${rp.label})`} description={otherYears ? `${rp.label}にはないため、ほかの年度のはがきを表示しています` : q ? rp.label : `${rows.length.toLocaleString("ja-JP")} 枚`} action={q ? <LinkButton href={`/kpi/surveys?${new URLSearchParams({ ...(sp.p ? { p: sp.p } : {}), ...(store ? { store } : {}) }).toString()}`} variant="ghost" size="sm">検索をやめる</LinkButton> : undefined} /></div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[1000px] text-sm">
             <thead>
               <tr className="bg-subtle text-xs text-ink-2">
-                <th className="px-4 py-2 text-left font-medium">回答日</th>
-                <th className="px-2 py-2 text-left font-medium">集計月</th>
-                <th className="px-2 py-2 text-left font-medium">No.</th>
+                <th className="px-4 py-2 text-left font-medium">No.</th>
+                {otherYears && <th className="px-2 py-2 text-left font-medium">年度</th>}
                 <th className="px-2 py-2 text-left font-medium">店舗</th>
                 <th className="px-2 py-2 text-left font-medium">案件</th>
                 {SCORE_QUESTIONS.map((x) => <th key={x.key} className="px-1 py-2 text-right font-medium">{x.no}</th>)}
                 <th className="px-2 py-2 text-left font-medium">営業 / 職人</th>
                 <th className="px-2 py-2 text-left font-medium">⑦</th>
                 <th className="px-2 py-2 text-left font-medium">⑧</th>
-                <th className="px-4 py-2 text-left font-medium">登録</th>
+                <th className="px-4 py-2 text-left font-medium">登録日</th>
               </tr>
             </thead>
             <tbody>
@@ -163,16 +150,15 @@ export default async function SurveysPage({ searchParams }: { searchParams: Prom
                 const o = s.orderId ? orders.get(s.orderId) : undefined;
                 return (
                   <tr key={s.id} className="group border-t border-line hover:bg-[#c3c8f6]">
-                    <td className="px-4 py-2 text-xs tnum"><Link href={`/kpi/surveys/${s.id}`} className="text-accent group-hover:text-accent-strong hover:underline">{fmtDate(surveyDate(s))}</Link></td>
-                    <td className="px-2 py-2 text-xs tnum">{surveyKpiDate(s).slice(0, 7)}{unnamedCard(s, basis) && <span className="ml-1 text-[10px] text-warn-ink">数えない</span>}</td>
-                    <td className="px-2 py-2 text-xs">{s.postcardNo ?? "-"}</td>
+                    <td className="px-4 py-2 text-sm tnum"><Link href={`/kpi/surveys/${s.id}`} className="font-medium text-accent group-hover:text-accent-strong hover:underline">{s.postcardNo ?? "番号なし"}</Link>{unnamedCard(s, basis) && <span className="ml-1 text-[10px] text-warn-ink">数えない</span>}</td>
+                    {otherYears && <td className="px-2 py-2 text-xs tnum">{fiscalYearOfCountMonth(surveyKpiDate(s).slice(0, 7), settings.fiscalStartMonth)}年度</td>}
                     <td className="px-2 py-2"><StoreTag store={db.stores.find((x) => x.id === s.storeId)} short /></td>
                     <td className="px-2 py-2 text-xs">{o ? <Link href={`/orders/${o.id}`} className="text-accent group-hover:text-accent-strong hover:underline">{o.number} {customers.get(o.customerId)?.name}</Link> : <span className="text-warn-ink">未設定</span>}</td>
                     {SCORE_QUESTIONS.map((x) => <td key={x.key} className="px-1 py-2 text-right tnum">{s[x.key] ?? "-"}</td>)}
                     <td className="px-2 py-2 text-xs">{salesOf(s).map((id) => users.get(id)).filter(Boolean).join("・") || s.salesName || "-"} / {deliveryOf(s).map((id) => users.get(id)).filter(Boolean).join("・") || s.craftsmanName || "-"}</td>
                     <td className="px-2 py-2 text-xs">{s.wouldUseAgain ?? "-"}</td>
                     <td className="max-w-[16rem] truncate px-2 py-2 text-xs text-ink-2" title={s.comment}>{s.comment ?? ""}</td>
-                    <td className="px-4 py-2 text-xs text-ink-3">{SOURCE[s.source ?? "import"]}</td>
+                    <td className="px-4 py-2 text-xs text-ink-3">{s.source && s.source !== "import" ? fmtDate(s.createdAt ?? s.receivedAt) : "移行"}</td>
                   </tr>
                 );
               })}

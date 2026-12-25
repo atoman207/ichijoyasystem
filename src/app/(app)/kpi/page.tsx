@@ -46,9 +46,7 @@ export default async function KpiPage({ searchParams }: { searchParams: Promise<
         description="アンケート・クレーム・手直し・Google 口コミを案件・担当者・店舗に紐づけて自動で集計します"
         actions={
           <>
-            <LinkButton href="/capture?kind=survey_postcard" size="sm">はがきを撮影して登録</LinkButton>
-            <LinkButton href="/kpi/surveys/new" variant="secondary" size="sm">手入力で登録</LinkButton>
-            <LinkButton href="/kpi/reviews" variant="secondary" size="sm">Google 口コミを登録</LinkButton>
+            <LinkButton href="/kpi/surveys/bulk" size="sm">アンケート読み込み</LinkButton>
           </>
         }
       />

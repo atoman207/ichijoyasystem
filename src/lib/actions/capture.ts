@@ -13,7 +13,6 @@ import { REGISTER_TARGETS } from "@/lib/capture-fields";
 import { DOCUMENT_KIND_LABEL } from "@/lib/constants";
 import { registerSurveyFromDoc, SurveyRegisterError } from "@/lib/survey-register";
 import { isSurveyStore, surveyPostcardOpen } from "@/lib/survey-link";
-import { pendingPostcards } from "@/lib/survey-bulk";
 import { defaultCountMonth, parseCountMonth } from "@/lib/survey-count";
 import { assertCaseStore, assertStore, choice, fail, requireActionUser, resolveStoreId, safeReturn, str, withErr, withMsg } from "./guards";
 import { canAccessStore, canEditCaseStore } from "@/lib/auth/permissions";
@@ -386,8 +385,7 @@ export async function saveExtraction(formData: FormData) {
   if (intent === "survey") {
     revalidatePath("/kpi");
     revalidatePath("/kpi/surveys/bulk");
-    const nextCard = returnTo === "/kpi/surveys/bulk" ? pendingPostcards(getDb(), user)[0] : undefined;
-    redirect(withMsg(nextCard ? `/capture?doc=${nextCard.id}&returnTo=${encodeURIComponent("/kpi/surveys/bulk")}` : returnTo || `/kpi/surveys/${surveyId}`, nextCard ? "アンケートを登録しました。次のはがきを確認してください。" : "アンケートを登録しました。返信率・評価・KPI に反映されています。"));
+    redirect(withMsg(returnTo || `/kpi/surveys/${surveyId}`, "アンケートを登録しました。返信率・評価・KPI に反映されています。"));
   }
   const customerId = str(formData, "customerId");
   switch (intent) {

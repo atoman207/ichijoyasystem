@@ -4,6 +4,7 @@ import { liveSignature } from "@/lib/notify-live";
 import { triggerInquiryFollowups } from "@/lib/inquiry-followup";
 import { triggerInboundMail } from "@/lib/inbound/mail";
 import { triggerAttendanceAuto } from "@/lib/hr/attendance-auto";
+import { triggerLeaveAutoGrant } from "@/lib/hr/leave-auto-grant-run";
 import { triggerTrialReset } from "@/lib/hr/trial-reset-run";
 import { triggerSharedTableReminders } from "@/lib/shared-tables/reminders-run";
 import { triggerGoogleReviews } from "@/lib/google/business-reviews";
@@ -22,6 +23,8 @@ export async function GET() {
   triggerInboundMail();
   // 締めのあとの勤務表の自動作成 (10 分に 1 回まで。締めの翌日から 9 日間だけ。src/lib/hr/attendance-auto.ts)
   triggerAttendanceAuto();
+  // 付与日の来た社員への有給の自動の付与 (10 分に 1 回まで。1 つの付与日に 1 回だけ。src/lib/hr/leave-auto-grant.ts)
+  triggerLeaveAutoGrant();
   // 勤怠の確認の期間の記録の消去 (期間の翌日 0:00 から 1 回だけ。定期処理の予備。src/lib/hr/trial-reset-run.ts)
   triggerTrialReset();
   // 共有の表の期限のお知らせ (10 分に 1 回まで。1 つの行・1 人に 1 日 1 回。src/lib/shared-tables/reminders-run.ts)

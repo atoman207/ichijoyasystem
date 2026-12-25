@@ -12,13 +12,13 @@ import { extraKey, incentiveYearId, parseAssign, readIncentiveYear, writeIncenti
 import { monthlyEntryChanges, readMonthlyEntries, validPayMonth, type MonthlyEntry } from "@/lib/kpi-monthly";
 import { MEDIA_OPTIONS, PRIORITY_OPTIONS, normPostcardNo, tagComment } from "@/lib/survey";
 import { fillSurveyStaff, findOrderByNumber, findSurveyByPostcard, isSurveyStore, postcardStoreOf, storeFromPostcard, surveyFromExtracted, surveyOrderOf } from "@/lib/survey-link";
-import { defaultCountMonth } from "@/lib/survey-count";
+import { countMonthForFiscalYear, defaultCountMonth, fiscalYearOfCountMonth } from "@/lib/survey-count";
 import { analyzeVoices } from "@/lib/ai/voice";
 import { findLineGroup, markLineMessageHandled, parseLineMessageRef } from "@/lib/line-groups";
 import { assertStore, choice, fail, numField, requireActionUser, safeReturn, str, withMsg } from "./guards";
 import { googleCountsReview, googleDuplicateOf, googleReviewSettings } from "@/lib/google-reviews";
 import { leaveProfile } from "@/lib/hr/leave";
-import { isInspectionOrigin } from "@/lib/kpi-core";
+import { isInspectionOrigin, surveyKpiDate } from "@/lib/kpi-core";
 import { setHireDate } from "@/lib/hr/apply";
 
 const isDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
@@ -433,7 +433,16 @@ export async function deleteReview(id: string, formData: FormData) {
 /* お客様アンケート (画面での入力・修正・削除)                             */
 /* ================================================================== */
 
-function surveyFields(formData: FormData) {
+/** 年度だけの欄 (お客様のご要望 2026-12-25) → 集計月。修正で年度を変えていなければ、いまの集計月のまま */
+function yearMonth(formData: FormData, current?: SurveyResponse): string {
+  const start = kpiSettings(getDb()).fiscalStartMonth;
+  const fy = Number(str(formData, "fiscalYear"));
+  if (!Number.isInteger(fy) || fy < 2000 || fy > 2099) return current?.countMonth ?? "";
+  if (current && fiscalYearOfCountMonth(surveyKpiDate(current).slice(0, 7), start) === fy) return current.countMonth ?? "";
+  return countMonthForFiscalYear(fy, start);
+}
+
+function surveyFields(formData: FormData, current?: SurveyResponse) {
   const score = (k: string) => {
     const v = Number(str(formData, k));
     return Number.isInteger(v) && v >= 1 && v <= 5 ? v : null;
@@ -441,7 +450,7 @@ function surveyFields(formData: FormData) {
   return {
     postcardNo: str(formData, "postcardNo"),
     answeredOn: str(formData, "answeredOn"),
-    countMonth: str(formData, "countMonth"),
+    countMonth: str(formData, "countMonth") || yearMonth(formData, current),
     phoneScore: score("phoneScore"),
     salesScore: score("salesScore"),
     craftsmanScore: score("craftsmanScore"),
@@ -510,13 +519,15 @@ export async function createSurvey(formData: FormData) {
 export async function updateSurvey(id: string, formData: FormData) {
   const user = await requireActionUser();
   const back = `/kpi/surveys/${id}`;
-  const f = surveyFields(formData);
+  const f = surveyFields(formData, getDb().surveys.find((x) => x.id === id));
   if (f.answeredOn && !isDate(f.answeredOn)) fail(back, "回答日の形式が正しくありません。");
   if (f.countMonth && !isMonth(f.countMonth)) fail(back, "集計月の形式が正しくありません (例: 2026-11)。");
   await mutate((db) => {
     const sv = db.surveys.find((x) => x.id === id);
     if (!sv) fail("/kpi/surveys", "アンケートが見つかりません。");
     assertStore(user, sv.storeId, back);
+    // 回答日の欄はなくした (集計に使わない)。登録済みの回答日は残す
+    if (!formData.has("answeredOn")) f.answeredOn = sv.answeredOn ?? "";
     if (!canManageKpi(user) && sv.createdBy !== user.id) fail(back, "修正は登録した本人・店長・本部・管理者が行えます。");
     const ref = str(formData, "orderRef").normalize("NFKC").trim().split(/\s+/)[0]?.toUpperCase() ?? "";
     const order = ref ? findOrderByNumber(db, ref) : undefined;
@@ -540,7 +551,7 @@ export async function updateSurvey(id: string, formData: FormData) {
     const r = surveyFromExtracted({ surveys: [] }, { extracted: { ...f, postcardNo }, order: order ?? db.orders.find((o) => o.id === sv.orderId), storeId, ...links, userId: user.id, source: sv.source, ocrScores: false });
     if ("error" in r) fail(back, r.error);
     // 集計月の欄がないフォーム (古い画面) からの修正では、いまの集計月を残す
-    const countMonth = formData.has("countMonth") ? f.countMonth || undefined : sv.countMonth;
+    const countMonth = formData.has("countMonth") || formData.has("fiscalYear") ? f.countMonth || undefined : sv.countMonth;
     const next: SurveyResponse = { ...r.survey, id: sv.id, receivedAt: sv.receivedAt, countMonth, documentId: sv.documentId, sourceRef: sv.sourceRef, createdBy: sv.createdBy, createdAt: sv.createdAt, updatedAt: nowIso(), orderId: ref ? order?.id : sv.orderId, customerId: ref ? order?.customerId : sv.customerId };
     if (!ref && formData.get("unlinkOrder") === "on") {
       next.orderId = undefined;

@@ -1,7 +1,7 @@
 import type { CapturedDocument, Database, Order, StoreId, User } from "@/lib/db/types";
 import { canAccessStore } from "@/lib/auth/permissions";
-import { comparePostcardNo } from "@/lib/survey";
-import { chosenPostcardStore, findSharedNoSurveys, findSurveyByPostcard, isSurveyStore, matchStaff, nishiSharedPostcardNote, orderSurveyStaff, postcardStoreOf, samePostcardNo, surveyOrderOf, surveyPostcardOpen, type PostcardStoreFrom } from "@/lib/survey-link";
+import { comparePostcardNo, normPostcardNo } from "@/lib/survey";
+import { chosenPostcardStore, findSharedNoSurveys, findSurveyByPostcard, isSurveyStore, matchStaff, nishiSharedPostcard, orderSurveyStaff, postcardStoreOf, samePostcardNo, surveyOrderOf, surveyPostcardOpen, type PostcardStoreFrom } from "@/lib/survey-link";
 
 const storeLabel = (db: Pick<Database, "stores">, id: string) => db.stores.find((s) => s.id === id)?.name ?? id;
 import { kpiSettings } from "@/lib/kpi-settings";
@@ -16,6 +16,9 @@ import { countMonthOf, defaultCountMonth, isSurveyDateWarning } from "@/lib/surv
  */
 
 export type PostcardStatus = "ready" | "check" | "duplicate" | "failed" | "blocked";
+
+/** 一覧で直す欄 (色を付ける) */
+export type PostcardFixField = "no" | "store" | "scores" | "sales" | "delivery" | "photo";
 
 export interface PostcardRow {
   docId: string;
@@ -49,6 +52,10 @@ export interface PostcardRow {
   confidence?: number;
   status: PostcardStatus;
   reasons: string[];
+  /** 確かめてほしい欄 */
+  fix: PostcardFixField[];
+  /** 同じ番号で記入内容の違う登録済みのアンケート (2 枚を見比べる) */
+  sharedSurveyIds: string[];
 }
 
 const SCORE_KEYS = SURVEY_SCORE_KEYS;
@@ -87,6 +94,30 @@ export function postcardStaff(db: Pick<Database, "users" | "schedule" | "quotes"
   return { salesUserId, salesUserIds, deliveryUserIds, from, unmatched, differs };
 }
 
+/**
+ * 自動で登録する前に人が見たほうがよい読み取り (お客様のご要望 2026-12-25「正確に読み取れないものだけ人が確認」)。
+ * 登録済みの 150 枚で、AI の読み取りと人が確かめた値を比べて決めた:
+ * - ③ 工事担当の手書きが本部の社員に当たった (「上」を「ヒ」と読むなど、略字の読み違いが多い)。その案件の担当に入っている人なら確かめない
+ * - ①〜④ に 2 以下がある (低い点数は少なく、インセンティブに響く)
+ */
+function hqCraftsmen(db: Pick<Database, "users" | "stores" | "schedule" | "quotes" | "inquiries">, ids: string[], order: Order | undefined): string[] {
+  const hq = new Set(db.stores.filter((s) => s.kind === "hq" || s.id === "hq").map((s) => s.id));
+  const known = new Set(order ? orderSurveyStaff(db, order).deliveryUserIds : []);
+  return ids.filter((id) => !known.has(id) && hq.has(db.users.find((u) => u.id === id)?.storeId ?? "")).map((id) => db.users.find((u) => u.id === id)?.name ?? id);
+}
+
+/**
+ * 区切りのときに見た No. と読んだ No. の違いのうち、確かめなくてよいもの:
+ * 書き方だけの違い (「H8-59」と「H859」)・頭の「T」を「7」と見たもの・読んだ No. が受注の番号と合っているもの
+ */
+export function harmlessNoMismatch(warning: string, orderFound: boolean): boolean {
+  const m = warning.match(/No\.(\S+) に見えたはがきを、No\.(\S+) と読みました/);
+  if (!m) return false;
+  if (orderFound) return true;
+  const key = (v: string) => normPostcardNo(v).replace(/^7(?=\d{3}$)/, "T");
+  return key(m[1]) === key(m[2]);
+}
+
 export function postcardRow(db: Database, user: User, doc: CapturedDocument): PostcardRow {
   const ex = doc.extracted ?? {};
   const chosen = chosenPostcardStore(ex);
@@ -103,36 +134,79 @@ export function postcardRow(db: Database, user: User, doc: CapturedDocument): Po
   const original = db.attachments.find((a) => a.parentType === "document" && a.parentId === doc.id);
   const scores = SCORE_KEYS.map((k) => applySurveyScoreRules(ex, { flip: !surveyScoresReviewed(ex) }).scores[k]);
   const reasons: string[] = [];
+  const fix = new Set<PostcardFixField>();
+  let sharedSurveyIds: string[] = [];
   let status: PostcardStatus = "ready";
   const customer = order ? db.customers.find((c) => c.id === order.customerId) : undefined;
   if (doc.status === "failed") {
     status = "failed";
-    reasons.push(`読み取れませんでした${typeof ex._error === "string" && ex._error ? ` (${ex._error})` : ""}。「確認・修正」で手入力するか、撮り直してください`);
+    reasons.push(`読み取れませんでした${typeof ex._error === "string" && ex._error ? ` (${ex._error})` : ""}。写真を見て入れるか、撮り直してください`);
+    for (const k of ["no", "store", "scores", "sales", "delivery"] as const) fix.add(k);
   } else if ((order && !canAccessStore(user, order.storeId)) || (st.storeId && !canAccessStore(user, st.storeId))) {
     status = "blocked";
-    reasons.push("この案件の店舗のアンケートを登録する権限がありません");
+    reasons.push(`${storeLabel(db, order?.storeId ?? st.storeId ?? "")}のはがきです。${storeLabel(db, order?.storeId ?? st.storeId ?? "")}か本部の社員が登録してください`);
   } else {
     const scored = { ...ex, ...applySurveyScoreRules(ex, { flip: !surveyScoresReviewed(ex) }).scores };
     const look = st.storeId ? { storeId: st.storeId, countMonth, fiscalStartMonth: kpiSettings(db).fiscalStartMonth } : undefined;
     const dup = look ? findSurveyByPostcard(db, no, { ...look, content: scored }) : undefined;
     const sharedNo = look ? findSharedNoSurveys(db, no, scored, look) : [];
-    if (dup) {
+    if (dup && nishiSharedPostcard(no, st.storeId)) {
+      status = "check";
+      reasons.push(`No.${no} は、別のお客様にも使われている番号です。登録済みのはがきと記入内容も同じなので、写真を見比べて、同じはがきなら「登録しない」を選んでください`);
+      sharedSurveyIds = [dup.id];
+      fix.add("no");
+    } else if (dup) {
       status = "duplicate";
       reasons.push(`はがき No.${dup.postcardNo} (同じ店舗・同じ年度) は記入内容も同じため、すでに登録されています`);
     } else {
-      if (sharedNo.length) reasons.push(`はがき No.${no} は同じ番号で記入内容の違うアンケートが登録されています。「確認・修正」で 2 枚の画像を見比べ、別のはがきなら登録できます`);
-      if (!st.storeId) reasons.push("はがきの店舗が決まりません。右の「店舗」で選んでください (本部はインセンティブの対象でないため、はがきの店舗にしません)");
-      else if (order && isSurveyStore(db, order.storeId) && st.numberStore && order.storeId !== st.numberStore) reasons.push(`はがき No. の決まりでは${storeLabel(db, st.numberStore)}ですが、案件は${storeLabel(db, order.storeId)}です。違うときは「店舗」で選び直してください`);
-      if (!order && !(no || text(ex.orderNumber))) reasons.push("はがき No.・受注番号が読めていません");
-      for (const n of staff.unmatched) reasons.push(`手書きの担当「${n}」を社員に当てられません`);
-      for (const d of staff.differs) reasons.push(`${d}。はがきの記入を使います (違うときは「確認・修正」で直してください)`);
-      if (!staff.salesUserId) reasons.push("② 営業担当が決まりません");
-      if (!staff.deliveryUserIds.length) reasons.push("③ 工事担当が決まりません");
+      // 西店の 13336〜13351 は 2 人のお客様に同じ番号が使われている (お客様のご連絡 2026-12-23)。2 枚目で点数も違えば別のはがきとして確かめない。
+      // 点数が同じ・3 枚目は、同じはがきの読み取り直しかもしれないので見比べてもらう
+      const knownPair = nishiSharedPostcard(no, st.storeId) && sharedNo.length === 1 && SCORE_KEYS.some((k, i) => sharedNo[0][k] !== scores[i]);
+      if (sharedNo.length && !knownPair) {
+        reasons.push(`はがき No.${no} は、記入内容の違うはがきが登録済みです。写真を見比べて、番号の読み違いなら直し、同じはがきなら「登録しない」を選んでください`);
+        sharedSurveyIds = sharedNo.map((x) => x.id);
+        fix.add("no");
+      }
+      if (!st.storeId) {
+        reasons.push("はがきの店舗を選んでください");
+        fix.add("store");
+      }
+      else if (order && isSurveyStore(db, order.storeId) && st.numberStore && order.storeId !== st.numberStore) {
+        fix.add("store");
+        reasons.push(`はがき No. の決まりでは${storeLabel(db, st.numberStore)}ですが、案件は${storeLabel(db, order.storeId)}です。違うときは店舗を選び直してください`);
+      }
+      if (!order && !(no || text(ex.orderNumber))) {
+        reasons.push("はがき No.・受注番号が読めていません");
+        fix.add("no");
+      }
+      for (const n of staff.unmatched) {
+        reasons.push(`手書きの担当「${n}」がどの社員か分かりません`);
+        for (const [k, v] of [["sales", ex.salesName], ["delivery", ex.craftsmanName]] as const) if ((text(v) ?? "").includes(n)) fix.add(k);
+      }
+      for (const d of staff.differs) {
+        reasons.push(d);
+        fix.add(d.startsWith("②") ? "sales" : "delivery");
+      }
+      if (!staff.salesUserId) {
+        reasons.push("② 営業担当が決まりません");
+        fix.add("sales");
+      }
+      if (!staff.deliveryUserIds.length) {
+        reasons.push("③ 工事担当が決まりません");
+        fix.add("delivery");
+      }
       if (typeof doc.confidence === "number" && doc.confidence < 0.6) reasons.push(`読み取りの確度が低めです (${Math.round(doc.confidence * 100)}%)`);
-      const shared = nishiSharedPostcardNote(no, st.storeId);
-      if (shared) reasons.push(shared);
+      const hqNames = staff.from === "written" && text(ex.craftsmanName) && !surveyScoresReviewed(ex) ? hqCraftsmen(db, staff.deliveryUserIds, order) : [];
+      if (hqNames.length) reasons.push(`③ 工事担当を「${text(ex.craftsmanName)}」と読み、本部の${hqNames.join("・")}さんにしました。合っているか確かめてください`);
+      if (hqNames.length) fix.add("delivery");
+      const low = surveyScoresReviewed(ex) ? [] : scores.map((n, i) => (n <= 2 ? `${"①②③④"[i]}=${n}` : "")).filter(Boolean);
+      if (low.length) reasons.push(`低い点数があります (${low.join("・")})。写真と見比べてください`);
+      if (low.length) fix.add("scores");
       const ai = Array.isArray(ex._aiWarnings) ? (ex._aiWarnings as unknown[]).filter((w): w is string => typeof w === "string" && w.trim() !== "") : [];
-      for (const w of postcardCheckWarnings(ai.filter((x) => !isSurveyDateWarning(x)))) if (!reasons.includes(w)) reasons.push(w);
+      for (const w of postcardCheckWarnings(ai.filter((x) => !isSurveyDateWarning(x) && !harmlessNoMismatch(x, Boolean(order) && found.how !== "none")))) if (!reasons.includes(w)) {
+        reasons.push(w);
+        fix.add(/に見えた/.test(w) ? "no" : "photo");
+      }
       if (reasons.length) status = "check";
     }
   }
@@ -161,6 +235,8 @@ export function postcardRow(db: Database, user: User, doc: CapturedDocument): Po
     confidence: doc.confidence,
     status,
     reasons,
+    fix: [...fix],
+    sharedSurveyIds,
   };
 }
 

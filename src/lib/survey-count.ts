@@ -69,6 +69,23 @@ export function countMonthLabel(month: string): string {
   return `${Number(month.slice(0, 4))}年${Number(month.slice(5, 7))}月`;
 }
 
+/**
+ * 年度だけを選んだときの集計月 (お客様のご要望 2026-12-25「年度単位で問題ない・消印の登録は不要」)。
+ * 今の年度なら今月、前の年度ならその年度の最後の月 (例: 12 月に届いた前の年度のはがき → 11 月)。先の年度は最初の月
+ */
+export function countMonthForFiscalYear(fy: number, startMonth: number, now = new Date()): string {
+  const cur = defaultCountMonth(now);
+  const curFy = fiscalYearOfCountMonth(cur, startMonth);
+  if (fy === curFy) return cur;
+  const months = fiscalMonths(fy, startMonth);
+  return fy < curFy ? months[months.length - 1] : months[0];
+}
+
+/** はがきを読み込む画面で選べる年度 (前の年度・今の年度) */
+export function readingFiscalYears(startMonth: number, now = new Date()): number[] {
+  return recentFiscalYears(startMonth, now, 1, 0);
+}
+
 /** 取込書類・画面で使う年度と集計月の組 */
 export function surveyCountChoice(opts: { countMonth?: string; fiscalStartMonth: number; now?: Date }): { countMonth: string; fiscalYear: number; months: string[]; years: number[] } {
   const start = opts.fiscalStartMonth;

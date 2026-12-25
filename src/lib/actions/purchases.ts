@@ -250,7 +250,7 @@ export async function createPurchase(formData: FormData) {
     if (carry && carry.current < carry.total && Math.abs(f.amount - carry.total) <= 1 && str(formData, "carryIgnore") !== "1") {
       fail(back, carry.current <= 0 ? `前回の繰越 ¥${carry.carryover.toLocaleString("ja-JP")} だけの請求書です。仕入請求書には登録せず、「繰越だけの請求書として処理する」を押してください。` : `今回御請求額 ¥${carry.total.toLocaleString("ja-JP")} には前回の繰越 ¥${carry.carryover.toLocaleString("ja-JP")} が入っています。当月分 ¥${carry.current.toLocaleString("ja-JP")} で登録してください。`);
     }
-    const dup = supplierId ? duplicatePurchase(db, supplierId, f.supplierInvoiceNo) : undefined;
+    const dup = supplierId ? duplicatePurchase(db, supplierId, f.supplierInvoiceNo, undefined, [f.amount]) : undefined;
     if (dup) fail(back, `同じ仕入先・同じ請求書番号 (${f.supplierInvoiceNo}) の仕入が登録済みです (${dup.number})。二重に登録しないよう確かめてください。`);
     assertNotDuplicate(db, f, formData, back);
     // 人が直した店舗・科目を明細ごとに覚えるため、登録の前の自動の振り分け (受信箱の請求書だけ)
@@ -344,7 +344,7 @@ export async function updatePurchase(id: string, formData: FormData) {
     if (p.status !== "received" && p.status !== "disputed") fail(`/purchases/${id}`, "支払依頼の前 (受領) と差戻し (照会中) の請求書のみ修正できます。");
     const f = readFields(db, user, formData, back, p);
     if (!f.supplierId) fail(back, "仕入先は一覧から選んでください。");
-    const dup = duplicatePurchase(db, f.supplierId, f.supplierInvoiceNo, p.id);
+    const dup = duplicatePurchase(db, f.supplierId, f.supplierInvoiceNo, p.id, [f.amount]);
     if (dup) fail(back, `同じ仕入先・同じ請求書番号 (${f.supplierInvoiceNo}) の仕入が登録済みです (${dup.number})。`);
     assertNotDuplicate(db, f, formData, back, p.id);
     const before = { ...p };

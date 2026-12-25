@@ -5,7 +5,7 @@ import { fmtDate, fmtMonth, yen } from "@/lib/format";
 import { monthEndPlan, PAY_METHOD_TEXT, prepareTargets, type MonthEndExcludedReason, type MonthEndSupplier } from "@/lib/payables/month-end";
 import { allocPending } from "@/lib/payables/month-end-prepare";
 import { earlyPayWarnings } from "@/lib/payables/early-pay";
-import { markPaidByEarlierTransfer, prepareMonthEndPayments } from "@/lib/actions/month-end";
+import { markPaidByEarlierTransfer, prepareMonthEndPayments, setPayThisMonth } from "@/lib/actions/month-end";
 import { withdrawCarryOnly } from "@/lib/actions/purchases";
 import { AutoApplyForm } from "@/components/schedule/AutoApplyForm";
 import { NoEnterSubmit } from "@/components/ui/NoEnterSubmit";
@@ -31,6 +31,12 @@ export function MonthEndTab({ db, user, month, today }: { db: Database; user: Us
   const missing = checks.filter((p) => /請求書がまだ取り込まれていません/.test(p.text));
   const early = earlyPayWarnings(db, plan.suppliers.map((r) => ({ supplierId: r.supplierId, name: r.name, invoices: r.items.map((i) => ({ invoiceDate: i.invoiceDate ?? today })) })), today);
   const back = `/payables?tab=monthend&month=${month}`;
+  const pick = (key: string, on: boolean) => canPay(user) && (
+    <form action={setPayThisMonth} className="mt-1 inline-block">
+      <input type="hidden" name="month" value={month} /><input type="hidden" name="key" value={key} /><input type="hidden" name="on" value={on ? "1" : "0"} />
+      <Button type="submit" size="sm" variant={on ? "secondary" : "ghost"} data-testid={on ? "pay-this-month" : "pay-this-month-undo"}>{on ? "今月末に支払う" : "今月末の支払から外す"}</Button>
+    </form>
+  );
   const table = (rows: MonthEndSupplier[], empty: string, amountLabel = "総合振込の振込金額") => rows.length === 0 ? <p className="text-sm text-ink-3">{empty}</p> : (
     <Table minWidth="min-w-[980px]">
       <thead><tr><Th>仕入先</Th><Th>支払サイト</Th><Th>内訳 (請求書)</Th><Th align="right">支払金額</Th><Th>手数料</Th><Th align="right">{amountLabel}</Th><Th>状態</Th></tr></thead>
@@ -39,7 +45,8 @@ export function MonthEndTab({ db, user, month, today }: { db: Database; user: Us
           <Tr key={r.supplierId}>
             <Td>
               <Link href={`/suppliers/${r.supplierId}`} className="font-medium hover:text-accent">{r.name}</Link>
-              <div className="text-[11px] text-ink-3">{PAY_METHOD_TEXT[r.method]}{!r.hasBank && <span className="ml-1 text-critical">口座未登録</span>}</div>
+              <div className="text-[11px] text-ink-3">{PAY_METHOD_TEXT[r.method]}{!r.hasBank && !(r.method === "transfer" && r.bankText) && <span className="ml-1 text-critical">口座未登録</span>}</div>
+              {r.method === "transfer" && r.bankText && <div className="text-[11px] text-ink-2">振込先: {r.bankText}</div>}
             </Td>
             <Td className="text-xs">{r.terms}</Td>
             <Td className="text-xs">
@@ -50,6 +57,7 @@ export function MonthEndTab({ db, user, month, today }: { db: Database; user: Us
                     <span className="ml-1 font-medium">{yen(i.amount)}</span>
                     <span className="ml-1 text-ink-3">支払日 {fmtDate(i.dueDate)}</span>
                     {i.notes.filter((n) => !n.startsWith("銀行の明細は")).map((n, k) => <span key={k} className="block text-[11px] text-warn-ink">{n}</span>)}
+                    {i.pickedFrom && pick(i.key, false)}
                   </li>
                 ))}
               </ul>
@@ -58,7 +66,7 @@ export function MonthEndTab({ db, user, month, today }: { db: Database; user: Us
             <Td align="right" className="font-semibold">{yen(r.payAmount)}</Td>
             <Td className="text-xs">{r.fee ? `${r.feeBearer === "theirs" ? "先方" : "当方"}負担 ${yen(r.fee)}` : r.feeBearer === "theirs" ? "先方負担" : "当方負担"}</Td>
             <Td align="right" className="font-semibold">{yen(r.transfer)}</Td>
-            <Td className="text-xs">{r.ready ? <Badge tone="good">支払承認済み</Badge> : <Badge tone="warn">支払の準備が必要</Badge>}</Td>
+            <Td className="text-xs">{r.ready || (r.method === "transfer" && r.items.every((i) => i.kind === "purchase" && i.status === "approved")) ? <Badge tone="good">支払承認済み</Badge> : r.method === "transfer" ? <Badge tone="neutral">個別に振り込めます</Badge> : <Badge tone="warn">支払の準備が必要</Badge>}</Td>
           </Tr>
         ))}
         {rows === plan.suppliers && (
@@ -134,10 +142,41 @@ export function MonthEndTab({ db, user, month, today }: { db: Database; user: Us
         {table(plan.suppliers, "この月に総合振込する請求書はありません")}
       </Card>
 
+      {(plan.spot.length > 0 || plan.unregistered.length > 0) && (
+        <Note tone="accent">
+          <span data-testid="monthend-all">今月末に支払うものすべて: {plan.all.count} 社・{yen(plan.all.payAmount)} (総合振込 {plan.totals.suppliers} 社 {yen(plan.totals.payAmount)}{plan.spot.length > 0 && ` + 都度振込 ${plan.spot.length} 社 ${yen(plan.spot.reduce((a, r) => a + r.payAmount, 0))}`}{plan.unregistered.length > 0 && ` + 仕入先が未登録の請求書 ${plan.unregistered.length} 通 ${yen(plan.unregistered.reduce((a, r) => a + r.amount, 0))}`})。</span>
+          Excel の最初のシートに、振込先つきでまとめて出ます。
+        </Note>
+      )}
+
       {plan.spot.length > 0 && (
         <Card>
           <CardHeader title={`都度振込 (${plan.spot.length} 社)`} description="総合振込の対象ではないため、上の合計には入れていません。インターネットバンキングで個別に振り込みます" />
           {table(plan.spot, "", "振込金額")}
+        </Card>
+      )}
+
+      {plan.unregistered.length > 0 && (
+        <Card>
+          <CardHeader title={`仕入先が未登録の請求書 (${plan.unregistered.length} 通)`} description="仕入先マスタに登録しなくても、このまま支払えます (インターネットバンキングで個別に振り込みます)。支払先・振込先は請求書から読み取ったものです。口座振替の請求書が入っていないかも確かめてください" />
+          <Table minWidth="min-w-[820px]">
+            <thead><tr><Th>支払先 (請求書から)</Th><Th>請求書</Th><Th>振込先 (請求書から)</Th><Th align="right">支払金額</Th></tr></thead>
+            <tbody data-testid="monthend-unregistered">
+              {plan.unregistered.map((u) => (
+                <Tr key={u.key}>
+                  <Td className="font-medium">{u.name}</Td>
+                  <Td className="text-xs">
+                    <Link href={u.href} className="text-accent hover:underline">{u.label}</Link>
+                    <span className="ml-1 text-ink-3">支払日 {fmtDate(u.dueDate)}</span>
+                    {u.notes.map((n, k) => <span key={k} className="block text-[11px] text-warn-ink">{n}</span>)}
+                    {u.pickedFrom && pick(u.key, false)}
+                  </Td>
+                  <Td className="text-xs">{u.bankText ?? <span className="text-critical">読み取れません (請求書を見てください)</span>}</Td>
+                  <Td align="right" className="font-semibold">{yen(u.amount)}</Td>
+                </Tr>
+              ))}
+            </tbody>
+          </Table>
         </Card>
       )}
 
@@ -187,7 +226,7 @@ export function MonthEndTab({ db, user, month, today }: { db: Database; user: Us
         const sum = list.reduce((a, e) => a + (e.amount ?? 0), 0);
         return (
           <Card key={reason}>
-            <details open={reason === "paid" || reason === "duplicate"}>
+            <details open={reason !== "debit"}>
               <summary className="cursor-pointer text-sm font-semibold">{EXCLUDED_TITLE[reason]} ({list.length} 件{sum ? ` · ${yen(sum)}` : ""})</summary>
               <ul className="mt-2 space-y-1.5 text-xs" data-testid={`monthend-excluded-${reason}`}>
                 {list.map((e, i) => (
@@ -201,6 +240,7 @@ export function MonthEndTab({ db, user, month, today }: { db: Database; user: Us
                         <Button type="submit" size="sm" variant="secondary">{fmtDate(e.paidBy.date)} の総合振込で支払済みにする</Button>
                       </form>
                     )}
+                    {e.pickKey && pick(e.pickKey, true)}
                     {canPay(user) && e.withdraw && (
                       <form action={withdrawCarryOnly.bind(null, e.withdraw)} className="mt-1 inline-block">
                         <Button type="submit" size="sm" variant="secondary">取り下げる (支払予定から外す)</Button>

@@ -351,7 +351,7 @@ export function MeTab({ ctx }: { ctx: Ctx }) {
           {canGrant && ctx.ready && (
             <Card>
               <CardHeader
-                title="有給を付与"
+                title={ctx.settings.autoGrant ? "有給を付与 (付与日に自動で付与されます)" : "有給を付与"}
                 description={suggestion ? `次の付与の目安: ${fmtDate(suggestion.date)}${suggestion.days !== undefined ? ` · 法定 ${suggestion.days} 日 (勤続 ${Math.floor((suggestion.months ?? 0) / 12)} 年 ${(suggestion.months ?? 0) % 12} か月)` : " · 雇い入れ日が未登録のため日数は手入力"}${suggestion.due ? " · 付与日を過ぎています" : ""}` : "基準日・雇い入れ日を登録すると、付与日と法定の日数の目安を表示します"}
               />
               <form action={createLeaveGrant} className="space-y-2">
@@ -361,7 +361,7 @@ export function MeTab({ ctx }: { ctx: Ctx }) {
                   <Field label="付与日 (基準日)"><Input type="date" name="grantDate" defaultValue={suggestion?.date} required /></Field>
                   <Field label="日数"><Input type="number" name="days" step="0.5" min="0.5" max="40" defaultValue={suggestion?.days || undefined} required /></Field>
                 </div>
-                <p className="text-[11px] text-ink-3">前の 1 年 (はじめは 6 か月) の出勤率が 8 割未満のときは、その回の有給は付与されません (法定)。その場合は付与を登録しないでください。</p>
+                <p className="text-[11px] text-ink-3">前の 1 年 (はじめは 6 か月) の出勤率が 8 割未満のときは、その回の有給は付与されません (法定)。その場合は付与を登録しないでください{ctx.settings.autoGrant ? " (自動で付与された分は、上の一覧の「削除」で取り消せます。付け直しません)" : ""}。</p>
                 <Field label="有効期限 (空 = 付与から 2 年)" hint={suggestion ? `空のときは ${fmtDate(grantExpiry(suggestion.date))} まで` : undefined}><Input type="date" name="expiresOn" /></Field>
                 <Field label="備考 (任意)"><Input name="note" /></Field>
                 <Button type="submit" size="sm" variant="secondary">付与を登録</Button>
@@ -385,6 +385,12 @@ export function MeTab({ ctx }: { ctx: Ctx }) {
                     <option value="3">3 日 (比例付与)</option>
                     <option value="2">2 日 (比例付与)</option>
                     <option value="1">1 日 (比例付与)</option>
+                  </Select>
+                </Field>
+                <Field label="有給の自動の付与" hint="出勤率が 8 割未満の社員は「自動で付与しない」にします">
+                  <Select name="autoGrantMode" defaultValue={ctx.settings.profiles[target.id]?.noAutoGrant ? "off" : "on"}>
+                    <option value="on">付与日に自動で付与する</option>
+                    <option value="off">自動で付与しない</option>
                   </Select>
                 </Field>
                 <Button type="submit" size="sm" variant="secondary">保存</Button>

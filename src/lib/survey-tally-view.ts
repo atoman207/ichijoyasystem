@@ -2,6 +2,7 @@ import type { Database, StoreId, SurveyResponse, User } from "@/lib/db/types";
 import { canReadStoreRecords } from "@/lib/auth/permissions";
 import { deliveryOf, fmtRate, inPeriod, isCard, salesOf, storeKpi, surveyKpiDate, type Period } from "@/lib/kpi";
 import { countsCard, kpiBasis, periodMonths, unnamedCard, type KpiBasis } from "@/lib/kpi-basis";
+import { normPostcardNo } from "@/lib/survey";
 import { surveyTally, surveyTallyByStore, type SurveyTally } from "@/lib/survey-tally";
 
 /**
@@ -34,11 +35,13 @@ export function surveyView(db: ViewDb, reader: User, period: Period | null, f: S
   const basis = kpiBasis(db);
   const store = f.store && canReadStoreRecords(reader, f.store as StoreId) ? f.store : "";
   const q = f.q?.trim() ?? "";
+  // はがき No. は「No.」・全角・ハイフン・空白の違いを気にせず探す
+  const no = /\d/.test(q) ? normPostcardNo(q) : "";
   const users = new Map(db.users.map((u) => [u.id, u.name]));
   let rows = db.surveys.filter((s) => canReadStoreRecords(reader, s.storeId)).filter((s) => isCard(s) && inPeriod(surveyKpiDate(s), period) && (!store || s.storeId === store));
   if (f.link === "linked") rows = rows.filter((s) => s.orderId);
   if (f.link === "unlinked") rows = rows.filter((s) => !s.orderId);
-  if (q) rows = rows.filter((s) => [s.postcardNo, s.comment, s.salesName, s.craftsmanName, ...salesOf(s).map((id) => users.get(id)), ...deliveryOf(s).map((id) => users.get(id))].some((t) => t?.includes(q)));
+  if (q) rows = rows.filter((s) => [s.postcardNo, s.comment, s.salesName, s.craftsmanName, ...salesOf(s).map((id) => users.get(id)), ...deliveryOf(s).map((id) => users.get(id))].some((t) => t?.includes(q)) || (no.length > 0 && normPostcardNo(s.postcardNo).includes(no)));
   return { basis, rows, counted: rows.filter((s) => countsCard(s, basis)), unnamed: rows.filter((s) => unnamedCard(s, basis)), store };
 }
 

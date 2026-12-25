@@ -1,6 +1,7 @@
 import Link from "@/components/ui/Link";
 import { fmtDate } from "@/lib/format";
-import { fmtDays, staffLeaveRows } from "@/lib/hr/leave";
+import { autoGrantMarks, fmtDays, shiftDays, staffLeaveRows } from "@/lib/hr/leave";
+import { planAutoGrants } from "@/lib/hr/leave-auto-grant";
 import { Badge, EmptyRow, Note, StoreTag, Table, Td, Th, Tr } from "@/components/ui";
 import { Days, type Ctx } from "./parts";
 
@@ -10,13 +11,22 @@ export function StaffTab({ ctx }: { ctx: Ctx }) {
   const storeMap = new Map(db.stores.map((s) => [s.id, s]));
   const rows = staffLeaveRows(db, employees, today);
   const over = rows.filter((r) => r.comp.overLimit);
-  const due = rows.filter((r) => r.next?.due);
+  const off = (id: string) => Boolean(ctx.settings.profiles[id]?.noAutoGrant);
+  const due = rows.filter((r) => r.next?.due && !off(r.user.id));
+  const auto = ctx.settings.autoGrant;
+  const hold = new Map(auto ? planAutoGrants(db, today).hold.map((h) => [h.user.id, h.reason]) : []);
+  const manual = auto ? due.filter((r) => hold.has(r.user.id)) : due;
+  const marks = autoGrantMarks(db);
+  const recent = db.leaveGrants.filter((g) => g.kind === "grant" && g.grantDate >= shiftDays(today, -30) && marks[`${g.userId}|${g.grantDate}`]);
+  const nameOf = (id: string) => rows.find((r) => r.user.id === id)?.user.name;
   const obligation = rows.filter((r) => r.obligation && !r.obligation.met);
 
   return (
     <div className="space-y-4">
       {over.length > 0 && <Note tone="warn">振休のため込みが上限 ({fmtDays(ctx.settings.compLimit)}) を超えている社員: {over.map((r) => `${r.user.name} (${fmtDays(r.comp.remaining)})`).join("・")}。社内規定のとおり、今月中に消化する日を決めてください。</Note>}
-      {due.length > 0 && <Note tone="accent">付与日を過ぎて、付与が未登録の社員: {due.map((r) => `${r.user.name} (${fmtDate(r.next!.date)}${r.next!.days !== undefined ? `・法定 ${r.next!.days} 日` : ""})`).join("・")}。社員の画面の「有給を付与」から登録してください。</Note>}
+      {auto && <Note tone="neutral">有給は、付与日に法定の日数を自動で付与します。前の 1 年 (はじめは 6 か月) の出勤率が 8 割未満の社員は、社員の画面で自動の付与を削除してください (付け直しません)。その状態が続く社員は、社員の画面の「有給の自動の付与」を「自動で付与しない」にします。</Note>}
+      {recent.filter((g) => nameOf(g.userId)).length > 0 && <Note tone="accent">最近 30 日に自動で付与した有給: {recent.filter((g) => nameOf(g.userId)).map((g) => `${nameOf(g.userId)} (${fmtDate(g.grantDate)}・${fmtDays(g.days)})`).join("・")}</Note>}
+      {manual.length > 0 && <Note tone="accent">付与日を過ぎて、付与が未登録の社員: {manual.map((r) => `${r.user.name} (${fmtDate(r.next!.date)}${r.next!.days ? `・法定 ${r.next!.days} 日` : ""}${hold.get(r.user.id) ? `・自動で付与しない理由: ${hold.get(r.user.id)}` : ""})`).join("・")}。社員の画面の「有給を付与」から登録してください。</Note>}
       {obligation.length > 0 && <Note tone="warn">年 5 日の取得がまだの社員: {obligation.map((r) => `${r.user.name} (${fmtDays(r.obligation!.taken)}・期限 ${fmtDate(r.obligation!.deadline)})`).join("・")}</Note>}
       <Table minWidth="min-w-[960px]">
         <thead>
@@ -57,7 +67,8 @@ export function StaffTab({ ctx }: { ctx: Ctx }) {
                   <>
                     <span className={r.next.due ? "font-medium text-accent-ink" : ""}>{fmtDate(r.next.date)}</span>
                     {r.next.days !== undefined && <span className="text-ink-3"> · 法定 {r.next.days} 日</span>}
-                    {r.next.due && <div className="text-[11px] text-accent-ink">付与の登録が必要</div>}
+                    {off(r.user.id) && <div className="text-[11px] text-ink-3">自動で付与しない</div>}
+                    {r.next.due && !off(r.user.id) && <div className="text-[11px] text-accent-ink">{auto && !hold.has(r.user.id) ? "まもなく自動で付与" : "付与の登録が必要"}</div>}
                   </>
                 ) : (
                   <span className="text-ink-3">基準日が未登録</span>

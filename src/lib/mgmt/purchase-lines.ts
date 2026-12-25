@@ -1,3 +1,4 @@
+import { sameBillNo } from "@/lib/bills/bill-no";
 import type { CostType, Database, Material, Order, PurchaseInvoice, PurchaseLineAlloc, PurchaseOrder, PurchaseOrderLine, PurchaseSplit, StoreId } from "@/lib/db/types";
 import type { LineItem } from "@/lib/ai/ocr";
 import { salesFacts, type OrderFact } from "@/lib/assistant/facts";
@@ -534,9 +535,9 @@ function reverseMoveInline(db: Database, m: Database["stockMoves"][number], inpu
   return null;
 }
 
-/** 同じ仕入先・同じ請求書番号の仕入 (二重登録の確認。却下したものは除く) */
-export function duplicatePurchase(db: Pick<Database, "purchases">, supplierId: string, supplierInvoiceNo: string | undefined, exceptId?: string): PurchaseInvoice | undefined {
+/** 同じ仕入先・同じ請求書番号の仕入 (二重登録の確認。却下したものは除く)。amounts を渡すと、「1」のような短い番号は金額も同じときだけ (bills/bill-no.ts) */
+export function duplicatePurchase(db: Pick<Database, "purchases">, supplierId: string, supplierInvoiceNo: string | undefined, exceptId?: string, amounts: (number | undefined)[] = []): PurchaseInvoice | undefined {
   const no = norm(supplierInvoiceNo);
   if (!no) return undefined;
-  return db.purchases.find((p) => p.id !== exceptId && p.supplierId === supplierId && p.status !== "rejected" && norm(p.supplierInvoiceNo) === no);
+  return db.purchases.find((p) => p.id !== exceptId && p.supplierId === supplierId && p.status !== "rejected" && sameBillNo(no, norm(p.supplierInvoiceNo), amounts, [p.amount]));
 }

@@ -6,7 +6,7 @@ import { getDb, mutate } from "@/lib/db/store";
 import type { LeaveRequest, LeaveSlot, LeaveType, User } from "@/lib/db/types";
 import { canManageLeaveGrants, canManageLeaveSettings, canRegisterHolidayWork, canRequestLeaveFor } from "@/lib/auth/permissions";
 import { toDateKey } from "@/lib/format";
-import { LEAVE_SLOT, LEAVE_TYPE, fmtDays, parseOpeningImport } from "@/lib/hr/leave";
+import { LEAVE_SLOT, LEAVE_TYPE, fmtDays, hrSettings, parseOpeningImport } from "@/lib/hr/leave";
 import { balancePlanText, castimeBalanceTable, parseImportDate, planLeaveImport, type BalanceEdit, type ImportTable } from "@/lib/hr/leave-import";
 import { isPdf, readCastimePdf } from "@/lib/hr/castime-store";
 import { readLeaveBatch, removeLeaveBatch, rowsOfText, saveLeaveBatch, saveLeaveBatchEdits, tablesOfFile } from "@/lib/hr/leave-import-batch";
@@ -343,9 +343,9 @@ export async function saveLeaveProfile(formData: FormData) {
   assertTarget(user, userId, back, (u) => canManageLeaveGrants(u), "社員の基準日・雇い入れ日は本部スタッフ (事務)・管理者が設定します。");
   await ready(back);
   const weekly = numField(formData, "weeklyDays");
-  await mutate((db) => run(back, () => saveProfile(db, user, userId, { hiredOn: str(formData, "hiredOn") || undefined, baseDate: str(formData, "baseDate") || undefined, weeklyDays: weekly || undefined })));
+  await mutate((db) => run(back, () => saveProfile(db, user, userId, { hiredOn: str(formData, "hiredOn") || undefined, baseDate: str(formData, "baseDate") || undefined, weeklyDays: weekly || undefined, noAutoGrant: formData.has("autoGrantMode") ? str(formData, "autoGrantMode") === "off" : undefined })));
   revalidate();
-  redirect(withMsg(back, "社員の有給の設定 (雇い入れ日・基準日・週の所定労働日数) を保存しました。"));
+  redirect(withMsg(back, "社員の有給の設定 (雇い入れ日・基準日・週の所定労働日数・自動の付与) を保存しました。"));
 }
 
 export async function saveLeaveRules(formData: FormData) {
@@ -360,6 +360,8 @@ export async function saveLeaveRules(formData: FormData) {
         compOver: str(formData, "compOver") === "warn" ? "warn" : "require",
         sameDayPaid: str(formData, "sameDayPaid") === "allow" ? "allow" : "deny",
         consumeOrder: str(formData, "consumeOrder") === "newest" ? "newest" : "oldest",
+        // 欄のない (開いたままの以前の) 画面からの保存では変えない
+        autoGrant: formData.has("autoGrant") ? str(formData, "autoGrant") === "on" : hrSettings(db).autoGrant,
         fiscalStartMonth: numField(formData, "fiscalStartMonth"),
         closingDay: numField(formData, "closingDay"),
         amStart: str(formData, "amStart"),

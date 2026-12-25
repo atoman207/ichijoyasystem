@@ -39,7 +39,10 @@ export function surveyCardKey(x: SurveyCardFields): string {
 
 /** 記入内容が同じはがきか (読み取りの揺れを除いて比べる)。どちらも中身が空なら、同じはがきの取り込み直しとみなす */
 export function sameSurveyCard(a: SurveyCardFields, b: SurveyCardFields): boolean {
-  return surveyCardKey(a) === surveyCardKey(b);
+  // 登録済みのアンケートには書き足された受注番号の項目がないので、受注番号は両方に書かれているときだけ比べる
+  const x = clean(a.orderNumber), y = clean(b.orderNumber);
+  if (x && y && x !== y) return false;
+  return surveyCardKey({ ...a, orderNumber: undefined }) === surveyCardKey({ ...b, orderNumber: undefined });
 }
 
 /** 点数・担当の名前・ご意見などの記入があるか */

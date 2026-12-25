@@ -156,7 +156,7 @@ section("4. まとめて読み取る一覧の店舗と登録");
   eq([r14.storeId, r14.storeFrom], ["koshi", "number"], "本部の人が取り込んだ 14619 → 合志店 (No. から)");
   const rn = row("d_none");
   eq([rn.storeId, rn.status], ["", "check"], "No. もなく本部の人の取込 → 店舗なし・要確認");
-  ok(rn.reasons.some((x) => x.includes("店舗が決まりません")), "理由: 右の「店舗」で選ぶ");
+  ok(rn.reasons.some((x) => x.includes("店舗を選んでください")) && rn.fix.includes("store"), "理由: 店舗を選ぶ (店舗の欄に色を付ける)");
   const rh = row("d_h");
   eq([rh.storeId, rh.orderId], ["chuo", undefined], "中央店の H187 は西店の台帳の H187 の案件にしない");
   db.documents.find((d) => d.id === "d_none").extracted._store = "tamana";

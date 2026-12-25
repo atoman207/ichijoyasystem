@@ -1,3 +1,4 @@
+import { sameBillNo } from "./bill-no";
 import { billCarry, withCarryFields, type BillCarry } from "@/lib/payables/bill-carry";
 import type { CapturedDocument, Database, PurchaseInvoice, StoreId, Supplier, User } from "@/lib/db/types";
 import { canAccessStore, canUseBillInbox } from "@/lib/auth/permissions";
@@ -38,6 +39,8 @@ export type BillSplit = "single" | "text" | "ai" | "manual" | "unclear";
 export const BILL_SPLIT_LABEL: Record<BillSplit, string> = { single: "1 通", text: "文字で分けた", ai: "AI で分けた", manual: "手で分けた", unclear: "分け方の確認が必要" };
 
 export interface BillInboxMeta {
+  /** 人が決めた支払日 (今月末の支払の「今月末に支払う」)。仕入請求書に登録すると支払予定日になる */
+  payDate?: string;
   via: BillInboxVia;
   /** 取り込んだ元の印 (mail_<UIDVALIDITY>_<UID> / fax_<FAX の ID> / up_<ファイルの sha256 の先頭>)。同じ元を 2 回取り込まない */
   sourceKey: string;
@@ -328,7 +331,7 @@ export function billDuplicates(db: Pick<Database, "documents" | "purchases">, d:
   for (const p of db.purchases as PurchaseInvoice[]) {
     if (p.supplierId !== supplierId || p.status === "rejected" || p.documentId === d.id || (d.linkedId && p.id === d.linkedId)) continue;
     const label = `仕入請求書 ${p.number} (${p.invoiceDate} ¥${p.amount.toLocaleString("ja-JP")})`;
-    if (no && normNo(p.supplierInvoiceNo) === no) out.push({ kind: "number", type: "purchase", id: p.id, label, href: `/purchases/${p.id}` });
+    if (sameBillNo(no, normNo(p.supplierInvoiceNo), [f.amount, f.carry?.current], [p.amount])) out.push({ kind: "number", type: "purchase", id: p.id, label, href: `/purchases/${p.id}` });
     else if (near(p.invoiceDate, p.amount)) out.push({ kind: "near", type: "purchase", id: p.id, label, href: `/purchases/${p.id}` });
   }
   for (const x of db.documents) {
@@ -338,7 +341,7 @@ export function billDuplicates(db: Pick<Database, "documents" | "purchases">, d:
     const g = billFields(x);
     const label = `受信箱の請求書 ${x.fileName}${g.invoiceDate ? ` (${g.invoiceDate}${g.amount !== undefined ? ` ¥${g.amount.toLocaleString("ja-JP")}` : ""})` : ""}`;
     const href = `/payables/inbox?doc=${x.id}`;
-    if (no && normNo(g.invoiceNo) === no) out.push({ kind: "number", type: "document", id: x.id, label, href });
+    if (sameBillNo(no, normNo(g.invoiceNo), [f.amount], [g.amount])) out.push({ kind: "number", type: "document", id: x.id, label, href });
     else if (near(g.invoiceDate, g.amount)) out.push({ kind: "near", type: "document", id: x.id, label, href });
   }
   return out;

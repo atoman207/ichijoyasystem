@@ -72,6 +72,8 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
   if (sp.doc && db.documents.some((d) => d.id === sp.doc && d.kind === "reception")) redirect(receptionHref(sp.doc));
   // 請求書の受信箱の請求書は受信箱の画面で扱う (src/lib/bills/)
   if (sp.doc && db.documents.some((d) => d.id === sp.doc && isBillInboxDoc(d))) redirect(`/payables/inbox?doc=${encodeURIComponent(sp.doc)}${sp.err ? `&err=${encodeURIComponent(sp.err)}` : ""}`);
+  // アンケートはがきは読み込みの画面で (お客様のご要望 2026-12-25)
+  if (!sp.doc && sp.kind === "survey_postcard") redirect("/kpi/surveys/bulk");
   const docs = scopeByStore(user, db.documents).filter((d) => d.kind !== "reception" && !isBillInboxDoc(d)).sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
   const selected = docs.find((d) => d.id === sp.doc) ?? (sp.doc ? undefined : docs.find((d) => d.status === "extracted" || d.status === "failed"));
   const kind = (sp.kind && DOCUMENT_KIND_LABEL[sp.kind as DocumentKind] ? sp.kind : "handwritten_quote") as DocumentKind;
@@ -198,7 +200,7 @@ export default async function CapturePage({ searchParams }: { searchParams: Prom
       <div className="grid grid-cols-1 gap-4 @4xl:grid-cols-5">
         <Card className="@4xl:col-span-2">
           <CardHeader title="1. 撮影・取込" description="タブレット・スマートフォンのカメラで撮影、または画像/PDF を選択" />
-          <CaptureUploader action={uploadDocument} defaultKind={kind} stores={db.stores.map((s) => ({ id: s.id, name: s.name }))} defaultStoreId={user.storeId} canChooseStore={allStores} aiEnabled={ai.enabled} sampleAllowed={sampleAllowed()} surveyCount={{ fiscalStartMonth: kpiSettings(db).fiscalStartMonth, years: recentFiscalYears(kpiSettings(db).fiscalStartMonth), defaultCountMonth: defaultCountMonth() }} />
+          <CaptureUploader action={uploadDocument} defaultKind={kind} stores={db.stores.map((s) => ({ id: s.id, name: s.name }))} defaultStoreId={user.storeId} canChooseStore={allStores} aiEnabled={ai.enabled} sampleAllowed={sampleAllowed()} />
         </Card>
         <Card className="@4xl:col-span-3">
           <CardHeader
